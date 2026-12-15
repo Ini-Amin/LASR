@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 
 class ScopeViolation(PermissionError):
@@ -26,6 +26,36 @@ def _parse_datetime(value: str) -> datetime:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.astimezone(timezone.utc)
+
+
+def _decode_scoped_path(value: str) -> str:
+    """Decode path escapes repeatedly before checking traversal and scope boundaries."""
+    if not isinstance(value, str) or not value.startswith("/"):
+        raise ValueError("scoped paths must be absolute")
+    decoded = value
+    for _ in range(5):
+        expanded = unquote(decoded)
+        if expanded == decoded:
+            break
+        decoded = expanded
+    else:
+        raise ValueError("path contains too many layers of percent encoding")
+    if not decoded.startswith("/") or decoded.startswith("//") or "\\" in decoded:
+        raise ValueError("path contains an invalid separator")
+    if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
+        raise ValueError("path contains control characters")
+    if "//" in decoded:
+        raise ValueError("path contains ambiguous repeated separators")
+    if any(segment in {".", ".."} for segment in decoded.split("/")):
+        raise ValueError("dot segments are not permitted in scoped paths")
+    return decoded
+
+
+def _normalise_path_prefix(value: str) -> str:
+    if "?" in value or "#" in value:
+        raise ValueError("path prefixes cannot contain a query or fragment")
+    decoded = _decode_scoped_path(value)
+    return decoded.rstrip("/") or "/"
 
 
 def _normalise_loopback_origin(value: str) -> str:
@@ -63,6 +93,7 @@ class AuthorizationContext:
     valid_until: datetime
     allowed_repo_roots: tuple[Path, ...]
     allowed_lab_origins: tuple[str, ...]
+    allowed_path_prefixes: tuple[str, ...]
     allowed_methods: tuple[str, ...]
     max_requests: int
     requests_per_second: float
@@ -79,6 +110,12 @@ class AuthorizationContext:
         environment = str(data.get("environment", ""))
         if environment != "lab":
             raise ValueError("this prototype capability accepts only environment='lab'")
+        if "allowed_path_prefixes" not in data or not data["allowed_path_prefixes"]:
+            raise ValueError("explicit allowed_path_prefixes are required")
+        valid_from = _parse_datetime(data.get("valid_from", ""))
+        valid_until = _parse_datetime(data.get("valid_until", ""))
+        if valid_until < valid_from:
+            raise ValueError("authorization valid_until must not precede valid_from")
         roots = []
         for raw in data.get("allowed_repo_roots", []):
             root = Path(raw).expanduser().resolve(strict=True)
@@ -86,6 +123,7 @@ class AuthorizationContext:
                 raise ValueError(f"authorized repository root is not a directory: {raw}")
             roots.append(root)
         origins = tuple(sorted({_normalise_loopback_origin(x) for x in data.get("allowed_lab_origins", [])}))
+        prefixes = tuple(sorted({_normalise_path_prefix(x) for x in data["allowed_path_prefixes"]}))
         methods = tuple(sorted({str(x).upper() for x in data.get("allowed_methods", ["GET", "HEAD"])}))
         if not set(methods).issubset({"GET", "HEAD"}):
             raise ValueError("local lab capability only permits GET and HEAD")
@@ -100,10 +138,11 @@ class AuthorizationContext:
             authorized_by=str(data["authorized_by"]),
             authorization_statement=str(data["authorization_statement"]),
             environment=environment,
-            valid_from=_parse_datetime(data.get("valid_from", "")),
-            valid_until=_parse_datetime(data.get("valid_until", "")),
+            valid_from=valid_from,
+            valid_until=valid_until,
             allowed_repo_roots=tuple(roots),
             allowed_lab_origins=origins,
+            allowed_path_prefixes=prefixes,
             allowed_methods=methods,
             max_requests=max_requests,
             requests_per_second=requests_per_second,
@@ -145,7 +184,7 @@ class ScopeEnforcer:
         method = method.upper()
         if method not in self.context.allowed_methods or method not in {"GET", "HEAD"}:
             raise ScopeViolation(f"HTTP method {method} is not permitted")
-        if any(ord(char) < 32 or char == "\\" for char in url):
+        if any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in url):
             raise ScopeViolation("URL contains control characters or backslashes")
         parsed = urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -157,6 +196,8 @@ class ScopeEnforcer:
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
         except ValueError as exc:
             raise ScopeViolation("target must use a literal loopback IP and valid port") from exc
+        if not 1 <= port <= 65535:
+            raise ScopeViolation("target port must be between 1 and 65535")
         if not address.is_loopback:
             raise ScopeViolation("only loopback destinations are permitted")
         host = address.compressed
@@ -164,6 +205,16 @@ class ScopeEnforcer:
         origin = f"{parsed.scheme}://{host_text}:{port}"
         if origin not in self.context.allowed_lab_origins:
             raise ScopeViolation("origin is not listed in the authorization scope")
+        try:
+            canonical_path = _decode_scoped_path(parsed.path or "/")
+        except ValueError as exc:
+            raise ScopeViolation(str(exc)) from exc
+        allowed_path = any(
+            prefix == "/" or canonical_path == prefix or canonical_path.startswith(prefix + "/")
+            for prefix in self.context.allowed_path_prefixes
+        )
+        if not allowed_path:
+            raise ScopeViolation("request path is outside the authorized path prefixes")
         request_target = parsed.path or "/"
         if parsed.query:
             request_target += "?" + parsed.query

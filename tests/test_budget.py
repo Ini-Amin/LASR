@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import json
 
 import pytest
 
@@ -6,15 +7,15 @@ from lasr.budget import BudgetExceeded, BudgetLedger, ReservationError
 from lasr.store import EventStore
 
 
-def test_usage_ledger_records_cost_and_redacts_metadata(tmp_path):
+def test_usage_ledger_preserves_raw_metadata_until_finalization(tmp_path):
     store = EventStore(tmp_path / "usage.db")
     ledger = BudgetLedger(store)
     row = ledger.record("objective-1", "provider-a", "model-x",
                         input_tokens=100, output_tokens=20, cached_input_tokens=30,
-                        cost_usd=0.025, metadata={"region": "local", "api_key": "do-not-store"})
+                        cost_usd=0.025, metadata={"region": "local", "token_count": 17})
     assert row["input_tokens"] == 100
     assert row["cached_input_tokens"] == 30
-    assert "do-not-store" not in row["metadata_json"]
+    assert json.loads(row["metadata_json"]) == {"region": "local", "token_count": 17}
     summary = ledger.summary(objective_id="objective-1")
     assert summary["calls"] == 1
     assert summary["cost_usd"] == 0.025

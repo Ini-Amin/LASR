@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+
+SENSITIVE_FIELD_NAMES = frozenset({
+    "password", "passwd", "secret", "clientsecret", "apikey", "accesstoken",
+    "refreshtoken", "idtoken", "token", "authorization", "cookie", "setcookie",
+    "credential", "credentials", "privatekey",
+})
+
+_TEXT_PATTERNS = (
+    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/-]{8,}"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b(Basic\s+)[A-Za-z0-9+/=]{8,}"), r"\1[REDACTED]"),
+    (
+        re.compile(
+            r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization|cookie)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)"""
+        ),
+        r"\1\2[REDACTED]",
+    ),
+    (
+        re.compile(r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|auth|authorization)=)[^&#\s]*"),
+        r"\1[REDACTED]",
+    ),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "[REDACTED]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
+)
+
+
+def _normalise_key(key: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(key).lower())
+
+
+def is_sensitive_field_name(key: Any) -> bool:
+    normalised = _normalise_key(key)
+    return normalised in SENSITIVE_FIELD_NAMES or normalised.endswith((
+        "password", "passwd", "secret", "apikey", "accesstoken", "refreshtoken",
+        "authorization", "cookie", "credential", "privatekey",
+    ))
+
+
+def contains_sensitive_field_name(value: Any) -> bool:
+    if isinstance(value, dict):
+        return any(is_sensitive_field_name(key) or contains_sensitive_field_name(item)
+                   for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return any(contains_sensitive_field_name(item) for item in value)
+    return False
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _redact_text(value: str) -> tuple[str, int]:
+    result = value
+    count = 0
+    for pattern, replacement in _TEXT_PATTERNS:
+        result, substitutions = pattern.subn(replacement, result)
+        count += substitutions
+    return result, count
+
+
+def _redact_final_value(value: Any) -> tuple[Any, int]:
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        count = 0
+        for key, item in value.items():
+            if is_sensitive_field_name(key):
+                result[str(key)] = "[REDACTED]"
+                count += 1
+            else:
+                result[str(key)], added = _redact_final_value(item)
+                count += added
+        return result, count
+    if isinstance(value, (list, tuple)):
+        result = []
+        count = 0
+        for item in value:
+            redacted, added = _redact_final_value(item)
+            result.append(redacted)
+            count += added
+        return result, count
+    if isinstance(value, str):
+        return _redact_text(value)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value, 0
+    raise TypeError(f"finalization supports JSON-compatible values, not {type(value).__name__}")
+
+
+@dataclass(frozen=True)
+class FinalizedArtifact:
+    artifact_type: str
+    content: Any
+    source_sha256: str
+    output_sha256: str
+    redactions_applied: int
+    finalized_at: str
+
+
+def _finalize(artifact_type: str, source: Any) -> FinalizedArtifact:
+    source_hash = hashlib.sha256(_canonical(source).encode("utf-8")).hexdigest()
+    content, count = _redact_final_value(source)
+    output_hash = hashlib.sha256(_canonical(content).encode("utf-8")).hexdigest()
+    return FinalizedArtifact(
+        artifact_type=artifact_type,
+        content=content,
+        source_sha256=source_hash,
+        output_sha256=output_hash,
+        redactions_applied=count,
+        finalized_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def finalize_report_draft(report: Any) -> FinalizedArtifact:
+    """Redact a copy of report content at the report-drafting boundary only."""
+    return _finalize("report_draft", report)
+
+
+def finalize_completed_task(result: Any) -> FinalizedArtifact:
+    """Redact a copy of a completed task result at its finalization boundary only."""
+    return _finalize("completed_task", result)

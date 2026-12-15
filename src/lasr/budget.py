@@ -17,22 +17,8 @@ class ReservationError(ValueError):
     pass
 
 
-_SENSITIVE = ("secret", "password", "token", "api_key", "authorization", "cookie", "credential")
-
-
-def _safe_metadata(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {str(k): _safe_metadata(v) for k, v in value.items()
-                if not any(part in str(k).lower() for part in _SENSITIVE)}
-    if isinstance(value, list):
-        return [_safe_metadata(item) for item in value]
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
-
-
 class BudgetLedger:
-    """Event-backed token/cost ledger with atomic objective/provider reservations."""
+    """Event-backed token/cost ledger; metadata is preserved verbatim until explicit finalization."""
 
     def __init__(self, store: EventStore):
         self.store = store
@@ -170,6 +156,8 @@ class BudgetLedger:
         self._validate_usage(input_tokens, output_tokens, cached_input_tokens, cost_usd)
         if not model:
             raise ValueError("model is required")
+        if metadata is not None and not isinstance(metadata, dict):
+            raise ValueError("usage metadata must be an object")
         reservation = self.store._db.execute(
             "SELECT * FROM budget_reservations WHERE reservation_id=?", (reservation_id,)).fetchone()
         if reservation is None:
@@ -189,7 +177,7 @@ class BudgetLedger:
             "output_tokens": output_tokens,
             "cached_input_tokens": cached_input_tokens,
             "cost_usd": float(cost_usd),
-            "metadata": _safe_metadata(metadata or {}),
+            "metadata": metadata or {},
             "reservation_id": reservation_id,
         }
         event = self.store.append("usage.recorded", payload, idempotency_key=f"usage-reservation:{reservation_id}")

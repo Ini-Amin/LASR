@@ -13,6 +13,9 @@
   "allowed_lab_origins": [
     "http://127.0.0.1:3000"
   ],
+  "allowed_path_prefixes": [
+    "/api"
+  ],
   "allowed_methods": ["GET", "HEAD"],
   "max_requests": 100,
   "requests_per_second": 1.0,

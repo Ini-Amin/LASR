@@ -14,7 +14,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         type(self).hits += 1
-        if self.path == "/redirect":
+        if self.path == "/api/redirect":
             self.send_response(302)
             self.send_header("Location", "http://1.1.1.1/")
             self.end_headers()
@@ -48,6 +48,7 @@ def _client(tmp_path, port, max_requests=10):
         "valid_until": "2027-01-01T00:00:00Z",
         "allowed_repo_roots": [],
         "allowed_lab_origins": [f"http://127.0.0.1:{port}"],
+        "allowed_path_prefixes": ["/api"],
         "allowed_methods": ["GET", "HEAD"],
         "max_requests": max_requests,
         "requests_per_second": 10000,
@@ -61,22 +62,23 @@ def _client(tmp_path, port, max_requests=10):
     return client, store
 
 
-def test_local_lab_gateway_records_evidence_and_does_not_follow_redirects(tmp_path):
+def test_local_lab_gateway_records_raw_evidence_and_does_not_follow_redirects(tmp_path):
+    Handler.hits = 0
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     client, store = _client(tmp_path, server.server_port)
     try:
-        response = client.request(f"http://127.0.0.1:{server.server_port}/health")
+        response = client.request(f"http://127.0.0.1:{server.server_port}/api/health?token=raw-observation")
         assert response.status == 200
         assert response.body == b"local lab response evidence"
         assert store.get_evidence(response.evidence_sha256) == response.body
         before = Handler.hits
-        redirect = client.request(f"http://127.0.0.1:{server.server_port}/redirect")
+        redirect = client.request(f"http://127.0.0.1:{server.server_port}/api/redirect")
         assert redirect.status == 302
         assert Handler.hits == before + 1
-        events = [event.event_type for event in store.list_events()]
-        assert "lab.request.completed" in events
+        events = [event.payload for event in store.list_events()]
+        assert any("token=raw-observation" in str(event) for event in events)
     finally:
         server.shutdown()
         server.server_close()
@@ -85,11 +87,12 @@ def test_local_lab_gateway_records_evidence_and_does_not_follow_redirects(tmp_pa
 
 
 def test_local_lab_gateway_kill_switch_and_request_budget(tmp_path):
+    Handler.hits = 0
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     client, store = _client(tmp_path, server.server_port, max_requests=1)
-    url = f"http://127.0.0.1:{server.server_port}/health"
+    url = f"http://127.0.0.1:{server.server_port}/api/health"
     try:
         assert client.request(url).status == 200
         with pytest.raises(ScopeViolation, match="budget exhausted"):
@@ -105,13 +108,16 @@ def test_local_lab_gateway_kill_switch_and_request_budget(tmp_path):
 
 
 def test_local_lab_gateway_blocks_out_of_scope_before_network(tmp_path):
+    Handler.hits = 0
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     client, store = _client(tmp_path, server.server_port)
     try:
         with pytest.raises(ScopeViolation, match="origin"):
-            client.request("http://127.0.0.1:1/not-allowed")
+            client.request("http://127.0.0.1:1/api/not-allowed")
+        with pytest.raises(ScopeViolation, match="path"):
+            client.request(f"http://127.0.0.1:{server.server_port}/admin")
         assert Handler.hits == 0
     finally:
         server.shutdown()

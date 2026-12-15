@@ -13,19 +13,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from . import __version__
-
-_SENSITIVE = ("secret", "password", "token", "api_key", "authorization", "cookie", "credential")
-
-
-def _redact(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {str(key): ("[REDACTED]" if any(part in str(key).lower() for part in _SENSITIVE) else _redact(item))
-                for key, item in value.items()}
-    if isinstance(value, list):
-        return [_redact(item) for item in value]
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
+from .redaction import contains_sensitive_field_name
 
 
 def _canonical(value: Any) -> str:
@@ -33,7 +21,7 @@ def _canonical(value: Any) -> str:
 
 
 class JsonlLogger:
-    """Local structured JSONL logger with key-based secret redaction."""
+    """Append-only operational telemetry; fields are preserved verbatim until finalization."""
 
     def __init__(self, path: str | Path, run_id: str):
         self.path = Path(path)
@@ -46,7 +34,7 @@ class JsonlLogger:
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "run_id": self.run_id,
             "event": event,
-            "fields": _redact(fields),
+            "fields": fields,
         }
         line = _canonical(record) + "\n"
         with self._lock:
@@ -73,15 +61,18 @@ class JsonlLogger:
 
 
 class RunManifest:
-    """Reproducibility manifest that accepts only explicit, redacted configuration metadata."""
+    """Reproducibility manifest; accepts safe metadata and never redacts operational state."""
 
     @staticmethod
     def create(path: str | Path, *, run_id: str, safe_config: dict[str, Any],
                repository_revision: str | None = None, tokenizer_name: str | None = None) -> dict[str, Any]:
         if not run_id:
             raise ValueError("run_id is required")
-        safe = _redact(safe_config)
-        config_hash = hashlib.sha256(_canonical(safe).encode()).hexdigest()
+        if not isinstance(safe_config, dict):
+            raise ValueError("safe_config must be an object")
+        if contains_sensitive_field_name(safe_config):
+            raise ValueError("safe_config must not contain credential fields")
+        config_hash = hashlib.sha256(_canonical(safe_config).encode()).hexdigest()
         payload = {
             "schema_version": 1,
             "run_id": run_id,
@@ -91,7 +82,7 @@ class RunManifest:
             "platform": platform.platform(),
             "repository_revision": repository_revision,
             "tokenizer": tokenizer_name,
-            "safe_config": safe,
+            "safe_config": safe_config,
             "config_sha256": config_hash,
         }
         manifest_hash = hashlib.sha256(_canonical(payload).encode()).hexdigest()
