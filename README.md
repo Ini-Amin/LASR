@@ -41,6 +41,10 @@ Redaction is applied only at the finalization boundary through finalize_report_d
 
 Operational logs and evidence stores must be access-controlled. Do not place live credentials in free-text metadata or operational logs.
 
+## Operator protection increment
+
+Local inert evidence previews, private explicit JSON report export, and offline defensive-result accounting are documented in docs/reviews/operator-protection-increment.md. These are supporting controls, not completed P5–P8 phases.
+
 ## Quick start
 
 Python 3.11+ is required. Core runtime uses the Python standard library.

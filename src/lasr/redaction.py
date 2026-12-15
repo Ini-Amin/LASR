@@ -15,6 +15,15 @@ SENSITIVE_FIELD_NAMES = frozenset({
 })
 
 _TEXT_PATTERNS = (
+    # Entire cookie header values, not just the first semicolon-delimited field.
+    (re.compile(r"(?im)^([ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*"),
+     r"\1[REDACTED]"),
+    # Authorization schemes with short or padded values.
+    (re.compile(r"(?i)\b((?:Bearer|Basic)[ \t]+)[A-Za-z0-9._~+/=-]+"),
+     r"\1[REDACTED]"),
+    # Private key blocks, including a truncated block at end of text.
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)"),
+     "[REDACTED]"),
     (
         re.compile(r"(?i)\b(authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._~+/-]{8,}"),
         r"\1[REDACTED]",

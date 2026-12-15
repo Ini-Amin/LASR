@@ -64,7 +64,7 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 
 ## P5 — Target Trust & Deception Intelligence (TTDA) · PLANNED
 
-**Design gate complete:** the technical specification and design Discriminator Review are recorded. Implementation has not started; P5 is not SHIPPED.
+**Design gate complete:** the technical specification and design Discriminator Review are recorded. A local operator-protection increment is submitted; the TTDA detector is not implemented and P5 is not SHIPPED. See docs/reviews/operator-protection-increment.md.
 
 - [x] Define the threat model, trust states, event/data contracts, scoring boundaries and policy model.
 - [x] Complete design-only Discriminator Review; see docs/reviews/p5-ttda-design-discriminator-review.md.

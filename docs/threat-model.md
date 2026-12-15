@@ -33,6 +33,10 @@ Raw event history, response evidence, usage metadata and operational telemetry a
 
 Because raw telemetry is preserved, keep the event database and logs access-controlled. Do not place live credentials in free-text metadata or operational logs.
 
+## Operator protection increment
+
+Local evidence previews verify the complete SHA-256 digest and escape nonliteral bytes without opening or executing content. Explicit report export writes only finalized JSON to a private POSIX directory and refuses overwrite. These controls do not identify honeypots or provide a malware scanner. Reports still require human review before sharing.
+
 ## Planned P5 — Target Trust & Deception Assessment (not implemented)
 
 P5 design is documented in docs/ttda/spec.md and reviewed in docs/reviews/p5-ttda-design-discriminator-review.md. The following are design requirements, not currently implemented controls:
