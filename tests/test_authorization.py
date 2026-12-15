@@ -90,6 +90,18 @@ def test_scope_file_requires_explicit_path_prefixes(tmp_path):
         AuthorizationContext.load(path)
 
 
+def test_scope_file_rejects_invalid_path_prefix_configuration(tmp_path):
+    path, _ = _scope(tmp_path, allowed_path_prefixes="not-a-list")
+    with pytest.raises(ValueError, match="non-empty list"):
+        AuthorizationContext.load(path)
+
+
+def test_scope_file_rejects_non_finite_request_rate(tmp_path):
+    path, _ = _scope(tmp_path, requests_per_second="nan")
+    with pytest.raises(ValueError, match="finite"):
+        AuthorizationContext.load(path)
+
+
 def test_scope_file_rejects_invalid_validity_order(tmp_path):
     path, _ = _scope(tmp_path, valid_from="2027-01-01T00:00:00Z", valid_until="2026-01-01T00:00:00Z")
     with pytest.raises(ValueError, match="precede"):

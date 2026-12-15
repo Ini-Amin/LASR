@@ -109,6 +109,10 @@ class FinalizedArtifact:
     redactions_applied: int
     finalized_at: str
 
+    def verify_output(self) -> bool:
+        actual = hashlib.sha256(_canonical(self.content).encode("utf-8")).hexdigest()
+        return actual == self.output_sha256
+
 
 def _finalize(artifact_type: str, source: Any) -> FinalizedArtifact:
     source_hash = hashlib.sha256(_canonical(source).encode("utf-8")).hexdigest()

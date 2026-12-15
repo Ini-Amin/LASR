@@ -27,6 +27,9 @@ def test_report_finalization_redacts_a_copy_and_keeps_evidence_reference():
     assert artifact.redactions_applied >= 3
     assert len(artifact.source_sha256) == 64
     assert len(artifact.output_sha256) == 64
+    assert artifact.verify_output()
+    artifact.content["title"] = "tampered"
+    assert not artifact.verify_output()
 
 
 def test_completed_task_finalization_redacts_sensitive_fields_and_patterns():

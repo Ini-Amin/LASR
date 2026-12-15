@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from pathlib import Path
@@ -52,6 +53,8 @@ def _decode_scoped_path(value: str) -> str:
 
 
 def _normalise_path_prefix(value: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("path prefixes must be non-empty strings")
     if "?" in value or "#" in value:
         raise ValueError("path prefixes cannot contain a query or fragment")
     decoded = _decode_scoped_path(value)
@@ -110,28 +113,38 @@ class AuthorizationContext:
         environment = str(data.get("environment", ""))
         if environment != "lab":
             raise ValueError("this prototype capability accepts only environment='lab'")
-        if "allowed_path_prefixes" not in data or not data["allowed_path_prefixes"]:
-            raise ValueError("explicit allowed_path_prefixes are required")
+        raw_prefixes = data.get("allowed_path_prefixes")
+        if not isinstance(raw_prefixes, list) or not raw_prefixes:
+            raise ValueError("explicit allowed_path_prefixes are required as a non-empty list")
         valid_from = _parse_datetime(data.get("valid_from", ""))
         valid_until = _parse_datetime(data.get("valid_until", ""))
         if valid_until < valid_from:
             raise ValueError("authorization valid_until must not precede valid_from")
+        raw_roots = data.get("allowed_repo_roots", [])
+        raw_origins = data.get("allowed_lab_origins", [])
+        raw_methods = data.get("allowed_methods", ["GET", "HEAD"])
+        if not isinstance(raw_roots, list) or any(not isinstance(x, str) for x in raw_roots):
+            raise ValueError("allowed_repo_roots must be a list of paths")
+        if not isinstance(raw_origins, list) or any(not isinstance(x, str) for x in raw_origins):
+            raise ValueError("allowed_lab_origins must be a list of origins")
+        if not isinstance(raw_methods, list) or any(not isinstance(x, str) for x in raw_methods):
+            raise ValueError("allowed_methods must be a list of method names")
         roots = []
-        for raw in data.get("allowed_repo_roots", []):
+        for raw in raw_roots:
             root = Path(raw).expanduser().resolve(strict=True)
             if not root.is_dir():
                 raise ValueError(f"authorized repository root is not a directory: {raw}")
             roots.append(root)
-        origins = tuple(sorted({_normalise_loopback_origin(x) for x in data.get("allowed_lab_origins", [])}))
-        prefixes = tuple(sorted({_normalise_path_prefix(x) for x in data["allowed_path_prefixes"]}))
-        methods = tuple(sorted({str(x).upper() for x in data.get("allowed_methods", ["GET", "HEAD"])}))
+        origins = tuple(sorted({_normalise_loopback_origin(x) for x in raw_origins}))
+        prefixes = tuple(sorted({_normalise_path_prefix(x) for x in raw_prefixes}))
+        methods = tuple(sorted({x.upper() for x in raw_methods}))
         if not set(methods).issubset({"GET", "HEAD"}):
             raise ValueError("local lab capability only permits GET and HEAD")
         max_requests = int(data.get("max_requests", 100))
         requests_per_second = float(data.get("requests_per_second", 1.0))
         max_response_bytes = int(data.get("max_response_bytes", 256_000))
-        if max_requests < 1 or requests_per_second <= 0 or max_response_bytes < 1:
-            raise ValueError("request limits must be positive")
+        if max_requests < 1 or not math.isfinite(requests_per_second) or requests_per_second <= 0 or max_response_bytes < 1:
+            raise ValueError("request limits must be positive and finite")
         return cls(
             engagement_id=str(data["engagement_id"]),
             authorization_reference=str(data["authorization_reference"]),
@@ -201,7 +214,7 @@ class ScopeEnforcer:
         if not address.is_loopback:
             raise ScopeViolation("only loopback destinations are permitted")
         host = address.compressed
-        host_text = f"[{host}]" if address.version == 6 else host
+        host_text = f"[{host}]" if address.version == 6 else address.compressed
         origin = f"{parsed.scheme}://{host_text}:{port}"
         if origin not in self.context.allowed_lab_origins:
             raise ScopeViolation("origin is not listed in the authorization scope")

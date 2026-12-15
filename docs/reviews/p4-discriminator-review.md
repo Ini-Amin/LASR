@@ -71,4 +71,4 @@
 
 ## Acceptance
 
-P4 is accepted for the prototype: time-bounded authorization, explicit path-prefix enforcement, read-only source capability, loopback-only HTTP GET/HEAD gateway, kill switch, rate and request budgets, raw evidence preservation, finalization-only redaction, audit events, and deterministic evidence verification are implemented and covered by tests.
+P4 is accepted for the prototype: time-bounded authorization, explicit path-prefix enforcement, read-only source capability, loopback-only HTTP GET/HEAD gateway, kill switch, rate and request budgets, raw evidence preservation, finalization-only redaction, audit events, and deterministic evidence verification are implemented and covered by tests. The GitHub Actions test workflow passed 61 tests in 2.42 seconds on implementation commit 798c63a74b5ab222159a7a109c5b1b8ea516243c.
