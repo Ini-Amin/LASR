@@ -1,6 +1,8 @@
-# Roadmap
+# Roadmap and delivery status
 
-## P0 — Runtime proof (prototype)
+A phase is SHIPPED only after implementation, tests, acceptance criteria, and a Discriminator Review. Review records live in docs/reviews/.
+
+## P0 — Runtime foundation · SHIPPED
 
 - [x] Append-only event store and hash-chain verification.
 - [x] Content-addressed evidence storage.
@@ -12,42 +14,48 @@
 - [x] Budgeted scheduler that does not execute tasks.
 - [x] Offline demo and unit tests.
 
-## P1 — Context quality
+## P1 — Context quality · SHIPPED
 
-- [ ] Provider tokenizer adapters for exact token counts.
-- [ ] BM25 retrieval and reciprocal-rank fusion.
-- [ ] Optional embedding-based similarity.
-- [ ] Graph-aware retrieval and bounded neighborhood expansion.
-- [ ] Extractive compaction with explicit source references.
-- [ ] Context replay tests and retrieval benchmarks.
+- [x] Tokenizer protocol and provider adapters: approximate fallback, tiktoken, Hugging Face, and injected provider counter.
+- [x] BM25 lexical retrieval.
+- [x] Reciprocal-rank fusion across lexical, optional semantic, and graph rankings.
+- [x] Optional embedding backend interface and Sentence Transformers adapter.
+- [x] Graph-aware retrieval with bounded neighborhood expansion.
+- [x] Context compiler uses the configured tokenizer and preserves mandatory context.
+- [x] Extractive compaction with explicit source IDs; digests remain derived, never proof.
+- [x] Deterministic context replay records and replay regression tests.
+- [x] Offline retrieval benchmark with recall and budget metrics.
+- [x] Discriminator Review completed; see docs/reviews/p1-discriminator-review.md.
 
-## P2 — Graph intelligence
+## P2 — Graph intelligence · PLANNED
 
-- [ ] Deterministic event-to-projection reducers.
-- [ ] Separate SurfaceGraph, EvidenceGraph, and CoverageGraph schemas.
+- [ ] Deterministic event-to-projection reducers with replayable checkpoints.
+- [ ] Typed SurfaceGraph, EvidenceGraph, CoverageGraph and optional CodeGraph.
 - [ ] Git revision adapter and dependency-aware invalidation.
-- [ ] Tree-sitter parser adapter for local repositories.
-- [ ] Incremental symbol and dependency graph updates.
+- [ ] Tree-sitter parser adapter for local source repositories.
+- [ ] Incremental symbol, call and dependency graph updates.
 - [ ] Optional CodeQL / Joern integrations where supported.
+- [ ] Discriminator Review and acceptance record.
 
-## P3 — Runtime reliability
+## P3 — Runtime reliability · PLANNED
 
-- [ ] Snapshot and event replay.
-- [ ] Idempotent event ingestion.
+- [ ] Snapshot creation, verification and event replay.
+- [ ] Idempotent event ingestion and conflict detection.
 - [ ] Concurrency and crash-recovery tests.
-- [ ] Per-objective and per-provider budget ledger.
-- [ ] Structured observability and reproducible run manifests.
+- [ ] Per-objective and per-provider usage/budget ledger.
+- [ ] Structured observability, run manifests and reproducibility metadata.
+- [ ] Discriminator Review and acceptance record.
 
-## P4 — Authorized capability adapters
+## P4 — Authorized capabilities · PLANNED
 
-Only after runtime and policy tests pass:
 - [ ] Explicit authorization context and capability interface.
 - [ ] Scope enforcement outside the LLM.
-- [ ] Network egress choke point, kill switch, rate limits, and audit logs.
-- [ ] Read-only source analysis adapter.
-- [ ] Isolated local-lab adapter.
-- [ ] Independent evidence verifier.
+- [ ] Local-only network choke point, kill switch, rate limits and audit logs.
+- [ ] Read-only local source analysis adapter.
+- [ ] Isolated localhost lab adapter with safe, read-only request methods.
+- [ ] Independent evidence verifier bound to immutable evidence.
+- [ ] Discriminator Review and acceptance record.
 
 ## Benchmark gates
 
-Track input/output/cached tokens, LLM calls, context recall, evidence retention, latency, cost, and task success. Do not claim token savings from character estimates alone.
+Track exact input/output/cached tokens when provider tokenizers are available, LLM calls, context recall, mandatory-evidence retention, latency, cost, and task success. Never claim token savings from character estimates alone. Compare baseline and optimized context on the same corpus, model, objective, and budget.

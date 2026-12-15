@@ -1,99 +1,105 @@
 # LASR — Lean Autonomous Security Researcher
 
-**Prototype v0.1.0 · Event-Sourced Graph Intelligence Runtime**
+**Prototype v0.2.0 · Event-Sourced Graph Intelligence Runtime**
 
-LASR is an experimental runtime foundation for evidence-first security research. This prototype validates the data and context architecture before any active testing capability is considered.
+LASR is an experimental runtime for evidence-first security research. Its central design goal is to compile small, relevant, provenance-preserving contexts from a durable event and graph state instead of replaying entire conversations into every model call.
 
-## Design principles
+## Project status
 
-1. **Event store is canonical.** Events are append-only and hash-chained. Graphs are projections, not competing sources of truth.
-2. **Evidence is immutable.** Evidence blobs are content-addressed by SHA-256. Context summaries never replace original evidence.
-3. **Context is compiled per objective.** Mandatory constraints are retained; optional context is selected under a budget using deterministic relevance and diversity scoring.
-4. **Stale evidence is not silently treated as current.** Source revision mismatches are surfaced and stale optional items are excluded from active context.
-5. **Scheduling is bounded and deterministic.** The prototype ranks intents by expected utility per estimated cost and never executes them.
-6. **No active target testing in this prototype.** There are no network, browser, shell, scanning, or exploitation tools.
+| Phase | Status | Delivered |
+|---|---|---|
+| P0 — Runtime foundation | **SHIPPED** | Append-only event log, content-addressed evidence, SQLite graph projection, context selection, extractive compaction, deterministic scheduler, offline demo |
+| P1 — Context quality | **SHIPPED** | Tokenizer adapters, BM25, reciprocal-rank fusion, optional embeddings, graph-aware retrieval, context replay, retrieval benchmark |
+| P2 — Graph intelligence | **PLANNED** | Deterministic reducers, typed graph projections, Git revision adapter, incremental CodeGraph |
+| P3 — Runtime reliability | **PLANNED** | Snapshots, idempotency, concurrency recovery, usage ledger, observability and run manifests |
+| P4 — Authorized capabilities | **PLANNED** | Explicit authorization context, policy-enforced read-only adapters, local-lab boundary, independent evidence verifier |
 
-## Current prototype scope
+A phase is marked **SHIPPED** only when its acceptance tests pass and its Discriminator Review has no unresolved critical or high-severity blocker. See the roadmap and review records.
 
-- SQLite WAL event store with a SHA-256 hash chain.
-- Content-addressed evidence blob store.
-- Typed SQLite graph projection with adjacency traversal.
-- Source-revision staleness marker.
-- Context compiler with mandatory retention, dependency closure, stale-item exclusion, MMR-style lexical diversity, and token-budget reporting.
-- Deterministic budgeted intent scheduler.
-- Offline demo and unit tests.
+## Shipped capabilities
+
+- SQLite WAL event store with append-only hash-chained events.
+- SHA-256 content-addressed evidence blobs.
+- Rebuildable SQLite graph projection and bounded neighborhood traversal.
+- Mandatory context retention, dependency closure and stale-source warnings.
+- Provider-aware tokenizer interface: approximate character heuristic, optional tiktoken and Hugging Face adapters.
+- BM25 lexical retrieval, reciprocal-rank fusion, optional embedding backend and graph-neighborhood ranking.
+- Budgeted context compilation with deterministic selection and lexical diversity control.
+- Extractive digests with explicit provenance references.
+- Context replay records for deterministic selection regression tests.
+- Offline retrieval benchmark and deterministic budgeted intent scheduler.
 
 ## Quick start
 
-Python 3.11+ is required. The runtime prototype uses only the Python standard library.
+Python 3.11+ is required. The core runtime uses only the Python standard library.
 
-```bash
+~~~bash
 python -m venv .venv
 . .venv/bin/activate
-python -m pip install -e .
-lasr demo --db ./lasr-demo.db --token-budget 120
-```
+python -m pip install -e ".[dev]"
+pytest
+lasr demo --db ./lasr-demo.db --token-budget 450
+lasr benchmark
+~~~
 
 On Windows PowerShell:
 
-```powershell
+~~~powershell
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
-py -m pip install -e .
-lasr demo --db .\lasr-demo.db --token-budget 120
-```
-
-Run tests:
-
-```bash
-python -m pip install -e ".[dev]"
+py -m pip install -e ".[dev]"
 pytest
-```
+lasr demo --db .\lasr-demo.db --token-budget 450
+lasr benchmark
+~~~
+
+Optional tokenizer and embedding integrations:
+
+~~~bash
+python -m pip install -e ".[tokenizers,embeddings]"
+~~~
+
+Use TiktokenTokenizer for model/encoding-aware OpenAI token counts, HuggingFaceTokenizer for a locally cached Transformers tokenizer, or inject a provider SDK counter through CallableTokenizer. The default character heuristic is explicitly marked approximate.
 
 ## Architecture
 
-```text
-Operator / future API
-        |
-        v
-Control plane (future: authorization, capabilities, budgets)
-        |
-        v
-Canonical event store + immutable evidence blobs
-        |
-        +------> Graph projections (surface / evidence / code / coverage)
-        |
-        v
-Context compiler
-  - mandatory context
-  - dependency closure
-  - stale invalidation
-  - retrieval and diversity
-  - token budget estimation
-        |
-        v
-Deterministic scheduler (prototype only; no execution)
-        |
-        v
-Future bounded workers behind external policy enforcement
-```
+~~~text
+Canonical event store + immutable evidence
+                 |
+                 v
+         Typed graph projections
+                 |
+                 v
+            Context compiler
+  mandatory constraints + dependency closure
+  retrieval (BM25 / RRF / optional embeddings)
+  graph relevance + diversity + token budget
+                 |
+                 v
+       Deterministic task scheduler
+                 |
+                 v
+   Future bounded capability adapters
+~~~
 
-See [architecture](docs/architecture.md), [roadmap](docs/roadmap.md), [threat model](docs/threat-model.md), and the [ADRs](docs/adr/).
+## Development workflow
 
-## Important limitations
+Each phase follows the same delivery cycle:
 
-- Token estimates use a provider-independent `characters / 4` heuristic. They are not billing-grade tokenizer counts.
-- Context diversity currently uses lexical Jaccard similarity, not embeddings.
-- The graph is a lightweight SQLite projection, not a full Code Property Graph.
-- Revision invalidation is explicit and local; no Git integration or incremental parser is included yet.
-- The scheduler ranks and returns intents; it does not execute tools or contact targets.
-- Hash chaining detects edits to the event sequence when checked against a trusted checkpoint. It is not a digital signature or tamper-proof audit service.
-- Extractive digests are lossy navigation aids, not proof. Their source IDs must be retrieved when exact evidence is needed.
+1. Implement the phase against explicit acceptance criteria.
+2. Run unit, integration, replay and regression tests.
+3. Run a Discriminator Review against correctness, security boundaries, evidence integrity, token economics and maintainability.
+4. Fix all critical/high findings or document an explicit deferral.
+5. Mark the phase SHIPPED and record the review in docs/reviews/.
 
-## Safety boundary
+## Documentation
 
-This repository is an offline architecture prototype. It intentionally contains no target interaction, reconnaissance, exploit, credential, persistence, evasion, or arbitrary command-execution capability. Any future security-testing adapter must be separately designed with authorization, scope enforcement, hard egress controls, rate limits, auditability, and human approval for consequential actions.
+- Architecture: docs/architecture.md
+- Roadmap and acceptance gates: docs/roadmap.md
+- Threat model: docs/threat-model.md
+- Architecture decision records: docs/adr/
+- Discriminator reviews: docs/reviews/
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+Apache-2.0. See LICENSE.

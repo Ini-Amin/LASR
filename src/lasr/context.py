@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from .models import ContextItem, ContextPlan
+from .tokenizers import CharacterHeuristicTokenizer, Tokenizer
 
 _WORDS = re.compile(r"[a-z0-9_]+", re.IGNORECASE)
 
@@ -18,12 +19,16 @@ def _similarity(left: ContextItem, right: ContextItem) -> float:
 
 
 class ContextCompiler:
-    """Deterministic context selection; source evidence is never mutated."""
+    """Compile objective-specific context without mutating original evidence."""
 
-    def __init__(self, diversity_lambda: float = 0.78):
+    def __init__(self, diversity_lambda: float = 0.78, tokenizer: Tokenizer | None = None):
         if not 0.0 <= diversity_lambda <= 1.0:
             raise ValueError("diversity_lambda must be between 0 and 1")
         self.diversity_lambda = diversity_lambda
+        self.tokenizer = tokenizer or CharacterHeuristicTokenizer()
+
+    def _count(self, item: ContextItem) -> int:
+        return self.tokenizer.count(item.render())
 
     @staticmethod
     def _base_score(item: ContextItem) -> float:
@@ -32,7 +37,8 @@ class ContextCompiler:
             raise ValueError(f"scores must be between 0 and 1: {item.item_id}")
         return 0.50 * item.relevance + 0.25 * item.freshness + 0.25 * item.confidence
 
-    def compile(self, items: Iterable[ContextItem], token_budget: int) -> ContextPlan:
+    def compile(self, items: Iterable[ContextItem], token_budget: int,
+                retrieval_scores: Mapping[str, float] | None = None) -> ContextPlan:
         if token_budget < 1:
             raise ValueError("token_budget must be positive")
         materialized = list(items)
@@ -40,66 +46,92 @@ class ContextCompiler:
         if len(by_id) != len(materialized):
             raise ValueError("context item IDs must be unique")
         if not by_id:
-            return ContextPlan((), (), token_budget, 0, False)
-        warnings = []
-        mandatory = [x for x in by_id.values() if x.mandatory]
-        stale_optional = {x.item_id for x in by_id.values() if x.stale and not x.mandatory}
+            return ContextPlan((), (), token_budget, 0, False,
+                               tokenizer_name=self.tokenizer.name, tokenizer_exact=self.tokenizer.exact)
+        warnings: list[str] = []
         for item in by_id.values():
             if item.stale:
                 warnings.append(f"{item.item_id} is stale against the current source revision")
-        selected, selected_ids = [], set()
+        selected: list[ContextItem] = []
+        selected_ids: set[str] = set()
+        stale_optional = {x.item_id for x in by_id.values() if x.stale and not x.mandatory}
 
-        def add_with_dependencies(item, destination, ids):
-            pending, additions, visited = [item], [], set()
+        def closure(root: ContextItem, *, allow_stale: bool) -> tuple[list[ContextItem], list[str]] | None:
+            pending, additions, visited, missing = [root], [], set(), []
             while pending:
                 current = pending.pop()
-                if current.item_id in ids or current.item_id in visited:
+                if current.item_id in visited or current.item_id in selected_ids:
                     continue
-                if current.item_id in stale_optional:
-                    return False
+                if current.stale and not allow_stale:
+                    return None
                 visited.add(current.item_id)
                 additions.append(current)
                 for dep_id in current.depends_on:
-                    dep = by_id.get(dep_id)
-                    if dep is None:
-                        warnings.append(f"{current.item_id} references missing dependency {dep_id}")
-                        return False
-                    pending.append(dep)
-            destination.extend(additions)
-            ids.update(visited)
-            return True
+                    dependency = by_id.get(dep_id)
+                    if dependency is None:
+                        missing.append(f"{current.item_id} references missing dependency {dep_id}")
+                    else:
+                        pending.append(dependency)
+            return additions, missing
 
-        for item in sorted(mandatory, key=lambda x: x.item_id):
-            if not add_with_dependencies(item, selected, selected_ids):
-                warnings.append(f"mandatory item {item.item_id} has an unavailable dependency")
-                selected.append(item)
-                selected_ids.add(item.item_id)
-        used = sum(x.token_estimate for x in selected)
+        mandatory = sorted((x for x in by_id.values() if x.mandatory), key=lambda x: x.item_id)
+        for item in mandatory:
+            result = closure(item, allow_stale=True)
+            if result is None:
+                continue
+            additions, missing = result
+            selected.extend(additions)
+            selected_ids.update(x.item_id for x in additions)
+            warnings.extend(missing)
+            for current in additions:
+                if current.stale:
+                    warnings.append(f"mandatory dependency {current.item_id} is stale; retained for review")
+
+        used = sum(self._count(x) for x in selected)
         if used > token_budget:
             warnings.append("mandatory context exceeds the token budget; retained rather than silently dropped")
-        candidates = [x for x in by_id.values() if x.item_id not in selected_ids and x.item_id not in stale_optional and not x.mandatory]
+
+        candidates = [x for x in by_id.values()
+                      if x.item_id not in selected_ids and x.item_id not in stale_optional and not x.mandatory]
         remaining = token_budget - used
         while candidates and remaining > 0:
-            best, best_score = None, float("-inf")
+            best: ContextItem | None = None
+            best_score = float("-inf")
             for candidate in candidates:
-                trial, trial_ids = [], set()
-                if not add_with_dependencies(candidate, trial, trial_ids):
+                result = closure(candidate, allow_stale=False)
+                if result is None:
                     continue
-                incremental = [x for x in trial if x.item_id not in selected_ids]
-                cost = sum(x.token_estimate for x in incremental)
+                additions, missing = result
+                if missing:
+                    continue
+                incremental = [x for x in additions if x.item_id not in selected_ids]
+                cost = sum(self._count(x) for x in incremental)
                 if cost > remaining:
                     continue
+                base = self._base_score(candidate)
+                if retrieval_scores is not None:
+                    retrieved = min(1.0, max(0.0, retrieval_scores.get(candidate.item_id, 0.0)))
+                    base = 0.55 * base + 0.45 * retrieved
                 redundancy = max((_similarity(candidate, chosen) for chosen in selected), default=0.0)
-                score = (self.diversity_lambda * self._base_score(candidate) - (1 - self.diversity_lambda) * redundancy) / max(1, cost)
+                score = (self.diversity_lambda * base - (1.0 - self.diversity_lambda) * redundancy) / max(1, cost)
                 if score > best_score:
                     best, best_score = candidate, score
             if best is None:
                 break
-            before = set(selected_ids)
-            add_with_dependencies(best, selected, selected_ids)
-            remaining -= sum(x.token_estimate for x in selected if x.item_id not in before)
+            result = closure(best, allow_stale=False)
+            if result is None:
+                candidates.remove(best)
+                continue
+            additions, _ = result
+            for item in additions:
+                if item.item_id not in selected_ids:
+                    selected.append(item)
+                    selected_ids.add(item.item_id)
+                    remaining -= self._count(item)
             candidates = [x for x in candidates if x.item_id not in selected_ids]
-        ids = {x.item_id for x in selected}
-        estimated = sum(x.token_estimate for x in selected)
-        return ContextPlan(tuple(selected), tuple(sorted(set(by_id) - ids)), token_budget, estimated,
-                           estimated > token_budget, tuple(dict.fromkeys(warnings)))
+
+        selected_ids = {x.item_id for x in selected}
+        estimated = sum(self._count(x) for x in selected)
+        return ContextPlan(tuple(selected), tuple(sorted(set(by_id) - selected_ids)), token_budget,
+                           estimated, estimated > token_budget, tuple(dict.fromkeys(warnings)),
+                           tokenizer_name=self.tokenizer.name, tokenizer_exact=self.tokenizer.exact)

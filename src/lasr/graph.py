@@ -81,23 +81,34 @@ class GraphProjection:
         after = self.get_node(source_id)
         return int(before is not None and after is not None and before.stale != after.stale)
 
+    def distance_map(self, start_ids: list[str] | tuple[str, ...], max_depth: int = 2) -> dict[str, int]:
+        """Return shortest undirected edge distance from any seed, bounded by max_depth."""
+        if max_depth < 0:
+            raise ValueError("max_depth must be non-negative")
+        distances: dict[str, int] = {}
+        queue = deque()
+        for node_id in start_ids:
+            if self.get_node(node_id) is not None and node_id not in distances:
+                distances[node_id] = 0
+                queue.append(node_id)
+        while queue:
+            current = queue.popleft()
+            depth = distances[current]
+            if depth >= max_depth:
+                continue
+            rows = self.store._db.execute(
+                "SELECT source_id,target_id FROM graph_edges WHERE source_id=? OR target_id=?",
+                (current, current)).fetchall()
+            for row in rows:
+                other = row["target_id"] if row["source_id"] == current else row["source_id"]
+                if other not in distances:
+                    distances[other] = depth + 1
+                    queue.append(other)
+        return distances
+
     def neighborhood(self, start_id: str, depth: int = 1, limit: int = 100) -> list[GraphNode]:
         if depth < 0 or limit < 1:
             raise ValueError("depth must be >= 0 and limit must be >= 1")
-        if self.get_node(start_id) is None:
-            return []
-        seen, queue, found = {start_id}, deque([(start_id, 0)]), []
-        while queue and len(found) < limit:
-            current, level = queue.popleft()
-            node = self.get_node(current)
-            if node:
-                found.append(node)
-            if level >= depth:
-                continue
-            rows = self.store._db.execute("SELECT source_id,target_id FROM graph_edges WHERE source_id=? OR target_id=?", (current, current)).fetchall()
-            for row in rows:
-                other = row["target_id"] if row["source_id"] == current else row["source_id"]
-                if other not in seen:
-                    seen.add(other)
-                    queue.append((other, level + 1))
-        return found
+        distances = self.distance_map([start_id], max_depth=depth)
+        ordered = sorted(distances.items(), key=lambda pair: (pair[1], pair[0]))[:limit]
+        return [node for node_id, _ in ordered if (node := self.get_node(node_id)) is not None]

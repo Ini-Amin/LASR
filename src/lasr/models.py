@@ -56,12 +56,14 @@ class ContextItem:
 
     @property
     def token_estimate(self) -> int:
+        """Provider-independent fallback estimate; use a Tokenizer for billing-grade counts."""
         return max(1, (len(self.render()) + 3) // 4)
 
     def render(self) -> str:
         body = self.summary if self.summary else self.content
         refs = f"\nDerived from: {', '.join(self.provenance_refs)}" if self.provenance_refs else ""
-        return f"[{self.trust}:{self.category}:{self.item_id}]{refs}\n{body}"
+        stale = " STALE" if self.stale else ""
+        return f"[{self.trust}:{self.category}:{self.item_id}{stale}]{refs}\n{body}"
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,8 @@ class ContextPlan:
     estimated_tokens: int
     over_budget: bool
     warnings: tuple[str, ...] = ()
+    tokenizer_name: str = "char/4-approx"
+    tokenizer_exact: bool = False
 
     def render(self) -> str:
         return "\n\n".join(item.render() for item in self.selected)
