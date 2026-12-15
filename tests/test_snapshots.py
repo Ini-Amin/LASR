@@ -1,4 +1,4 @@
-from lasr.graph import SurfaceGraph
+from lasr.graph import EvidenceGraph, SurfaceGraph
 from lasr.snapshots import SnapshotManager
 from lasr.store import EventStore
 
@@ -35,4 +35,20 @@ def test_snapshot_detects_payload_tampering(tmp_path):
     assert not manager.verify(snapshot_id)
     with pytest.raises(SnapshotVerificationError):
         manager.load(snapshot_id)
+    store.close()
+
+
+def test_snapshot_cannot_restore_nodes_into_another_graph(tmp_path):
+    import pytest
+
+    store = EventStore(tmp_path / "snapshot-collision.db")
+    surface = SurfaceGraph(store)
+    evidence = EvidenceGraph(store)
+    surface.upsert_node("shared-id", "host", "localhost")
+    state = {"graph_kind": "evidence", "nodes": [{
+        "node_id": "shared-id", "node_type": "finding", "label": "bad",
+        "attributes_json": "{}", "source_revision": None, "stale": 0,
+        "updated_at": "2026-12-15T00:00:00+00:00", "graph_kind": "evidence"}], "edges": []}
+    with pytest.raises(ValueError, match="already belongs"):
+        evidence.load_state(state)
     store.close()

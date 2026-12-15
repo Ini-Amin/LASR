@@ -12,9 +12,11 @@
 3. Does hash verification remain compatible with pre-idempotency events?
 4. Can a snapshot be changed without detection?
 5. Does restoring a graph replay all later events?
-6. Can concurrent reservations overspend a configured budget?
-7. Are cached tokens counted as a subset of input tokens?
-8. Can logs or manifests expose obvious secret-valued fields?
+6. Can snapshot restore overwrite nodes from another graph?
+7. Can concurrent reservations overspend a configured budget?
+8. Can a released reservation key be reused to create fresh work?
+9. Are cached tokens counted as a subset of input tokens?
+10. Can logs or manifests expose obvious secret-valued fields?
 
 ## Findings and resolutions
 
@@ -53,6 +55,18 @@
 **Risk:** Provider or credential metadata could enter JSONL logs or usage records.
 
 **Resolution:** Structured logs and usage metadata redact values under sensitive key names. Run manifests accept explicit safe config and redact sensitive-key values before hashing and writing.
+
+### P3-D7 — Reservation key reuse after release
+
+**Risk:** Reusing a previously released or expired reservation key could return a dead reservation and create confusing retry semantics.
+
+**Resolution:** Released/expired reservation keys are terminal and cannot be reused. Expired reservations may still be settled to account for work already performed, but they cannot admit new work.
+
+### P3-D8 — Snapshot graph collision
+
+**Risk:** A snapshot could overwrite a node ID owned by another typed graph.
+
+**Resolution:** Snapshot loading validates unique node IDs, graph kind, edge endpoints, and cross-graph ID ownership before replacing projection state.
 
 ## Deferred items
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import math
-import sqlite3
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -70,9 +69,6 @@ class BudgetLedger:
             "SELECT last_seq FROM projection_offsets WHERE projection_name='usage-ledger'").fetchone()
         cursor = int(row["last_seq"]) if row else 0
         applied = 0
-        rows = self.store._db.execute(
-            "SELECT * FROM events WHERE seq>? AND event_type='usage.recorded' ORDER BY seq", (cursor,)).fetchall()
-        # The offset advances across all event types, not only usage events.
         all_rows = self.store._db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq", (cursor,)).fetchall()
         for event in all_rows:
             if event["event_type"] == "usage.recorded":
@@ -136,6 +132,14 @@ class BudgetLedger:
                                 and int(existing["estimated_output_tokens"]) == estimated_output_tokens)
                         if not same:
                             raise IdempotencyConflict("reservation idempotency key reused with different budget")
+                        if existing["status"] in {"released", "expired"}:
+                            raise ReservationError(f"reservation is already {existing['status']}")
+                        if existing["status"] == "reserved" and existing["expires_at"] <= now.isoformat():
+                            self.store._db.execute(
+                                "UPDATE budget_reservations SET status='expired' WHERE reservation_id=?",
+                                (existing["reservation_id"],))
+                            self.store._db.commit()
+                            raise ReservationError("reservation expired; create a new reservation key")
                         self.store._db.commit()
                         return existing["reservation_id"]
                 for scope_type, scope_id in (("objective", objective_id), ("provider", provider)):
@@ -175,8 +179,8 @@ class BudgetLedger:
                 "SELECT * FROM usage_ledger WHERE event_id=(SELECT event_id FROM events WHERE idempotency_key=?)",
                 (f"usage-reservation:{reservation_id}",)).fetchone()
             return dict(row) if row else {}
-        if reservation["status"] != "reserved":
-            raise ReservationError(f"reservation is {reservation['status']}, not reserved")
+        if reservation["status"] not in {"reserved", "expired"}:
+            raise ReservationError(f"reservation is {reservation['status']}, not settleable")
         payload = {
             "objective_id": reservation["objective_id"],
             "provider": reservation["provider"],
@@ -192,7 +196,7 @@ class BudgetLedger:
         self.project_pending()
         with self.store._db:
             self.store._db.execute(
-                "UPDATE budget_reservations SET status='settled' WHERE reservation_id=? AND status='reserved'",
+                "UPDATE budget_reservations SET status='settled' WHERE reservation_id=? AND status IN ('reserved','expired')",
                 (reservation_id,))
         row = self.store._db.execute("SELECT * FROM usage_ledger WHERE event_id=?", (event.event_id,)).fetchone()
         return dict(row) if row else {}

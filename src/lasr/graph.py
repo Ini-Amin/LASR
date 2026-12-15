@@ -127,12 +127,19 @@ class GraphProjection:
         nodes, edges = state.get("nodes"), state.get("edges")
         if not isinstance(nodes, list) or not isinstance(edges, list):
             raise ValueError("invalid graph snapshot")
+        node_ids = [node.get("node_id") for node in nodes]
+        if None in node_ids or len(set(node_ids)) != len(node_ids):
+            raise ValueError("snapshot contains missing or duplicate node IDs")
+        node_id_set = set(node_ids)
         for node in nodes:
             if node.get("graph_kind") != self.graph_kind:
                 raise ValueError("snapshot contains a node from another graph")
+            self._assert_node_id_available(node["node_id"])
         for edge in edges:
             if edge.get("graph_kind") != self.graph_kind:
                 raise ValueError("snapshot contains an edge from another graph")
+            if edge.get("source_id") not in node_id_set or edge.get("target_id") not in node_id_set:
+                raise ValueError("snapshot edge references a missing node")
         with self.store._db:
             self.store._db.execute("DELETE FROM graph_edges WHERE graph_kind=?", (self.graph_kind,))
             self.store._db.execute("DELETE FROM graph_nodes WHERE graph_kind=?", (self.graph_kind,))

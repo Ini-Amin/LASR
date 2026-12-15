@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from lasr.budget import BudgetExceeded, BudgetLedger
+from lasr.budget import BudgetExceeded, BudgetLedger, ReservationError
 from lasr.store import EventStore
 
 
@@ -41,9 +41,10 @@ def test_concurrent_reservations_cannot_overspend_budget(tmp_path):
     setup = EventStore(path)
     BudgetLedger(setup).set_budget("objective", "obj", max_cost_usd=1.0)
     setup.close()
+    stores = [EventStore(path) for _ in range(8)]
 
     def reserve_one(index):
-        store = EventStore(path)
+        store = stores[index % len(stores)]
         try:
             return BudgetLedger(store).reserve(
                 "obj", "provider", estimated_cost_usd=0.2,
@@ -51,9 +52,23 @@ def test_concurrent_reservations_cannot_overspend_budget(tmp_path):
                 idempotency_key=f"reserve-{index}")
         except BudgetExceeded:
             return None
-        finally:
-            store.close()
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         results = list(pool.map(reserve_one, range(10)))
     assert sum(result is not None for result in results) == 5
+    for store in stores:
+        store.close()
+
+
+def test_released_or_expired_reservation_key_cannot_be_reused(tmp_path):
+    store = EventStore(tmp_path / "reservation-retry.db")
+    ledger = BudgetLedger(store)
+    reservation = ledger.reserve("obj", "provider", estimated_cost_usd=0.1,
+                                 estimated_input_tokens=1, estimated_output_tokens=1,
+                                 idempotency_key="one-shot")
+    assert ledger.release(reservation)
+    with pytest.raises(ReservationError, match="released"):
+        ledger.reserve("obj", "provider", estimated_cost_usd=0.1,
+                       estimated_input_tokens=1, estimated_output_tokens=1,
+                       idempotency_key="one-shot")
+    store.close()
