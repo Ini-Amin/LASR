@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>LASR / Report reader</title>
+<style>
+:root{color-scheme:light;--paper:#f2f0e9;--ink:#171717;--accent:#b72119;--line:#b6b4ae;--muted:#555}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 system-ui,Arial,sans-serif}
+main{max-width:1120px;margin:auto;padding:32px 30px 80px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:24px;border-bottom:2px solid var(--ink);padding-bottom:12px}
+.wordmark{font-size:48px;line-height:1;font-weight:900;letter-spacing:-4px}
+.kicker,dt,small,.index{font:12px/1.5 ui-monospace,monospace;letter-spacing:.055em;text-transform:uppercase}
+.kicker{color:var(--accent);font-weight:700}h1{font-size:clamp(38px,6vw,78px);line-height:1.03;letter-spacing:-.055em;margin:28px 0 14px;max-width:800px}
+h2{font-size:20px;letter-spacing:-.025em;margin:0 0 16px}p{max-width:74ch;margin:10px 0}
+.layout{display:grid;grid-template-columns:1fr 2fr;gap:36px;border-top:1px solid var(--ink);margin-top:28px;padding-top:20px}
+section{min-width:0}input[type=file]{width:100%;font:inherit;margin:12px 0}
+input::file-selector-button,button{background:var(--ink);color:var(--paper);padding:8px 13px;border:1px solid var(--ink);border-radius:0;font:inherit;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed}input:focus-visible,button:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+dl{margin:0 0 20px;border-top:1px solid var(--line)}dt{color:var(--muted);padding-top:9px}dd{margin:0;padding:2px 0 9px;border-bottom:1px solid var(--line);overflow-wrap:anywhere;font:13px/1.55 ui-monospace,monospace}
+pre{background:#faf9f5;padding:18px;border-top:2px solid var(--ink);white-space:pre-wrap;overflow-wrap:anywhere;max-height:65vh;overflow:auto;font:13px/1.65 ui-monospace,monospace}
+.note{color:var(--muted);font-size:13px}.error{color:var(--accent)}footer{margin-top:40px;border-top:1px solid var(--ink);padding-top:15px}
+[hidden]{display:none!important}@media(max-width:680px){main{padding:20px 18px 48px}.layout{grid-template-columns:1fr;gap:24px}.wordmark{font-size:40px}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="wordmark">LASR</div><div class="kicker">Local / read-only</div></header>
+<h1>Report reader<span style="color:var(--accent)">.</span></h1>
+<p>Inspect a finalized JSON report on your own device. No upload, remote request, command execution, or agent controls.</p>
+<div class="layout">
+<section>
+<h2><span class="kicker">01 / </span>Open report</h2>
+<label for="file">Finalized JSON file (maximum 4 MiB)</label>
+<input type="file" id="file" accept=".json,application/json">
+<button type="button" id="clear" disabled>Clear</button>
+<p id="status" role="status" aria-live="polite">No report selected.</p>
+<p class="note">This reader does not verify the output digest, certify redaction, or authenticate the author. Inspect only reports you are authorized to view.</p>
+</section>
+<section>
+<h2><span class="kicker">02 / </span>Report contents</h2>
+<div id="result" hidden>
+<dl>
+<dt>Artifact type</dt><dd id="kind"></dd>
+<dt>Finalized at</dt><dd id="date"></dd>
+<dt>Reported redactions</dt><dd id="count"></dd>
+<dt>Source SHA-256 (declared)</dt><dd id="source"></dd>
+<dt>Output SHA-256 (declared)</dt><dd id="digest"></dd>
+</dl>
+<pre id="content" tabindex="0"></pre>
+</div>
+<p id="empty" class="note">Choose a report to inspect its content.</p>
+</section>
+</div>
+<footer><small>LASR / Lean Autonomous Security Researcher — offline report utility</small></footer>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const maxBytes = 4 * 1024 * 1024;
+let generation = 0;
+function reset(message, error=false) {
+  $("result").hidden = true;
+  $("empty").hidden = false;
+  for (const id of ["kind","date","count","source","digest","content"]) $(id).textContent = "";
+  $("status").textContent = message;
+  $("status").className = error ? "error" : "";
+}
+$("clear").addEventListener("click", () => {
+  generation++;
+  $("file").value = "";
+  $("clear").disabled = true;
+  reset("No report selected.");
+});
+$("file").addEventListener("change", async () => {
+  const version = ++generation;
+  const file = $("file").files[0];
+  $("clear").disabled = !file;
+  reset(file ? "Reading local file..." : "No report selected.");
+  if (!file) return;
+  try {
+    if (file.size > maxBytes) throw Error("File exceeds the 4 MiB limit.");
+    const raw = await file.arrayBuffer();
+    if (version !== generation) return;
+    if (raw.byteLength > maxBytes) throw Error("File exceeds the 4 MiB limit.");
+    const v = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(raw));
+    const fields = ["artifact_type","content","source_sha256","output_sha256","redactions_applied","finalized_at"];
+    const isDigest = s => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
+    if (!v || typeof v !== "object" || Array.isArray(v) ||
+        Object.keys(v).length !== fields.length ||
+        !fields.every(k => Object.hasOwn(v,k)) ||
+        !["report_draft","completed_task"].includes(v.artifact_type) ||
+        !isDigest(v.source_sha256) || !isDigest(v.output_sha256) ||
+        !Number.isSafeInteger(v.redactions_applied) || v.redactions_applied < 0 ||
+        typeof v.finalized_at !== "string") {
+      throw Error("Not a recognized finalized report.");
+    }
+    const content = JSON.stringify(v.content, null, 2);
+    // Bounded rendering even when indentation greatly expands compact JSON.
+    if (content.length > maxBytes * 2) throw Error("Report content is too large to display.");
+    $("kind").textContent = v.artifact_type;
+    $("date").textContent = v.finalized_at;
+    $("count").textContent = String(v.redactions_applied);
+    $("source").textContent = v.source_sha256;
+    $("digest").textContent = v.output_sha256;
+    $("content").textContent = content;
+    $("result").hidden = false;
+    $("empty").hidden = true;
+    $("status").textContent = "Local preview — digest not verified.";
+  } catch (error) {
+    if (version === generation) reset("Unable to display report. Check its format and size.", true);
+  }
+});
+</script>
+</body>
+</html>

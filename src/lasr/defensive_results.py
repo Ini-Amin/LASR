@@ -46,6 +46,8 @@ class DefensiveEvaluationSummary:
     output_tokens_reported: int
     cached_reported_cases: int
     cached_input_tokens_reported: int
+    input_reported_cases: int
+    output_reported_cases: int
 
 
 def summarize_defensive_results(family: str, planned_case_ids: Iterable[str],
@@ -55,7 +57,7 @@ def summarize_defensive_results(family: str, planned_case_ids: Iterable[str],
 
     Inputs are operator-supplied results from an external grader, not verified
     official scores. This does not download data or invoke any benchmark agent.
-    Token sums cover only reported cases; absent data is never imputed.
+    Each token total has its own reporting denominator; absent data is never imputed.
     """
     if not isinstance(family, str) or family not in _ALLOWED_FAMILIES:
         raise ValueError("supported defensive families are GHSA and Defense")
@@ -70,6 +72,7 @@ def summarize_defensive_results(family: str, planned_case_ids: Iterable[str],
     seen: set[str] = set()
     outcomes = {name: 0 for name in _OUTCOMES}
     input_total = output_total = cached_total = complete = cached_cases = 0
+    input_cases = output_cases = 0
     for item in results:
         if type(item) is not DefensiveCaseResult:
             raise TypeError("expected DefensiveCaseResult")
@@ -77,10 +80,14 @@ def summarize_defensive_results(family: str, planned_case_ids: Iterable[str],
             raise ValueError("unknown or duplicate result case ID")
         seen.add(item.case_id)
         outcomes[item.outcome] += 1
+        if item.input_tokens is not None:
+            input_total += item.input_tokens
+            input_cases += 1
+        if item.output_tokens is not None:
+            output_total += item.output_tokens
+            output_cases += 1
         if item.input_tokens is not None and item.output_tokens is not None:
             complete += 1
-            input_total += item.input_tokens
-            output_total += item.output_tokens
         if item.cached_input_tokens is not None:
             cached_cases += 1
             cached_total += item.cached_input_tokens
@@ -93,4 +100,5 @@ def summarize_defensive_results(family: str, planned_case_ids: Iterable[str],
         token_reported_cases=complete, input_tokens_reported=input_total,
         output_tokens_reported=output_total, cached_reported_cases=cached_cases,
         cached_input_tokens_reported=cached_total,
+        input_reported_cases=input_cases, output_reported_cases=output_cases,
     )

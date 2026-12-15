@@ -128,6 +128,14 @@ Goal: externally evaluate the complete LASR system after the target-trust, code/
 
 See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
 
+## Supporting local utilities (not phase releases)
+
+- Operator protection: inert previews, private finalized-report export and local digest inspection.
+- Interface: standalone offline report reader; not an integrated dashboard or agent runtime.
+- Defensive evaluation: imported-result accounting with separate denominators for missing input, output and cached token measurements. No official Sec-ACE run is claimed.
+
+See docs/reviews/local-report-reader-review.md. P5–P8 remain PLANNED.
+
 ## Cross-phase benchmark and delivery gates
 
 For P5 onward, the offline release-evidence gate checks phase order, acceptance checklists, consistent status documents, and implementation-review records. See docs/reviews/quality-gate.md. A passing gate is not independent verification of the underlying claims.

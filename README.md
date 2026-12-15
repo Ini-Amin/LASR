@@ -1,98 +1,99 @@
-# LASR — Lean Autonomous Security Researcher
+# LASR
 
-**Prototype v0.5.1 · Event-Sourced Graph Intelligence Runtime**
+**Lean Autonomous Security Researcher**
 
-LASR is an experimental runtime for evidence-first security research. Its central design goal is to compile small, relevant, provenance-preserving contexts from durable event and graph state instead of replaying entire conversations into every model call.
+*Event-sourced evidence. Graph-based context. Reproducible review.*
 
-## Project status
+[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Discriminator](docs/reviews/quality-gate.md) · [Threat model](docs/threat-model.md) · [Tests](https://github.com/Ini-Amin/LASR/actions)
+
+---
+
+LASR is a Python research-runtime prototype centered on immutable evidence, rebuildable graph projections, bounded context, and auditable results. Its current capabilities are local and read-only except for explicit report finalization.
+
+## 01 / Current release
+
+| Version | Runtime | Delivery |
+|---|---|---|
+| 0.5.1 prototype | Python 3.11+ · SQLite | P0–P4 shipped; P5–P8 incomplete |
 
 | Phase | Status | Focus |
 |---|---|---|
-| P0 — Runtime foundation | **SHIPPED** | Event store, immutable evidence, graph projection, context compiler and scheduler |
-| P1 — Context quality | **SHIPPED** | Tokenizer adapters, BM25, RRF, optional embeddings, graph-aware retrieval, replay and benchmark |
-| P2 — Graph intelligence | **SHIPPED** | Typed graph projections, replay checkpoints, Git revision adapter, incremental Tree-sitter Python CodeGraph |
-| P3 — Runtime reliability | **SHIPPED** | Snapshots, idempotent ingestion, concurrent budget reservations, usage ledger, observability and manifests |
-| P4 — Authorized capabilities | **SHIPPED** | Time-bounded authorization, read-only source capability, path-scoped loopback HTTP gateway, kill switch and evidence verifier |
-| P5 — Target Trust & Deception Intelligence | **PLANNED** | Evidence-linked target trust, deception assessment and local synthetic benchmark |
-| P6 — Advanced Code & Context Intelligence | **PLANNED** | Multi-language CodeGraph, deeper code analysis, incremental invalidation and adaptive context |
-| P7 — Autonomous Research Runtime | **PLANNED** | Bounded agent orchestration, policy-enforced capabilities, evidence verification and finalization |
-| P8 — Sec-ACE Integration & Evaluation | **PLANNED** | External benchmark adapters, controlled comparisons, ablations and final evaluation |
+| P0 — Runtime foundation | **SHIPPED** | Event history, evidence, graph projection |
+| P1 — Context quality | **SHIPPED** | Tokenizers, lexical/hybrid retrieval, context compiler |
+| P2 — Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph |
+| P3 — Runtime reliability | **SHIPPED** | Snapshots, usage accounting, manifests |
+| P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
+| P5 — Target Trust & Deception Intelligence | **PLANNED** | Operator protection controls available; phase incomplete |
+| P6 — Advanced Code & Context Intelligence | **PLANNED** | Existing Python graph and context foundation; phase incomplete |
+| P7 — Autonomous Research Runtime | **PLANNED** | Local reporting utilities available; phase incomplete |
+| P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
 
-A phase is SHIPPED only after implementation, acceptance tests, documented limitations and a Discriminator Review. See docs/roadmap.md and docs/reviews/.
+PLANNED includes partial implementation. A green CI run is not a phase release.
 
-## Shipped capabilities
+## 02 / Available now
 
-- Append-only hash-chained event store with idempotency-key conflict detection.
-- Immutable SHA-256 content-addressed evidence and verified state snapshots.
-- Rebuildable typed SurfaceGraph, EvidenceGraph, CoverageGraph and CodeGraph projections.
-- Read-only Git snapshots and incremental Tree-sitter Python indexing.
-- Provider-aware tokenizers, BM25, RRF, optional embeddings and bounded graph-aware retrieval.
-- Mandatory-context retention, dependency-aware context cut, stale-source handling and extractive provenance digests.
-- Objective/provider usage ledger with atomic reservations and budget limits.
-- Structured JSONL telemetry and reproducibility manifests.
-- Explicit authorization scope for local repositories, loopback origins and HTTP path prefixes.
-- Local HTTP GET/HEAD gateway with rate limits, request budget, kill switch and audit trail.
-- Independent evidence verifier requiring immutable SHA-256 evidence and verbatim proof quotes.
-- Explicit finalization redaction for report drafts and completed task results; operational telemetry and original evidence remain unchanged.
+| Layer | What exists |
+|---|---|
+| Evidence | Append-only event history, SHA-256 blobs, snapshots, inert previews |
+| Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing |
+| Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
+| Controls | Explicit scope, loopback-only GET/HEAD, request limits, kill switch |
+| Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
+| Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
+| Interface | CLI and standalone offline finalized-report reader |
 
-## Redaction policy
+## 03 / Not shipped
 
-Redaction is applied only at the finalization boundary through finalize_report_draft() or finalize_completed_task(). The final artifact retains hashes linking it to the original input and the output after redaction. Raw evidence, observations, event history and usage metadata are not silently rewritten.
+- P5–P8 as complete, acceptance-tested releases.
+- Full target-trust/deception assessment. Honeypot evasion and autonomous attack execution are not available capabilities.
+- Advanced multi-language graph analysis beyond the current Python implementation.
+- A full integrated web dashboard or general-purpose autonomous runtime. The report reader is a standalone local viewer, not an agent interface.
+- Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
 
-Operational logs and evidence stores must be access-controlled. Do not place live credentials in free-text metadata or operational logs.
+These are statements of current availability, not implementation instructions. See the [roadmap](docs/roadmap.md) for existing delivery status and the [operator-protection review](docs/reviews/operator-protection-increment.md) for limitations.
 
-## Operator protection increment
+## 04 / Run locally
 
-Local inert evidence previews, private explicit JSON report export, and offline defensive-result accounting are documented in docs/reviews/operator-protection-increment.md. These are supporting controls, not completed P5–P8 phases.
-
-## Quick start
-
-Python 3.11+ is required. Core runtime uses the Python standard library.
-
-~~~bash
+```bash
 python -m venv .venv
-. .venv/bin/activate
+source .venv/bin/activate
 python -m pip install -e ".[dev,codegraph]"
 pytest
+python -m lasr.release_gate
 lasr demo --db ./lasr-demo.db --token-budget 450
 lasr benchmark
-~~~
+```
 
-On Windows PowerShell:
+Windows PowerShell: activate with `.\.venv\Scripts\Activate.ps1` after creating the virtual environment. Private JSON export requires POSIX permissions.
 
-~~~powershell
-py -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
-py -m pip install -e ".[dev,codegraph]"
-pytest
-lasr demo --db .\\lasr-demo.db --token-budget 450
-lasr benchmark
-~~~
+Optional tokenizer and embedding dependencies:
 
-Optional tokenizer and embedding integrations:
-
-~~~bash
+```bash
 python -m pip install -e ".[tokenizers,embeddings]"
-~~~
+```
 
-Local-lab authorization example: examples/local-lab.scope.example.json. Edit the repository root and loopback origin, and explicitly set the allowed path prefixes before loading it.
+## 05 / Inspect a report
 
-## Development workflow
+Open [ui/report-reader.html](ui/report-reader.html) from a local checkout in your browser, then select a finalized JSON report. The reader uses no remote assets or network requests. It is read-only and does not verify report digests.
 
-Each phase follows the same delivery cycle: define acceptance criteria, implement, run unit/integration/replay tests, perform an adversarial Discriminator Review, fix critical/high findings, and record the review before marking the phase SHIPPED. Each phase also has an internal benchmark suited to its capability; Sec-ACE is reserved for final external evaluation in P8.
+For an offline output-digest check, use the Python inspector:
 
-## Documentation
+```python
+from pathlib import Path
+from lasr.report_inspection import inspect_finalized_report
 
-- Architecture: docs/architecture.md
-- Roadmap: docs/roadmap.md
-- Threat model: docs/threat-model.md
-- TTDA technical specification: docs/ttda/spec.md
-- TTDA synthetic benchmark: docs/benchmarks/ttda-synthetic.md
-- Sec-ACE evaluation plan: docs/benchmarks/sec-ace.md
-- Architecture decisions: docs/adr/
-- Discriminator reviews: docs/reviews/
-- Release quality gate: docs/reviews/quality-gate.md
+result = inspect_finalized_report(Path("report.json").read_bytes())
+print(result.output_digest_matches)
+```
 
-## License
+A matching digest is not authentication or proof that redaction is complete. Original evidence is preserved; redaction is applied only at explicit finalization. Keep evidence and reports private and review them before sharing.
 
-Apache-2.0. See LICENSE.
+## 06 / Quality gate
+
+Every phase requires implementation, acceptance tests, actual benchmark evidence, and an implementation-level Discriminator Review with no unresolved Critical/High findings. CI verifies declared release records, not their independent truth. P0–P4 are legacy release records.
+
+[Release-gate specification](docs/reviews/quality-gate.md) · [Review records](docs/reviews/) · [Defensive evaluation plan](docs/benchmarks/sec-ace.md)
+
+---
+
+Apache-2.0 · [LICENSE](LICENSE)
