@@ -90,6 +90,10 @@ print(result.output_digest_matches)
 
 A matching digest is not authentication or proof that redaction is complete. Original evidence is preserved; redaction is applied only at explicit finalization. Keep evidence and reports private and review them before sharing.
 
+## Rust review utility
+
+A standalone Rust binary for local report/evidence integrity checks and already-graded defensive result accounting is available under [tools/lasr-review](tools/lasr-review/README.md). It uses three direct dependencies and a checked-in Cargo.lock. It does not replace the Python core or provide an agent runtime.
+
 ## 06 / Quality gate
 
 [Offline report privacy evaluation](docs/benchmarks/report-privacy.md) compares the explicit finalization code with a pinned prior revision using synthetic report fixtures. It is not an official Sec-ACE score.

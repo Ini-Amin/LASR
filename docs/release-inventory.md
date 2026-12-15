@@ -56,3 +56,7 @@ The 48 observations in the report-privacy evaluation were targeted synthetic reg
 - [Roadmap](roadmap.md)
 
 P5–P8 remain PLANNED. No new phase release record, Rust port, or independent audit is claimed.
+
+## Subsequent Rust review increment
+
+A separate Rust review utility was added at implementation commit [25f79b5](https://github.com/Ini-Amin/LASR/commit/25f79b55a1895ecc82db720e3269537c9ecd00a1). It is not a rewrite of the LASR engine. The initial [CI run](https://github.com/Ini-Amin/LASR/actions/runs/49601545532) passed 13 Rust unit tests, release compilation, and a local CLI smoke test. The Python core and historical phase statuses remain unchanged. See [scope and compatibility limits](../tools/lasr-review/README.md).

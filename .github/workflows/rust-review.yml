@@ -24,8 +24,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustc --version && cargo --version
-      - run: cargo test
-      - run: cargo build --release
+      - run: cargo test --locked
+      - run: cargo build --release --locked
       - name: CLI smoke test
         shell: bash
         run: |
@@ -33,5 +33,3 @@ jobs:
           printf 'abc' > evidence.tmp
           ./target/release/lasr-review verify-evidence evidence.tmp ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
           rm evidence.tmp
-      - name: Dependency lock snapshot
-        run: cat Cargo.lock
