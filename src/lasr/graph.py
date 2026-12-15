@@ -19,12 +19,21 @@ class GraphProjection:
         self.graph_kind = graph_kind
         self.projection_name = f"graph:{graph_kind}"
 
+    def _assert_node_id_available(self, node_id: str) -> None:
+        row = self.store._db.execute("SELECT graph_kind FROM graph_nodes WHERE node_id=?", (node_id,)).fetchone()
+        if row is not None and row["graph_kind"] != self.graph_kind:
+            raise ValueError(f"node ID {node_id!r} already belongs to graph {row['graph_kind']!r}")
+
     def apply_event(self, event_type: str, payload: dict[str, Any], created_at: str | None = None) -> None:
         kind = payload.get("graph_kind", "generic")
         if kind != self.graph_kind:
             return
         event_time = created_at or datetime.now(timezone.utc).isoformat()
         if event_type == "graph.node.upserted":
+            existing = self.store._db.execute(
+                "SELECT graph_kind FROM graph_nodes WHERE node_id=?", (payload["node_id"],)).fetchone()
+            if existing is not None and existing["graph_kind"] != kind:
+                raise ValueError(f"node ID {payload['node_id']!r} conflicts with another graph kind")
             attrs = json.dumps(payload.get("attributes", {}), sort_keys=True, separators=(",", ":"))
             with self.store._db:
                 self.store._db.execute(
@@ -100,6 +109,7 @@ class GraphProjection:
                     attributes: dict[str, Any] | None = None, source_revision: str | None = None) -> GraphNode:
         if not node_id or not node_type:
             raise ValueError("node_id and node_type are required")
+        self._assert_node_id_available(node_id)
         payload = {"graph_kind": self.graph_kind, "node_id": node_id, "node_type": node_type, "label": label,
                    "attributes": attributes or {}, "source_revision": source_revision}
         event = self.store.append("graph.node.upserted", payload)

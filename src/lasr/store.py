@@ -86,8 +86,6 @@ class EventStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_events_type_seq ON events(event_type, seq);
                 CREATE INDEX IF NOT EXISTS idx_graph_edges_target ON graph_edges(target_id);
-                CREATE INDEX IF NOT EXISTS idx_graph_nodes_kind_type ON graph_nodes(graph_kind, node_type);
-                CREATE INDEX IF NOT EXISTS idx_graph_edges_kind ON graph_edges(graph_kind);
                 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
                     BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
                 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
@@ -100,6 +98,7 @@ class EventStore:
             # Upgrade databases created by LASR 0.1/0.2 without changing their data.
             self._ensure_column("graph_nodes", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
             self._ensure_column("graph_edges", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
+            # Index creation must happen after the columns are migrated on older databases.
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_nodes_kind_type ON graph_nodes(graph_kind, node_type)")
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_kind ON graph_edges(graph_kind)")
 

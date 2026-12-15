@@ -17,6 +17,8 @@ def test_typed_graphs_are_isolated_and_enforce_node_types(tmp_path):
     assert coverage.get_node("asset:api") is None
     with pytest.raises(ValueError, match="not valid"):
         surface.upsert_node("bad", "finding", "wrong graph")
+    with pytest.raises(ValueError, match="already belongs"):
+        evidence.upsert_node("asset:api", "finding", "colliding id")
     store.close()
 
 

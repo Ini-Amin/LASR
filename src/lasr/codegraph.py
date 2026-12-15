@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .git_adapter import GitRevisionAdapter, GitSnapshot
 from .graph import GraphProjection
+from .store import EventStore
 
 
 @dataclass(frozen=True)
@@ -79,16 +80,34 @@ class TreeSitterPythonParser:
         return ParsedPythonFile(tuple(symbols), tuple(calls))
 
 
+class CodeGraphProjection(GraphProjection):
+    allowed_node_types = frozenset({"repository", "file", "module", "class", "function", "method",
+                                    "callsite", "parameter", "variable", "source", "sink"})
+
+    def __init__(self, store: EventStore):
+        super().__init__(store, "code")
+
+    def upsert_node(self, node_id: str, node_type: str, label: str,
+                    attributes: dict | None = None, source_revision: str | None = None):
+        if node_type not in self.allowed_node_types:
+            raise ValueError(f"{node_type!r} is not valid in the code graph")
+        return super().upsert_node(node_id, node_type, label, attributes, source_revision)
+
+
 class CodeGraphIndexer:
     """Incrementally index local Python source into a graph projection."""
 
-    def __init__(self, graph: GraphProjection, parser: TreeSitterPythonParser | None = None,
+    def __init__(self, graph: CodeGraphProjection, parser: TreeSitterPythonParser | None = None,
                  git_adapter: GitRevisionAdapter | None = None):
         if graph.graph_kind != "code":
-            raise ValueError("CodeGraphIndexer requires a graph projection with graph_kind='code'")
+            raise ValueError("CodeGraphIndexer requires a CodeGraphProjection")
         self.graph = graph
         self.parser = parser or TreeSitterPythonParser()
         self.git_adapter = git_adapter or GitRevisionAdapter()
+
+    @staticmethod
+    def _repo_key(root: Path) -> str:
+        return hashlib.sha256(str(root).encode()).hexdigest()[:12]
 
     def _existing_hashes(self, root: Path) -> dict[str, str]:
         result = {}
@@ -124,15 +143,18 @@ class CodeGraphIndexer:
             return 0
         self._delete_file_nodes(root, relative)
         parsed = self.parser.parse(source)
-        file_id = f"code:file:{relative}"
+        repo_key = self._repo_key(root)
+        file_id = f"code:file:{repo_key}:{relative}"
         self.graph.upsert_node(file_id, "file", relative,
                                {"path": relative, "repository_root": str(root),
                                 "content_sha256": digest, "repository_revision": revision},
                                source_revision=digest)
         symbol_ids: dict[str, list[str]] = {}
+        qualified_ids: dict[str, str] = {}
         for symbol in parsed.symbols:
-            symbol_id = f"code:symbol:{relative}:{symbol.qualified_name}"
+            symbol_id = f"code:symbol:{repo_key}:{relative}:{symbol.qualified_name}"
             symbol_ids.setdefault(symbol.name, []).append(symbol_id)
+            qualified_ids[symbol.qualified_name] = symbol_id
             self.graph.upsert_node(
                 symbol_id, symbol.kind, symbol.qualified_name,
                 {"path": relative, "repository_root": str(root), "content_sha256": digest,
@@ -141,14 +163,13 @@ class CodeGraphIndexer:
                 source_revision=digest)
             self.graph.add_edge(file_id, symbol_id, "defines")
         for call in parsed.calls:
-            call_id = f"code:call:{relative}:{call.line}:{call.column}:{call.callee}"
+            call_id = f"code:call:{repo_key}:{relative}:{call.line}:{call.column}:{call.callee}"
             self.graph.upsert_node(
                 call_id, "callsite", call.callee,
                 {"path": relative, "repository_root": str(root), "content_sha256": digest,
                  "callee": call.callee, "line": call.line, "column": call.column},
                 source_revision=digest)
-            owner_ids = symbol_ids.get(call.owner_qualified_name or "", [])
-            owner_id = owner_ids[0] if len(owner_ids) == 1 else file_id
+            owner_id = qualified_ids.get(call.owner_qualified_name or "", file_id)
             self.graph.add_edge(owner_id, call_id, "contains_call")
             short_name = call.callee.split(".")[-1]
             targets = symbol_ids.get(short_name, [])

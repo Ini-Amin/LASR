@@ -36,3 +36,32 @@ def test_event_and_evidence_are_immutable(tmp_path):
         raise AssertionError("evidence deletion should be rejected")
     assert store.verify_chain() == (True, None)
     store.close()
+
+
+def test_legacy_graph_schema_is_migrated_before_kind_indexes(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "legacy.db"
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, event_id TEXT NOT NULL UNIQUE,
+            event_type TEXT NOT NULL, created_at TEXT NOT NULL, payload_json TEXT NOT NULL,
+            previous_hash TEXT NOT NULL, event_hash TEXT NOT NULL UNIQUE);
+        CREATE TABLE evidence_blobs (sha256 TEXT PRIMARY KEY, media_type TEXT NOT NULL,
+            byte_length INTEGER NOT NULL, content BLOB NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE graph_nodes (node_id TEXT PRIMARY KEY, node_type TEXT NOT NULL, label TEXT NOT NULL,
+            attributes_json TEXT NOT NULL, source_revision TEXT, stale INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL);
+        CREATE TABLE graph_edges (source_id TEXT NOT NULL, target_id TEXT NOT NULL, relation TEXT NOT NULL,
+            attributes_json TEXT NOT NULL, PRIMARY KEY(source_id,target_id,relation),
+            FOREIGN KEY(source_id) REFERENCES graph_nodes(node_id),
+            FOREIGN KEY(target_id) REFERENCES graph_nodes(node_id));
+    """)
+    db.commit()
+    db.close()
+    store = EventStore(path)
+    node_columns = {row["name"] for row in store._db.execute("PRAGMA table_info(graph_nodes)")}
+    edge_columns = {row["name"] for row in store._db.execute("PRAGMA table_info(graph_edges)")}
+    assert "graph_kind" in node_columns
+    assert "graph_kind" in edge_columns
+    store.close()
