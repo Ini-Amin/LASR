@@ -1,6 +1,6 @@
 # Roadmap and delivery status
 
-A phase is SHIPPED only after implementation, tests, acceptance criteria, and a Discriminator Review. Review records live in docs/reviews/.
+A phase is SHIPPED only after implementation, acceptance tests, documented limitations, and a Discriminator Review. Review records live in docs/reviews/. P0–P4 are the current shipped prototype foundation. P5–P8 are the agreed forward roadmap and remain PLANNED until their acceptance gates pass.
 
 ## P0 — Runtime foundation · SHIPPED
 
@@ -62,17 +62,75 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 - [x] Redaction only at explicit report-draft or completed-task finalization.
 - [x] Discriminator Review completed; see docs/reviews/p4-discriminator-review.md.
 
-## P5 — Sec-ACE benchmark integration · PLANNED
+## P5 — Target Trust & Deception Intelligence (TTDA) · PLANNED
 
-- [ ] Pin the Sec-ACE harness and release dataset versions.
-- [ ] Build a leakage-safe GHSA task loader that excludes hidden tests, PoCs and reference fixes from model context.
-- [ ] Add a LASR retrieval/context adapter for GHSA task source trees.
-- [ ] Add a Sec-ACE-compatible agent bridge while preserving official task limits.
-- [ ] Run a small GHSA smoke subset, then a controlled multi-task comparison.
-- [ ] Add Defense evaluation after GHSA integration is stable.
-- [ ] Compare baseline and LASR-assisted retrieval using official grading and cost/token metrics.
-- [ ] Run a Discriminator Review and record benchmark results.
+Goal: determine whether an authorized target and its observations are sufficiently trustworthy for the next permitted action. This is a safety and evidence-quality system, not a honeypot-evasion feature.
 
-## Benchmark gates
+- [ ] Define a versioned target-trust assessment schema with explicit states for trusted, unknown, suspicious and confirmed deception; do not equate missing evidence with a honeypot.
+- [ ] Add evidence-linked deception indicators for known decoys, suspicious artifacts, canary signals and inconsistent service observations.
+- [ ] Add identity consistency checks across authorized asset identity, DNS, TLS and service metadata where collection is explicitly permitted.
+- [ ] Add asset-relationship consistency checks using SurfaceGraph and EvidenceGraph.
+- [ ] Separate heuristic signal weights, confidence, and calibrated probabilities; do not label an uncalibrated score as a probability.
+- [ ] Enforce policy outcomes outside the LLM: continue within scope, restrict to safe read-only actions, pause, or require human review.
+- [ ] Preserve raw observations and evidence; redact only at explicit report/task finalization.
+- [ ] Build a local synthetic deception benchmark with held-out decoys and ordinary-service controls.
+- [ ] Measure precision, recall, false-positive/negative rates, calibration, detection latency, evidence completeness and policy correctness.
+- [ ] Complete acceptance tests and Discriminator Review before marking P5 SHIPPED.
 
-Track exact input/output/cached tokens when provider tokenizers are available, LLM calls, context recall, mandatory-evidence retention, latency, cost, and task success. Never claim token savings from character estimates alone. Compare baseline and optimized context on the same corpus, model, objective, and budget.
+Safety boundary: do not build stealth, evasion, anti-detection, or deception-bypass behavior. Uncertainty should lead to bounded activity or a pause, not attempts to defeat monitoring.
+
+## P6 — Advanced Code & Context Intelligence · PLANNED
+
+Goal: improve source understanding and context efficiency before building the autonomous execution loop.
+
+- [ ] Add multi-language parsing frontends, prioritized by supported benchmark/task demand.
+- [ ] Extend CodeGraph with module/import resolution, cross-file symbol relationships and conservative call resolution.
+- [ ] Add optional CFG, data-flow and taint-analysis integrations behind isolated, auditable adapters.
+- [ ] Add incremental invalidation for changed files, dependent symbols, derived findings and evidence references.
+- [ ] Improve graph-aware retrieval across code, assets, findings and evidence.
+- [ ] Add adaptive context cut and auto-compaction based on relevance, freshness, dependency closure and real tokenizer budgets.
+- [ ] Preserve mandatory constraints, provenance dependencies and original evidence during compaction; summaries remain navigation aids, never proof.
+- [ ] Benchmark retrieval recall, stale-context exclusion, mandatory-context retention, context size, latency and exact token/cost usage.
+- [ ] Complete acceptance tests and Discriminator Review before marking P6 SHIPPED.
+
+## P7 — Autonomous Research Runtime · PLANNED
+
+Goal: turn the runtime and intelligence layers into a bounded, evidence-first research agent.
+
+- [ ] Add an agent orchestration loop with explicit task states, checkpoints, stop conditions and bounded retries.
+- [ ] Use a cost-aware planner and task DAG; default to one orchestrator and invoke specialized workers only when their expected value justifies their token and runtime cost.
+- [ ] Add typed capability/tool interfaces; all consequential operations pass through authorization and policy enforcement outside the LLM.
+- [ ] Keep source analysis read-only by default; isolate any permitted writes or patch validation in disposable, explicitly authorized workspaces.
+- [ ] Enforce per-task, per-provider and per-engagement request, token, time and monetary budgets.
+- [ ] Connect planning, context retrieval, CodeGraph, SurfaceGraph, EvidenceGraph and CoverageGraph.
+- [ ] Require immutable evidence references and independent verification before a candidate finding can become verified.
+- [ ] Add human approval gates for actions outside the default read-only policy.
+- [ ] Generate report drafts from verified findings and apply redaction only at explicit finalization.
+- [ ] Test interruption recovery, duplicate actions, scope violations, prompt injection, budget exhaustion and evidence integrity.
+- [ ] Complete acceptance tests and Discriminator Review before marking P7 SHIPPED.
+
+## P8 — Sec-ACE Integration & Evaluation · PLANNED
+
+Goal: externally evaluate the complete LASR system after the target-trust, code/context-intelligence and autonomous-runtime foundations are ready.
+
+- [ ] Pin the Sec-ACE harness commit, release dataset versions, model versions and execution configuration.
+- [ ] Build benchmark adapters without changing official task semantics, timeouts, step limits or grading.
+- [ ] Start with GHSA defensive code remediation and enforce structural separation between agent-visible inputs and grader-only tests, PoCs and reference fixes.
+- [ ] Add Defense evaluation after the first GHSA integration is stable.
+- [ ] Add CTF and Exploit families only through their official isolated benchmark environments and published rules.
+- [ ] Compare an unmodified baseline agent against LASR-assisted variants using identical models, task subsets and resource budgets.
+- [ ] Run ablations for lexical retrieval, hybrid retrieval, CodeGraph, context compaction and TTDA policy.
+- [ ] Report official task success, patch/remediation quality, retrieval recall, evidence validity, policy correctness, exact input/output/cached tokens, LLM calls, latency and cost.
+- [ ] Publish task denominators, failures, exclusions, reproducibility manifests and benchmark limitations; do not infer broad capability from a small smoke subset.
+- [ ] Complete final Discriminator Review and record benchmark results before marking P8 SHIPPED.
+
+See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
+
+## Cross-phase benchmark and delivery gates
+
+- Every phase has explicit acceptance criteria, regression tests and a Discriminator Review.
+- A phase is not SHIPPED because code was committed or a single CI run passed; the review must assess correctness, security boundaries and documented limitations.
+- Measure actual provider token counts when available. Character-based estimates are not billing-grade.
+- Compare alternatives on the same corpus, model, objective, prompt, task subset and resource budget.
+- Keep raw evidence and operational history immutable; finalization redaction must not mutate canonical records.
+- Treat external content and model output as untrusted data, never as authorization policy.

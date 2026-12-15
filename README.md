@@ -6,16 +6,19 @@ LASR is an experimental runtime for evidence-first security research. Its centra
 
 ## Project status
 
-| Phase | Status | Delivered |
+| Phase | Status | Focus |
 |---|---|---|
 | P0 — Runtime foundation | **SHIPPED** | Event store, immutable evidence, graph projection, context compiler and scheduler |
 | P1 — Context quality | **SHIPPED** | Tokenizer adapters, BM25, RRF, optional embeddings, graph-aware retrieval, replay and benchmark |
 | P2 — Graph intelligence | **SHIPPED** | Typed graph projections, replay checkpoints, Git revision adapter, incremental Tree-sitter Python CodeGraph |
 | P3 — Runtime reliability | **SHIPPED** | Snapshots, idempotent ingestion, concurrent budget reservations, usage ledger, observability and manifests |
 | P4 — Authorized capabilities | **SHIPPED** | Time-bounded authorization, read-only source capability, path-scoped loopback HTTP gateway, kill switch and evidence verifier |
-| P5 — Sec-ACE benchmark integration | **PLANNED** | GHSA/Defense task adapter, leakage-safe context construction and controlled benchmark comparison |
+| P5 — Target Trust & Deception Intelligence | **PLANNED** | Evidence-linked target trust, deception assessment and local synthetic benchmark |
+| P6 — Advanced Code & Context Intelligence | **PLANNED** | Multi-language CodeGraph, deeper code analysis, incremental invalidation and adaptive context |
+| P7 — Autonomous Research Runtime | **PLANNED** | Bounded agent orchestration, policy-enforced capabilities, evidence verification and finalization |
+| P8 — Sec-ACE Integration & Evaluation | **PLANNED** | External benchmark adapters, controlled comparisons, ablations and final evaluation |
 
-A phase is SHIPPED only after tests, acceptance criteria and a Discriminator Review. See docs/roadmap.md and docs/reviews/.
+A phase is SHIPPED only after implementation, acceptance tests, documented limitations and a Discriminator Review. See docs/roadmap.md and docs/reviews/.
 
 ## Shipped capabilities
 
@@ -72,7 +75,7 @@ Local-lab authorization example: examples/local-lab.scope.example.json. Edit the
 
 ## Development workflow
 
-Each phase follows the same delivery cycle: implement acceptance criteria, run unit/integration/replay tests, perform an adversarial Discriminator Review, fix critical/high findings, and record the review before marking the phase SHIPPED.
+Each phase follows the same delivery cycle: define acceptance criteria, implement, run unit/integration/replay tests, perform an adversarial Discriminator Review, fix critical/high findings, and record the review before marking the phase SHIPPED. Each phase also has an internal benchmark suited to its capability; Sec-ACE is reserved for final external evaluation in P8.
 
 ## Documentation
 
