@@ -50,6 +50,8 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 - A full integrated web dashboard or general-purpose autonomous runtime. The report reader is a standalone local viewer, not an agent interface.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
 
+[Detailed release inventory](docs/release-inventory.md) records availability, reasons for non-delivery and measured results.
+
 These are statements of current availability, not implementation instructions. See the [roadmap](docs/roadmap.md) for existing delivery status and the [operator-protection review](docs/reviews/operator-protection-increment.md) for limitations.
 
 ## 04 / Run locally
