@@ -1,0 +1,43 @@
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from .models import ContextItem
+
+
+class ExtractiveCompactor:
+    """Create a derived digest without rewriting source evidence."""
+
+    def compact(self, items: Iterable[ContextItem], *, digest_id: str, max_chars: int = 1200) -> ContextItem:
+        if max_chars < 80:
+            raise ValueError("max_chars must be at least 80")
+        source_items = list(items)
+        if not source_items:
+            raise ValueError("at least one source item is required")
+        if any(item.mandatory for item in source_items):
+            raise ValueError("mandatory context must never be compacted")
+        if any(item.stale for item in source_items):
+            raise ValueError("stale items must be revalidated or excluded before compaction")
+        header = "DERIVED DIGEST — summary only; not original evidence. Sources are listed by ID."
+        lines, refs = [header], []
+        remaining = max_chars - len(header) - 1
+        ordered = sorted(source_items, key=lambda x: (x.relevance * x.confidence, x.freshness, x.item_id), reverse=True)
+        for item in ordered:
+            snippet = (item.summary or item.content).strip().replace("\n", " ")[:240]
+            line = f"- [{item.item_id} | {item.category} | {item.trust}] {snippet}"
+            if len(line) > remaining:
+                if remaining <= len(f"- [{item.item_id}] …"):
+                    continue
+                line = line[:remaining - 1].rstrip() + "…"
+            lines.append(line)
+            refs.append(item.item_id)
+            remaining -= len(line) + 1
+            if remaining <= 0:
+                break
+        if not refs:
+            raise ValueError("max_chars is too small to include a source reference")
+        return ContextItem(digest_id, "memory_digest", "\n".join(lines),
+                           relevance=sum(x.relevance for x in source_items) / len(source_items),
+                           freshness=min(x.freshness for x in source_items),
+                           confidence=min(x.confidence for x in source_items),
+                           trust="derived_digest", provenance_refs=tuple(refs))
