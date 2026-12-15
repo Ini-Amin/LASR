@@ -14,9 +14,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: python -m pip install -e ".[dev,codegraph]"
       - run: pytest
       - run: python -m lasr.release_gate
+      - name: Offline report privacy evaluation against pinned baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline="$(mktemp -d)"
+          trap 'rm -rf "$baseline"' EXIT
+          mkdir -p "$baseline/lasr"
+          touch "$baseline/lasr/__init__.py"
+          git show 27ed5fb1872076df8c7a57a23c1f23f9bf068d8e:src/lasr/redaction.py > "$baseline/lasr/redaction.py"
+          PYTHONPATH="$baseline" python benchmarks/report_privacy.py --label baseline
+          python benchmarks/report_privacy.py --label current --require-all

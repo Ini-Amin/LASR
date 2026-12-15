@@ -90,6 +90,8 @@ A matching digest is not authentication or proof that redaction is complete. Ori
 
 ## 06 / Quality gate
 
+[Offline report privacy evaluation](docs/benchmarks/report-privacy.md) compares the explicit finalization code with a pinned prior revision using synthetic report fixtures. It is not an official Sec-ACE score.
+
 Every phase requires implementation, acceptance tests, actual benchmark evidence, and an implementation-level Discriminator Review with no unresolved Critical/High findings. CI verifies declared release records, not their independent truth. P0–P4 are legacy release records.
 
 [Release-gate specification](docs/reviews/quality-gate.md) · [Review records](docs/reviews/) · [Defensive evaluation plan](docs/benchmarks/sec-ace.md)
