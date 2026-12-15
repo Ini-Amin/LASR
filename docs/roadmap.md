@@ -45,7 +45,7 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 - [x] Idempotent event ingestion and conflicting-key rejection.
 - [x] Concurrent budget reservations with objective/provider limits.
 - [x] Event-backed token/cost usage ledger.
-- [x] Structured JSONL observability with sensitive-key redaction.
+- [x] Structured JSONL observability with raw field preservation.
 - [x] Reproducibility manifests with safe configuration and integrity hash.
 - [x] Discriminator Review completed; see docs/reviews/p3-discriminator-review.md.
 
@@ -54,11 +54,24 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 - [x] Explicit, time-bounded authorization context.
 - [x] Repository path enforcement outside the LLM.
 - [x] Local-only HTTP gateway with literal loopback IP and exact-origin checks.
+- [x] Explicit path-prefix allowlist with encoded traversal and prefix-boundary checks.
 - [x] GET/HEAD-only request methods; redirects are never followed.
 - [x] Kill switch, request budget, rate governor and audit events.
 - [x] Read-only local Git/Tree-sitter source analysis capability.
 - [x] Independent evidence verifier bound to SHA-256 evidence and verbatim quotes.
+- [x] Redaction only at explicit report-draft or completed-task finalization.
 - [x] Discriminator Review completed; see docs/reviews/p4-discriminator-review.md.
+
+## P5 — Sec-ACE benchmark integration · PLANNED
+
+- [ ] Pin the Sec-ACE harness and release dataset versions.
+- [ ] Build a leakage-safe GHSA task loader that excludes hidden tests, PoCs and reference fixes from model context.
+- [ ] Add a LASR retrieval/context adapter for GHSA task source trees.
+- [ ] Add a Sec-ACE-compatible agent bridge while preserving official task limits.
+- [ ] Run a small GHSA smoke subset, then a controlled multi-task comparison.
+- [ ] Add Defense evaluation after GHSA integration is stable.
+- [ ] Compare baseline and LASR-assisted retrieval using official grading and cost/token metrics.
+- [ ] Run a Discriminator Review and record benchmark results.
 
 ## Benchmark gates
 

@@ -1,6 +1,6 @@
 # LASR — Lean Autonomous Security Researcher
 
-**Prototype v0.5.0 · Event-Sourced Graph Intelligence Runtime**
+**Prototype v0.5.1 · Event-Sourced Graph Intelligence Runtime**
 
 LASR is an experimental runtime for evidence-first security research. Its central design goal is to compile small, relevant, provenance-preserving contexts from durable event and graph state instead of replaying entire conversations into every model call.
 
@@ -12,9 +12,10 @@ LASR is an experimental runtime for evidence-first security research. Its centra
 | P1 — Context quality | **SHIPPED** | Tokenizer adapters, BM25, RRF, optional embeddings, graph-aware retrieval, replay and benchmark |
 | P2 — Graph intelligence | **SHIPPED** | Typed graph projections, replay checkpoints, Git revision adapter, incremental Tree-sitter Python CodeGraph |
 | P3 — Runtime reliability | **SHIPPED** | Snapshots, idempotent ingestion, concurrent budget reservations, usage ledger, observability and manifests |
-| P4 — Authorized capabilities | **SHIPPED** | Time-bounded authorization, read-only source capability, loopback-only HTTP gateway, kill switch and independent evidence verifier |
+| P4 — Authorized capabilities | **SHIPPED** | Time-bounded authorization, read-only source capability, path-scoped loopback HTTP gateway, kill switch and evidence verifier |
+| P5 — Sec-ACE benchmark integration | **PLANNED** | GHSA/Defense task adapter, leakage-safe context construction and controlled benchmark comparison |
 
-All phases have acceptance tests and a recorded Discriminator Review. See docs/roadmap.md and docs/reviews/.
+A phase is SHIPPED only after tests, acceptance criteria and a Discriminator Review. See docs/roadmap.md and docs/reviews/.
 
 ## Shipped capabilities
 
@@ -25,10 +26,17 @@ All phases have acceptance tests and a recorded Discriminator Review. See docs/r
 - Provider-aware tokenizers, BM25, RRF, optional embeddings and bounded graph-aware retrieval.
 - Mandatory-context retention, dependency-aware context cut, stale-source handling and extractive provenance digests.
 - Objective/provider usage ledger with atomic reservations and budget limits.
-- Structured JSONL telemetry with sensitive-key redaction and reproducibility manifests.
-- Explicit authorization scope for local repositories and loopback lab origins.
+- Structured JSONL telemetry and reproducibility manifests.
+- Explicit authorization scope for local repositories, loopback origins and HTTP path prefixes.
 - Local HTTP GET/HEAD gateway with rate limits, request budget, kill switch and audit trail.
 - Independent evidence verifier requiring immutable SHA-256 evidence and verbatim proof quotes.
+- Explicit finalization redaction for report drafts and completed task results; operational telemetry and original evidence remain unchanged.
+
+## Redaction policy
+
+Redaction is applied only at the finalization boundary through finalize_report_draft() or finalize_completed_task(). The final artifact retains hashes linking it to the original input and the output after redaction. Raw evidence, observations, event history and usage metadata are not silently rewritten.
+
+Operational logs and evidence stores must be access-controlled. Do not place live credentials in free-text metadata or operational logs.
 
 ## Quick start
 
@@ -60,7 +68,7 @@ Optional tokenizer and embedding integrations:
 python -m pip install -e ".[tokenizers,embeddings]"
 ~~~
 
-Local-lab authorization example: examples/local-lab.scope.example.json. The example must be edited with a real local repository path and a specific loopback lab origin before it can be loaded.
+Local-lab authorization example: examples/local-lab.scope.example.json. Edit the repository root and loopback origin, and explicitly set the allowed path prefixes before loading it.
 
 ## Development workflow
 
@@ -71,6 +79,7 @@ Each phase follows the same delivery cycle: implement acceptance criteria, run u
 - Architecture: docs/architecture.md
 - Roadmap: docs/roadmap.md
 - Threat model: docs/threat-model.md
+- Sec-ACE evaluation plan: docs/benchmarks/sec-ace.md
 - Architecture decisions: docs/adr/
 - Discriminator reviews: docs/reviews/
 

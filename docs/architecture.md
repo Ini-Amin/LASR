@@ -1,4 +1,4 @@
-# LASR 0.5 Architecture
+# LASR 0.5.1 Architecture
 
 ## 1. Canonical state model
 
@@ -18,18 +18,22 @@ The optional Tree-sitter Python adapter extracts declarations and lexical call s
 
 ## 5. Authorization and capability boundaries
 
-Authorization is loaded from an explicit, time-bounded JSON scope file. Repository paths must resolve beneath an approved root. The local-lab gateway accepts only literal loopback IPs and exact approved origins, and only GET/HEAD. DNS names, external IPs, state-changing methods, redirects, cookies, credentials and arbitrary headers are not supported. A kill switch, request budget, rate governor and audit events apply to every request.
+Authorization is loaded from an explicit, time-bounded JSON scope file. Repository paths must resolve beneath an approved root. The local-lab gateway accepts only literal loopback IPs, exact approved origins, explicit path prefixes, and GET/HEAD. DNS names, external IPs, state-changing methods, dot-segment paths, redirects, cookies, credentials and arbitrary headers are not supported. A kill switch, request budget, rate governor and audit events apply to every request.
 
-The gateway is the only network capability in this prototype. It is an application-level control; deployment should additionally isolate the process at the OS/container network layer.
+The gateway is an application-level control; deployment should additionally isolate the process at the OS/container network layer.
 
 ## 6. Evidence verification
 
 The independent verifier reads content-addressed evidence from the event store, recomputes its SHA-256, checks exact quotes, enforces a minimum proof level, and rejects mismatched source revisions. A model cannot directly mark a finding verified.
 
-## 7. Runtime reliability
+## 7. Finalization and redaction
+
+Raw evidence, event history, operational telemetry and usage metadata remain unchanged during collection and analysis. Redaction occurs only when a report draft or completed task result is explicitly finalized. The final artifact carries source and output hashes plus a redaction count so the sanitized output remains traceable to the original input.
+
+## 8. Runtime reliability
 
 Idempotent events, immutable snapshots, atomic budget reservations, usage projections, structured logs and reproducibility manifests support reliable resumption and cost accounting.
 
-## 8. Remaining boundaries
+## 9. Remaining boundaries
 
-This release provides read-only source indexing and a local-only HTTP observation capability. It does not include exploit payload execution, state-changing requests, credential handling, arbitrary shell, persistence, evasion or external target automation.
+The prototype provides read-only source indexing and a local-only HTTP observation capability. It does not include exploit payload execution, state-changing requests, credential handling, arbitrary shell, persistence, evasion or external target automation.

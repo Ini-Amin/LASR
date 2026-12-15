@@ -6,6 +6,7 @@
 - Event history, graph projections, snapshots and evidence blobs.
 - Provider usage metadata and budget reservations.
 - Local run manifests and observability logs.
+- Finalized report and task artifacts.
 
 ## Trust boundaries
 
@@ -13,17 +14,25 @@
 - Repository content, HTTP responses, documents and tool output are untrusted data.
 - LLM output is a proposal, not an authorization decision or proof.
 - Graph projections, context digests and reports are derived data, not original evidence.
+- Finalization redaction is a presentation boundary; it does not change canonical evidence.
 
 ## Implemented controls
 
 - Time-bounded authorization context with explicit reference and authorized-by fields.
 - Repository paths must resolve under approved roots.
-- Local HTTP requests require an exact approved origin using a literal loopback IP.
+- Local HTTP requests require an exact approved origin using a literal loopback IP and an explicit path prefix.
 - Only GET and HEAD are accepted; redirects are not followed.
 - A local kill switch, request budget, rate governor and audit events guard the sole lab gateway.
 - Evidence verification recomputes SHA-256 and checks exact quotes from stored evidence.
-- Secrets under sensitive metadata keys are redacted from structured logs and manifests.
+- Final report/task redaction operates on a copy and records source/output hashes.
+- Run manifests reject credential-named configuration fields rather than silently rewriting them.
+
+## Redaction and data handling
+
+Raw event history, response evidence, usage metadata and operational telemetry are preserved verbatim. They are not automatically redacted during collection or analysis. Apply finalize_report_draft() or finalize_completed_task() before sharing a report or completed task artifact.
+
+Because raw telemetry is preserved, keep the event database and logs access-controlled. Do not place live credentials in free-text metadata or operational logs.
 
 ## Deployment requirements
 
-The local gateway is an application-level control, not an OS firewall. Run LASR in a dedicated unprivileged environment with outbound networking disabled except for the intended local lab path. Do not expose the control interface to the network. Do not place credentials in free-text logs or evidence metadata.
+The local gateway is an application-level control, not an OS firewall. Run LASR in a dedicated unprivileged environment with outbound networking disabled except for the intended local lab path. Do not expose the control interface to the network.
