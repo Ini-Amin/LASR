@@ -42,7 +42,7 @@
 
 **Risk:** Redacting operational logs or usage metadata during collection can erase context needed for debugging, verification or later report writing.
 
-**Resolution:** Operational telemetry, event history, usage metadata and original evidence are preserved verbatim. Redaction is explicit and occurs only through finalize_report_draft() or finalize_completed_task(). Finalized artifacts retain source/output hashes and a redaction count.
+**Resolution:** Operational telemetry, event history, usage metadata and original evidence are preserved verbatim. Redaction is explicit and occurs only through finalize_report_draft() or finalize_completed_task(). Finalized artifacts retain source/output hashes and a redaction count; the output hash can be rechecked with FinalizedArtifact.verify_output().
 
 ### P4-D5 — State-changing requests
 
@@ -71,4 +71,4 @@
 
 ## Acceptance
 
-P4 is accepted for the prototype: time-bounded authorization, explicit path-prefix enforcement, read-only source capability, loopback-only HTTP GET/HEAD gateway, kill switch, rate and request budgets, raw evidence preservation, finalization-only redaction, audit events, and deterministic evidence verification are implemented and covered by tests. The GitHub Actions test workflow passed 61 tests in 2.42 seconds on implementation commit 798c63a74b5ab222159a7a109c5b1b8ea516243c.
+P4 is accepted for the prototype: time-bounded authorization, explicit path-prefix enforcement, read-only source capability, loopback-only HTTP GET/HEAD gateway, kill switch, rate and request budgets, raw evidence preservation, finalization-only redaction, audit events, and deterministic evidence verification are implemented and covered by tests. The final GitHub Actions test workflow passed 63 tests in 2.31 seconds on implementation commit 7b4e8ade3fb67672eb2f65f0d21a6f90897dd1fe.
