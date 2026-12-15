@@ -11,7 +11,8 @@ def test_context_replay_is_deterministic(tmp_path):
     ]
     compiler = ContextCompiler()
     plan = compiler.compile(items, 250)
-    path = write_context_replay(tmp_path / "replay.json", query="source evidence", items=items, plan=plan)
+    path = write_context_replay(tmp_path / "replay.json", query="source evidence", items=items, plan=plan,
+                                diversity_lambda=compiler.diversity_lambda)
     replayed = replay_context(path, compiler)
     assert [x.item_id for x in replayed.selected] == [x.item_id for x in plan.selected]
 
@@ -23,6 +24,19 @@ def test_replay_refuses_tokenizer_mismatch(tmp_path):
     items = [ContextItem("scope", "constraint", "scope", mandatory=True)]
     compiler = ContextCompiler()
     plan = compiler.compile(items, 100)
-    path = write_context_replay(tmp_path / "replay.json", query="scope", items=items, plan=plan)
+    path = write_context_replay(tmp_path / "replay.json", query="scope", items=items, plan=plan,
+                                diversity_lambda=compiler.diversity_lambda)
     with pytest.raises(ValueError, match="tokenizer mismatch"):
         replay_context(path, ContextCompiler(tokenizer=CallableTokenizer("different", lambda text: len(text))))
+
+
+def test_replay_refuses_selection_configuration_mismatch(tmp_path):
+    import pytest
+
+    items = [ContextItem("scope", "constraint", "scope", mandatory=True)]
+    compiler = ContextCompiler(diversity_lambda=0.7)
+    plan = compiler.compile(items, 100)
+    path = write_context_replay(tmp_path / "replay.json", query="scope", items=items, plan=plan,
+                                diversity_lambda=compiler.diversity_lambda)
+    with pytest.raises(ValueError, match="diversity configuration"):
+        replay_context(path, ContextCompiler(diversity_lambda=0.8))

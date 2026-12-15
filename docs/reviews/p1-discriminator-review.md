@@ -13,7 +13,8 @@
 4. Is token accounting represented honestly?
 5. Is retrieval deterministic and reproducible?
 6. Can graph ranking expand without a bound?
-7. Does optional semantic retrieval work without forcing a heavyweight dependency?
+7. Can invalid embedding values poison ranking?
+8. Does replay capture the configuration that determines selection?
 
 ## Findings and resolutions
 
@@ -45,13 +46,25 @@
 
 **Risk:** Non-deterministic retrieval can make regressions hard to reproduce.
 
-**Resolution:** BM25, RRF tie-breaking, graph distance, and context selection use deterministic ordering. Replay records preserve input items, retrieval scores, tokenizer identity and expected selection.
+**Resolution:** BM25, RRF tie-breaking, graph distance, and context selection use deterministic ordering. Replay records preserve input items, retrieval scores, tokenizer identity/exactness, diversity configuration, warnings and expected selection.
 
 ### P1-D6 — Unbounded graph traversal
 
 **Risk:** A graph query could pull an unbounded neighborhood into context.
 
 **Resolution:** Graph-aware retrieval requires an explicit maximum depth and returns only item IDs mapped to nodes in that bounded neighborhood.
+
+### P1-D7 — Invalid embedding values
+
+**Risk:** NaN or infinite vector values can destabilize cosine ranking and result ordering.
+
+**Resolution:** Embedding dimensions and finite values are checked. Zero/negative cosine matches are not admitted into semantic ranking.
+
+### P1-D8 — Missing dependencies
+
+**Risk:** A candidate with an unresolved dependency could be selected without its provenance.
+
+**Resolution:** Optional candidates with missing dependencies are skipped and a warning is emitted. Mandatory context remains present and reports the missing dependency.
 
 ## Deferred items
 

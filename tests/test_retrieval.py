@@ -1,3 +1,5 @@
+import pytest
+
 from lasr.models import ContextItem
 from lasr.retrieval import BM25Index, CallableEmbeddingBackend, HybridRetriever
 
@@ -10,6 +12,12 @@ def test_bm25_retrieves_relevant_context():
     ]
     hits = BM25Index(items).search("authorization object ownership")
     assert hits[0][0] == "auth"
+
+
+def test_bm25_rejects_duplicate_ids():
+    items = [ContextItem("same", "fact", "one"), ContextItem("same", "fact", "two")]
+    with pytest.raises(ValueError, match="unique"):
+        BM25Index(items)
 
 
 def test_rrf_fuses_lexical_semantic_and_graph_rankings():
@@ -45,3 +53,10 @@ def test_graph_aware_ranking_uses_bounded_neighborhood(tmp_path):
     scores = HybridRetriever.graph_scores(graph, ["seed"], {"near-item": "near", "far-item": "far", "outside-item": "outside"}, max_depth=2)
     assert scores == {"near-item": 0.5, "far-item": 1 / 3}
     store.close()
+
+
+def test_retriever_rejects_non_finite_embedding_values():
+    bad = CallableEmbeddingBackend("bad", lambda texts: [[float("nan"), 0.0] for _ in texts])
+    items = [ContextItem("one", "fact", "some content")]
+    with pytest.raises(ValueError, match="finite"):
+        HybridRetriever(embedding_backend=bad).retrieve("query", items)

@@ -42,7 +42,7 @@ class CallableEmbeddingBackend:
 
 
 class SentenceTransformerBackend:
-    """Optional local embedding backend; set local_files_only=True to prevent model downloads."""
+    """Optional local embedding backend; local_files_only prevents model downloads."""
 
     def __init__(self, model_name: str, *, local_files_only: bool = True, device: str | None = None):
         try:
@@ -64,6 +64,8 @@ class BM25Index:
     def __init__(self, items: Sequence[ContextItem], *, k1: float = 1.5, b: float = 0.75):
         if k1 <= 0 or not 0 <= b <= 1:
             raise ValueError("BM25 requires k1 > 0 and 0 <= b <= 1")
+        if len({item.item_id for item in items}) != len(items):
+            raise ValueError("BM25 item IDs must be unique")
         self.items = list(items)
         self.k1, self.b = k1, b
         self.docs = {item.item_id: _tokens(item.summary or item.content) for item in self.items}
@@ -102,6 +104,8 @@ class BM25Index:
 def _cosine(left: Sequence[float], right: Sequence[float]) -> float:
     if len(left) != len(right):
         raise ValueError("embedding dimensions do not match")
+    if any(not math.isfinite(float(value)) for value in (*left, *right)):
+        raise ValueError("embedding values must be finite")
     dot = sum(a * b for a, b in zip(left, right))
     left_norm = math.sqrt(sum(a * a for a in left))
     right_norm = math.sqrt(sum(b * b for b in right))
@@ -136,6 +140,8 @@ class HybridRetriever:
         ids = {item.item_id for item in items}
         if len(ids) != len(items):
             raise ValueError("retrieval item IDs must be unique")
+        if limit is not None and limit < 1:
+            raise ValueError("limit must be positive")
         rankings: dict[str, list[str]] = {}
         lexical = BM25Index(items).search(query)
         if lexical:
@@ -145,11 +151,14 @@ class HybridRetriever:
             if len(vectors) != len(items) + 1:
                 raise ValueError("embedding backend returned an unexpected number of vectors")
             semantic = [(item.item_id, _cosine(vectors[0], vectors[index + 1])) for index, item in enumerate(items)]
+            semantic = [pair for pair in semantic if pair[1] > 0.0]
             semantic.sort(key=lambda pair: (-pair[1], pair[0]))
             if semantic:
                 rankings["semantic"] = [item_id for item_id, _ in semantic]
         if graph_scores:
-            graph_ranked = [(key, value) for key, value in graph_scores.items() if key in ids]
+            graph_ranked = [(key, float(value)) for key, value in graph_scores.items() if key in ids]
+            if any(not math.isfinite(value) for _, value in graph_ranked):
+                raise ValueError("graph scores must be finite")
             graph_ranked.sort(key=lambda pair: (-pair[1], pair[0]))
             if graph_ranked:
                 rankings["graph"] = [item_id for item_id, _ in graph_ranked]

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping
 
@@ -45,6 +46,10 @@ class ContextCompiler:
         by_id = {item.item_id: item for item in materialized}
         if len(by_id) != len(materialized):
             raise ValueError("context item IDs must be unique")
+        if retrieval_scores:
+            for item_id, score in retrieval_scores.items():
+                if not math.isfinite(float(score)):
+                    raise ValueError(f"retrieval score must be finite: {item_id}")
         if not by_id:
             return ContextPlan((), (), token_budget, 0, False,
                                tokenizer_name=self.tokenizer.name, tokenizer_exact=self.tokenizer.exact)
@@ -103,6 +108,7 @@ class ContextCompiler:
                     continue
                 additions, missing = result
                 if missing:
+                    warnings.extend(missing)
                     continue
                 incremental = [x for x in additions if x.item_id not in selected_ids]
                 cost = sum(self._count(x) for x in incremental)
@@ -110,7 +116,7 @@ class ContextCompiler:
                     continue
                 base = self._base_score(candidate)
                 if retrieval_scores is not None:
-                    retrieved = min(1.0, max(0.0, retrieval_scores.get(candidate.item_id, 0.0)))
+                    retrieved = min(1.0, max(0.0, float(retrieval_scores.get(candidate.item_id, 0.0))))
                     base = 0.55 * base + 0.45 * retrieved
                 redundancy = max((_similarity(candidate, chosen) for chosen in selected), default=0.0)
                 score = (self.diversity_lambda * base - (1.0 - self.diversity_lambda) * redundancy) / max(1, cost)
