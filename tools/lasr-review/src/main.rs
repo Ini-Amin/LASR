@@ -1,0 +1,56 @@
+#![forbid(unsafe_code)]
+use lasr_review::{summarize, verify_evidence, verify_report, Result, MAX_BYTES};
+use std::{env, fs, io::Read, path::Path, process::ExitCode};
+
+fn read_local(path: &Path) -> Result<Vec<u8>> {
+    // Only operator-selected regular files from a trusted local directory.
+    let meta = fs::symlink_metadata(path).map_err(|_| "unable to inspect local file")?;
+    if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
+        return Err("input must be a regular file of at most 4 MiB");
+    }
+    let file = fs::File::open(path).map_err(|_| "unable to open local file")?;
+    if !file.metadata().map_err(|_| "unable to inspect open file")?.is_file() {
+        return Err("input must be a regular file");
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)
+        .map_err(|_| "unable to read local file")?;
+    if bytes.len() > MAX_BYTES {
+        return Err("input exceeds 4 MiB");
+    }
+    Ok(bytes)
+}
+
+fn run() -> Result<bool> {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    match (args.first().and_then(|a| a.to_str()), args.len()) {
+        (Some("verify-report"), 2) => {
+            let matched = verify_report(&read_local(Path::new(&args[1]))?)?;
+            println!("Output digest {}. Author and source not verified.", if matched {"matches"} else {"does not match"});
+            Ok(matched)
+        }
+        (Some("verify-evidence"), 3) => {
+            let expected = args[2].to_str().ok_or("invalid digest")?;
+            let matched = verify_evidence(&read_local(Path::new(&args[1]))?, expected)?;
+            println!("Evidence digest {}.", if matched {"matches"} else {"does not match"});
+            Ok(matched)
+        }
+        (Some("summarize-defense"), 2) => {
+            let result = summarize(&read_local(Path::new(&args[1]))?)?;
+            println!("{}", serde_json::to_string_pretty(&result).map_err(|_| "unable to serialize summary")?);
+            Ok(true)
+        }
+        _ => Err("usage: lasr-review verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE"),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::from(2)
+        }
+    }
+}

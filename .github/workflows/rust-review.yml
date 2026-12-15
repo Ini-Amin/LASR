@@ -1,0 +1,37 @@
+name: Rust review utility
+
+on:
+  push:
+    paths:
+      - 'tools/lasr-review/**'
+      - '.github/workflows/rust-review.yml'
+  pull_request:
+    paths:
+      - 'tools/lasr-review/**'
+      - '.github/workflows/rust-review.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  rust-review:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/lasr-review
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustc --version && cargo --version
+      - run: cargo test
+      - run: cargo build --release
+      - name: CLI smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'abc' > evidence.tmp
+          ./target/release/lasr-review verify-evidence evidence.tmp ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+          rm evidence.tmp
+      - name: Dependency lock snapshot
+        run: cat Cargo.lock
