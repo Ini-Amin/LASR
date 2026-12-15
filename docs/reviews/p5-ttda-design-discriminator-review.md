@@ -112,6 +112,27 @@ Identity consistency could expand into automatic DNS, TLS, ASN or internet looku
 
 **Resolution:** P5 consumes only existing authorized observations and local fixtures. New collection adapters require a separate authorization design and are deferred.
 
+### P5-D15 — Independent corroboration is ambiguous
+**Severity:** High
+
+**Attack on design:** Several fields extracted from one HTTP response are counted as separate independent sources, allowing one response to confirm deception.
+
+**Resolution:** Define corroboration by distinct evidence sources and correlation groups. For confirmed_deception, require distinct signal families or an operator-verified label. Fields from one response are one source.
+
+### P5-D16 — Scoring formula is underspecified
+**Severity:** High
+
+**Attack on design:** Two implementations use different aggregation order, deduplication or score scaling and produce inconsistent decisions.
+
+**Resolution:** Specify normalized per-signal support, strongest signal per family/correlation group, family caps, point-based weights and a bounded 0–100 sum. Record configuration digest and event cutoff for replay.
+
+### P5-D17 — restrict_read_only is ambiguous
+**Severity:** High
+
+**Attack on design:** A future agent interprets the label as permission to use any read-like capability, including active probes or external egress.
+
+**Resolution:** Define explicit capability classes. Restrict mode retains only capabilities already authorized in the source_read, passive_observation and local_analysis classes. Pause blocks target-facing operations but allows offline analysis of collected evidence. No decision expands ScopeEnforcer.
+
 ## Conditions before implementation can be considered complete
 
 1. Implement data/event contracts and engagement partitioning.
@@ -127,4 +148,4 @@ Identity consistency could expand into automatic DNS, TLS, ASN or internet looku
 
 ## Acceptance
 
-The P5 design is accepted as a safe implementation baseline with the conditions above. This does not mark P5 SHIPPED. P5 remains PLANNED until implementation, automated tests, synthetic benchmark gates and a final implementation Discriminator Review pass.
+The P5 design is accepted as a safe implementation baseline with the conditions above. The scoring formula, independence rule and capability-class mapping were clarified in the final review pass. This does not mark P5 SHIPPED. P5 remains PLANNED until implementation, automated tests, synthetic benchmark gates and a final implementation Discriminator Review pass.

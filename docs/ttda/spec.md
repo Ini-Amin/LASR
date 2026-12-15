@@ -201,9 +201,13 @@ Keep these separate:
 
 None is a calibrated probability by default.
 
-For each signal, compute a contribution from configured family weight, strength, evidence quality and freshness. Group signals by correlation_key and evidence hash before aggregation. Within a correlated group, only the strongest supported contribution counts. Each family has a configured cap. The total risk score is the bounded sum of family contributions, scaled to 0–100.
+Use an explicit deterministic formula. For signal i, compute normalized support u_i = strength_i × evidence_quality_i × freshness_i, where each factor is in [0,1]. For each family f and correlation group k, keep g_f,k = max(u_i) among signals in that group. Compute family_points_f = min(family_cap_f, family_weight_f × sum_k(g_f,k)). The final risk_score is round(min(100, sum_f(family_points_f)), 2). Family weights and caps are point contributions configured in a versioned policy pack; their maximum aggregate must not exceed 100.
 
-Weights, caps, freshness rules and thresholds live in a versioned detector/policy configuration whose digest is recorded in every assessment. Select them on development data and freeze them before holdout evaluation. Ten copies of one banner are not ten independent indicators.
+Deduplicate by evidence hash, observation identity and correlation key before scoring. Two fields extracted from the same HTTP response are not independent corroboration. Independent corroboration requires distinct evidence sources and distinct correlation groups; for confirmed_deception it must also include either distinct signal families or an operator-verified label.
+
+Compute evidence_coverage as the weighted proportion of scope-profile evidence categories that have at least one current, valid observation. Compute evidence_confidence as a separately versioned composite quality index over provenance integrity, directness, freshness and source reliability. Neither value is a probability.
+
+Weights, caps, freshness rules, coverage requirements and thresholds live in a versioned detector/policy configuration whose digest is recorded in every assessment. Select them on development data and freeze them before holdout evaluation. Ten copies of one banner are not ten independent indicators.
 
 ### State assignment
 
