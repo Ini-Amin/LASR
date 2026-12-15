@@ -1,6 +1,6 @@
 # LASR — Lean Autonomous Security Researcher
 
-**Prototype v0.4.0 · Event-Sourced Graph Intelligence Runtime**
+**Prototype v0.5.0 · Event-Sourced Graph Intelligence Runtime**
 
 LASR is an experimental runtime for evidence-first security research. Its central design goal is to compile small, relevant, provenance-preserving contexts from durable event and graph state instead of replaying entire conversations into every model call.
 
@@ -12,21 +12,23 @@ LASR is an experimental runtime for evidence-first security research. Its centra
 | P1 — Context quality | **SHIPPED** | Tokenizer adapters, BM25, RRF, optional embeddings, graph-aware retrieval, replay and benchmark |
 | P2 — Graph intelligence | **SHIPPED** | Typed graph projections, replay checkpoints, Git revision adapter, incremental Tree-sitter Python CodeGraph |
 | P3 — Runtime reliability | **SHIPPED** | Snapshots, idempotent ingestion, concurrent budget reservations, usage ledger, observability and manifests |
-| P4 — Authorized capabilities | **PLANNED** | Explicit authorization context, policy-enforced read-only adapters, local-lab boundary and independent evidence verifier |
+| P4 — Authorized capabilities | **SHIPPED** | Time-bounded authorization, read-only source capability, loopback-only HTTP gateway, kill switch and independent evidence verifier |
 
-A phase is SHIPPED only after tests, acceptance criteria and a Discriminator Review. See docs/roadmap.md and docs/reviews/.
+All phases have acceptance tests and a recorded Discriminator Review. See docs/roadmap.md and docs/reviews/.
 
 ## Shipped capabilities
 
 - Append-only hash-chained event store with idempotency-key conflict detection.
 - Immutable SHA-256 content-addressed evidence and verified state snapshots.
 - Rebuildable typed SurfaceGraph, EvidenceGraph, CoverageGraph and CodeGraph projections.
-- Per-graph replay checkpoints and deterministic restore/replay.
 - Read-only Git snapshots and incremental Tree-sitter Python indexing.
 - Provider-aware tokenizers, BM25, RRF, optional embeddings and bounded graph-aware retrieval.
 - Mandatory-context retention, dependency-aware context cut, stale-source handling and extractive provenance digests.
 - Objective/provider usage ledger with atomic reservations and budget limits.
 - Structured JSONL telemetry with sensitive-key redaction and reproducibility manifests.
+- Explicit authorization scope for local repositories and loopback lab origins.
+- Local HTTP GET/HEAD gateway with rate limits, request budget, kill switch and audit trail.
+- Independent evidence verifier requiring immutable SHA-256 evidence and verbatim proof quotes.
 
 ## Quick start
 
@@ -58,7 +60,7 @@ Optional tokenizer and embedding integrations:
 python -m pip install -e ".[tokenizers,embeddings]"
 ~~~
 
-Use TiktokenTokenizer for model/encoding-aware OpenAI token counts, HuggingFaceTokenizer for a locally cached Transformers tokenizer, or inject a provider SDK counter through CallableTokenizer. The default character heuristic is explicitly approximate.
+Local-lab authorization example: examples/local-lab.scope.example.json. The example must be edited with a real local repository path and a specific loopback lab origin before it can be loaded.
 
 ## Development workflow
 

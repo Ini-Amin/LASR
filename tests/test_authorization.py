@@ -1,0 +1,65 @@
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from lasr.authorization import AuthorizationContext, ScopeEnforcer, ScopeViolation
+
+
+def _scope(tmp_path, **overrides):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    data = {
+        "schema_version": 1,
+        "engagement_id": "lab-1",
+        "authorization_reference": "OWNER-APPROVAL-1",
+        "authorized_by": "owner",
+        "authorization_statement": "Read-only local lab testing.",
+        "environment": "lab",
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_until": "2027-01-01T00:00:00Z",
+        "allowed_repo_roots": [str(repo)],
+        "allowed_lab_origins": ["http://127.0.0.1:3000"],
+        "allowed_methods": ["GET", "HEAD"],
+        "max_requests": 10,
+        "requests_per_second": 1000,
+        "max_response_bytes": 4096,
+    }
+    data.update(overrides)
+    path = tmp_path / "scope.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path, repo
+
+
+def test_authorization_accepts_only_explicit_repo_and_loopback_origin(tmp_path):
+    path, repo = _scope(tmp_path)
+    policy = ScopeEnforcer(AuthorizationContext.load(path))
+    assert policy.authorize_repository(repo) == repo.resolve()
+    target = policy.authorize_url("http://127.0.0.1:3000/health", "GET")
+    assert target.host == "127.0.0.1"
+    assert target.request_target == "/health"
+    with pytest.raises(ScopeViolation, match="outside"):
+        policy.authorize_repository(tmp_path)
+
+
+def test_authorization_rejects_external_hosts_hostnames_and_state_changes(tmp_path):
+    path, _ = _scope(tmp_path)
+    policy = ScopeEnforcer(AuthorizationContext.load(path))
+    for url in ("https://example.com/", "http://localhost:3000/", "http://127.0.0.1:3001/"):
+        with pytest.raises(ScopeViolation):
+            policy.authorize_url(url)
+    with pytest.raises(ScopeViolation, match="not permitted"):
+        policy.authorize_url("http://127.0.0.1:3000/", "POST")
+
+
+def test_authorization_validity_window_is_enforced(tmp_path):
+    path, _ = _scope(tmp_path)
+    policy = ScopeEnforcer(AuthorizationContext.load(path))
+    expired = datetime(2028, 1, 1, tzinfo=timezone.utc)
+    with pytest.raises(ScopeViolation, match="validity"):
+        policy.authorize_url("http://127.0.0.1:3000/", now=expired)
+
+
+def test_scope_file_refuses_non_loopback_or_dns_origins(tmp_path):
+    with pytest.raises(ValueError, match="loopback"):
+        _scope(tmp_path, allowed_lab_origins=["http://example.com"])

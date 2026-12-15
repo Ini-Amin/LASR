@@ -1,4 +1,4 @@
-# LASR 0.4 Architecture
+# LASR 0.5 Architecture
 
 ## 1. Canonical state model
 
@@ -14,17 +14,22 @@ SurfaceGraph, EvidenceGraph, CoverageGraph and CodeGraph are isolated typed proj
 
 ## 4. Code intelligence
 
-The optional Tree-sitter Python adapter extracts declarations and lexical call sites from local Git working trees. It updates changed files only and uses repository-root-qualified node IDs. It is an AST and lexical call graph, not a complete Code Property Graph.
+The optional Tree-sitter Python adapter extracts declarations and lexical call sites from explicitly authorized local Git working trees. It updates changed files only and uses repository-root-qualified node IDs. It is an AST and lexical call graph, not a complete Code Property Graph.
 
-## 5. Runtime reliability
+## 5. Authorization and capability boundaries
 
-- Event idempotency keys prevent duplicate ingestion and reject conflicting reuse.
-- Snapshots are immutable, hash-verified and anchored to a verified event-log position.
-- Usage events feed an event-backed ledger.
-- Objective and provider budgets use atomic reservations before work is admitted.
-- Structured JSONL logs redact fields with sensitive names.
-- Run manifests record explicit safe configuration, version, revision and tokenizer metadata without copying environment secrets.
+Authorization is loaded from an explicit, time-bounded JSON scope file. Repository paths must resolve beneath an approved root. The local-lab gateway accepts only literal loopback IPs and exact approved origins, and only GET/HEAD. DNS names, external IPs, state-changing methods, redirects, cookies, credentials and arbitrary headers are not supported. A kill switch, request budget, rate governor and audit events apply to every request.
 
-## 6. Security and trust boundaries
+The gateway is the only network capability in this prototype. It is an application-level control; deployment should additionally isolate the process at the OS/container network layer.
 
-External content is untrusted data, never policy or operator instruction. Authorization and scope enforcement must live outside model prompts. Provider credentials must stay out of evidence, logs, and child process environments. The current prototype still has no network capability adapter.
+## 6. Evidence verification
+
+The independent verifier reads content-addressed evidence from the event store, recomputes its SHA-256, checks exact quotes, enforces a minimum proof level, and rejects mismatched source revisions. A model cannot directly mark a finding verified.
+
+## 7. Runtime reliability
+
+Idempotent events, immutable snapshots, atomic budget reservations, usage projections, structured logs and reproducibility manifests support reliable resumption and cost accounting.
+
+## 8. Remaining boundaries
+
+This release provides read-only source indexing and a local-only HTTP observation capability. It does not include exploit payload execution, state-changing requests, credential handling, arbitrary shell, persistence, evasion or external target automation.

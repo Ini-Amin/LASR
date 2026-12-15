@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+from .store import EventStore
+
+
+class VerificationError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class VerifiedFinding:
+    finding_id: str
+    evidence_sha256: str
+    proof_level: int
+    quotes: tuple[str, ...]
+    event_id: str
+
+
+class IndependentEvidenceVerifier:
+    """Deterministic verifier: a model claim is not proof without immutable matching evidence."""
+
+    def __init__(self, store: EventStore):
+        self.store = store
+
+    def verify(self, finding_id: str, evidence_sha256: str, quotes: list[str] | tuple[str, ...],
+               proof_level: int, *, source_revision: str | None = None,
+               current_source_revision: str | None = None) -> VerifiedFinding:
+        if not finding_id or not evidence_sha256:
+            raise VerificationError("finding ID and evidence hash are required")
+        if proof_level < 3:
+            raise VerificationError("verified status requires proof level 3 or higher")
+        if source_revision and current_source_revision and source_revision != current_source_revision:
+            raise VerificationError("source revision changed; evidence requires revalidation")
+        if not quotes or any(not isinstance(quote, str) or not quote for quote in quotes):
+            raise VerificationError("at least one non-empty verbatim quote is required")
+        body = self.store.get_evidence(evidence_sha256)
+        if body is None:
+            raise VerificationError("referenced evidence blob does not exist")
+        actual_hash = hashlib.sha256(body).hexdigest()
+        if actual_hash != evidence_sha256:
+            raise VerificationError("evidence content hash does not match its reference")
+        text = body.decode("utf-8", errors="replace")
+        missing = [quote for quote in quotes if quote not in text]
+        if missing:
+            raise VerificationError("one or more proof quotes do not occur verbatim in the evidence")
+        payload = {
+            "finding_id": finding_id,
+            "evidence_sha256": evidence_sha256,
+            "proof_level": proof_level,
+            "quotes": list(quotes),
+            "source_revision": source_revision,
+        }
+        event = self.store.append("finding.verified", payload,
+                                  idempotency_key=f"finding-verified:{finding_id}:{evidence_sha256}")
+        return VerifiedFinding(finding_id, evidence_sha256, proof_level, tuple(quotes), event.event_id)

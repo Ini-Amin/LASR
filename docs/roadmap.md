@@ -49,15 +49,16 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 - [x] Reproducibility manifests with safe configuration and integrity hash.
 - [x] Discriminator Review completed; see docs/reviews/p3-discriminator-review.md.
 
-## P4 — Authorized capabilities · PLANNED
+## P4 — Authorized capabilities · SHIPPED
 
-- [ ] Explicit authorization context and capability interface.
-- [ ] Scope enforcement outside the LLM.
-- [ ] Local-only network choke point, kill switch, rate limits and audit logs.
-- [ ] Read-only local source analysis adapter.
-- [ ] Isolated localhost lab adapter with safe, read-only request methods.
-- [ ] Independent evidence verifier bound to immutable evidence.
-- [ ] Discriminator Review and acceptance record.
+- [x] Explicit, time-bounded authorization context.
+- [x] Repository path enforcement outside the LLM.
+- [x] Local-only HTTP gateway with literal loopback IP and exact-origin checks.
+- [x] GET/HEAD-only request methods; redirects are never followed.
+- [x] Kill switch, request budget, rate governor and audit events.
+- [x] Read-only local Git/Tree-sitter source analysis capability.
+- [x] Independent evidence verifier bound to SHA-256 evidence and verbatim quotes.
+- [x] Discriminator Review completed; see docs/reviews/p4-discriminator-review.md.
 
 ## Benchmark gates
 
