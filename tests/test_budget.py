@@ -1,0 +1,59 @@
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from lasr.budget import BudgetExceeded, BudgetLedger
+from lasr.store import EventStore
+
+
+def test_usage_ledger_records_cost_and_redacts_metadata(tmp_path):
+    store = EventStore(tmp_path / "usage.db")
+    ledger = BudgetLedger(store)
+    row = ledger.record("objective-1", "provider-a", "model-x",
+                        input_tokens=100, output_tokens=20, cached_input_tokens=30,
+                        cost_usd=0.025, metadata={"region": "local", "api_key": "do-not-store"})
+    assert row["input_tokens"] == 100
+    assert row["cached_input_tokens"] == 30
+    assert "do-not-store" not in row["metadata_json"]
+    summary = ledger.summary(objective_id="objective-1")
+    assert summary["calls"] == 1
+    assert summary["cost_usd"] == 0.025
+    store.close()
+
+
+def test_budget_reservations_enforce_objective_and_provider_limits(tmp_path):
+    store = EventStore(tmp_path / "budget.db")
+    ledger = BudgetLedger(store)
+    ledger.set_budget("objective", "obj", max_cost_usd=0.5, max_input_tokens=1000)
+    ledger.set_budget("provider", "p", max_cost_usd=0.4)
+    reservation = ledger.reserve("obj", "p", estimated_cost_usd=0.3,
+                                 estimated_input_tokens=500, estimated_output_tokens=100)
+    with pytest.raises(BudgetExceeded):
+        ledger.reserve("obj", "p", estimated_cost_usd=0.2,
+                       estimated_input_tokens=100, estimated_output_tokens=10)
+    ledger.settle(reservation, model="m", input_tokens=400, output_tokens=50, cost_usd=0.25)
+    assert ledger.summary(provider="p")["calls"] == 1
+    store.close()
+
+
+def test_concurrent_reservations_cannot_overspend_budget(tmp_path):
+    path = tmp_path / "concurrent.db"
+    setup = EventStore(path)
+    BudgetLedger(setup).set_budget("objective", "obj", max_cost_usd=1.0)
+    setup.close()
+
+    def reserve_one(index):
+        store = EventStore(path)
+        try:
+            return BudgetLedger(store).reserve(
+                "obj", "provider", estimated_cost_usd=0.2,
+                estimated_input_tokens=1, estimated_output_tokens=1,
+                idempotency_key=f"reserve-{index}")
+        except BudgetExceeded:
+            return None
+        finally:
+            store.close()
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(reserve_one, range(10)))
+    assert sum(result is not None for result in results) == 5

@@ -72,12 +72,21 @@ class GraphProjection:
             "SELECT last_seq FROM projection_offsets WHERE projection_name=?", (self.projection_name,)).fetchone()
         return int(row["last_seq"]) if row else 0
 
+    @property
+    def last_projected_seq(self) -> int:
+        return self._last_seq()
+
     def _set_last_seq(self, seq: int) -> None:
         with self.store._db:
             self.store._db.execute(
                 "INSERT INTO projection_offsets(projection_name,last_seq) VALUES(?,?) "
                 "ON CONFLICT(projection_name) DO UPDATE SET last_seq=excluded.last_seq",
                 (self.projection_name, seq))
+
+    def set_projection_offset(self, seq: int) -> None:
+        if seq < 0:
+            raise ValueError("projection offset cannot be negative")
+        self._set_last_seq(seq)
 
     def project_pending(self, batch_size: int = 500) -> int:
         """Apply unapplied events. Replaying a batch after a crash is safe because reducers are idempotent."""
@@ -104,6 +113,39 @@ class GraphProjection:
             self.store._db.execute("DELETE FROM graph_nodes WHERE graph_kind=?", (self.graph_kind,))
             self.store._db.execute("DELETE FROM projection_offsets WHERE projection_name=?", (self.projection_name,))
         self.project_pending(batch_size=batch_size)
+
+    def export_state(self) -> dict[str, Any]:
+        nodes = [dict(row) for row in self.store._db.execute(
+            "SELECT * FROM graph_nodes WHERE graph_kind=? ORDER BY node_id", (self.graph_kind,)).fetchall()]
+        edges = [dict(row) for row in self.store._db.execute(
+            "SELECT * FROM graph_edges WHERE graph_kind=? ORDER BY source_id,target_id,relation", (self.graph_kind,)).fetchall()]
+        return {"graph_kind": self.graph_kind, "nodes": nodes, "edges": edges}
+
+    def load_state(self, state: dict[str, Any]) -> None:
+        if state.get("graph_kind") != self.graph_kind:
+            raise ValueError("snapshot graph kind does not match projection")
+        nodes, edges = state.get("nodes"), state.get("edges")
+        if not isinstance(nodes, list) or not isinstance(edges, list):
+            raise ValueError("invalid graph snapshot")
+        for node in nodes:
+            if node.get("graph_kind") != self.graph_kind:
+                raise ValueError("snapshot contains a node from another graph")
+        for edge in edges:
+            if edge.get("graph_kind") != self.graph_kind:
+                raise ValueError("snapshot contains an edge from another graph")
+        with self.store._db:
+            self.store._db.execute("DELETE FROM graph_edges WHERE graph_kind=?", (self.graph_kind,))
+            self.store._db.execute("DELETE FROM graph_nodes WHERE graph_kind=?", (self.graph_kind,))
+            for node in nodes:
+                self.store._db.execute(
+                    "INSERT INTO graph_nodes(node_id,node_type,label,attributes_json,source_revision,stale,updated_at,graph_kind) "
+                    "VALUES(?,?,?,?,?,?,?,?)",
+                    (node["node_id"], node["node_type"], node["label"], node["attributes_json"],
+                     node.get("source_revision"), node["stale"], node["updated_at"], self.graph_kind))
+            for edge in edges:
+                self.store._db.execute(
+                    "INSERT INTO graph_edges(source_id,target_id,relation,attributes_json,graph_kind) VALUES(?,?,?,?,?)",
+                    (edge["source_id"], edge["target_id"], edge["relation"], edge["attributes_json"], self.graph_kind))
 
     def upsert_node(self, node_id: str, node_type: str, label: str,
                     attributes: dict[str, Any] | None = None, source_revision: str | None = None) -> GraphNode:

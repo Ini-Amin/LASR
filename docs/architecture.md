@@ -1,8 +1,8 @@
-# LASR 0.3 Architecture
+# LASR 0.4 Architecture
 
 ## 1. Canonical state model
 
-The event store is the only canonical history. Each event contains an ID, type, timestamp, canonical JSON payload, previous hash, and event hash. Evidence bytes are stored separately by SHA-256 digest. Graphs are deterministic, rebuildable projections.
+The event store is the only canonical history. Events are append-only, hash-chained and optionally idempotent. Evidence bytes are stored separately by SHA-256 digest. Graphs and usage ledgers are deterministic projections.
 
 ## 2. Context compiler
 
@@ -10,35 +10,21 @@ For each reasoning objective, the compiler retains mandatory constraints, resolv
 
 ## 3. Typed graph projections
 
-- SurfaceGraph: repositories, hosts, services, routes, endpoints, parameters, identities and technologies.
-- EvidenceGraph: observations, hypotheses, evidence, findings, validations and reports.
-- CoverageGraph: objectives, surfaces, bug classes, actors, intents and coverage states.
-- CodeGraph: repositories, files, classes, functions, methods and call sites.
-
-All graph nodes and edges carry a graph kind and are derived from canonical events. Projection offsets allow incremental replay; reducers are idempotent so a crash before checkpoint advancement can safely replay a batch.
+SurfaceGraph, EvidenceGraph, CoverageGraph and CodeGraph are isolated typed projections. Per-projection offsets permit incremental replay. Reducers are idempotent so a crash before checkpoint advancement can safely replay a batch. Graph snapshots capture a projection at its last applied event sequence and replay later events during restore.
 
 ## 4. Code intelligence
 
-The optional Tree-sitter Python adapter extracts declarations and lexical call sites from local Git working trees. It updates changed files only, removes graph nodes for deleted or changed source, and records content hashes and repository revisions. Call resolution is intentionally conservative: a call edge is emitted only when a local short-name match is unique.
+The optional Tree-sitter Python adapter extracts declarations and lexical call sites from local Git working trees. It updates changed files only and uses repository-root-qualified node IDs. It is an AST and lexical call graph, not a complete Code Property Graph.
 
-This is an AST and lexical call graph, not a complete Code Property Graph. CFG, interprocedural data flow, taint propagation and other language frontends remain future extensions.
+## 5. Runtime reliability
 
-## 5. Git revision adapter
+- Event idempotency keys prevent duplicate ingestion and reject conflicting reuse.
+- Snapshots are immutable, hash-verified and anchored to a verified event-log position.
+- Usage events feed an event-backed ledger.
+- Objective and provider budgets use atomic reservations before work is admitted.
+- Structured JSONL logs redact fields with sensitive names.
+- Run manifests record explicit safe configuration, version, revision and tokenizer metadata without copying environment secrets.
 
-The Git adapter uses fixed, read-only Git commands with shell disabled. It hashes tracked and untracked non-ignored regular files, rejects symlinks and paths escaping the repository root, and compares hashes with the prior CodeGraph projection. It never fetches or changes branches.
+## 6. Security and trust boundaries
 
-## 6. Scheduler
-
-The prototype uses deterministic best-first ranking:
-
-priority = expected_utility * confidence / estimated_cost
-
-It enforces a global estimated-cost budget and returns one intent. It does not execute work.
-
-## 7. Staleness
-
-Age alone does not invalidate evidence. Revision mismatches are tied to source hashes. The CodeGraph indexer removes obsolete symbol/call nodes for a changed file and rebuilds only that file. Original evidence remains immutable.
-
-## 8. Security and trust boundaries
-
-External content is untrusted data, never policy or operator instruction. Authorization and scope enforcement must live outside model prompts. Provider credentials must stay out of evidence, logs, and child process environments. The current prototype has no network capabilities.
+External content is untrusted data, never policy or operator instruction. Authorization and scope enforcement must live outside model prompts. Provider credentials must stay out of evidence, logs, and child process environments. The current prototype still has no network capability adapter.

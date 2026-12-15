@@ -1,6 +1,6 @@
 # LASR — Lean Autonomous Security Researcher
 
-**Prototype v0.3.0 · Event-Sourced Graph Intelligence Runtime**
+**Prototype v0.4.0 · Event-Sourced Graph Intelligence Runtime**
 
 LASR is an experimental runtime for evidence-first security research. Its central design goal is to compile small, relevant, provenance-preserving contexts from durable event and graph state instead of replaying entire conversations into every model call.
 
@@ -11,21 +11,22 @@ LASR is an experimental runtime for evidence-first security research. Its centra
 | P0 — Runtime foundation | **SHIPPED** | Event store, immutable evidence, graph projection, context compiler and scheduler |
 | P1 — Context quality | **SHIPPED** | Tokenizer adapters, BM25, RRF, optional embeddings, graph-aware retrieval, replay and benchmark |
 | P2 — Graph intelligence | **SHIPPED** | Typed graph projections, replay checkpoints, Git revision adapter, incremental Tree-sitter Python CodeGraph |
-| P3 — Runtime reliability | **PLANNED** | Snapshots, idempotency, concurrency recovery, usage ledger and observability |
+| P3 — Runtime reliability | **SHIPPED** | Snapshots, idempotent ingestion, concurrent budget reservations, usage ledger, observability and manifests |
 | P4 — Authorized capabilities | **PLANNED** | Explicit authorization context, policy-enforced read-only adapters, local-lab boundary and independent evidence verifier |
 
 A phase is SHIPPED only after tests, acceptance criteria and a Discriminator Review. See docs/roadmap.md and docs/reviews/.
 
 ## Shipped capabilities
 
-- Append-only SHA-256 hash-chained event store and immutable content-addressed evidence.
-- Rebuildable, typed SurfaceGraph, EvidenceGraph, CoverageGraph and CodeGraph projections.
-- Per-graph projection checkpoints and deterministic event replay.
-- Read-only Git working-tree snapshots with content hashing and path/symlink checks.
-- Incremental Tree-sitter Python indexing for files, declarations and conservative lexical call edges.
+- Append-only hash-chained event store with idempotency-key conflict detection.
+- Immutable SHA-256 content-addressed evidence and verified state snapshots.
+- Rebuildable typed SurfaceGraph, EvidenceGraph, CoverageGraph and CodeGraph projections.
+- Per-graph replay checkpoints and deterministic restore/replay.
+- Read-only Git snapshots and incremental Tree-sitter Python indexing.
 - Provider-aware tokenizers, BM25, RRF, optional embeddings and bounded graph-aware retrieval.
 - Mandatory-context retention, dependency-aware context cut, stale-source handling and extractive provenance digests.
-- Deterministic context replay, offline retrieval benchmark and budgeted intent scheduler.
+- Objective/provider usage ledger with atomic reservations and budget limits.
+- Structured JSONL telemetry with sensitive-key redaction and reproducibility manifests.
 
 ## Quick start
 

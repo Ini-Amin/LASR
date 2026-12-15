@@ -38,14 +38,16 @@ A phase is SHIPPED only after implementation, tests, acceptance criteria, and a 
 
 Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends, and optional CodeQL/Joern execution adapters.
 
-## P3 — Runtime reliability · PLANNED
+## P3 — Runtime reliability · SHIPPED
 
-- [ ] Snapshot creation, verification and event replay.
-- [ ] Idempotent event ingestion and conflict detection.
-- [ ] Concurrency and crash-recovery tests.
-- [ ] Per-objective and per-provider usage/budget ledger.
-- [ ] Structured observability, run manifests and reproducibility metadata.
-- [ ] Discriminator Review and acceptance record.
+- [x] Immutable state snapshots anchored to event-log positions.
+- [x] Snapshot verification and graph restore with replay after checkpoint.
+- [x] Idempotent event ingestion and conflicting-key rejection.
+- [x] Concurrent budget reservations with objective/provider limits.
+- [x] Event-backed token/cost usage ledger.
+- [x] Structured JSONL observability with sensitive-key redaction.
+- [x] Reproducibility manifests with safe configuration and integrity hash.
+- [x] Discriminator Review completed; see docs/reviews/p3-discriminator-review.md.
 
 ## P4 — Authorized capabilities · PLANNED
 

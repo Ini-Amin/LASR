@@ -14,12 +14,24 @@ from .models import EventRecord
 GENESIS = "0" * 64
 
 
+class IdempotencyConflict(ValueError):
+    """An idempotency key was reused for a different event payload."""
+
+
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _event_hash_material(previous_hash: str, event_id: str, event_type: str,
+                         created_at: str, payload_json: str, idempotency_key: str | None) -> str:
+    parts = [previous_hash, event_id, event_type, created_at, payload_json]
+    if idempotency_key is not None:
+        parts.append(idempotency_key)
+    return "\n".join(parts)
 
 
 class EventStore:
@@ -33,7 +45,7 @@ class EventStore:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
-        self._db.execute("PRAGMA busy_timeout=5000")
+        self._db.execute("PRAGMA busy_timeout=10000")
         self._init_schema()
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
@@ -51,7 +63,8 @@ class EventStore:
                     created_at TEXT NOT NULL,
                     payload_json TEXT NOT NULL,
                     previous_hash TEXT NOT NULL,
-                    event_hash TEXT NOT NULL UNIQUE
+                    event_hash TEXT NOT NULL UNIQUE,
+                    idempotency_key TEXT
                 );
                 CREATE TABLE IF NOT EXISTS evidence_blobs (
                     sha256 TEXT PRIMARY KEY,
@@ -84,6 +97,47 @@ class EventStore:
                     projection_name TEXT PRIMARY KEY,
                     last_seq INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS state_snapshots (
+                    snapshot_id TEXT PRIMARY KEY,
+                    projection_name TEXT NOT NULL,
+                    last_seq INTEGER NOT NULL,
+                    last_event_hash TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    snapshot_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS usage_ledger (
+                    event_id TEXT PRIMARY KEY,
+                    objective_id TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL,
+                    output_tokens INTEGER NOT NULL,
+                    cached_input_tokens INTEGER NOT NULL,
+                    cost_usd REAL NOT NULL,
+                    created_at TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS usage_budgets (
+                    scope_type TEXT NOT NULL,
+                    scope_id TEXT NOT NULL,
+                    max_cost_usd REAL,
+                    max_input_tokens INTEGER,
+                    max_output_tokens INTEGER,
+                    PRIMARY KEY(scope_type, scope_id)
+                );
+                CREATE TABLE IF NOT EXISTS budget_reservations (
+                    reservation_id TEXT PRIMARY KEY,
+                    idempotency_key TEXT UNIQUE,
+                    objective_id TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    estimated_cost_usd REAL NOT NULL,
+                    estimated_input_tokens INTEGER NOT NULL,
+                    estimated_output_tokens INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_events_type_seq ON events(event_type, seq);
                 CREATE INDEX IF NOT EXISTS idx_graph_edges_target ON graph_edges(target_id);
                 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
@@ -94,51 +148,92 @@ class EventStore:
                     BEGIN SELECT RAISE(ABORT, 'evidence blobs are immutable'); END;
                 CREATE TRIGGER IF NOT EXISTS evidence_no_delete BEFORE DELETE ON evidence_blobs
                     BEGIN SELECT RAISE(ABORT, 'evidence blobs are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS snapshots_no_update BEFORE UPDATE ON state_snapshots
+                    BEGIN SELECT RAISE(ABORT, 'snapshots are immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS snapshots_no_delete BEFORE DELETE ON state_snapshots
+                    BEGIN SELECT RAISE(ABORT, 'snapshots are immutable'); END;
             """)
-            # Upgrade databases created by LASR 0.1/0.2 without changing their data.
+            # Upgrade databases created by earlier LASR prototypes.
+            self._ensure_column("events", "idempotency_key", "TEXT")
             self._ensure_column("graph_nodes", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
             self._ensure_column("graph_edges", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
-            # Index creation must happen after the columns are migrated on older databases.
+            self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_idempotency_key ON events(idempotency_key) WHERE idempotency_key IS NOT NULL")
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_nodes_kind_type ON graph_nodes(graph_kind, node_type)")
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_kind ON graph_edges(graph_kind)")
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_objective ON usage_ledger(objective_id, created_at)")
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage_ledger(provider, created_at)")
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_reservations_status_expiry ON budget_reservations(status, expires_at)")
 
-    def append(self, event_type: str, payload: dict[str, Any]) -> EventRecord:
+    def append(self, event_type: str, payload: dict[str, Any],
+               idempotency_key: str | None = None) -> EventRecord:
         if not event_type or not isinstance(payload, dict):
             raise ValueError("event_type and object payload are required")
-        event_id, created_at = str(uuid.uuid4()), _utc_now()
+        if idempotency_key is not None and (not idempotency_key.strip() or len(idempotency_key) > 256):
+            raise ValueError("idempotency_key must be non-empty and at most 256 characters")
         payload_json = _canonical(payload)
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
+                if idempotency_key is not None:
+                    existing = self._db.execute(
+                        "SELECT * FROM events WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+                    if existing is not None:
+                        if existing["event_type"] != event_type or existing["payload_json"] != payload_json:
+                            raise IdempotencyConflict("idempotency key was already used with a different event")
+                        self._db.commit()
+                        return EventRecord(int(existing["seq"]), existing["event_id"], existing["event_type"],
+                                           existing["created_at"], json.loads(existing["payload_json"]),
+                                           existing["previous_hash"], existing["event_hash"], existing["idempotency_key"])
+                event_id, created_at = str(uuid.uuid4()), _utc_now()
                 row = self._db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
                 previous_hash = row["event_hash"] if row else GENESIS
-                material = "\n".join((previous_hash, event_id, event_type, created_at, payload_json))
+                material = _event_hash_material(previous_hash, event_id, event_type, created_at, payload_json, idempotency_key)
                 event_hash = hashlib.sha256(material.encode()).hexdigest()
                 cursor = self._db.execute(
-                    "INSERT INTO events(event_id,event_type,created_at,payload_json,previous_hash,event_hash) VALUES(?,?,?,?,?,?)",
-                    (event_id, event_type, created_at, payload_json, previous_hash, event_hash))
+                    "INSERT INTO events(event_id,event_type,created_at,payload_json,previous_hash,event_hash,idempotency_key) VALUES(?,?,?,?,?,?,?)",
+                    (event_id, event_type, created_at, payload_json, previous_hash, event_hash, idempotency_key))
                 seq = int(cursor.lastrowid)
                 self._db.commit()
             except Exception:
                 self._db.rollback()
                 raise
-        return EventRecord(seq, event_id, event_type, created_at, payload, previous_hash, event_hash)
+        return EventRecord(seq, event_id, event_type, created_at, payload, previous_hash, event_hash, idempotency_key)
 
     def list_events(self, after_seq: int = 0, limit: int = 1000) -> list[EventRecord]:
         if after_seq < 0 or limit < 1:
             raise ValueError("after_seq must be >= 0 and limit must be >= 1")
         rows = self._db.execute("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (after_seq, limit)).fetchall()
         return [EventRecord(int(r["seq"]), r["event_id"], r["event_type"], r["created_at"],
-                            json.loads(r["payload_json"]), r["previous_hash"], r["event_hash"]) for r in rows]
+                            json.loads(r["payload_json"]), r["previous_hash"], r["event_hash"],
+                            r["idempotency_key"]) for r in rows]
 
-    def verify_chain(self) -> tuple[bool, int | None]:
+    def get_event(self, seq: int) -> EventRecord | None:
+        row = self._db.execute("SELECT * FROM events WHERE seq=?", (seq,)).fetchone()
+        if row is None:
+            return None
+        return EventRecord(int(row["seq"]), row["event_id"], row["event_type"], row["created_at"],
+                           json.loads(row["payload_json"]), row["previous_hash"], row["event_hash"],
+                           row["idempotency_key"])
+
+    def latest_event_position(self) -> tuple[int, str]:
+        row = self._db.execute("SELECT seq,event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        return (int(row["seq"]), row["event_hash"]) if row else (0, GENESIS)
+
+    def verify_chain(self, up_to_seq: int | None = None) -> tuple[bool, int | None]:
         previous = GENESIS
-        for row in self._db.execute("SELECT * FROM events ORDER BY seq").fetchall():
-            material = "\n".join((previous, row["event_id"], row["event_type"], row["created_at"], row["payload_json"]))
+        query = "SELECT * FROM events ORDER BY seq" if up_to_seq is None else "SELECT * FROM events WHERE seq <= ? ORDER BY seq"
+        rows = self._db.execute(query) .fetchall() if up_to_seq is None else self._db.execute(query, (up_to_seq,)).fetchall()
+        for row in rows:
+            material = _event_hash_material(previous, row["event_id"], row["event_type"], row["created_at"],
+                                            row["payload_json"], row["idempotency_key"])
             expected = hashlib.sha256(material.encode()).hexdigest()
             if row["previous_hash"] != previous or row["event_hash"] != expected:
                 return False, int(row["seq"])
             previous = row["event_hash"]
+        if up_to_seq is not None and rows and int(rows[-1]["seq"]) != up_to_seq:
+            return False, up_to_seq
+        if up_to_seq is not None and up_to_seq > 0 and not rows:
+            return False, up_to_seq
         return True, None
 
     def put_evidence(self, content: bytes, media_type: str = "application/octet-stream") -> str:

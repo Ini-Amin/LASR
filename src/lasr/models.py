@@ -13,6 +13,7 @@ class EventRecord:
     payload: dict[str, Any]
     previous_hash: str
     event_hash: str
+    idempotency_key: str | None = None
 
 
 @dataclass(frozen=True)
