@@ -64,20 +64,22 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 
 ## P5 — Target Trust & Deception Intelligence (TTDA) · PLANNED
 
-Goal: determine whether an authorized target and its observations are sufficiently trustworthy for the next permitted action. This is a safety and evidence-quality system, not a honeypot-evasion feature.
+**Design gate complete:** the technical specification and design Discriminator Review are recorded. Implementation has not started; P5 is not SHIPPED.
 
-- [ ] Define a versioned target-trust assessment schema with explicit states for trusted, unknown, suspicious and confirmed deception; do not equate missing evidence with a honeypot.
-- [ ] Add evidence-linked deception indicators for known decoys, suspicious artifacts, canary signals and inconsistent service observations.
-- [ ] Add identity consistency checks across authorized asset identity, DNS, TLS and service metadata where collection is explicitly permitted.
-- [ ] Add asset-relationship consistency checks using SurfaceGraph and EvidenceGraph.
-- [ ] Separate heuristic signal weights, confidence, and calibrated probabilities; do not label an uncalibrated score as a probability.
-- [ ] Enforce policy outcomes outside the LLM: continue within scope, restrict to safe read-only actions, pause, or require human review.
-- [ ] Preserve raw observations and evidence; redact only at explicit report/task finalization.
-- [ ] Build a local synthetic deception benchmark with held-out decoys and ordinary-service controls.
-- [ ] Measure precision, recall, false-positive/negative rates, calibration, detection latency, evidence completeness and policy correctness.
-- [ ] Complete acceptance tests and Discriminator Review before marking P5 SHIPPED.
+- [x] Define the threat model, trust states, event/data contracts, scoring boundaries and policy model.
+- [x] Complete design-only Discriminator Review; see docs/reviews/p5-ttda-design-discriminator-review.md.
+- [x] Specify a local synthetic deception benchmark and pre-registered acceptance targets; see docs/benchmarks/ttda-synthetic.md.
+- [ ] Add typed observation, signal, assessment and policy-decision models with engagement isolation.
+- [ ] Add idempotent, replayable trust events and evidence-linked projections.
+- [ ] Add versioned offline fingerprint pack with provenance and digest verification.
+- [ ] Add passive, evidence-backed deception and consistency detectors over existing authorized observations.
+- [ ] Add correlation-aware scoring, evidence coverage and explicit uncertainty states.
+- [ ] Add deterministic policy enforcement outside the LLM; TTDA can restrict or pause, never expand scope.
+- [ ] Add stale-assessment invalidation, fail-closed behavior and cross-engagement isolation.
+- [ ] Implement the synthetic benchmark, held-out split and required metrics.
+- [ ] Pass implementation-level Discriminator Review with no unresolved critical/high findings before marking P5 SHIPPED.
 
-Safety boundary: do not build stealth, evasion, anti-detection, or deception-bypass behavior. Uncertainty should lead to bounded activity or a pause, not attempts to defeat monitoring.
+Safety boundary: no stealth, anti-detection, honeypot bypass, deception evasion, interaction with suspected traps, or new external network collection. Uncertainty leads to bounded activity or a pause.
 
 ## P6 — Advanced Code & Context Intelligence · PLANNED
 

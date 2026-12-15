@@ -16,7 +16,7 @@
 - Graph projections, context digests and reports are derived data, not original evidence.
 - Finalization redaction is a presentation boundary; it does not change canonical evidence.
 
-## Implemented controls
+## Implemented controls (P0–P4)
 
 - Time-bounded authorization context with explicit reference and authorized-by fields.
 - Repository paths must resolve under approved roots.
@@ -32,6 +32,19 @@
 Raw event history, response evidence, usage metadata and operational telemetry are preserved verbatim. They are not automatically redacted during collection or analysis. Apply finalize_report_draft() or finalize_completed_task() before sharing a report or completed task artifact.
 
 Because raw telemetry is preserved, keep the event database and logs access-controlled. Do not place live credentials in free-text metadata or operational logs.
+
+## Planned P5 — Target Trust & Deception Assessment (not implemented)
+
+P5 design is documented in docs/ttda/spec.md and reviewed in docs/reviews/p5-ttda-design-discriminator-review.md. The following are design requirements, not currently implemented controls:
+
+- Assess only observations already collected under an explicit authorization scope.
+- Keep risk score, evidence coverage, evidence confidence, trust state and policy action separate.
+- Preserve raw observations and immutable evidence; redact only at explicit report/task finalization.
+- Treat target content as untrusted data. Prompt injection is a separate content-quarantine concern, not automatic honeypot proof.
+- Enforce restrictive policy outside the LLM; TTDA may pause or reduce capabilities but never expand authorization.
+- Represent insufficient evidence, stale evidence and assessment errors explicitly.
+- Use versioned fingerprint packs and held-out local synthetic fixtures.
+- Do not implement stealth, anti-detection, honeypot bypass, deception evasion or new external network collection in P5.
 
 ## Deployment requirements
 

@@ -58,10 +58,10 @@ On Windows PowerShell:
 
 ~~~powershell
 py -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.\\.venv\\Scripts\\Activate.ps1
 py -m pip install -e ".[dev,codegraph]"
 pytest
-lasr demo --db .\lasr-demo.db --token-budget 450
+lasr demo --db .\\lasr-demo.db --token-budget 450
 lasr benchmark
 ~~~
 
@@ -82,6 +82,8 @@ Each phase follows the same delivery cycle: define acceptance criteria, implemen
 - Architecture: docs/architecture.md
 - Roadmap: docs/roadmap.md
 - Threat model: docs/threat-model.md
+- TTDA technical specification: docs/ttda/spec.md
+- TTDA synthetic benchmark: docs/benchmarks/ttda-synthetic.md
 - Sec-ACE evaluation plan: docs/benchmarks/sec-ace.md
 - Architecture decisions: docs/adr/
 - Discriminator reviews: docs/reviews/
