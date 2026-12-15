@@ -22,8 +22,8 @@ _TEXT_PATTERNS = (
     (re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@"),
      r"\1[REDACTED]@"),
     # Other authentication header schemes may contain several parameters.
-    (re.compile(r"(?im)^([ \t]*(?:proxy-)?authorization[ \t]*:[ \t]*)(?!(?:Bearer|Basic)[ \t])[^\r\n]+"),
-     r"\1[REDACTED]"),
+    (re.compile(r"(?im)^([ \t]*(?:proxy-)?authorization[ \t]*:)(?![ \t]*(?:Bearer|Basic)[ \t])([ \t]*)[^\r\n]+"),
+     r"\1\2[REDACTED]"),
     # Standalone credential assignments, including token fields.
     (re.compile(r"""(?i)\b((?:session[_-]?token|token|aws[_-]?secret[_-]?access[_-]?key|signing[_-]?key)\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)"""),
      r"\1[REDACTED]"),
