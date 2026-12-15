@@ -36,6 +36,11 @@ class EventStore:
         self._db.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
 
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        names = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+        if column not in names:
+            self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
     def _init_schema(self) -> None:
         with self._db:
             self._db.executescript("""
@@ -62,19 +67,27 @@ class EventStore:
                     attributes_json TEXT NOT NULL,
                     source_revision TEXT,
                     stale INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    graph_kind TEXT NOT NULL DEFAULT 'generic'
                 );
                 CREATE TABLE IF NOT EXISTS graph_edges (
                     source_id TEXT NOT NULL,
                     target_id TEXT NOT NULL,
                     relation TEXT NOT NULL,
                     attributes_json TEXT NOT NULL,
+                    graph_kind TEXT NOT NULL DEFAULT 'generic',
                     PRIMARY KEY (source_id, target_id, relation),
                     FOREIGN KEY (source_id) REFERENCES graph_nodes(node_id),
                     FOREIGN KEY (target_id) REFERENCES graph_nodes(node_id)
                 );
+                CREATE TABLE IF NOT EXISTS projection_offsets (
+                    projection_name TEXT PRIMARY KEY,
+                    last_seq INTEGER NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_events_type_seq ON events(event_type, seq);
                 CREATE INDEX IF NOT EXISTS idx_graph_edges_target ON graph_edges(target_id);
+                CREATE INDEX IF NOT EXISTS idx_graph_nodes_kind_type ON graph_nodes(graph_kind, node_type);
+                CREATE INDEX IF NOT EXISTS idx_graph_edges_kind ON graph_edges(graph_kind);
                 CREATE TRIGGER IF NOT EXISTS events_no_update BEFORE UPDATE ON events
                     BEGIN SELECT RAISE(ABORT, 'events are append-only'); END;
                 CREATE TRIGGER IF NOT EXISTS events_no_delete BEFORE DELETE ON events
@@ -84,6 +97,11 @@ class EventStore:
                 CREATE TRIGGER IF NOT EXISTS evidence_no_delete BEFORE DELETE ON evidence_blobs
                     BEGIN SELECT RAISE(ABORT, 'evidence blobs are immutable'); END;
             """)
+            # Upgrade databases created by LASR 0.1/0.2 without changing their data.
+            self._ensure_column("graph_nodes", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
+            self._ensure_column("graph_edges", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_nodes_kind_type ON graph_nodes(graph_kind, node_type)")
+            self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_kind ON graph_edges(graph_kind)")
 
     def append(self, event_type: str, payload: dict[str, Any]) -> EventRecord:
         if not event_type or not isinstance(payload, dict):

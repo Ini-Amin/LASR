@@ -5,81 +5,152 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 
-from .models import GraphEdge, GraphNode
+from .models import EventRecord, GraphEdge, GraphNode
 from .store import EventStore
 
 
 class GraphProjection:
-    """Typed SQLite graph projection rebuilt from canonical graph events."""
+    """Replayable, typed graph projection derived from canonical events."""
 
-    def __init__(self, store: EventStore):
+    def __init__(self, store: EventStore, graph_kind: str = "generic"):
+        if not graph_kind:
+            raise ValueError("graph_kind is required")
         self.store = store
+        self.graph_kind = graph_kind
+        self.projection_name = f"graph:{graph_kind}"
 
-    def apply_event(self, event_type: str, payload: dict[str, Any]) -> None:
-        now = datetime.now(timezone.utc).isoformat()
+    def apply_event(self, event_type: str, payload: dict[str, Any], created_at: str | None = None) -> None:
+        kind = payload.get("graph_kind", "generic")
+        if kind != self.graph_kind:
+            return
+        event_time = created_at or datetime.now(timezone.utc).isoformat()
         if event_type == "graph.node.upserted":
             attrs = json.dumps(payload.get("attributes", {}), sort_keys=True, separators=(",", ":"))
             with self.store._db:
                 self.store._db.execute(
-                    "INSERT INTO graph_nodes(node_id,node_type,label,attributes_json,source_revision,stale,updated_at) VALUES(?,?,?,?,?,0,?) "
-                    "ON CONFLICT(node_id) DO UPDATE SET node_type=excluded.node_type,label=excluded.label,attributes_json=excluded.attributes_json,source_revision=excluded.source_revision,stale=0,updated_at=excluded.updated_at",
-                    (payload["node_id"], payload["node_type"], payload["label"], attrs, payload.get("source_revision"), now))
+                    "INSERT INTO graph_nodes(node_id,node_type,label,attributes_json,source_revision,stale,updated_at,graph_kind) "
+                    "VALUES(?,?,?,?,?,0,?,?) ON CONFLICT(node_id) DO UPDATE SET "
+                    "node_type=excluded.node_type,label=excluded.label,attributes_json=excluded.attributes_json,"
+                    "source_revision=excluded.source_revision,stale=0,updated_at=excluded.updated_at,graph_kind=excluded.graph_kind",
+                    (payload["node_id"], payload["node_type"], payload["label"], attrs,
+                     payload.get("source_revision"), event_time, kind))
         elif event_type == "graph.edge.upserted":
             attrs = json.dumps(payload.get("attributes", {}), sort_keys=True, separators=(",", ":"))
             with self.store._db:
                 self.store._db.execute(
-                    "INSERT INTO graph_edges(source_id,target_id,relation,attributes_json) VALUES(?,?,?,?) "
-                    "ON CONFLICT(source_id,target_id,relation) DO UPDATE SET attributes_json=excluded.attributes_json",
-                    (payload["source_id"], payload["target_id"], payload["relation"], attrs))
+                    "INSERT INTO graph_edges(source_id,target_id,relation,attributes_json,graph_kind) VALUES(?,?,?,?,?) "
+                    "ON CONFLICT(source_id,target_id,relation) DO UPDATE SET attributes_json=excluded.attributes_json,graph_kind=excluded.graph_kind",
+                    (payload["source_id"], payload["target_id"], payload["relation"], attrs, kind))
         elif event_type == "graph.node.stale_marked":
             with self.store._db:
-                self.store._db.execute("UPDATE graph_nodes SET stale=1,updated_at=? WHERE node_id=? AND source_revision IS NOT NULL AND source_revision != ?",
-                                       (now, payload["node_id"], payload["current_revision"]))
+                self.store._db.execute(
+                    "UPDATE graph_nodes SET stale=1,updated_at=? WHERE node_id=? AND graph_kind=? "
+                    "AND source_revision IS NOT NULL AND source_revision != ?",
+                    (event_time, payload["node_id"], kind, payload["current_revision"]))
+        elif event_type == "graph.node.deleted":
+            node_id = payload["node_id"]
+            with self.store._db:
+                self.store._db.execute(
+                    "DELETE FROM graph_edges WHERE graph_kind=? AND (source_id=? OR target_id=?)",
+                    (kind, node_id, node_id))
+                self.store._db.execute("DELETE FROM graph_nodes WHERE node_id=? AND graph_kind=?", (node_id, kind))
 
-    def rebuild(self) -> None:
+    def apply_record(self, event: EventRecord) -> None:
+        self.apply_event(event.event_type, event.payload, event.created_at)
+
+    def _last_seq(self) -> int:
+        row = self.store._db.execute(
+            "SELECT last_seq FROM projection_offsets WHERE projection_name=?", (self.projection_name,)).fetchone()
+        return int(row["last_seq"]) if row else 0
+
+    def _set_last_seq(self, seq: int) -> None:
         with self.store._db:
-            self.store._db.execute("DELETE FROM graph_edges")
-            self.store._db.execute("DELETE FROM graph_nodes")
-        cursor = 0
+            self.store._db.execute(
+                "INSERT INTO projection_offsets(projection_name,last_seq) VALUES(?,?) "
+                "ON CONFLICT(projection_name) DO UPDATE SET last_seq=excluded.last_seq",
+                (self.projection_name, seq))
+
+    def project_pending(self, batch_size: int = 500) -> int:
+        """Apply unapplied events. Replaying a batch after a crash is safe because reducers are idempotent."""
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        cursor = self._last_seq()
+        applied = 0
         while True:
-            batch = self.store.list_events(after_seq=cursor, limit=1000)
+            batch = self.store.list_events(after_seq=cursor, limit=batch_size)
             if not batch:
                 break
             for event in batch:
-                self.apply_event(event.event_type, event.payload)
+                self.apply_record(event)
                 cursor = event.seq
+                self._set_last_seq(cursor)
+                applied += 1
+            if len(batch) < batch_size:
+                break
+        return applied
+
+    def rebuild(self, batch_size: int = 500) -> None:
+        with self.store._db:
+            self.store._db.execute("DELETE FROM graph_edges WHERE graph_kind=?", (self.graph_kind,))
+            self.store._db.execute("DELETE FROM graph_nodes WHERE graph_kind=?", (self.graph_kind,))
+            self.store._db.execute("DELETE FROM projection_offsets WHERE projection_name=?", (self.projection_name,))
+        self.project_pending(batch_size=batch_size)
 
     def upsert_node(self, node_id: str, node_type: str, label: str,
                     attributes: dict[str, Any] | None = None, source_revision: str | None = None) -> GraphNode:
         if not node_id or not node_type:
             raise ValueError("node_id and node_type are required")
-        payload = {"node_id": node_id, "node_type": node_type, "label": label,
+        payload = {"graph_kind": self.graph_kind, "node_id": node_id, "node_type": node_type, "label": label,
                    "attributes": attributes or {}, "source_revision": source_revision}
-        self.store.append("graph.node.upserted", payload)
-        self.apply_event("graph.node.upserted", payload)
+        event = self.store.append("graph.node.upserted", payload)
+        self.apply_record(event)
         return self.get_node(node_id)  # type: ignore[return-value]
 
     def get_node(self, node_id: str) -> GraphNode | None:
-        row = self.store._db.execute("SELECT * FROM graph_nodes WHERE node_id=?", (node_id,)).fetchone()
+        row = self.store._db.execute(
+            "SELECT * FROM graph_nodes WHERE node_id=? AND graph_kind=?", (node_id, self.graph_kind)).fetchone()
         if row is None:
             return None
         return GraphNode(row["node_id"], row["node_type"], row["label"], json.loads(row["attributes_json"]),
-                         row["source_revision"], bool(row["stale"]))
+                         row["source_revision"], bool(row["stale"]), row["graph_kind"])
+
+    def list_nodes(self, node_type: str | None = None) -> list[GraphNode]:
+        if node_type is None:
+            rows = self.store._db.execute(
+                "SELECT * FROM graph_nodes WHERE graph_kind=? ORDER BY node_id", (self.graph_kind,)).fetchall()
+        else:
+            rows = self.store._db.execute(
+                "SELECT * FROM graph_nodes WHERE graph_kind=? AND node_type=? ORDER BY node_id",
+                (self.graph_kind, node_type)).fetchall()
+        return [GraphNode(row["node_id"], row["node_type"], row["label"], json.loads(row["attributes_json"]),
+                          row["source_revision"], bool(row["stale"]), row["graph_kind"]) for row in rows]
 
     def add_edge(self, source_id: str, target_id: str, relation: str,
                  attributes: dict[str, Any] | None = None) -> GraphEdge:
-        payload = {"source_id": source_id, "target_id": target_id, "relation": relation, "attributes": attributes or {}}
-        self.store.append("graph.edge.upserted", payload)
-        self.apply_event("graph.edge.upserted", payload)
-        return GraphEdge(source_id, target_id, relation, attributes or {})
+        if self.get_node(source_id) is None or self.get_node(target_id) is None:
+            raise ValueError("both edge endpoints must exist in the same graph projection")
+        payload = {"graph_kind": self.graph_kind, "source_id": source_id, "target_id": target_id,
+                   "relation": relation, "attributes": attributes or {}}
+        event = self.store.append("graph.edge.upserted", payload)
+        self.apply_record(event)
+        return GraphEdge(source_id, target_id, relation, attributes or {}, self.graph_kind)
+
+    def delete_node(self, node_id: str) -> bool:
+        if self.get_node(node_id) is None:
+            return False
+        event = self.store.append("graph.node.deleted", {"graph_kind": self.graph_kind, "node_id": node_id})
+        self.apply_record(event)
+        return True
 
     def mark_revision_stale(self, source_id: str, current_revision: str) -> int:
-        payload = {"node_id": source_id, "current_revision": current_revision}
-        self.store.append("graph.node.stale_marked", payload)
         before = self.get_node(source_id)
-        self.apply_event("graph.node.stale_marked", payload)
+        if before is None or before.source_revision is None or before.source_revision == current_revision:
+            return 0
+        payload = {"graph_kind": self.graph_kind, "node_id": source_id, "current_revision": current_revision}
+        event = self.store.append("graph.node.stale_marked", payload)
+        self.apply_record(event)
         after = self.get_node(source_id)
-        return int(before is not None and after is not None and before.stale != after.stale)
+        return int(after is not None and after.stale and not before.stale)
 
     def distance_map(self, start_ids: list[str] | tuple[str, ...], max_depth: int = 2) -> dict[str, int]:
         """Return shortest undirected edge distance from any seed, bounded by max_depth."""
@@ -97,8 +168,8 @@ class GraphProjection:
             if depth >= max_depth:
                 continue
             rows = self.store._db.execute(
-                "SELECT source_id,target_id FROM graph_edges WHERE source_id=? OR target_id=?",
-                (current, current)).fetchall()
+                "SELECT source_id,target_id FROM graph_edges WHERE graph_kind=? AND (source_id=? OR target_id=?)",
+                (self.graph_kind, current, current)).fetchall()
             for row in rows:
                 other = row["target_id"] if row["source_id"] == current else row["source_id"]
                 if other not in distances:
@@ -112,3 +183,35 @@ class GraphProjection:
         distances = self.distance_map([start_id], max_depth=depth)
         ordered = sorted(distances.items(), key=lambda pair: (pair[1], pair[0]))[:limit]
         return [node for node_id, _ in ordered if (node := self.get_node(node_id)) is not None]
+
+
+class _TypedGraph(GraphProjection):
+    allowed_node_types: frozenset[str] = frozenset()
+
+    def upsert_node(self, node_id: str, node_type: str, label: str,
+                    attributes: dict[str, Any] | None = None, source_revision: str | None = None) -> GraphNode:
+        if node_type not in self.allowed_node_types:
+            raise ValueError(f"{node_type!r} is not valid in the {self.graph_kind} graph")
+        return super().upsert_node(node_id, node_type, label, attributes, source_revision)
+
+
+class SurfaceGraph(_TypedGraph):
+    allowed_node_types = frozenset({"repository", "host", "service", "route", "endpoint", "parameter",
+                                    "identity", "auth_context", "technology"})
+
+    def __init__(self, store: EventStore):
+        super().__init__(store, "surface")
+
+
+class EvidenceGraph(_TypedGraph):
+    allowed_node_types = frozenset({"observation", "hypothesis", "evidence", "finding", "validation", "report"})
+
+    def __init__(self, store: EventStore):
+        super().__init__(store, "evidence")
+
+
+class CoverageGraph(_TypedGraph):
+    allowed_node_types = frozenset({"objective", "surface", "bug_class", "actor", "coverage", "intent"})
+
+    def __init__(self, store: EventStore):
+        super().__init__(store, "coverage")

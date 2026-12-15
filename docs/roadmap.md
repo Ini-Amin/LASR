@@ -27,15 +27,16 @@ A phase is SHIPPED only after implementation, tests, acceptance criteria, and a 
 - [x] Offline retrieval benchmark with recall and budget metrics.
 - [x] Discriminator Review completed; see docs/reviews/p1-discriminator-review.md.
 
-## P2 — Graph intelligence · PLANNED
+## P2 — Graph intelligence · SHIPPED
 
-- [ ] Deterministic event-to-projection reducers with replayable checkpoints.
-- [ ] Typed SurfaceGraph, EvidenceGraph, CoverageGraph and optional CodeGraph.
-- [ ] Git revision adapter and dependency-aware invalidation.
-- [ ] Tree-sitter parser adapter for local source repositories.
-- [ ] Incremental symbol, call and dependency graph updates.
-- [ ] Optional CodeQL / Joern integrations where supported.
-- [ ] Discriminator Review and acceptance record.
+- [x] Deterministic event-to-projection reducers with replayable per-graph checkpoints.
+- [x] Typed SurfaceGraph, EvidenceGraph, CoverageGraph and CodeGraph projections.
+- [x] Read-only Git revision adapter with content hashing and symlink/path containment checks.
+- [x] Tree-sitter Python parser for declarations and lexical call sites.
+- [x] Incremental CodeGraph updates for changed and removed files.
+- [x] Discriminator Review completed; see docs/reviews/p2-discriminator-review.md.
+
+Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends, and optional CodeQL/Joern execution adapters.
 
 ## P3 — Runtime reliability · PLANNED
 

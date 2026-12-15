@@ -23,6 +23,7 @@ class GraphNode:
     attributes: dict[str, Any] = field(default_factory=dict)
     source_revision: str | None = None
     stale: bool = False
+    graph_kind: str = "generic"
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,7 @@ class GraphEdge:
     target_id: str
     relation: str
     attributes: dict[str, Any] = field(default_factory=dict)
+    graph_kind: str = "generic"
 
 
 @dataclass(frozen=True)
