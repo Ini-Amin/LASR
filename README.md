@@ -87,6 +87,7 @@ Each phase follows the same delivery cycle: define acceptance criteria, implemen
 - Sec-ACE evaluation plan: docs/benchmarks/sec-ace.md
 - Architecture decisions: docs/adr/
 - Discriminator reviews: docs/reviews/
+- Release quality gate: docs/reviews/quality-gate.md
 
 ## License
 

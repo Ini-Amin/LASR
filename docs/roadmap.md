@@ -130,6 +130,8 @@ See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
 
 ## Cross-phase benchmark and delivery gates
 
+For P5 onward, the offline release-evidence gate checks phase order, acceptance checklists, consistent status documents, and implementation-review records. See docs/reviews/quality-gate.md. A passing gate is not independent verification of the underlying claims.
+
 - Every phase has explicit acceptance criteria, regression tests and a Discriminator Review.
 - A phase is not SHIPPED because code was committed or a single CI run passed; the review must assess correctness, security boundaries and documented limitations.
 - Measure actual provider token counts when available. Character-based estimates are not billing-grade.
