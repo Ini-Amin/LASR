@@ -15,11 +15,15 @@ SENSITIVE_FIELD_NAMES = frozenset({
 })
 
 _TEXT_PATTERNS = (
+    (
+        re.compile(r"(?i)\b(authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._~+/-]{8,}"),
+        r"\1[REDACTED]",
+    ),
     (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/-]{8,}"), r"\1[REDACTED]"),
     (re.compile(r"(?i)\b(Basic\s+)[A-Za-z0-9+/=]{8,}"), r"\1[REDACTED]"),
     (
         re.compile(
-            r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization|cookie)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)"""
+            r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization|cookie)\s*([=:])\s*(?!(?:Bearer|Basic)\s)(?:"[^"]*"|'[^']*'|[^\s,;&]+)"""
         ),
         r"\1\2[REDACTED]",
     ),
@@ -43,7 +47,7 @@ def is_sensitive_field_name(key: Any) -> bool:
     normalised = _normalise_key(key)
     return normalised in SENSITIVE_FIELD_NAMES or normalised.endswith((
         "password", "passwd", "secret", "apikey", "accesstoken", "refreshtoken",
-        "authorization", "cookie", "credential", "privatekey",
+        "token", "authorization", "cookie", "credential", "privatekey",
     ))
 
 
