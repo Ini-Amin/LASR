@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sys
@@ -11,6 +12,9 @@ from .context import ContextCompiler
 from .demo import run_demo
 from .engine import HuntConfig, HuntEngine
 from .llm import OpenAICompatibleProvider
+from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
+                        preset_defaults, resolve_hunt_providers,
+                        resolve_provider_for_role, check_profile)
 from .replay import replay_context
 from .store import EventStore
 from .team import TeamEngine
@@ -21,8 +25,8 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
         "hunt", help="run an autonomous hunt against an in-scope target",
         description="Autonomous security research loop. Scope is an explicit host "
                     "allowlist; every HTTP request carries the identification header. "
-                    "LLM config comes from LASR_LLM_BASE_URL / LASR_LLM_API_KEY / "
-                    "LASR_LLM_MODEL unless flags override.")
+                    "LLM config comes from flags, legacy LASR_LLM_* env vars, or a "
+                    "saved provider profile (run `lasr init`).")
     hunt.add_argument("--target", help="target URL; its host enters the scope allowlist")
     hunt.add_argument("--scope", action="append", default=[],
                       help="extra in-scope host or *.wildcard (repeatable, comma lists ok)")
@@ -35,7 +39,10 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="team = planner/worker split (default); single = v1 loop")
     hunt.add_argument("--workers", type=int, default=2, help="parallel workers in team mode")
     hunt.add_argument("--max-rounds", type=int, default=10, help="planner rounds in team mode")
-    hunt.add_argument("--model", help="LLM model (default LASR_LLM_MODEL)")
+    hunt.add_argument("--provider", help="saved provider profile for both roles")
+    hunt.add_argument("--planner-provider", help="saved provider profile for the planner")
+    hunt.add_argument("--worker-provider", help="saved provider profile for workers")
+    hunt.add_argument("--model", help="LLM model (default LASR_LLM_MODEL or profile model)")
     hunt.add_argument("--planner-model",
                       help="planner model (default LASR_PLANNER_MODEL, then --model/LASR_LLM_MODEL)")
     hunt.add_argument("--worker-model",
@@ -69,6 +76,269 @@ def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
     return planner, worker
 
 
+def _provider_from_spec(spec, timeout: float | None):
+    return OpenAICompatibleProvider(
+        model=spec.model, base_url=spec.base_url, api_key=spec.api_key,
+        timeout=timeout if timeout is not None else float(
+            os.environ.get("LASR_LLM_TIMEOUT", "120")),
+        reasoning_effort=spec.reasoning_effort or None)
+
+
+def _add_provider(sub: argparse._SubParsersAction) -> None:
+    provider = sub.add_parser("provider", help="manage reusable provider profiles")
+    psub = provider.add_subparsers(dest="provider_command", required=True)
+
+    add = psub.add_parser("add", help="add or update a provider profile")
+    add.add_argument("name", nargs="?")
+    add.add_argument("--preset", choices=sorted(PRESETS))
+    add.add_argument("--base-url")
+    add.add_argument("--protocol", default="openai")
+    add.add_argument("--api-key-env", help="environment variable holding the API key")
+    add.add_argument("--api-key", help="store the API key in the profile file (mode 600)")
+    add.add_argument("--model")
+    add.add_argument("--planner-model")
+    add.add_argument("--worker-model")
+    add.add_argument("--reasoning-effort")
+    add.add_argument("--default", action="store_true")
+    add.add_argument("--no-fetch", action="store_true", help="do not call GET /models")
+
+    lst = psub.add_parser("list", help="list saved provider profiles")
+    lst.add_argument("--json", action="store_true")
+
+    show = psub.add_parser("show", help="show one profile without its key")
+    show.add_argument("name")
+
+    test = psub.add_parser("test", help="test a profile with GET /models")
+    test.add_argument("name")
+
+    use = psub.add_parser("use", help="set the default provider profile")
+    use.add_argument("name")
+
+    remove = psub.add_parser("remove", help="remove a provider profile")
+    remove.add_argument("name")
+
+
+def _prompt(label: str, default: str = "") -> str:
+    suffix = f" [{default}]" if default else ""
+    try:
+        answer = input(f"{label}{suffix}: ").strip()
+    except EOFError:
+        answer = ""
+    return answer or default
+
+
+def _choose_model(models: list[str], default: str = "") -> str:
+    if not models:
+        return default
+    print("Available models:")
+    for index, model in enumerate(models, 1):
+        print(f"  {index}. {model}")
+    if not sys.stdin.isatty():
+        return default or models[0]
+    answer = _prompt("Choose model number or name", default or "1")
+    if answer.isdigit() and 1 <= int(answer) <= len(models):
+        return models[int(answer) - 1]
+    return answer
+
+
+def _key_for_profile(profile: ProviderProfile) -> str:
+    return profile.resolve_api_key()
+
+
+def _cmd_provider(args: argparse.Namespace) -> None:
+    store = ProviderStore()
+    if args.provider_command == "list":
+        profiles = store.profiles()
+        default = store.default_name()
+        rows = []
+        for name in sorted(profiles):
+            public = profiles[name].public_dict()
+            public["default"] = name == default
+            rows.append(public)
+        if args.json:
+            print(json.dumps(rows, indent=2))
+            return
+        if not rows:
+            print("No provider profiles. Run `lasr init` or `lasr provider add`.")
+            return
+        for row in rows:
+            marker = "*" if row["default"] else " "
+            print(f"{marker} {row['name']}: {row['base_url']} model={row['model'] or '-'} "
+                  f"key={row['key_source']}")
+        return
+    if args.provider_command == "show":
+        profile = store.get(args.name)
+        if profile is None:
+            print(f"lasr provider: unknown profile {args.name!r}", file=sys.stderr)
+            raise SystemExit(2)
+        print(json.dumps(profile.public_dict(), indent=2))
+        return
+    if args.provider_command == "test":
+        profile = store.get(args.name)
+        if profile is None:
+            print(f"lasr provider: unknown profile {args.name!r}", file=sys.stderr)
+            raise SystemExit(2)
+        result = check_profile(profile)
+        print(json.dumps(result, indent=2))
+        if not result["ok"]:
+            raise SystemExit(1)
+        return
+    if args.provider_command == "use":
+        try:
+            store.set_default(args.name)
+        except ValueError as exc:
+            print(f"lasr provider: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        print(f"Default provider profile: {args.name}")
+        return
+    if args.provider_command == "remove":
+        if not store.remove(args.name):
+            print(f"lasr provider: unknown profile {args.name!r}", file=sys.stderr)
+            raise SystemExit(2)
+        print(f"Removed provider profile: {args.name}")
+        return
+    if args.provider_command == "add":
+        _provider_add(args, store)
+
+
+def _provider_add(args: argparse.Namespace, store: ProviderStore) -> None:
+    interactive = sys.stdin.isatty()
+    preset = args.preset
+    if not preset and interactive and not args.base_url:
+        print("Presets: " + ", ".join(sorted(PRESETS)))
+        preset = _prompt("Preset", "ollama")
+    preset_data = preset_defaults(preset) if preset else {}
+    name = args.name or (preset if preset and preset != "custom" else "")
+    if not name:
+        name = _prompt("Profile name", "default") if interactive else "default"
+    base_url = args.base_url or preset_data.get("base_url", "")
+    if not base_url:
+        base_url = _prompt("Base URL", "http://127.0.0.1:11434/v1") if interactive else ""
+    if not base_url:
+        raise SystemExit("lasr provider add: --base-url is required")
+    api_key_env = args.api_key_env or ""
+    api_key = args.api_key or ""
+    if not api_key_env and not api_key and interactive:
+        choice = _prompt("API key env var name (blank to store key, '-' for none)", "-")
+        if choice == "-":
+            pass
+        elif choice:
+            api_key_env = choice
+        else:
+            api_key = getpass.getpass("API key (input hidden): ").strip()
+    profile = ProviderProfile(
+        name=name, base_url=base_url, protocol=args.protocol,
+        model=args.model or "", planner_model=args.planner_model or "",
+        worker_model=args.worker_model or "", api_key_env=api_key_env,
+        api_key=api_key, reasoning_effort=args.reasoning_effort or "",
+        preset=preset or "")
+    key = _key_for_profile(profile)
+    models: list[str] = []
+    if not args.no_fetch:
+        try:
+            models = fetch_models(base_url, key)
+        except ValueError as exc:
+            if not profile.model:
+                if interactive:
+                    print(f"Model list unavailable: {exc}")
+                    profile.model = _prompt("Model name")
+                else:
+                    print(f"lasr provider add: {exc}", file=sys.stderr)
+                    raise SystemExit(2) from exc
+            else:
+                print(f"Model list unavailable: {exc}")
+    if not profile.model:
+        profile.model = _choose_model(models)
+    if not profile.model:
+        print("lasr provider add: a model is required (--model)", file=sys.stderr)
+        raise SystemExit(2)
+    store.add(profile, make_default=args.default)
+    print(json.dumps(profile.public_dict(), indent=2))
+
+
+def _cmd_init(args: argparse.Namespace) -> None:
+    store = ProviderStore()
+    interactive = sys.stdin.isatty()
+    preset = args.preset
+    if not preset and not args.base_url:
+        if interactive:
+            print("LASR setup. Choose a gateway preset:")
+            for key in sorted(PRESETS):
+                print(f"  - {key}: {PRESETS[key]['label']} ({PRESETS[key]['base_url']})")
+            preset = _prompt("Preset", "ollama")
+        else:
+            preset = "ollama"
+    preset_data = preset_defaults(preset) if preset else {}
+    name = args.name or (preset if preset and preset != "custom" else "default")
+    base_url = args.base_url or preset_data.get("base_url", "")
+    if not base_url:
+        base_url = _prompt("Base URL", "http://127.0.0.1:11434/v1") if interactive else ""
+    if not base_url:
+        raise SystemExit("lasr init: --base-url is required")
+    api_key_env = args.api_key_env or ""
+    api_key = args.api_key or ""
+    if not api_key_env and not api_key and interactive:
+        choice = _prompt("API key env var name (blank to store key, '-' for none)", "-")
+        if choice == "-":
+            pass
+        elif choice:
+            api_key_env = choice
+        else:
+            api_key = getpass.getpass("API key (input hidden): ").strip()
+    profile = ProviderProfile(
+        name=name, base_url=base_url, protocol="openai",
+        model=args.model or "", planner_model=args.planner_model or "",
+        worker_model=args.worker_model or "", api_key_env=api_key_env,
+        api_key=api_key, reasoning_effort=args.reasoning_effort or "",
+        preset=preset or "")
+    key = _key_for_profile(profile)
+    models: list[str] = []
+    try:
+        models = fetch_models(base_url, key)
+    except ValueError as exc:
+        if not profile.model:
+            if interactive:
+                print(f"Model list unavailable: {exc}")
+                profile.model = _prompt("Model name")
+            else:
+                print(f"lasr init: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+        else:
+            print(f"Model list unavailable: {exc}")
+    if not profile.model:
+        profile.model = _choose_model(models)
+    if not profile.model:
+        print("lasr init: a model is required (--model)", file=sys.stderr)
+        raise SystemExit(2)
+    store.add(profile, make_default=True)
+    print("Saved provider profile (key is not printed):")
+    print(json.dumps(profile.public_dict(), indent=2))
+    print("\nNext steps:")
+    print("  1. Start the local lab in another terminal: lasr lab --port 8765")
+    print(f"  2. Run your first hunt: lasr hunt --provider {profile.name} "
+          "--target http://127.0.0.1:8765 --goal \"Recon the lab and record one fact\"")
+    if args.smoke:
+        from .local_lab import run_offline_hunt
+        result = run_offline_hunt()
+        print("\nOffline smoke hunt finished:")
+        print(json.dumps(result, indent=2))
+
+
+def _add_init(sub: argparse._SubParsersAction) -> None:
+    init = sub.add_parser("init", help="interactive provider setup wizard")
+    init.add_argument("--name", help="profile name (default: preset name)")
+    init.add_argument("--preset", choices=sorted(PRESETS))
+    init.add_argument("--base-url")
+    init.add_argument("--api-key-env")
+    init.add_argument("--api-key")
+    init.add_argument("--model")
+    init.add_argument("--planner-model")
+    init.add_argument("--worker-model")
+    init.add_argument("--reasoning-effort")
+    init.add_argument("--smoke", action="store_true",
+                      help="run an offline scripted hunt against a local lab after setup")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="lasr", description="LASR runtime prototype")
     parser.add_argument("--version", action="version", version=f"LASR {__version__}")
@@ -85,10 +355,16 @@ def main() -> None:
     replay.add_argument("record", help="path to a context replay JSON record")
 
     _add_hunt(sub)
+    _add_provider(sub)
+    _add_init(sub)
 
     status = sub.add_parser("status", help="print live hunt status JSON")
     status.add_argument("path", nargs="?", default="lasr-status.json",
                         help="status file written by lasr hunt (team mode)")
+
+    lab = sub.add_parser("lab", help="serve a loopback local lab target for first hunts")
+    lab.add_argument("--host", default="127.0.0.1")
+    lab.add_argument("--port", type=int, default=8765)
 
     args = parser.parse_args()
     if args.command == "demo":
@@ -105,6 +381,13 @@ def main() -> None:
         except OSError as exc:
             print(f"lasr status: {exc}", file=sys.stderr)
             raise SystemExit(2) from exc
+    elif args.command == "provider":
+        _cmd_provider(args)
+    elif args.command == "init":
+        _cmd_init(args)
+    elif args.command == "lab":
+        from .local_lab import serve_lab
+        serve_lab(args.host, args.port)
     elif args.command == "hunt":
         try:
             config = HuntConfig(
@@ -121,15 +404,13 @@ def main() -> None:
             store = EventStore(args.db)
             try:
                 if args.mode == "single":
-                    provider = OpenAICompatibleProvider.from_env(
-                        model=args.model, base_url=args.base_url, timeout=args.llm_timeout)
+                    spec = resolve_provider_for_role("worker", args)
+                    provider = _provider_from_spec(spec, args.llm_timeout)
                     summary = HuntEngine(provider, store, config).run()
                 else:
-                    planner_model, worker_model = resolve_role_models(args)
-                    planner = OpenAICompatibleProvider.from_env(
-                        model=planner_model, base_url=args.base_url, timeout=args.llm_timeout)
-                    worker = OpenAICompatibleProvider.from_env(
-                        model=worker_model, base_url=args.base_url, timeout=args.llm_timeout)
+                    planner_spec, worker_spec = resolve_hunt_providers(args)
+                    planner = _provider_from_spec(planner_spec, args.llm_timeout)
+                    worker = _provider_from_spec(worker_spec, args.llm_timeout)
                     summary = TeamEngine(planner, worker, store, config).run()
             finally:
                 store.close()

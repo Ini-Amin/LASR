@@ -117,6 +117,36 @@ ledger, and the run ends with a JSON summary (rounds, intents by state,
 facts, findings confirmed/held, per-role calls and tokens, budget stop
 reason).
 
+### Provider profiles and `lasr init`
+
+Save a provider once and reuse it across hunts. Profiles live in
+`~/.config/lasr/providers.json` (directory mode 700, file mode 600). A
+profile stores either an environment variable name for the key or the key
+itself; list/show/test never print the key back.
+
+```bash
+lasr init                                  # wizard: preset, base URL, key, GET /models picker
+lasr provider add local --preset ollama --model llama3
+lasr provider list
+lasr provider show local
+lasr provider test local
+lasr provider use local
+lasr provider remove local
+
+lasr hunt --provider local --target http://127.0.0.1:8765 \
+  --goal "Recon the lab and record one fact"
+lasr hunt --planner-provider p1 --worker-provider p2 --target ... --goal ...
+```
+
+Resolution order per role: role provider flag (`--planner-provider` /
+`--worker-provider`), then `--provider`, then legacy `LASR_LLM_*` env vars,
+then the default profile, then a guiding error pointing to `lasr init`.
+Legacy env-only setups keep the exact old behavior. Local gateway presets
+(`ollama`, `lmstudio`, `vllm`, `litellm`, `llamacpp`) fill protocol and
+base URL. `lasr lab --port 8765` serves a loopback lab target for the first
+hunt; `lasr init --smoke` runs an offline scripted hunt against it with no
+API key.
+
 ### Browser tool (Camoufox)
 
 The browser tool uses Camoufox, an anti-detect Firefox, because plain
