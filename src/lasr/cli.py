@@ -23,6 +23,8 @@ from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
                         resolve_reviewer_provider, check_profile)
 from .reliability import DiskBudget
 from .replay import replay_context
+from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
+                     search_trace)
 from .store import EventStore
 from .team import TeamEngine
 
@@ -129,6 +131,9 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--fallback-model", help="fallback model override")
     hunt.add_argument("--fallback-base-url",
                       help="fallback OpenAI-compatible base URL (or LASR_FALLBACK_BASE_URL)")
+    hunt.add_argument("--skills-dir",
+                      help="custom skill playbooks and specialists directory "
+                           "(default LASR_SKILLS_DIR or ~/.config/lasr/skills)")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -644,6 +649,108 @@ def _cmd_cleanup(args: argparse.Namespace) -> None:
     print(f"workspace_bytes: {status['workspace_bytes']}")
     print(f"spill_files: {status['spill_files']}")
 
+def _add_skills(sub: argparse._SubParsersAction) -> None:
+    skills = sub.add_parser(
+        "skills", help="list or show skill playbooks and specialist roles")
+    ssub = skills.add_subparsers(dest="skills_command", required=True)
+    lst = ssub.add_parser("list", help="list available skills and specialists")
+    lst.add_argument("--skills-dir",
+                     help="custom skills directory (default LASR_SKILLS_DIR or ~/.config/lasr/skills)")
+    lst.add_argument("--json", action="store_true")
+    show = ssub.add_parser("show", help="show one skill playbook or specialist")
+    show.add_argument("name")
+    show.add_argument("--skills-dir",
+                      help="custom skills directory (default LASR_SKILLS_DIR or ~/.config/lasr/skills)")
+    show.add_argument("--json", action="store_true")
+
+def _cmd_skills(args: argparse.Namespace) -> None:
+    try:
+        skills = SkillLibrary.load(args.skills_dir)
+        specialists = SpecialistRegistry.load(args.skills_dir)
+    except SkillError as exc:
+        print(f"lasr skills: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    if args.skills_command == "list":
+        if args.json:
+            print(json.dumps({"skills": skills.catalog(),
+                              "specialists": specialists.catalog()}, indent=2))
+            return
+        print("Skills:")
+        for name in skills.names():
+            skill = skills.get(name)
+            classes = ",".join(skill.classes) or "-"
+            print(f"  {name}: {skill.title} [{skill.source}] classes={classes}")
+        print("Specialists:")
+        for name in specialists.names():
+            specialist = specialists.get(name)
+            linked = ",".join(specialist.skills) or "-"
+            print(f"  {name}: {specialist.title} [{specialist.source}] skills={linked}")
+        return
+    skill = skills.get(args.name)
+    if skill is not None:
+        if args.json:
+            print(json.dumps(skill.to_dict(), indent=2))
+        else:
+            print(skill.render())
+        return
+    specialist = specialists.get(args.name)
+    if specialist is not None:
+        if args.json:
+            print(json.dumps(specialist.to_dict(), indent=2))
+        else:
+            print(specialist.render())
+        return
+    print(f"lasr skills: unknown skill or specialist {args.name!r}", file=sys.stderr)
+    raise SystemExit(2)
+
+def _add_trace_search(sub: argparse._SubParsersAction) -> None:
+    trace = sub.add_parser(
+        "trace-search", help="search a hunt run's event trace")
+    trace.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    trace.add_argument("--run-id", help="run id (default: latest hunt run in the database)")
+    trace.add_argument("--query", default="", help="keywords to search for")
+    trace.add_argument("--tool", help="filter by tool name")
+    trace.add_argument("--intent-id", help="filter by intent id")
+    trace.add_argument("--kind", help="filter by kind (tool_call, tool_result, finding, fact, ...)")
+    trace.add_argument("--limit", type=int, default=10, help="maximum matches (1-100)")
+    trace.add_argument("--max-snippet", type=int, default=400,
+                       help="maximum snippet characters (80-2000)")
+    trace.add_argument("--json", action="store_true")
+
+def _cmd_trace_search(args: argparse.Namespace) -> None:
+    store = EventStore(args.db)
+    try:
+        events = store.list_events(limit=1_000_000)
+        run_id = args.run_id
+        if not run_id:
+            for event in reversed(events):
+                if event.event_type == "hunt.started" and event.payload.get("run_id"):
+                    run_id = event.payload["run_id"]
+                    break
+            if not run_id:
+                for event in reversed(events):
+                    if event.payload.get("run_id"):
+                        run_id = event.payload["run_id"]
+                        break
+        result = search_trace(
+            store, query=args.query, run_id=run_id or "",
+            tool=args.tool or "", intent_id=args.intent_id or "",
+            kind=args.kind or "", limit=args.limit,
+            max_snippet=args.max_snippet, events=events)
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps({"run_id": run_id or "", **result}, indent=2))
+        return
+    if not result["matches"]:
+        print("No trace matches.")
+        return
+    for match in result["matches"]:
+        print(f"{match['seq']:>5} {match['kind']:<11} "
+              f"{match['tool']:<14} {match['snippet']}")
+    if result["truncated"]:
+        print(f"... {result['total']} total matches; showing {result['count']}")
+
 def _cmd_scope(args: argparse.Namespace) -> None:
     from .gate import HostRegistry
 
@@ -698,6 +805,8 @@ def main() -> None:
     _add_delivery(sub)
     _add_usage(sub)
     _add_cleanup(sub)
+    _add_skills(sub)
+    _add_trace_search(sub)
 
     status = sub.add_parser("status", help="print live hunt status JSON")
     status.add_argument("path", nargs="?", default="lasr-status.json",
@@ -738,6 +847,10 @@ def main() -> None:
         _cmd_usage(args)
     elif args.command == "cleanup":
         _cmd_cleanup(args)
+    elif args.command == "skills":
+        _cmd_skills(args)
+    elif args.command == "trace-search":
+        _cmd_trace_search(args)
     elif args.command == "lab":
         from .local_lab import serve_lab
         serve_lab(args.host, args.port)
@@ -774,7 +887,8 @@ def main() -> None:
                 settlement_enabled=args.settlement,
                 provider_max_concurrency=args.provider_max_concurrency,
                 circuit_failure_threshold=args.circuit_failure_threshold,
-                circuit_cooldown_seconds=args.circuit_cooldown)
+                circuit_cooldown_seconds=args.circuit_cooldown,
+                skills_dir=args.skills_dir)
             fallback_spec = resolve_fallback_provider(args)
             fallback_provider = (_provider_from_spec(fallback_spec, args.llm_timeout)
                                  if fallback_spec is not None else None)

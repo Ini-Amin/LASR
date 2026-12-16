@@ -369,17 +369,19 @@ def analyze_hunt(store: Any, run_id: str | None = None,
         return node_id
 
     def ensure_intent(intent_id: str, *, title: str = "", instruction: str = "",
-                      reason: str = "", skill: str = "",
+                      reason: str = "", skill: str = "", specialist: str = "",
                       depends_on: list[str] | None = None,
                       status: str = "pending") -> str:
         node_id = f"intent:{intent_id}"
         record = intents.setdefault(intent_id, {
             "id": intent_id, "title": title, "instruction": instruction,
-            "reason": reason, "skill": skill, "depends_on": list(depends_on or []),
+            "reason": reason, "skill": skill, "specialist": specialist,
+            "depends_on": list(depends_on or []),
             "status": status, "attempts": 0, "facts_written": 0,
         })
         for key, value in (("title", title), ("instruction", instruction),
-                           ("reason", reason), ("skill", skill)):
+                           ("reason", reason), ("skill", skill),
+                           ("specialist", specialist)):
             if value and not record.get(key):
                 record[key] = value
         if depends_on is not None:
@@ -391,6 +393,7 @@ def analyze_hunt(store: Any, run_id: str | None = None,
             node_id, "intent", record.get("title") or intent_id,
             title=record.get("title", ""), instruction=record.get("instruction", ""),
             reason=record.get("reason", ""), skill=record.get("skill", ""),
+            specialist=record.get("specialist", ""),
             status=record.get("status", status),
             attempts=record.get("attempts", 0),
             facts_written=record.get("facts_written", 0),
@@ -441,6 +444,7 @@ def analyze_hunt(store: Any, run_id: str | None = None,
                           instruction=str(payload.get("instruction") or ""),
                           reason=str(payload.get("reason") or ""),
                           skill=str(payload.get("skill") or ""),
+                          specialist=str(payload.get("specialist") or ""),
                           depends_on=[str(d) for d in payload.get("depends_on") or []],
                           status=str(payload.get("status") or "pending"))
         elif etype in {"hunt.intent_claimed", "hunt.intent_completed",
@@ -452,8 +456,8 @@ def analyze_hunt(store: Any, run_id: str | None = None,
             record = intents.setdefault(intent_id, {
                 "id": intent_id, "title": str(payload.get("title") or ""),
                 "instruction": "", "reason": "", "skill": "",
-                "depends_on": [], "status": "pending", "attempts": 0,
-                "facts_written": 0})
+                "specialist": "", "depends_on": [], "status": "pending",
+                "attempts": 0, "facts_written": 0})
             if payload.get("title"):
                 record["title"] = str(payload["title"])
             if etype == "hunt.intent_claimed":

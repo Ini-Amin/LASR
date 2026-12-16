@@ -44,6 +44,7 @@ How to work:
 - Recon first, then test hypotheses one at a time. Prefer concrete requests over speculation.
 - Use http_request for target traffic. Shell is available for recon tools, curl, and scripting.
 - Record facts as you learn them with add_note (assets, endpoints, auth state, dead ends).
+- Use search_trace to recall earlier tool results, facts, or findings from this run instead of repeating requests.
 - Evidence discipline: separate what you observed from what you suspect. A finding is only
   confirmed when you verified it end to end; record it with record_finding, verified=true,
   the verbatim evidence, the verification method, and evidence_sha256 plus
@@ -164,6 +165,7 @@ class HuntConfig:
     provider_max_concurrency: int = 4
     circuit_failure_threshold: int = 3
     circuit_cooldown_seconds: float = 30.0
+    skills_dir: str | Path | None = None
 
     def __post_init__(self) -> None:
         if not self.goal.strip():

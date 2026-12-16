@@ -179,6 +179,22 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "evidence_quote": {"type": "string",
                                 "description": "Verbatim quote occurring in that blob"}},
             ["text"]),
+    _schema("search_trace",
+            "Search this run's event trace (tool calls/results, findings, notes, "
+            "denials, intents) and return bounded, secret-redacted snippets. "
+            "Use it to recall earlier observations instead of repeating requests.",
+            {"query": {"type": "string", "description": "Keywords to search for"},
+             "tool": {"type": "string", "description": "Filter by tool name"},
+             "intent_id": {"type": "string", "description": "Filter by intent id"},
+             "kind": {"type": "string",
+                      "description": "Filter by kind: tool_call, tool_result, finding, "
+                                     "fact, hint, reason, note, intent, denial, gate, "
+                                     "llm_call, skill"},
+             "limit": {"type": "integer", "default": 10,
+                       "description": "Max matches (1-100)"},
+             "max_snippet": {"type": "integer", "default": 400,
+                             "description": "Max snippet chars (80-2000)"}},
+            []),
 ]
 
 
@@ -211,6 +227,7 @@ CODEMODE_SCHEMA = _schema(
     "http_request(method, url, headers=None, body=None), "
     "read_file(path), write_file(path, content), "
     "record_finding(title, severity, ...), add_note(text, category='note', kind=None, ...), "
+    "search_trace(query='', tool='', intent_id='', kind='', limit=10, max_snippet=400), "
     "browser(action, ...). Print or assign result with only the summary you "
     "need; intermediate results stay out of your context. Scope, "
     "identification header, budgets, and evidence recording apply to every "
@@ -489,6 +506,8 @@ class ToolExecutor:
             "write_file": self._write_file,
             "record_finding": self._record_finding,
             "add_note": self._add_note,
+            "search_trace": self._search_trace,
+            "trace_search": self._search_trace,
             "browser": self._browser,
             "execute_code": self._execute_code,
         }.get(name)
@@ -702,7 +721,8 @@ class ToolExecutor:
                 tool = str(message.get("tool") or "")
                 inner_args = message.get("args") or {}
                 if tool not in {"http_request", "read_file", "write_file",
-                                "record_finding", "add_note", "browser"}:
+                                "record_finding", "add_note", "search_trace",
+                                "browser"}:
                     inner_result: dict[str, Any] = {
                         "error": "tool_not_exposed_in_codemode", "tool": tool}
                 elif inner_calls >= self.codemode_max_inner_calls:
@@ -971,41 +991,78 @@ class ToolExecutor:
         with self._lock:
             existing = next((f for f in (*self.findings, *self.held_findings)
                              if f.get("fingerprint") == finding["fingerprint"]), None)
+            semantic = False
+            similarity = 0.0
+            if existing is None:
+                from .skills import find_semantic_duplicate
+                existing, similarity = find_semantic_duplicate(
+                    finding, (*self.findings, *self.held_findings))
+                semantic = existing is not None
             if existing is not None:
-                existing["duplicate_count"] = existing.get("duplicate_count", 0) + 1
-                upgraded = existing["status"] == "held" and confirmed
-                if upgraded:
-                    self.held_findings.remove(existing)
-                    existing.update({k: finding[k] for k in
-                                     ("description", "evidence", "verification_method",
-                                      "verified", "role", "intent_id",
-                                      "evidence_sha256", "evidence_quote",
-                                      "proof_event_id") if k in finding})
-                    existing["status"] = "confirmed"
-                    existing.pop("held_reason", None)
-                    self.findings.append(existing)
-                duplicate = {**finding, "status": "duplicate",
-                             "duplicate_of": existing["id"]}
-                self.duplicate_findings.append(duplicate)
-                result = {"recorded": upgraded, "status": "duplicate",
-                          "duplicate_of": existing["id"],
-                          "finding_status": existing["status"],
-                          "duplicate_count": existing["duplicate_count"],
-                          "title": existing["title"], "severity": severity,
-                          "message": ("already recorded by another worker; "
-                                      + ("held finding upgraded to confirmed. "
-                                         if upgraded else "")
-                                      + "do not re-verify, move on")}
-                event = ("hunt.finding_upgraded" if upgraded
-                         else "hunt.finding_duplicate")
-                self.store.append(event, {"run_id": self.run_id, **duplicate,
-                                          "existing_status": existing["status"]})
-                return result
+                return self._record_duplicate_locked(
+                    existing, finding, confirmed, severity,
+                    semantic=semantic, similarity=similarity)
             (self.findings if confirmed else self.held_findings).append(finding)
         self.store.append("hunt.finding", {"run_id": self.run_id, **finding})
         return {"recorded": True, "status": finding["status"], "id": finding["id"],
                 "title": finding["title"], "severity": severity,
                 **({"held_reason": finding["held_reason"]} if not confirmed else {})}
+
+    def _record_duplicate_locked(self, existing: dict[str, Any],
+                                 finding: dict[str, Any], confirmed: bool,
+                                 severity: str, *, semantic: bool = False,
+                                 similarity: float = 0.0) -> dict[str, Any]:
+        """Merge a duplicate finding into an existing one; caller holds the lock."""
+        existing["duplicate_count"] = existing.get("duplicate_count", 0) + 1
+        upgraded = existing["status"] == "held" and confirmed
+        if upgraded:
+            self.held_findings.remove(existing)
+            existing.update({k: finding[k] for k in
+                             ("description", "evidence", "verification_method",
+                              "verified", "role", "intent_id",
+                              "evidence_sha256", "evidence_quote",
+                              "proof_event_id") if k in finding})
+            existing["status"] = "confirmed"
+            existing.pop("held_reason", None)
+            self.findings.append(existing)
+        duplicate = {**finding, "status": "duplicate",
+                     "duplicate_of": existing["id"]}
+        if semantic:
+            duplicate["semantic"] = True
+            duplicate["similarity"] = round(float(similarity), 4)
+        self.duplicate_findings.append(duplicate)
+        result = {"recorded": upgraded, "status": "duplicate",
+                  "duplicate_of": existing["id"],
+                  "finding_status": existing["status"],
+                  "duplicate_count": existing["duplicate_count"],
+                  "title": existing["title"], "severity": severity,
+                  "message": ("already recorded by another worker; "
+                              + ("held finding upgraded to confirmed. "
+                                 if upgraded else "")
+                              + "do not re-verify, move on")}
+        if semantic:
+            result["semantic"] = True
+            result["similarity"] = round(float(similarity), 4)
+        event = ("hunt.finding_upgraded" if upgraded
+                 else "hunt.finding_duplicate")
+        self.store.append(event, {"run_id": self.run_id, **duplicate,
+                                  "existing_status": existing["status"]})
+        return result
+
+    def _search_trace(self, args: dict[str, Any],
+                      context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .skills import search_trace
+        result = search_trace(
+            self.store,
+            query=str(args.get("query") or ""),
+            run_id=self.run_id,
+            tool=str(args.get("tool") or ""),
+            intent_id=str(args.get("intent_id") or ""),
+            kind=str(args.get("kind") or ""),
+            limit=int(args.get("limit") or 10),
+            max_snippet=int(args.get("max_snippet") or 400))
+        result["_untrusted"] = True
+        return result
 
     def _add_note(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         context = context or {}

@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, typed delivery contract, proof levels, adversarial reviewer |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
 | Interface | CLI and standalone offline finalized-report reader |
@@ -98,12 +98,14 @@ tools: `http_request` (any method), `browser`,
 `shell` (per-run workspace, operator-trusted), `read_file` / `write_file`
 (confined to the workspace), `record_finding` (confirmed only with
 `verified=true` plus evidence and verification method, otherwise held),
-and `add_note`. Findings are deduplicated by fingerprint (normalised
-title, endpoint/parameter, severity): a second worker recording the same
-finding gets `status: duplicate` with `duplicate_of` instead of a second
-confirmed finding, and a verified duplicate upgrades a held finding.
-Planner tools: `add_intent` (requires a `reason`), `add_hint`,
-`add_note`, `conclude`; the planner never executes target tools. Intents
+`add_note`, and `search_trace`. Findings are deduplicated by fingerprint
+(normalised title, endpoint/parameter, severity) and by deterministic
+semantic similarity on the same endpoint: a second worker recording the
+same finding gets `status: duplicate` with `duplicate_of` instead of a
+second confirmed finding, and a verified duplicate upgrades a held
+finding. Planner tools: `add_intent` (requires a `reason`), `add_hint`,
+`add_note`, `search_trace`, `conclude`; the planner never executes target
+tools. Intents
 without a reason, duplicate intents, and intents beyond the caps are
 rejected and recorded as `hunt.intent_rejected`. Budgets are shared across roles:
 `--max-llm-calls` and `--max-tool-calls` are global, `--max-steps` is per
@@ -262,6 +264,52 @@ also stops with status `no_progress` after
 `--max-no-progress-rounds` (default 2) consecutive rounds that add no
 new facts, notes, or findings.
 
+### Skill playbooks, specialists, trace search, and semantic dedup
+
+Skill playbooks are deterministic, stdlib-only method checklists. Eleven
+built-ins ship (`api-recon`, `api-security`, `auth`, `access-control`,
+`injection`, `xss`, `ssrf`, `misconfig`, `business-logic`,
+`info-disclosure`, `codeaudit`); operator-authored `.json` or `.md`
+playbooks in `--skills-dir` (or `LASR_SKILLS_DIR`, default
+`~/.config/lasr/skills`) override built-ins by name. The planner sees a
+compact catalog and may set `skill` on an intent; the worker prompt then
+includes the full playbook. Unknown skill names are reported in the
+prompt and recorded as `hunt.skill_used` with `found: false`, never
+fatal. `lasr skills list [--json]` and `lasr skills show NAME` inspect
+the loaded catalog.
+
+Specialists are optional worker roles (`generalist`, `recon`, `auth`,
+`access_control`, `injection`, `xss`, `ssrf`, `misconfig`,
+`business_logic`, `info_disclosure`, `codeaudit`) that add a short role
+prompt and narrow the exposed worker tool schemas to relevant tools.
+They resolve from an explicit `specialist` field, the intent's skill, or
+keywords in the intent text, falling back to `generalist`; custom
+specialists live in `<skills-dir>/specialists/*.json`. Filtering only
+removes built-in worker tools, so custom adapter tools survive. Every
+worker records `hunt.specialist_used` with the resolved role and exposed
+tool names.
+
+`search_trace` (also exposed in codemode) searches the current run's
+event trace (tool calls/results, findings, facts, hints, reasons, notes,
+intents, denials, gate decisions, LLM calls, skill events) and returns
+bounded, secret-redacted snippets ranked by BM25-style term score with
+kind weighting; prior `search_trace` calls are excluded unless requested
+explicitly. It goes through the same execution gate, budgets, and
+evidence path as every other tool. The CLI equivalent is
+`lasr trace-search --db lasr.db [--run-id ID] [--query TEXT] [--tool NAME] [--intent-id ID] [--kind KIND] [--limit N] [--max-snippet N] [--json]`.
+
+Semantic finding dedup is deterministic and embedding-free: titles and
+descriptions are canonicalised (security synonyms and multi-word phrases
+collapse to one token), scored with token cosine plus character-trigram
+overlap, and only compared when both findings name the same endpoint
+path. A match at or above 0.55 records `hunt.finding_duplicate` with
+`semantic: true` and `similarity`, and a verified semantic duplicate
+upgrades a held finding exactly like an exact fingerprint match.
+Findings without an endpoint path stay separate and rely on exact
+fingerprint dedup. Honest limit: this catches reworded findings on the
+same path, not the same issue described under a different path or a
+different vulnerability class.
+
 ### Dual asset/exploration graphs and coverage matrix
 
 `lasr coverage --db lasr.db [--run-id ID] [--json] [--max-rows N]`
@@ -389,7 +437,7 @@ the run continues without it.
 
 Workers can write a short Python script that calls LASR tools as
 functions (`http_request`, `read_file`, `write_file`, `record_finding`,
-`add_note`, `browser`) and prints only a summary, instead of one tool
+`add_note`, `search_trace`, `browser`) and prints only a summary, instead of one tool
 call per LLM turn. The script runs in a child process and every inner
 call is forwarded back to the parent, which executes it through the
 same `ToolExecutor.execute` path as a normal tool call: scope allowlist,
