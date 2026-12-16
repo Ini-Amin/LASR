@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .budget import BudgetLedger
+from .coverage import analyze_hunt
 from .llm import LLMError
 from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
@@ -198,6 +199,7 @@ class HuntSummary:
     error: str = ""
     elapsed_seconds: float = 0.0
     codemode: dict[str, Any] = field(default_factory=dict)
+    coverage: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -209,6 +211,7 @@ class HuntSummary:
             "findings": self.findings, "held_findings": self.held_findings,
             "notes": self.notes, "final_message": self.final_message,
             "error": self.error, "elapsed_seconds": round(self.elapsed_seconds, 3),
+            "coverage": self.coverage,
         }
 
 
@@ -345,6 +348,11 @@ class HuntEngine:
         summary.notes = len(self.tools.notes)
         summary.codemode = {"enabled": bool(config.codemode),
                             **self.tools.codemode_stats}
+        analysis = analyze_hunt(self.store, self.run_id)
+        summary.coverage = analysis.summary
+        self.store.append("hunt.coverage", {
+            "run_id": self.run_id, "summary": analysis.summary,
+            "matrix": analysis.matrix.to_dict()})
         summary.elapsed_seconds = time.monotonic() - started
         self.store.append("hunt.summary", summary.to_dict())
         return summary
