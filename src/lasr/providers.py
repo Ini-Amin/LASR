@@ -92,6 +92,7 @@ class ProviderProfile:
     model: str = ""
     planner_model: str = ""
     worker_model: str = ""
+    reviewer_model: str = ""
     api_key_env: str = ""
     api_key: str = ""
     reasoning_effort: str = ""
@@ -106,6 +107,7 @@ class ProviderProfile:
             "model": self.model,
             "planner_model": self.planner_model,
             "worker_model": self.worker_model,
+            "reviewer_model": self.reviewer_model,
             "api_key_env": self.api_key_env,
             "key_source": ("env:" + self.api_key_env if self.api_key_env
                            else ("stored" if self.api_key else "none")),
@@ -118,7 +120,8 @@ class ProviderProfile:
         return {
             "base_url": self.base_url, "protocol": self.protocol,
             "model": self.model, "planner_model": self.planner_model,
-            "worker_model": self.worker_model, "api_key_env": self.api_key_env,
+            "worker_model": self.worker_model, "reviewer_model": self.reviewer_model,
+            "api_key_env": self.api_key_env,
             "api_key": self.api_key, "reasoning_effort": self.reasoning_effort,
             "preset": self.preset,
         }
@@ -132,6 +135,7 @@ class ProviderProfile:
             model=str(data.get("model") or ""),
             planner_model=str(data.get("planner_model") or ""),
             worker_model=str(data.get("worker_model") or ""),
+            reviewer_model=str(data.get("reviewer_model") or ""),
             api_key_env=str(data.get("api_key_env") or ""),
             api_key=str(data.get("api_key") or ""),
             reasoning_effort=str(data.get("reasoning_effort") or ""),
@@ -303,7 +307,7 @@ class ResolvedProvider:
 def _env_has_legacy_config(env: Mapping[str, str]) -> bool:
     return any(env.get(name) for name in (
         "LASR_LLM_BASE_URL", "LASR_LLM_API_KEY", "LASR_LLM_MODEL",
-        "LASR_PLANNER_MODEL", "LASR_WORKER_MODEL"))
+        "LASR_PLANNER_MODEL", "LASR_WORKER_MODEL", "LASR_REVIEWER_MODEL"))
 
 
 def _profile_spec(profile: ProviderProfile, role: str, args: Any,
@@ -312,6 +316,11 @@ def _profile_spec(profile: ProviderProfile, role: str, args: Any,
     if role == "planner":
         model = (getattr(args, "planner_model", None) or env.get("LASR_PLANNER_MODEL")
                  or base_model or profile.planner_model or profile.model)
+    elif role == "reviewer":
+        model = (getattr(args, "reviewer_model", None) or env.get("LASR_REVIEWER_MODEL")
+                 or getattr(args, "worker_model", None) or env.get("LASR_WORKER_MODEL")
+                 or base_model or profile.reviewer_model or profile.worker_model
+                 or profile.model)
     else:
         model = (getattr(args, "worker_model", None) or env.get("LASR_WORKER_MODEL")
                  or base_model or profile.worker_model or profile.model)
@@ -344,6 +353,11 @@ def resolve_provider_for_role(role: str, args: Any, *, env: Mapping[str, str] | 
         if role == "planner":
             model = (getattr(args, "planner_model", None)
                      or env.get("LASR_PLANNER_MODEL") or base)
+        elif role == "reviewer":
+            model = (getattr(args, "reviewer_model", None)
+                     or env.get("LASR_REVIEWER_MODEL")
+                     or getattr(args, "worker_model", None)
+                     or env.get("LASR_WORKER_MODEL") or base)
         else:
             model = (getattr(args, "worker_model", None)
                      or env.get("LASR_WORKER_MODEL") or base)
@@ -373,3 +387,18 @@ def resolve_hunt_providers(args: Any, *, env: Mapping[str, str] | None = None,
                 f"no model configured for the {role}. Pass --{role}-model or --model, "
                 "set LASR_LLM_MODEL, or run `lasr init` to pick a model from /models.")
     return planner, worker
+
+
+def resolve_reviewer_provider(args: Any, worker_spec: ResolvedProvider, *,
+                              env: Mapping[str, str] | None = None,
+                              store: ProviderStore | None = None) -> ResolvedProvider:
+    """Resolve the reviewer role: explicit provider flag, else worker transport + reviewer model."""
+    env = os.environ if env is None else env
+    store = store or ProviderStore()
+    if getattr(args, "reviewer_provider", None) or getattr(args, "provider", None):
+        return resolve_provider_for_role("reviewer", args, env=env, store=store)
+    model = (getattr(args, "reviewer_model", None) or env.get("LASR_REVIEWER_MODEL")
+             or worker_spec.model)
+    return ResolvedProvider(worker_spec.profile_name, worker_spec.base_url,
+                            worker_spec.api_key, model,
+                            worker_spec.reasoning_effort, worker_spec.source)
