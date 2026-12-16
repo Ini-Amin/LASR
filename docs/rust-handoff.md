@@ -69,21 +69,24 @@ Kontrak batas utilitas lokal ada di B01–B03. Tes tersebut menguji perilaku per
 | P01 | `artifact_safety.py` | Verifikasi semua byte sebelum memotong. Escape karakter kontrol. Digest salah tidak boleh menghasilkan pratinjau. |
 | P02 | `redaction.py`, `report_export.py` | Dua jenis laporan × 23 contoh. Sumber tetap utuh, penanda sensitif hilang, nilai biasa tetap, hash sesuai dan mode 0600. |
 | P03 | `report_export.py` | File lama, symlink dan direktori yang bisa diakses pihak lain ditolak. |
+| P05 | Publikasi bersamaan | Ketika dua proses memublikasikan file yang sama, hanya satu sukses. Digest harus cocok dan direktori bebas dari file sementara. |
 | P04 | `report_inspection.py` | JSON ambigu, rusak atau berisi desimal tidak menghasilkan file. |
 | V01 | `ui/report-reader.html` | Escape markup di HTML privat. Tolak file tujuan lama dan konten yang diubah. |
 | V02 | `report_inspection.py` | Tolak tanggal mustahil, jam salah atau zona kosong. Terima format Python dengan offset serta UTC Z. |
 
 P02 mereplikasi 15 contoh sensitif dan 8 contoh biasa dari [benchmark Python](../benchmarks/report_privacy.py) untuk tiap jenis laporan. Contoh ke-24 berisi angka desimal dan diuji sebagai penolakan dalam P04. **46 pemeriksaan finalisasi bukan skor 48/48 Python.** Rust menyamarkan seluruh string yang mencurigakan. Hasilnya dapat berbeda dari penggantian sebagian teks oleh Python.
 
+### Pengujian tambahan pada binary dan antarmuka
+
+[CI QA](https://github.com/Ini-Amin/LASR/actions/runs/49696118555) menjalankan total 29 tes Rust, termasuk P05. [Pemeriksaan tata letak](../tools/lasr-review/tests/layout.cjs) menggunakan Node dan Chrome hanya di CI. Pemeriksaan ini membuka dashboard kosong, dashboard contoh dan tampilan laporan sintetis pada lebar 360 dan 1440 piksel. Tes memeriksa luapan horizontal, nilai tidak valid dan referensi eksternal dalam HTML. Binary untuk pengguna tidak memerlukan Node atau Chrome untuk pembuatan HTML.
+
 ## Pekerjaan lanjutan yang bisa diuji secara lokal
 
-Daftar berikut berisi spesifikasi tes yang belum diterapkan. Jangan hitung sebagai tes yang lulus.
+Dua pengujian berikut belum diterapkan. Jangan hitung sebagai tes yang lulus.
 
 | ID | Diberikan | Tindakan | Hasil yang perlu dibuktikan |
 |---|---|---|---|
 | NEXT-01 | Laporan sintetis yang sama dari kedua bahasa, termasuk angka desimal dan eksponen | Bandingkan byte kanonik dan SHA-256 | Hanya perluas format setelah kedua implementasi sepakat. Pertahankan penolakan eksplisit untuk kasus lain. |
-| NEXT-02 | Dua proses publikasi ke tujuan privat yang sama | Jalankan bersamaan | Tepat satu sukses, keluaran lengkap, tidak ada file sementara tersisa. |
-| NEXT-03 | Dashboard kosong dan dashboard contoh | Buka pada lebar 360 dan 1440 piksel dengan jaringan dimatikan | Tidak ada angka terpotong, permintaan eksternal atau nilai kosong yang terlihat seperti nol. |
 | NEXT-04 | Dua set hasil berlabel dengan populasi dan cakupan pengukuran berbeda | Bandingkan laporan penggunaan | Tandai perbedaan penyebut. Jangan menyimpulkan penghematan token dari kelompok yang tidak setara. |
 
 ## Catatan review
