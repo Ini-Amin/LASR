@@ -21,6 +21,7 @@ from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt
 from .dashboard import ControlPlane, SteeringController
 from .delivery import finalize_delivery
+from .leases import MutationLeaseManager
 from .llm import LLMError
 from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           DiskBudget, PriceTable, UsageTracker,
@@ -174,6 +175,7 @@ class HuntConfig:
     sandbox_limits_path: str | Path | None = None
     record_proxy: bool = False
     proxy_port: int = 0
+    resume_run_id: str | None = None
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -263,11 +265,13 @@ class HuntSummary:
     settlement: dict[str, Any] = field(default_factory=dict)
     provider_health: dict[str, Any] = field(default_factory=dict)
     runtime: dict[str, Any] = field(default_factory=dict)
+    resumed_from: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id, "status": self.status, "goal": self.goal,
             "target": self.target, "scope": self.scope, "workspace": self.workspace,
+            "resumed_from": self.resumed_from,
             "steps": self.steps, "llm_calls": self.llm_calls, "tool_calls": self.tool_calls,
             "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
             "usage_estimated": self.usage_estimated,
@@ -308,7 +312,15 @@ class HuntEngine:
         self.scope = HuntScope.build(config.target, config.scope)
         self.identify = parse_identify_header(config.identify)
         self.run_id = uuid.uuid4().hex[:12]
-        workspace = Path(config.workspace) if config.workspace else Path("lasr-runs") / self.run_id
+        self.resume_state: dict[str, Any] | None = None
+        if config.resume_run_id:
+            from .sessions import load_run_state
+            self.resume_state = load_run_state(store, config.resume_run_id)
+            self.run_id = self.resume_state["run_id"]
+        workspace = (Path(config.workspace) if config.workspace
+                     else (Path(self.resume_state["workspace"])
+                           if self.resume_state and self.resume_state.get("workspace")
+                           else Path("lasr-runs") / self.run_id))
         self.ledger = BudgetLedger(store)
         self.prices = PriceTable.load(config.prices_file)
         self.usage = UsageTracker(self.ledger, self.run_id, self.prices,
@@ -346,7 +358,13 @@ class HuntEngine:
                                   kill_switch_path=config.kill_switch_path,
                                   disk_budget=self.disk,
                                   never_list=self.never_list,
-                                  sandbox_limits=self.sandbox_limits)
+                                  sandbox_limits=self.sandbox_limits,
+                                  lease_manager=MutationLeaseManager(store.path),
+                                  lease_owner="single")
+        if self.resume_state:
+            self.tools.findings = [dict(f) for f in self.resume_state["findings"]]
+            self.tools.held_findings = [dict(f) for f in self.resume_state["held_findings"]]
+            self.tools.notes[:] = [dict(n) for n in self.resume_state["notes"]]
         self.proxy: RecordingProxy | None = None
         if config.record_proxy:
             self.proxy = RecordingProxy(
@@ -569,6 +587,15 @@ class HuntEngine:
         summary = HuntSummary(
             run_id=self.run_id, status="error", goal=config.goal, target=config.target,
             scope=list(self.scope.allowed_hosts), workspace=str(self.tools.workspace))
+        if self.resume_state:
+            counters = self.resume_state["counters"]
+            summary.steps = counters["steps"]
+            summary.llm_calls = counters["llm_calls"]
+            summary.tool_calls = counters["tool_calls"]
+            summary.input_tokens = counters["input_tokens"]
+            summary.output_tokens = counters["output_tokens"]
+            summary.usage_estimated = counters["usage_estimated"]
+            summary.resumed_from = self.resume_state["run_id"]
         started = time.monotonic()
         deadline = started + config.timeout_seconds
         self._safe_append("hunt.started", {
@@ -581,17 +608,47 @@ class HuntEngine:
                         "timeout_seconds": config.timeout_seconds,
                         "max_cost_usd": config.max_cost_usd},
             "workspace": str(self.tools.workspace)})
+        if self.resume_state:
+            self._safe_append("hunt.resumed", {
+                "run_id": self.run_id, "mode": "single",
+                "previous_status": self.resume_state["status"],
+                "counters": self.resume_state["counters"],
+                "findings": len(self.resume_state["findings"]),
+                "held_findings": len(self.resume_state["held_findings"]),
+                "notes": len(self.resume_state["notes"])})
         self._disk_event("start")
-        messages: list[dict[str, Any]] = [
-            {"role": "system", "content": SYSTEM_PROMPT.format(
-                goal=config.goal, target=config.target or "(see scope)",
-                scope=", ".join(self.scope.allowed_hosts),
-                identify=f"{self.identify[0]}: {self.identify[1]}",
-                max_steps=config.max_steps, max_tool_calls=config.max_tool_calls,
-                timeout_seconds=int(config.timeout_seconds))
-                + (CODEMODE_GUIDANCE if config.codemode else "")},
-            {"role": "user", "content": f"Begin the hunt. Goal: {config.goal}"},
-        ]
+        system_message = {"role": "system", "content": SYSTEM_PROMPT.format(
+            goal=config.goal, target=config.target or "(see scope)",
+            scope=", ".join(self.scope.allowed_hosts),
+            identify=f"{self.identify[0]}: {self.identify[1]}",
+            max_steps=config.max_steps, max_tool_calls=config.max_tool_calls,
+            timeout_seconds=int(config.timeout_seconds))
+            + (CODEMODE_GUIDANCE if config.codemode else "")}
+        restored_messages = (self.resume_state or {}).get("messages") or []
+        if self.resume_state and restored_messages:
+            messages = [dict(m) for m in restored_messages]
+            if messages and messages[0].get("role") == "system":
+                messages[0] = system_message
+            else:
+                messages.insert(0, system_message)
+        else:
+            messages = [system_message,
+                        {"role": "user", "content": f"Begin the hunt. Goal: {config.goal}"}]
+            if self.resume_state:
+                state = self.resume_state
+                brief = {
+                    "previous_status": state["status"],
+                    "final_message": (state["summary"] or {}).get("final_message", ""),
+                    "findings": [f.get("title") for f in state["findings"]],
+                    "held_findings": [f.get("title") for f in state["held_findings"]],
+                    "notes": len(state["notes"]),
+                }
+                messages.append({"role": "user", "content":
+                                 "[resumed run] Continue from the prior state: "
+                                 + json.dumps(brief)})
+            for message in messages:
+                self._safe_append("hunt.message", {
+                    "run_id": self.run_id, "message": redact_value(message)})
         seen_operator_ids: set[str] = set()
         try:
             while True:
@@ -628,6 +685,9 @@ class HuntEngine:
                 summary.output_tokens += response.output_tokens
                 summary.usage_estimated = summary.usage_estimated or response.usage_estimated
                 messages.append(response.to_message())
+                self._safe_append("hunt.message", {
+                    "run_id": self.run_id,
+                    "message": redact_value(response.to_message())})
                 if not response.tool_calls:
                     summary.status = "finished"
                     summary.final_message = response.content
@@ -655,6 +715,11 @@ class HuntEngine:
                     content = tool_result_for_context(
                         result, config.tool_result_char_cap, tool=call.name)
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
+                    self._safe_append("hunt.message", {
+                        "run_id": self.run_id,
+                        "message": redact_value(
+                            {"role": "tool", "tool_call_id": call.id,
+                             "content": content})})
                 if budget_hit:
                     break
         except BudgetExceeded as exc:

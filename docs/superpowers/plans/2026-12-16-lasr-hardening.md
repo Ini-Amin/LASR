@@ -32,5 +32,5 @@
 - [x] Task 8: Skill playbooks, specialists, trace search, semantic dedup (`skills.py`, tests).
 - [x] Task 9: Live loopback dashboard with SSE, approval queue, decision log, coverage, graph, plus CLI steering (`dashboard.py`, tests).
 - [x] Task 10: Runtime security: never-list, sandbox limits, traffic recording proxy pipeline (`runtime_security.py`, `proxy.py`, tests).
-- [ ] Task 11: Safety lab, offline demo, beginner path, benchmark records, diff_identity, mutation leases, multi-language CodeGraph, resumable sessions (`safety_lab.py`, tests).
+- [x] Task 11: Safety lab, offline demo, beginner path, benchmark records, diff_identity, mutation leases, multi-language CodeGraph, resumable sessions (`safety_lab.py`, tests).
 - [ ] Task 12: Honest README/docs update, full suite, release gate, commit and push.

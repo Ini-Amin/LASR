@@ -20,12 +20,12 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 |---|---|---|
 | P0 — Runtime foundation | **SHIPPED** | Event history, evidence, graph projection |
 | P1 — Context quality | **SHIPPED** | Tokenizers, lexical/hybrid retrieval, context compiler |
-| P2 — Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph |
+| P2 — Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph (multi-language lexical frontends added later) |
 | P3 — Runtime reliability | **SHIPPED** | Snapshots, usage accounting, manifests |
 | P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
 | P5 — Target Trust & Deception Intelligence | **PLANNED** | Operator protection controls available; phase incomplete |
-| P6 — Advanced Code & Context Intelligence | **PLANNED** | Existing Python graph and context foundation; phase incomplete |
-| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 available (`lasr hunt`, planner/worker team + Camoufox browser tool); phase incomplete, not acceptance-tested as a release |
+| P6 — Advanced Code & Context Intelligence | **PLANNED** | Lexical multi-language CodeGraph frontends and context foundation; phase incomplete |
+| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 available (`lasr hunt`, planner/worker team + Camoufox browser tool, resumable sessions); phase incomplete, not acceptance-tested as a release |
 | P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
 
 PLANNED includes partial implementation. A green CI run is not a phase release.
@@ -35,28 +35,28 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Layer | What exists |
 |---|---|
 | Evidence | Append-only event history, SHA-256 blobs, snapshots, inert previews |
-| Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing |
+| Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing plus optional Tree-sitter lexical frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, loopback traffic-recording proxy |
 | Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
-| Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
-| Interface | CLI, live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, CLI steering (`lasr steer`), and standalone offline finalized-report reader |
+| Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
+| Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, CLI steering (`lasr steer`), and standalone offline finalized-report reader |
 
 ## 03 Planned and will shipped. ETA 1-2 Days 
 
 - Full target-trust/deception assessment, credential protection and honeypot evasion.
 - HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits; its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
-- Advanced multi-language graph analysis beyond the current Python implementation.
+- Semantic multi-language CodeGraph analysis (imports, cross-file symbols, conservative call resolution) beyond the shipped lexical frontends.
 - A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
-- Advanced multi-agent scheduling and recovery.
+- Advanced multi-agent scheduling and recovery beyond event-store session resume.
 - General state-space search engine.
-- Multi-language semantic CodeGraph.
+- Semantic CodeGraph analysis across languages.
 - Advanced context intelligence and automatic compaction.
 - Complete runtime isolation and enforced egress.
 - Independent reviewer A/B evaluation on Sec-ACE (the reviewer role itself is implemented).
-- Persistent interactive execution and workspace replay.
+- Persistent interactive execution and full workspace replay beyond event-store session resume.
 - Complete operational Web UI.
 - Claim-to-Evidence Matrix across all capabilities.
 - Long-running reliability soak tests beyond the hermetic resource/reliability tests.
@@ -260,6 +260,55 @@ failures append `proxy.error`. HTTPS `CONNECT` tunnels are relayed without TLS
 interception and recorded as `proxy.tunnel_started` / `proxy.tunnel_closed`
 metadata (host, port, byte counts, duration, truncation). The proxy is a
 recording aid, not a sandbox; the browser tool is not proxied.
+
+### Safety lab, offline demo, and beginner path
+
+`lasr safety-lab` serves deterministic harmless fixtures on loopback
+(`127.0.0.1:8766` by default): root, `/health`, `/robots.txt`, reflected
+`/search?q=...`, `/redirect`, `/api/users?id=1|2`, `/admin`, `/headers`,
+and POST `/echo`. It is a practice target, not a vulnerability benchmark.
+`lasr safety-demo` runs an offline scripted planner/worker hunt against the
+lab with no API key or network, and `lasr quickstart [--demo]` prints the
+beginner path (and optionally runs the demo). `lasr init` points new
+operators at the safety demo and lab.
+
+### Resumable sessions
+
+`lasr sessions list --db lasr.db` lists hunt runs from the event store and
+`lasr sessions show RUN_ID --db lasr.db` reconstructs intents,
+notes/facts/hints/reasons, findings, held findings, messages, counters, and
+per-role usage. `lasr hunt --resume RUN_ID` replays that state and continues
+the same run id: single mode restores the message history; team mode
+restores intents (running intents return to pending), blackboard entries,
+findings, counters, and per-role usage. Goal, target, scope, workspace,
+mode, and identification default to the prior run; budgets come from the
+new flags. Resume appends `hunt.resumed` and never rewrites earlier events.
+Honest limit: resume reconstructs from the event log, not a live process
+snapshot; in-flight tool calls are not replayed.
+
+### Benchmark records, diff identity, mutation leases, and multi-language CodeGraph
+
+- `lasr benchmark --record PATH [--label synthetic|offline|external] [--notes TEXT]`
+  appends the offline context benchmark result to a local JSONL ledger with
+  `prev_hash`/`record_hash` chaining and a `result_sha256` digest;
+  `lasr benchmark-records verify PATH` checks the chain and digests, and
+  `lasr benchmark-records list PATH` prints records. Labels are caller-supplied;
+  synthetic and offline records are not official benchmark scores.
+- `lasr diff-identity [--repo PATH] [--base REV] [--cached]` computes a stable
+  SHA-256 over normalized unified diff text plus changed files and
+  added/removed line counts. It is read-only and never applies, stages, or
+  commits a patch.
+- Mutation leases (`MutationLeaseManager`) are cooperative SQLite leases with
+  TTL and fencing tokens. `write_file` acquires a short lease for the target
+  path and returns `lease_conflict` (recording `hunt.lease_conflict`) when
+  another owner holds it. Leases are cooperative concurrency control, not an
+  OS lock or security boundary.
+- CodeGraph indexes Python by default and dispatches other extensions
+  (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.go`, `.rs`, `.java`,
+  `.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hpp`, `.rb`) to optional
+  `tree_sitter_<lang>` grammars. Missing grammars skip the file and record
+  the reason in `skipped`. Extraction is lexical (declarations and call
+  sites), not a semantic CPG.
 
 ### Live loopback dashboard and operator steering
 
@@ -534,6 +583,10 @@ pytest
 python -m lasr.release_gate
 lasr demo --db ./lasr-demo.db --token-budget 450
 lasr benchmark
+lasr quickstart --demo
+lasr safety-demo --db ./lasr-safety-demo.db
+lasr safety-lab --port 8766
+lasr sessions list --db ./lasr-safety-demo.db
 lasr dashboard --db ./lasr-demo.db --port 8787
 ```
 

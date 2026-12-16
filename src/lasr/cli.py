@@ -40,13 +40,16 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--target", help="target URL; its host enters the scope allowlist")
     hunt.add_argument("--scope", action="append", default=[],
                       help="extra in-scope host or *.wildcard (repeatable, comma lists ok)")
-    hunt.add_argument("--goal", required=True, help="hunt goal for the agent")
+    hunt.add_argument("--goal", help="hunt goal for the agent (required unless --resume)")
     hunt.add_argument("--db", default="lasr.db", help="SQLite event/evidence database path")
     hunt.add_argument("--workspace", help="per-run workspace dir (default lasr-runs/<run_id>)")
     hunt.add_argument("--identify", default="X-Bug-Bounty: Ini-Amin",
                       help="identification header always sent, 'Name: value'")
-    hunt.add_argument("--mode", choices=["team", "single"], default="team",
+    hunt.add_argument("--mode", choices=["team", "single"], default=None,
                       help="team = planner/worker split (default); single = v1 loop")
+    hunt.add_argument("--resume", metavar="RUN_ID",
+                      help="resume a prior run from the event store; goal/target/scope/"
+                           "workspace/mode default to the prior run, budgets come from flags")
     hunt.add_argument("--workers", type=int, default=2, help="parallel workers in team mode")
     hunt.add_argument("--max-rounds", type=int, default=10, help="planner rounds in team mode")
     hunt.add_argument("--provider", help="saved provider profile for both roles")
@@ -405,9 +408,11 @@ def _cmd_init(args: argparse.Namespace) -> None:
     print("Saved provider profile (key is not printed):")
     print(json.dumps(profile.public_dict(), indent=2))
     print("\nNext steps:")
-    print("  1. Start the local lab in another terminal: lasr lab --port 8765")
-    print(f"  2. Run your first hunt: lasr hunt --provider {profile.name} "
-          "--target http://127.0.0.1:8765 --goal \"Recon the lab and record one fact\"")
+    print("  1. Try the offline safety demo (no API key, no network): lasr safety-demo")
+    print("  2. Start the safety lab in another terminal: lasr safety-lab --port 8766")
+    print(f"  3. Run your first hunt: lasr hunt --provider {profile.name} "
+          "--target http://127.0.0.1:8766 --goal \"Recon the safety lab and record one fact\"")
+    print("  4. Watch a live hunt: lasr dashboard --db lasr.db")
     if args.smoke:
         from .local_lab import run_offline_hunt
         result = run_offline_hunt()
@@ -906,6 +911,35 @@ def main() -> None:
 
     benchmark = sub.add_parser("benchmark", help="run the offline context retrieval benchmark")
     benchmark.add_argument("--token-budget", type=int, default=350)
+    benchmark.add_argument("--record", metavar="PATH",
+                           help="append the result to a local hash-chained benchmark record file")
+    benchmark.add_argument("--label", choices=["synthetic", "offline", "external"],
+                           default="synthetic",
+                           help="record label; synthetic/offline are not official scores")
+    benchmark.add_argument("--notes", default="", help="free-form note stored with the record")
+
+    records = sub.add_parser("benchmark-records",
+                             help="verify or list local benchmark record files")
+    rsub = records.add_subparsers(dest="records_command", required=True)
+    rverify = rsub.add_parser("verify", help="verify hash chain and result digests")
+    rverify.add_argument("path")
+    rlist = rsub.add_parser("list", help="list records in a record file")
+    rlist.add_argument("path")
+
+    sessions = sub.add_parser("sessions",
+                              help="list hunt runs and inspect resumable state from the event store")
+    ssub = sessions.add_subparsers(dest="sessions_command", required=True)
+    slist = ssub.add_parser("list", help="list hunt runs in a database")
+    slist.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    sshow = ssub.add_parser("show", help="show reconstructed state for one run")
+    sshow.add_argument("run_id")
+    sshow.add_argument("--db", default="lasr.db", help="SQLite event database path")
+
+    diff = sub.add_parser("diff-identity",
+                          help="compute a content-addressed identity for a working-tree diff")
+    diff.add_argument("--repo", default=".", help="Git working tree path")
+    diff.add_argument("--base", default="HEAD", help="base revision to diff against")
+    diff.add_argument("--cached", action="store_true", help="diff staged changes only")
 
     replay = sub.add_parser("replay", help="replay a saved context selection record")
     replay.add_argument("record", help="path to a context replay JSON record")
@@ -932,11 +966,85 @@ def main() -> None:
     lab.add_argument("--host", default="127.0.0.1")
     lab.add_argument("--port", type=int, default=8765)
 
+    safety_lab = sub.add_parser("safety-lab",
+                                help="serve the loopback safety lab with harmless fixtures")
+    safety_lab.add_argument("--host", default="127.0.0.1")
+    safety_lab.add_argument("--port", type=int, default=8766)
+
+    safety_demo = sub.add_parser("safety-demo",
+                                 help="run an offline scripted hunt against the safety lab")
+    safety_demo.add_argument("--db", default="lasr-safety-demo.db")
+    safety_demo.add_argument("--workspace", default=None)
+
+    quickstart = sub.add_parser("quickstart",
+                                help="print the beginner path; --demo runs the offline safety demo")
+    quickstart.add_argument("--demo", action="store_true",
+                            help="also run the offline safety demo")
+    quickstart.add_argument("--db", default="lasr-safety-demo.db")
+
     args = parser.parse_args()
     if args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":
-        print(benchmark_json(args.token_budget))
+        from .benchmark import run_benchmark
+        from .benchmark_records import record_benchmark
+        result = run_benchmark(args.token_budget)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        if args.record:
+            record = record_benchmark(result, args.record, label=args.label,
+                                      notes=args.notes)
+            print(f"Recorded benchmark: {args.record} "
+                  f"(record_hash={record['record_hash']})", file=sys.stderr)
+    elif args.command == "benchmark-records":
+        from .benchmark_records import load_records, verify_records
+        if args.records_command == "verify":
+            report = verify_records(args.path)
+            print(json.dumps(report, indent=2, sort_keys=True))
+            if not report["valid"]:
+                raise SystemExit(1)
+        else:
+            print(json.dumps(load_records(args.path), indent=2, sort_keys=True))
+    elif args.command == "sessions":
+        from .sessions import list_runs, load_run_state
+        store = EventStore(args.db)
+        try:
+            if args.sessions_command == "list":
+                print(json.dumps(list_runs(store), indent=2, sort_keys=True))
+            else:
+                print(json.dumps(load_run_state(store, args.run_id),
+                                 indent=2, sort_keys=True))
+        except ValueError as exc:
+            print(f"lasr sessions: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        finally:
+            store.close()
+    elif args.command == "diff-identity":
+        from .diff_identity import working_tree_diff_identity
+        try:
+            identity = working_tree_diff_identity(
+                args.repo, args.base, cached=args.cached)
+        except ValueError as exc:
+            print(f"lasr diff-identity: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        print(json.dumps(identity.to_dict(), indent=2, sort_keys=True))
+    elif args.command == "safety-lab":
+        from .safety_lab import serve_safety_lab
+        serve_safety_lab(args.host, args.port)
+    elif args.command == "safety-demo":
+        from .safety_lab import run_safety_demo
+        print(json.dumps(run_safety_demo(args.db, args.workspace),
+                         indent=2, sort_keys=True))
+    elif args.command == "quickstart":
+        print("LASR beginner path:")
+        print("  1. lasr init --smoke        configure a provider and run the offline smoke hunt")
+        print("  2. lasr safety-demo         offline scripted hunt against the loopback safety lab")
+        print("  3. lasr safety-lab          serve harmless loopback fixtures on 127.0.0.1:8766")
+        print("  4. lasr hunt --target http://127.0.0.1:8766 --goal \"Recon the safety lab\"")
+        print("  5. lasr dashboard --db lasr.db    live loopback dashboard while a hunt runs")
+        print("  6. lasr sessions list --db lasr.db   inspect runs; resume with lasr hunt --resume RUN_ID")
+        if args.demo:
+            from .safety_lab import run_safety_demo
+            print(json.dumps(run_safety_demo(args.db), indent=2, sort_keys=True))
     elif args.command == "replay":
         plan = replay_context(args.record, ContextCompiler())
         print(f"Replay matched: {len(plan.selected)} selected, {len(plan.omitted_ids)} omitted, {plan.estimated_tokens} estimated tokens")
@@ -976,6 +1084,27 @@ def main() -> None:
         serve_lab(args.host, args.port)
     elif args.command == "hunt":
         try:
+            if args.resume:
+                from .sessions import load_run_state
+                resume_store = EventStore(args.db)
+                try:
+                    state = load_run_state(resume_store, args.resume)
+                finally:
+                    resume_store.close()
+                args.goal = args.goal or state["goal"]
+                args.target = args.target or state["target"]
+                if not args.scope:
+                    args.scope = list(state["scope"])
+                if not args.workspace:
+                    args.workspace = state["workspace"]
+                if args.mode is None:
+                    args.mode = state["mode"]
+                if args.identify == "X-Bug-Bounty: Ini-Amin" and state.get("identify"):
+                    args.identify = state["identify"]
+            if args.mode is None:
+                args.mode = "team"
+            if not args.goal:
+                raise ValueError("--goal is required unless --resume is given")
             config = HuntConfig(
                 goal=args.goal, target=args.target, scope=args.scope,
                 identify=args.identify, max_steps=args.max_steps,
@@ -1013,7 +1142,8 @@ def main() -> None:
                 never_list_path=args.never_list,
                 sandbox_limits_path=args.sandbox_limits,
                 record_proxy=args.record_proxy,
-                proxy_port=args.proxy_port)
+                proxy_port=args.proxy_port,
+                resume_run_id=args.resume)
             fallback_spec = resolve_fallback_provider(args)
             fallback_provider = (_provider_from_spec(fallback_spec, args.llm_timeout)
                                  if fallback_spec is not None else None)
