@@ -27,6 +27,14 @@ fn read_local(path: &Path) -> Result<Vec<u8>> {
 fn run() -> Result<bool> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match (args.first().and_then(|a| a.to_str()), args.len()) {
+        (Some("ui"), 1) => {
+            use std::io::Write;
+            std::io::stdout()
+                .lock()
+                .write_all(include_bytes!("../ui/index.html"))
+                .map_err(|_| "cannot write the review app")?;
+            Ok(true)
+        }
         (Some("render-report"), 3) => {
             let data = read_local(Path::new(&args[1]))?;
             let Some(page) = lasr_review::viewer::render(&data)? else {
@@ -76,7 +84,7 @@ fn run() -> Result<bool> {
             println!("{}", serde_json::to_string_pretty(&result).map_err(|_| "unable to serialize summary")?);
             Ok(true)
         }
-        _ => Err("usage: lasr-review verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE | preview-evidence FILE SHA256 [LIMIT] | finalize KIND SOURCE DEST.json | render-report FILE DEST.html"),
+        _ => Err("usage: lasr-review ui | verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE | preview-evidence FILE SHA256 [LIMIT] | finalize KIND SOURCE DEST.json | render-report FILE DEST.html"),
     }
 }
 

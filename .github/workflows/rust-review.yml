@@ -53,11 +53,21 @@ jobs:
           "$bin" dashboard-defense "$work/empty.json" > "$work/empty.html"
           node tests/layout.cjs "$work"
           mkdir -p dist
+          "$bin" ui > dist/LASR.html
+          cmp dist/LASR.html ui/index.html
+          node tests/interactive.cjs "$work" dist/LASR.html
           cp "$bin" README.md dist/
           cd dist
           sha256sum lasr-review > SHA256SUMS
           sha256sum -c SHA256SUMS
           wc -c lasr-review
+      - name: Save review UI checks
+        uses: actions/upload-artifact@v4
+        with:
+          name: review-ui-screens
+          path: tools/lasr-review/ui-checks/
+          if-no-files-found: error
+          retention-days: 7
       - name: Save the Linux CLI
         uses: actions/upload-artifact@v4
         with:
