@@ -1,6 +1,6 @@
 # lasr-review
 
-Review existing reports, evidence and externally graded defensive results on one machine. All seven commands run from the same Rust binary. No Python environment, browser server, model credentials or database are required.
+Review existing reports, evidence and externally graded defensive results on one machine. All eight commands run from the same Rust binary. No Python environment, browser server, model credentials or database are required.
 
 ## Install
 
@@ -13,6 +13,18 @@ bin=./target/release/lasr-review
 ```
 
 For a Linux x86-64 artifact from GitHub Actions, unpack in a private directory, run `sha256sum -c SHA256SUMS`, then `chmod u+x lasr-review` and set `bin=./lasr-review`. The checksum detects transfer errors. Obtain the archive from a trusted CI run. The binary may need a compatible system libc.
+
+## Open the interactive workspace
+
+Open [ui/index.html](ui/index.html) from a local checkout or use the bundled `LASR.html` directly in a modern browser. The standalone file works without the Linux executable. To generate the same file from the installed Rust binary, run `"$bin" ui > LASR.html` in a new directory. Redirection may overwrite an existing file.
+
+- Start with 24 synthetic cases. Click a failed case or a point to inspect measurements. On a narrow screen the detail view is a dialog. The map groups the first 32 planned cases by verdict. The spokes show membership only.
+- Choose **Open JSON** or drop a graded [example](examples/graded.json). Filter, search and page through all cases. Switch to **Metrics** for denominators or **Usage** for measured token and cost coverage.
+- **Export** produces an aggregate JSON summary of the entire dataset. No IDs, row data or report contents are included. This summary is for reading and cannot be imported as grades.
+- **Reports** displays finalized artifacts as text with unverified metadata. Use `verify-report` in the CLI for digest checks. A report does not change the active evaluation.
+- **History** keeps at most 25 session events with aggregate snapshots. Refreshing the page or resetting the demo clears them. This is volatile local history without persistent audit guarantees.
+
+This interactive app contains browser JavaScript. It works offline, reads user-selected files and uses browser downloads. The Rust CLI embeds and emits the app. Calculation in the page uses browser numbers and accepts safe integer counts and totals. The CLI is authoritative for strict numeric validation. Local IDs and opened report contents are visible on screen. Only share the blank app or a reviewed summary. The existing `dashboard-defense` command still produces a script-free static summary.
 
 ## Inspect a local file
 

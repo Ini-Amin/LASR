@@ -4,6 +4,8 @@ Acuan awal [20544b4](https://github.com/Ini-Amin/LASR/commit/20544b43f81c6a73661
 
 [CI paket Linux x86-64](https://github.com/Ini-Amin/LASR/actions/runs/49695659914) juga menjalankan binary rilis untuk finalisasi, verifikasi, pembuatan HTML dan pengecekan checksum. Ukuran binary pada build tersebut 596.456 byte. Artefak Actions disimpan selama 14 hari.
 
+Versi berikutnya menambahkan perintah `lasr-review ui` dan [aplikasi interaktif](review-workspace.md). Hasil di bawah mencatat versi tujuh perintah sebelumnya. Lihat [review UI](reviews/review-workspace.md) untuk pengujian terbaru.
+
 ## Mulai dari sini
 
 ```sh
@@ -82,7 +84,7 @@ P02 mereplikasi 15 contoh sensitif dan 8 contoh biasa dari [benchmark Python](..
 
 ## Pekerjaan lanjutan yang bisa diuji secara lokal
 
-Dua pengujian berikut belum diterapkan. Jangan hitung sebagai tes yang lulus.
+Daftar berikut berisi spesifikasi tes yang belum diterapkan. Jangan hitung sebagai tes yang lulus.
 
 | ID | Diberikan | Tindakan | Hasil yang perlu dibuktikan |
 |---|---|---|---|
