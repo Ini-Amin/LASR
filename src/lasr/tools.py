@@ -130,9 +130,15 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             ["method", "url"]),
     _schema("shell",
             "Run a shell command in the per-run workspace (operator-trusted). "
-            "Use for recon tools, curl, scripting, and verification.",
+            "Use for recon tools, curl, scripting, and verification. Hard "
+            "per-command timeout: on expiry the whole process group is "
+            "killed and partial output returns with timed_out=true. Stdin "
+            "is closed, so interactive programs get EOF instead of hanging; "
+            "drive them with piped input or a pty wrapper in the command.",
             {"command": {"type": "string"},
-             "timeout": {"type": "number", "description": "Seconds, max 600", "default": 60}},
+             "timeout": {"type": "number",
+                         "description": "Hard timeout seconds, max 600",
+                         "default": 120}},
             ["command"]),
     _schema("read_file", "Read a text file inside the run workspace.",
             {"path": {"type": "string"}}, ["path"]),
@@ -835,26 +841,54 @@ class ToolExecutor:
         command = str(args.get("command") or "")
         if not command.strip():
             return {"error": "empty_command"}
-        timeout = max(1.0, min(float(args.get("timeout") or 60), 600.0))
+        timeout = max(1.0, min(float(args.get("timeout") or 120), 600.0))
         env = sanitized_shell_env()
         env["LASR_RUN_ID"] = self.run_id
         env["LASR_WORKSPACE"] = str(self.workspace)
         started = time.monotonic()
+        # Own session/process group plus closed stdin. subprocess.run
+        # timeout only kills the shell; a child script or interactive
+        # binary holding the stdout pipe then blocks communicate forever
+        # (Sec-ACE heapie deadlock, 16 Dec 2026). Kill the whole group.
+        proc = subprocess.Popen(
+            command, shell=True, cwd=self.workspace, env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
-            proc = subprocess.run(command, shell=True, cwd=self.workspace, env=env,
-                                  capture_output=True, text=True, timeout=timeout)
-            stdout, stderr, exit_code, timed_out = proc.stdout, proc.stderr, proc.returncode, False
-        except subprocess.TimeoutExpired as exc:
-            stdout = exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            stderr = exc.stderr.decode() if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            exit_code, timed_out = None, True
+            stdout, stderr = proc.communicate(timeout=timeout)
+            exit_code, timed_out = proc.returncode, False
+        except subprocess.TimeoutExpired:
+            timed_out, exit_code = True, None
+            for sig, grace in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
+                try:
+                    os.killpg(proc.pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    break
+                try:
+                    stdout, stderr = proc.communicate(timeout=grace)
+                    break
+                except subprocess.TimeoutExpired:
+                    stdout, stderr = "", ""
+            else:
+                stdout, stderr = "", ""
+            if proc.poll() is None:
+                try:
+                    stdout, stderr = proc.communicate(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    stdout = stdout or ""
+                    stderr = stderr or ""
         result = {"exit_code": exit_code, "timed_out": timed_out,
+                  "status": "timeout" if timed_out else "ok",
+                  "timeout_seconds": timeout,
                   "stdout": stdout[:MAX_SHELL_CHARS], "stderr": stderr[:MAX_SHELL_CHARS],
                   "stdout_truncated": len(stdout) > MAX_SHELL_CHARS,
                   "stderr_truncated": len(stderr) > MAX_SHELL_CHARS,
                   "elapsed_seconds": round(time.monotonic() - started, 3)}
         result["evidence_sha256"] = self.store.put_evidence(
-            (stdout + "\n--- stderr ---\n" + stderr).encode(), "text/plain")
+            (f"status={'timeout' if timed_out else 'ok'} "
+             f"timeout_seconds={timeout} exit_code={exit_code}\n"
+             + stdout + "\n--- stderr ---\n" + stderr).encode(),
+            "text/plain")
         return result
 
     # -- files ------------------------------------------------------------
