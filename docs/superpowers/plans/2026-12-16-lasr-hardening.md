@@ -22,8 +22,8 @@
 
 ## Tasks
 
-- [ ] Task 1: Provider profiles and `lasr init` (`providers.py`, CLI, tests).
-- [ ] Task 2: Single explainable execution gate, strict URL matcher, discovered/approved hosts, kill switch, approval modes (`gate.py`, `tools.py`, tests).
+- [x] Task 1: Provider profiles and `lasr init` (`providers.py`, CLI, tests).
+- [x] Task 2: Single explainable execution gate, strict URL matcher, discovered/approved hosts, kill switch, approval modes (`gate.py`, `tools.py`, tests).
 - [ ] Task 3: Output choke point with nonce framing, owner-only spill, secret hygiene (`output.py`, `tools.py`, `engine.py`, tests).
 - [ ] Task 4: Fact/Hint/Reason primitives, intent admission and loop guards (`blackboard.py`, `team.py`, CLI, tests).
 - [ ] Task 5: Dual asset/exploration graph and coverage matrix (`coverage.py`, CLI, tests).

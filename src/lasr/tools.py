@@ -27,7 +27,11 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from .codemode_child import check_script
+from .gate import ExecutionGate, HostRegistry, ShellPolicy
+from .secret_hygiene import (contains_operator_secret, redact_value,
+                             sanitized_shell_env)
 from .store import EventStore
+from .url_policy import AmbiguousURLError, parse_strict_url, strict_url_allowed
 from .verifier import IndependentEvidenceVerifier, VerificationError
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
@@ -281,16 +285,6 @@ def detect_deception_signals(text: str) -> list[dict[str, str]]:
     return signals
 
 
-_SECRET_ENV = re.compile(r"(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASSWD|_CREDENTIAL)S?$", re.I)
-
-
-def sanitized_shell_env(base: dict[str, str] | None = None) -> dict[str, str]:
-    """Shell subprocess env with secret-bearing variables stripped."""
-    env = dict(os.environ if base is None else base)
-    return {k: v for k, v in env.items()
-            if k != "LASR_LLM_API_KEY" and not _SECRET_ENV.search(k)}
-
-
 _HONEYPOT_PATTERNS: list[tuple[str, int, re.Pattern[str]]] = [
     ("canary_marker", 3, re.compile(
         r"canary[-_ ]?(token|file|credential|url)|honeypot|decoy (server|service|credential)", re.I)),
@@ -329,18 +323,6 @@ def detect_honeypot_signals(text: str) -> dict[str, Any]:
             "suspected": score >= HONEYPOT_THRESHOLD, "signals": signals}
 
 
-def contains_operator_secret(text: str) -> str | None:
-    """Name of a secret env var whose value appears verbatim in text."""
-    if not text:
-        return None
-    for key, value in os.environ.items():
-        if len(value) >= 8 and (key == "LASR_LLM_API_KEY"
-                                or _SECRET_ENV.search(key)) \
-                and value in text:
-            return key
-    return None
-
-
 @dataclass
 class ToolExecutor:
     store: EventStore
@@ -357,11 +339,28 @@ class ToolExecutor:
     codemode_max_inner_calls: int = 50
     codemode_stats: dict[str, Any] = field(default_factory=lambda: {
         "scripts": 0, "inner_calls": 0, "timeouts": 0, "by_intent": {}})
+    gate: Any = None
+    approval_mode: str = "auto"
+    approval_timeout: float = 30.0
+    approver: Any = None
+    kill_switch_path: str | Path | None = None
+    host_registry: Any = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
+        if self.gate is None:
+            self.gate = ExecutionGate(
+                store=self.store, run_id=self.run_id, scope=self.scope,
+                identify=self.identify, workspace=self.workspace,
+                approval_mode=self.approval_mode,
+                approval_timeout=self.approval_timeout,
+                approver=self.approver,
+                kill_switch_path=self.kill_switch_path,
+                host_registry=self.host_registry)
+        if self.browser is not None and getattr(self.browser, "host_registry", None) is None:
+            self.browser.host_registry = self.gate.host_registry
 
     def quarantine_intent_findings(self, intent_id: str, reason: str) -> int:
         """Move an intent's confirmed findings to held/suspected_decoy."""
@@ -396,6 +395,29 @@ class ToolExecutor:
                        if item.get("intent_id") == intent_id)
 
     # -- dispatch ---------------------------------------------------------
+    def _gate_denial(self, decision: Any, name: str, arguments: dict[str, Any],
+                     attribution: dict[str, Any]) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "error": decision.error or "gate_denied", "tool": name,
+            "disposition": decision.disposition, "reason": decision.reason,
+            "message": decision.message or decision.reason,
+            "signals": decision.signals, "next_steps": decision.next_steps,
+        }
+        if name == "http_request" and decision.error in {"out_of_scope", "ambiguous_url"}:
+            url = str(arguments.get("url") or "")
+            host = ""
+            try:
+                host = parse_strict_url(url).host or ""
+            except AmbiguousURLError:
+                host = urlsplit(url).hostname or ""
+            denial = {"error": decision.error, "denied": True, "url": url,
+                      "host": host, "allowed_hosts": list(self.scope.allowed_hosts),
+                      "message": decision.message}
+            self.store.append("hunt.scope_denied", {
+                "run_id": self.run_id, **denial, **attribution})
+            result.update(denial)
+        return result
+
     def execute(self, name: str, arguments: dict[str, Any],
                 context: dict[str, Any] | None = None) -> dict[str, Any]:
         context = context or {}
@@ -403,23 +425,27 @@ class ToolExecutor:
         if context.get("via"):
             attribution["via"] = context["via"]
             attribution["script_id"] = context.get("script_id")
-        # Credential-lure guard: operator secrets never leave in tool args
-        # (target forms, request bodies, shell commands). Declared test
-        # accounts are unaffected; they are not operator env secrets.
-        leaked = None if name == "execute_code" else contains_operator_secret(
-            " ".join(str(v) for v in (arguments or {}).values()
-                     if isinstance(v, str)))
-        if leaked:
+        arguments = dict(arguments or {})
+        decision = self.gate.check(name, arguments, context)
+        self.gate.record(decision, context)
+        if decision.error == "operator_secret_blocked":
+            env_var = next((s.get("env_var", "") for s in decision.signals
+                            if s.get("env_var")), "")
             result = {"error": "operator_secret_blocked", "tool": name,
-                      "message": f"argument contains operator secret "
-                                 f"{leaked}; blocked, use declared test "
-                                 "accounts only"}
+                      "message": decision.message}
             self.store.append("deception.credential_lure_blocked", {
-                "run_id": self.run_id, "tool": name, "env_var": leaked,
+                "run_id": self.run_id, "tool": name, "env_var": env_var,
                 **attribution})
             return result
         self.store.append("hunt.tool_call", {"run_id": self.run_id, "tool": name,
                                              "arguments": arguments, **attribution})
+        if not decision.allowed:
+            result = self._gate_denial(decision, name, arguments, attribution)
+            self.store.append("hunt.tool_result", {
+                "run_id": self.run_id, "tool": name,
+                "result": _bounded_for_store(result), **attribution})
+            return result
+        arguments = decision.effective_arguments
         handler = {
             "http_request": self._http_request,
             "shell": self._shell,
@@ -701,7 +727,8 @@ class ToolExecutor:
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             return {"error": "invalid_url", "url": url,
                     "message": "only absolute http(s) URLs are accepted"}
-        if not self.scope.allows(parsed.hostname):
+        if not (self.scope.allows(parsed.hostname)
+                or self.gate.host_registry.is_approved(parsed.hostname or "")):
             denial = {"error": "out_of_scope", "denied": True, "url": url,
                       "host": parsed.hostname, "allowed_hosts": list(self.scope.allowed_hosts),
                       "message": "host is outside the hunt scope allowlist"}
@@ -727,6 +754,7 @@ class ToolExecutor:
         max_bytes = max(1024, min(int(args.get("max_bytes") or 65536), MAX_HTTP_BYTES))
         follow = bool(args.get("follow_redirects", True))
         scope, run_id, store = self.scope, self.run_id, self.store
+        registry = self.gate.host_registry
 
         class _RedirectHandler(urllib.request.HTTPRedirectHandler):
             max_redirections = 5
@@ -735,7 +763,7 @@ class ToolExecutor:
                 if not follow:
                     return None
                 host = urlsplit(newurl).hostname
-                if not scope.allows(host):
+                if not (scope.allows(host) or registry.is_approved(host or "")):
                     store.append("hunt.scope_denied", {
                         "run_id": run_id, "error": "out_of_scope_redirect", "denied": True,
                         "url": newurl, "host": host,
@@ -760,6 +788,14 @@ class ToolExecutor:
         truncated = len(raw) > max_bytes
         raw = raw[:max_bytes]
         digest = self.store.put_evidence(raw, resp_headers.get("Content-Type", "application/octet-stream"))
+        discovered = []
+        for candidate in (final_url, *(v for k, v in resp_headers.items()
+                                        if k.lower() == "location")):
+            host = urlsplit(candidate).hostname if candidate else None
+            if host and not self.scope.allows(host):
+                discovered.append(host)
+        if discovered:
+            registry.record_discovered(discovered, source="http_response")
         return {"status": status, "url": final_url, "headers": resp_headers,
                 "body": raw.decode("utf-8", "replace"), "truncated": truncated,
                 "byte_length": len(raw), "evidence_sha256": digest,

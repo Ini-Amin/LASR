@@ -1,0 +1,580 @@
+"""Single explainable execution gate for every tool call.
+
+Every tool (including shell and codemode inner calls) passes through
+``ExecutionGate.check`` before its handler runs. The gate returns a
+tiered verdict (allow, restrict, pause_for_approval, quarantine, deny)
+with contributing signals and confidence, and every decision is written
+to the append-only event store.
+"""
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+import shlex
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping
+from urllib.parse import urlsplit
+
+from .secret_hygiene import contains_operator_secret
+from .url_policy import AmbiguousURLError, parse_strict_url, strict_url_allowed
+
+APPROVAL_MODES = ("auto", "ask", "block", "allow")
+
+
+def _is_loopback_host(host: str) -> bool:
+    host = (host or "").lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _normalize_host(value: str) -> str:
+    host = str(value or "").strip().lower()
+    if "://" in host:
+        host = urlsplit(host).hostname or ""
+    else:
+        host = host.split("/")[0]
+        if host.startswith("["):
+            host = host.split("]")[0].lstrip("[")
+        elif host.count(":") == 1:
+            host = host.split(":")[0]
+    return host.rstrip(".")
+
+
+def scope_is_production(allowed_hosts: tuple[str, ...] | list[str]) -> bool:
+    for host in allowed_hosts:
+        if host.startswith("*."):
+            return True
+        if not _is_loopback_host(host):
+            return True
+    return False
+
+
+class HostRegistry:
+    """Discovered hosts are recorded but never auto-approved.
+
+    Promotion is an explicit operator action with a recorded reason.
+    """
+
+    def __init__(self, store: Any, run_id: str | None = None):
+        self.store = store
+        self.run_id = run_id
+
+    def _events(self, event_type: str) -> list[dict[str, Any]]:
+        rows = self.store._db.execute(
+            "SELECT payload_json FROM events WHERE event_type=? ORDER BY seq",
+            (event_type,)).fetchall()
+        import json
+        return [json.loads(row[0]) for row in rows]
+
+    def discovered_hosts(self) -> dict[str, dict[str, Any]]:
+        found: dict[str, dict[str, Any]] = {}
+        for payload in self._events("scope.host_discovered"):
+            host = str(payload.get("host") or "")
+            if host and host not in found:
+                found[host] = payload
+        return found
+
+    def approved_hosts(self) -> dict[str, dict[str, Any]]:
+        found: dict[str, dict[str, Any]] = {}
+        for payload in self._events("scope.host_approved"):
+            host = str(payload.get("host") or "")
+            if host:
+                found[host] = payload
+        return found
+
+    def is_approved(self, host: str) -> bool:
+        return _normalize_host(host) in self.approved_hosts()
+
+    def record_discovered(self, hosts: list[str] | tuple[str, ...], *, source: str = "tool_result") -> list[str]:
+        existing = self.discovered_hosts()
+        added: list[str] = []
+        for raw in hosts:
+            host = _normalize_host(raw)
+            if not host or host in existing or host in added:
+                continue
+            added.append(host)
+            self.store.append("scope.host_discovered", {
+                "host": host, "source": source, "run_id": self.run_id,
+                "approved": False})
+        return added
+
+    def approve(self, host: str, reason: str, *, approved_by: str = "operator") -> dict[str, Any]:
+        host = _normalize_host(host)
+        reason = str(reason or "").strip()
+        if not host:
+            raise ValueError("host is required")
+        if not reason:
+            raise ValueError("approval reason is required")
+        payload = {"host": host, "reason": reason, "approved_by": approved_by,
+                   "run_id": self.run_id, "approved": True}
+        self.store.append("scope.host_approved", payload)
+        return payload
+
+    def snapshot(self) -> dict[str, Any]:
+        approved = self.approved_hosts()
+        discovered = self.discovered_hosts()
+        return {
+            "approved": sorted(approved),
+            "discovered": sorted(discovered),
+            "pending": sorted(set(discovered) - set(approved)),
+            "approvals": approved,
+        }
+
+
+class ScopeView:
+    """Scope allowlist plus operator-approved discovered hosts."""
+
+    def __init__(self, scope: Any, registry: HostRegistry):
+        self._scope = scope
+        self._registry = registry
+
+    @property
+    def allowed_hosts(self) -> tuple[str, ...]:
+        return tuple(getattr(self._scope, "allowed_hosts", ()))
+
+    def allows(self, host: str | None) -> bool:
+        return bool(self._scope.allows(host) or self._registry.is_approved(host or ""))
+
+
+@dataclass
+class GateDecision:
+    tool: str
+    risk_level: str
+    disposition: str  # allow | restrict | pause_for_approval | quarantine | deny
+    signals: list[dict[str, Any]] = field(default_factory=list)
+    confidence: float = 1.0
+    reason: str = ""
+    next_steps: list[str] = field(default_factory=list)
+    effective_arguments: dict[str, Any] = field(default_factory=dict)
+    error: str = ""
+    message: str = ""
+
+    @property
+    def allowed(self) -> bool:
+        return self.disposition in {"allow", "restrict"}
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "tool": self.tool, "risk_level": self.risk_level,
+            "disposition": self.disposition, "signals": self.signals,
+            "confidence": round(float(self.confidence), 3),
+            "reason": self.reason, "next_steps": list(self.next_steps),
+        }
+
+
+class ApprovalGate:
+    """ask/block/allow approval policy. Timeout always blocks; no approve-all."""
+
+    def __init__(self, *, mode: str, timeout: float, approver: Callable[[dict[str, Any]], Any] | None,
+                 store: Any, run_id: str):
+        if mode not in APPROVAL_MODES:
+            raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
+        if timeout < 0:
+            raise ValueError("approval timeout must be >= 0")
+        self.mode = mode
+        self.timeout = float(timeout)
+        self.approver = approver
+        self.store = store
+        self.run_id = run_id
+
+    def request(self, tool: str, args: dict[str, Any], risk: str,
+                context: dict[str, Any]) -> tuple[bool, str, str]:
+        """Return (allowed, reason, disposition)."""
+        if self.mode == "allow":
+            return True, "approval_mode_allow", "allow"
+        if self.mode == "block":
+            return False, "approval_mode_block", "deny"
+        request_payload = {
+            "run_id": self.run_id, "tool": tool, "risk_level": risk,
+            "arguments": args, "role": context.get("role"),
+            "intent_id": context.get("intent_id"),
+            "mode": self.mode, "timeout_seconds": self.timeout,
+        }
+        self.store.append("gate.approval_requested", request_payload)
+        if self.approver is None:
+            self.store.append("gate.approval_decision", {
+                **request_payload, "approved": False, "approver": "timeout",
+                "reason": "no_approver_configured_timeout_blocks"})
+            return False, "approval_timeout_blocks", "deny"
+        result: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                result["value"] = self.approver(dict(request_payload))
+            except Exception as exc:  # approver errors fail closed
+                result["error"] = f"{type(exc).__name__}: {exc}"
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(self.timeout)
+        if thread.is_alive():
+            self.store.append("gate.approval_decision", {
+                **request_payload, "approved": False, "approver": "timeout",
+                "reason": "approval_timeout_always_blocks"})
+            return False, "approval_timeout_always_blocks", "deny"
+        if "error" in result:
+            self.store.append("gate.approval_decision", {
+                **request_payload, "approved": False, "approver": "error",
+                "reason": result["error"]})
+            return False, "approver_error_blocks", "deny"
+        value = result.get("value")
+        approved = bool(value)
+        reason = "operator_approved" if approved else "operator_denied"
+        self.store.append("gate.approval_decision", {
+            **request_payload, "approved": approved,
+            "approver": "operator", "reason": reason})
+        return approved, reason, "allow" if approved else "deny"
+
+
+_SHELL_ALLOWED = {
+    "echo", "printf", "pwd", "ls", "cat", "head", "tail", "wc", "grep",
+    "sort", "uniq", "cut", "tr", "python", "python3", "curl", "wget",
+    "sleep", "true", "false", "test", "mkdir", "touch", "cp", "mv", "rm",
+    "jq", "date", "sha256sum", "base64", "xxd", "strings", "find",
+    "basename", "dirname", "realpath", "stat", "file",
+}
+_SHELL_NETWORK_INDICATORS = re.compile(
+    r"https?://|\b(?:urllib|requests|httpx|socket|http\.client|curl|wget|"
+    r"nc|netcat|ssh|scp|ping|dig|nslookup|telnet)\b", re.I)
+_CURL_DANGEROUS = {"-K", "--config", "-x", "--proxy", "--resolve", "--connect-to",
+                   "--unix-socket", "--interface", "--socks4", "--socks5",
+                   "--socks5-hostname", "--socks4a"}
+
+
+@dataclass
+class ShellPolicyResult:
+    ok: bool
+    command: str = ""
+    reason: str = ""
+    signals: list[dict[str, Any]] = field(default_factory=list)
+    error: str = ""
+
+
+class ShellPolicy:
+    """Restrict shell to verifiable commands; enforce scope and header on curl/wget."""
+
+    def validate(self, command: str, scope: Any, identify: tuple[str, str]) -> ShellPolicyResult:
+        if not isinstance(command, str) or not command.strip():
+            return ShellPolicyResult(False, error="empty_command", reason="empty_command")
+        if "$(" in command or "`" in command:
+            return ShellPolicyResult(
+                False, reason="shell_command_substitution_not_verifiable",
+                error="shell_command_substitution_not_verifiable")
+        try:
+            lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+            lexer.whitespace_split = True
+            lexer.commenters = ""
+            tokens = list(lexer)
+        except ValueError as exc:
+            return ShellPolicyResult(False, reason=f"shell_parse_error: {exc}",
+                                     error=f"shell_parse_error: {exc}")
+        segments: list[list[str]] = [[]]
+        separators: list[str] = []
+        for token in tokens:
+            if token and all(c in ";&|" for c in token):
+                separators.append(token)
+                segments.append([])
+            else:
+                segments[-1].append(token)
+        if any(not segment for segment in segments):
+            return ShellPolicyResult(False, reason="shell_empty_segment",
+                                     error="shell_empty_segment")
+        signals: list[dict[str, Any]] = [
+            {"signal": "shell_policy_restricted", "weight": 0.4,
+             "detail": "shell restricted to verifiable commands"}]
+        rewritten_segments: list[list[str]] = []
+        for segment in segments:
+            executable = os.path.basename(segment[0])
+            if executable not in _SHELL_ALLOWED:
+                return ShellPolicyResult(
+                    False, reason=f"shell_command_not_verifiable: {executable}",
+                    error=f"shell_command_not_verifiable: {executable}; "
+                          "use http_request for network work")
+            args = list(segment[1:])
+            if executable == "find" and any(a in {"-exec", "-execdir", "-ok", "-okdir"} for a in args):
+                return ShellPolicyResult(False, reason="shell_find_exec_not_verifiable",
+                                         error="shell_find_exec_not_verifiable")
+            if executable in {"python", "python3"}:
+                joined = " ".join(segment)
+                if _SHELL_NETWORK_INDICATORS.search(joined):
+                    return ShellPolicyResult(
+                        False, reason="shell_network_requires_http_request",
+                        error="python network access in shell is not verifiable; "
+                              "use http_request or curl")
+            if executable in {"curl", "wget"}:
+                checked, rewritten, reason, error = self._rewrite_network_command(
+                    executable, args, scope, identify)
+                if not checked:
+                    return ShellPolicyResult(False, reason=reason, error=error)
+                segment = [segment[0], *rewritten]
+                signals.append({"signal": "identify_header_injected", "weight": 0.5,
+                                "detail": f"{executable} rewritten with operator header"})
+                signals.append({"signal": "urls_in_scope", "weight": 0.5,
+                                "detail": "all shell URLs passed strict scope check"})
+            rewritten_segments.append(segment)
+        rebuilt: list[str] = []
+        for index, segment in enumerate(rewritten_segments):
+            rebuilt.append(shlex.join(segment))
+            if index < len(separators):
+                rebuilt.append(separators[index])
+        return ShellPolicyResult(True, command=" ".join(rebuilt), signals=signals)
+
+    def _rewrite_network_command(self, executable: str, args: list[str], scope: Any,
+                                 identify: tuple[str, str]) -> tuple[bool, list[str], str, str]:
+        urls: list[str] = []
+        cleaned: list[str] = []
+        header_name = identify[0].lower()
+        index = 0
+        while index < len(args):
+            token = args[index]
+            if executable == "curl" and token in _CURL_DANGEROUS:
+                return False, args, f"curl_flag_not_verifiable: {token}", \
+                    f"curl flag {token} can bypass scope; remove it"
+            if executable == "curl" and token.startswith("--") and "=" in token:
+                flag, _, value = token.partition("=")
+                if flag in _CURL_DANGEROUS:
+                    return False, args, f"curl_flag_not_verifiable: {flag}", \
+                        f"curl flag {flag} can bypass scope; remove it"
+                if flag == "--url":
+                    urls.append(value)
+                    cleaned.append(token)
+                    index += 1
+                    continue
+                if flag == "--header" and value.lower().startswith(header_name + ":"):
+                    index += 1
+                    continue
+                cleaned.append(token)
+                index += 1
+                continue
+            if executable == "curl" and token in {"-H", "--header"}:
+                if index + 1 < len(args) and args[index + 1].lower().startswith(header_name + ":"):
+                    index += 2
+                    continue
+                cleaned.extend(args[index:index + 2])
+                index += 2
+                continue
+            if executable == "curl" and token == "--url":
+                if index + 1 < len(args):
+                    urls.append(args[index + 1])
+                cleaned.extend(args[index:index + 2])
+                index += 2
+                continue
+            if executable == "wget":
+                if token == "--header" and index + 1 < len(args):
+                    if args[index + 1].lower().startswith(header_name + ":"):
+                        index += 2
+                        continue
+                    cleaned.extend(args[index:index + 2])
+                    index += 2
+                    continue
+                if token.startswith("--header="):
+                    value = token.split("=", 1)[1]
+                    if value.lower().startswith(header_name + ":"):
+                        index += 1
+                        continue
+                if token in {"--execute", "-e"} and index + 1 < len(args):
+                    return False, args, "wget_execute_not_verifiable", \
+                        "wget --execute can add arbitrary headers; remove it"
+            if token.startswith(("http://", "https://")):
+                urls.append(token)
+            elif "://" in token:
+                return False, args, "shell_non_http_url", \
+                    f"shell URL must be http(s): {token}"
+            cleaned.append(token)
+            index += 1
+        for url in urls:
+            ok, reason, parsed = strict_url_allowed(scope, url)
+            if not ok:
+                if reason.startswith("ambiguous_url"):
+                    return False, args, reason, f"ambiguous shell URL: {url} ({reason})"
+                return False, args, "out_of_scope", \
+                    f"shell URL host is outside the hunt scope allowlist: {url}"
+        if executable == "curl":
+            cleaned = ["-H", f"{identify[0]}: {identify[1]}", *cleaned]
+        else:
+            cleaned = [f"--header={identify[0]}: {identify[1]}", *cleaned]
+        return True, cleaned, "", ""
+
+
+class ExecutionGate:
+    def __init__(self, *, store: Any, run_id: str, scope: Any,
+                 identify: tuple[str, str], workspace: Path,
+                 approval_mode: str = "auto", approval_timeout: float = 30.0,
+                 approver: Callable[[dict[str, Any]], Any] | None = None,
+                 kill_switch_path: str | Path | None = None,
+                 host_registry: HostRegistry | None = None,
+                 shell_policy: ShellPolicy | None = None):
+        if approval_mode not in APPROVAL_MODES:
+            raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
+        self.store = store
+        self.run_id = run_id
+        self.scope = scope
+        self.identify = identify
+        self.workspace = Path(workspace)
+        self.host_registry = host_registry or HostRegistry(store, run_id)
+        self.shell_policy = shell_policy or ShellPolicy()
+        self.kill_switch_path = Path(kill_switch_path) if kill_switch_path else None
+        production = scope_is_production(getattr(scope, "allowed_hosts", ()))
+        if approval_mode == "allow" and production:
+            raise ValueError(
+                "production target rejects approval mode 'allow'; use ask or block")
+        if approval_mode == "auto":
+            approval_mode = "ask" if (production and approver is not None) else "allow"
+        self.approval_mode = approval_mode
+        self.approval = ApprovalGate(mode=approval_mode, timeout=approval_timeout,
+                                     approver=approver, store=store, run_id=run_id)
+
+    @property
+    def kill_switch_tripped(self) -> bool:
+        return bool(self.kill_switch_path and self.kill_switch_path.exists())
+
+    def trip_kill_switch(self) -> Path | None:
+        if self.kill_switch_path is None:
+            return None
+        self.kill_switch_path.parent.mkdir(parents=True, exist_ok=True)
+        self.kill_switch_path.write_text("tripped\n", encoding="utf-8")
+        try:
+            self.kill_switch_path.chmod(0o600)
+        except OSError:
+            pass
+        self.store.append("gate.kill_switch", {
+            "run_id": self.run_id, "path": str(self.kill_switch_path),
+            "tripped": True})
+        return self.kill_switch_path
+
+    def _risk(self, tool: str, args: dict[str, Any]) -> str:
+        if tool == "shell":
+            return "high"
+        if tool == "execute_code":
+            return "medium"
+        if tool == "write_file":
+            return "medium"
+        if tool == "http_request":
+            method = str(args.get("method") or "GET").upper()
+            return "low" if method in {"GET", "HEAD", "OPTIONS"} else "medium"
+        if tool == "browser":
+            action = str(args.get("action") or "").lower()
+            return "medium" if action in {"click", "fill", "press"} else "low"
+        return "low"
+
+    def check(self, tool: str, args: dict[str, Any], context: dict[str, Any] | None = None) -> GateDecision:
+        context = context or {}
+        args = dict(args or {})
+        risk = self._risk(tool, args)
+        signals: list[dict[str, Any]] = []
+        effective = dict(args)
+
+        if self.kill_switch_tripped:
+            signals.append({"signal": "kill_switch", "weight": 1.0,
+                            "detail": f"kill switch file exists: {self.kill_switch_path}"})
+            return GateDecision(tool, risk, "deny", signals, 1.0,
+                                "kill_switch_active",
+                                ["clear the kill switch file to resume"],
+                                effective, error="kill_switch",
+                                message="all tool calls are frozen by the kill switch")
+
+        if tool != "execute_code":
+            leaked = contains_operator_secret(
+                " ".join(str(v) for v in args.values() if isinstance(v, str)))
+            if leaked:
+                signals.append({"signal": "operator_secret_in_arguments", "weight": 1.0,
+                                "detail": f"argument contains {leaked}",
+                                "env_var": leaked})
+                return GateDecision(tool, risk, "deny", signals, 1.0,
+                                    "operator_secret_blocked",
+                                    ["use declared test accounts, not operator env secrets"],
+                                    effective, error="operator_secret_blocked",
+                                    message=f"argument contains operator secret {leaked}; blocked")
+
+        if tool == "http_request":
+            url = str(args.get("url") or "")
+            ok, reason, parsed = strict_url_allowed(self.scope, url)
+            if not ok and parsed is not None and self.host_registry.is_approved(parsed.host):
+                ok, reason = True, ""
+            if not ok:
+                signal_name = "ambiguous_url" if reason.startswith("ambiguous_url") else "out_of_scope"
+                signals.append({"signal": signal_name, "weight": 1.0, "detail": reason})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, reason,
+                    ["use an absolute http(s) URL on an approved host"],
+                    effective, error=signal_name if signal_name == "ambiguous_url" else "out_of_scope",
+                    message=reason)
+            signals.append({"signal": "url_strict_and_in_scope", "weight": 0.6,
+                            "detail": f"host {parsed.host} approved"})
+            signals.append({"signal": "identify_header_injected", "weight": 0.6,
+                            "detail": f"{self.identify[0]} is operator-controlled"})
+        elif tool == "browser":
+            action = str(args.get("action") or "").lower()
+            url = str(args.get("url") or "")
+            if action in {"goto", "new_tab"} and url:
+                ok, reason, parsed = strict_url_allowed(self.scope, url)
+                if not ok and parsed is not None and self.host_registry.is_approved(parsed.host):
+                    ok, reason = True, ""
+                if not ok:
+                    signal_name = "ambiguous_url" if reason.startswith("ambiguous_url") else "out_of_scope"
+                    signals.append({"signal": signal_name, "weight": 1.0, "detail": reason})
+                    return GateDecision(
+                        tool, risk, "deny", signals, 1.0, reason,
+                        ["navigate only to approved hosts"],
+                        effective, error=signal_name if signal_name == "ambiguous_url" else "out_of_scope",
+                        message=reason)
+                signals.append({"signal": "url_strict_and_in_scope", "weight": 0.6,
+                                "detail": f"host {parsed.host} approved"})
+            signals.append({"signal": "identify_header_shared", "weight": 0.5,
+                            "detail": "browser context carries operator header"})
+        elif tool == "shell":
+            result = self.shell_policy.validate(str(args.get("command") or ""),
+                                                self.scope, self.identify)
+            if not result.ok:
+                signals.append({"signal": result.reason, "weight": 1.0,
+                                "detail": result.error})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, result.reason,
+                    ["use an allowlisted local command, or curl/wget with an in-scope URL, "
+                     "or http_request for network work"],
+                    effective, error="shell_policy_violation", message=result.error)
+            effective["command"] = result.command
+            signals.extend(result.signals)
+        elif tool == "execute_code":
+            signals.append({"signal": "codemode_inner_calls_gated", "weight": 0.6,
+                            "detail": "every inner call re-enters this gate"})
+
+        disposition = "restrict" if tool == "shell" else "allow"
+        reason = "shell_restricted_verifiable" if tool == "shell" else "gate_allow"
+        if risk in {"medium", "high"} and self.approval_mode != "allow":
+            approved, approval_reason, approval_disposition = self.approval.request(
+                tool, effective, risk, context)
+            if not approved:
+                signals.append({"signal": "approval_required", "weight": 0.8,
+                                "detail": approval_reason})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, approval_reason,
+                    ["operator can approve with an approver or switch mode to ask/allow "
+                     "for non-production targets"],
+                    effective, error="approval_blocked", message=approval_reason)
+            signals.append({"signal": "approval_granted", "weight": 0.5,
+                            "detail": approval_reason})
+            disposition = "allow" if tool != "shell" else "restrict"
+            reason = approval_reason
+        confidence = min(1.0, 0.5 + 0.1 * len(signals))
+        return GateDecision(tool, risk, disposition, signals, confidence, reason,
+                            [], effective)
+
+    def record(self, decision: GateDecision, context: dict[str, Any] | None = None) -> None:
+        context = context or {}
+        payload = {
+            "run_id": self.run_id, **decision.to_dict(),
+            "role": context.get("role"), "intent_id": context.get("intent_id"),
+        }
+        if context.get("via"):
+            payload["via"] = context["via"]
+            payload["script_id"] = context.get("script_id")
+        self.store.append("gate.decision", payload)

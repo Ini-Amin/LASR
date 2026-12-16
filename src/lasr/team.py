@@ -263,7 +263,10 @@ class TeamEngine:
             store=store, run_id=self.run_id, workspace=workspace,
             scope=self.scope, identify=self.identify, browser=self.browser,
             codemode_enabled=bool(config.codemode),
-            codemode_max_inner_calls=config.codemode_max_inner_calls)
+            codemode_max_inner_calls=config.codemode_max_inner_calls,
+            approval_mode=config.approval_mode,
+            approval_timeout=config.approval_timeout,
+            kill_switch_path=config.kill_switch_path)
         self.worker_tool_schemas = worker_tool_schemas or _worker_schemas(
             bool(config.codemode))
         self.worker_prompt_template = worker_prompt_template or WORKER_PROMPT
