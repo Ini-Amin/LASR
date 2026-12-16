@@ -18,15 +18,15 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 
 | Phase | Status | Focus |
 |---|---|---|
-| P0 — Runtime foundation | **SHIPPED** | Event history, evidence, graph projection |
-| P1 — Context quality | **SHIPPED** | Tokenizers, lexical/hybrid retrieval, context compiler |
-| P2 — Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph |
-| P3 — Runtime reliability | **SHIPPED** | Snapshots, usage accounting, manifests |
-| P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
-| P5 — Target Trust & Deception Intelligence | **PLANNED** | Operator protection controls available; phase incomplete |
-| P6 — Advanced Code & Context Intelligence | **PLANNED** | Existing Python graph and context foundation; phase incomplete |
-| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 available (`lasr hunt`, planner/worker team + Camoufox browser tool); phase incomplete, not acceptance-tested as a release |
-| P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
+| P0: Runtime foundation | **SHIPPED** | Event history, evidence, graph projection |
+| P1: Context quality | **SHIPPED** | Tokenizers, lexical/hybrid retrieval, context compiler |
+| P2: Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph |
+| P3: Runtime reliability | **SHIPPED** | Snapshots, usage accounting, manifests |
+| P4: Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
+| P5: Target Trust & Deception Intelligence | **PLANNED** | Operator protection controls available; phase incomplete |
+| P6: Advanced Code & Context Intelligence | **PLANNED** | Existing Python graph and context foundation; phase incomplete |
+| P7: Autonomous Research Runtime | **PLANNED** | Hunt engine v2 available (`lasr hunt`, planner/worker team + Camoufox browser tool); phase incomplete, not acceptance-tested as a release |
+| P8: Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
 
 PLANNED includes partial implementation. A green CI run is not a phase release.
 
@@ -102,8 +102,10 @@ and `add_note`. Findings are deduplicated by fingerprint (normalised
 title, endpoint/parameter, severity): a second worker recording the same
 finding gets `status: duplicate` with `duplicate_of` instead of a second
 confirmed finding, and a verified duplicate upgrades a held finding.
-Planner tools: `add_intent`, `add_note`, `conclude`; the
-planner never executes target tools. Budgets are shared across roles:
+Planner tools: `add_intent` (requires a `reason`), `add_hint`,
+`add_note`, `conclude`; the planner never executes target tools. Intents
+without a reason, duplicate intents, and intents beyond the caps are
+rejected and recorded as `hunt.intent_rejected`. Budgets are shared across roles:
 `--max-llm-calls` and `--max-tool-calls` are global, `--max-steps` is per
 intent in team mode (total in single mode), `--max-tool-calls-per-intent`
 (default 25) caps what one worker may spend on one intent before it must
@@ -178,6 +180,41 @@ confidence, reason, and next steps. The gate enforces:
   closed. There is no approve-all shortcut.
 - Kill switch: `--kill-switch PATH`; while the file exists every tool call
   is denied with `kill_switch`.
+
+### Typed blackboard, intent admission, and loop guards
+
+The shared blackboard separates three kinds of entries instead of one
+generic note list:
+
+- **Fact**: an observed statement (`kind=fact`), with `source`
+  (`tool_output`, `target_response`, `operator_input`, `inference`,
+  `planner`, `worker`, `agent`) and `confidence` (`observed` or
+  `inferred`). A fact may be hash-bound with `evidence_sha256` and a
+  verbatim `evidence_quote`; the quote must occur in the stored evidence
+  blob or the entry is rejected.
+- **Hint**: an unverified lead (`kind=hint`) from the planner, operator,
+  or target text. Hints are shown separately and never counted as facts.
+- **Reason**: the rationale for an intent or a conclusion
+  (`kind=reason`). Every admitted intent records its reason on the
+  blackboard; planner reasons do not count as worker write-backs.
+
+`add_note` accepts `kind=fact|hint|reason|note` (the old `category`
+field still maps to a kind), and codemode's `add_note` exposes the same
+fields. Entries are append-only events (`hunt.fact`, `hunt.hint`,
+`hunt.reason`, `hunt.note`) and can be listed with
+`lasr blackboard --db lasr.db [--run-id ID] [--kind fact|hint|reason|note] [--json]`.
+
+Intent admission (`--max-intents`, default 64;
+`--max-intents-per-round`, default 8; `--require-intent-reason`, default
+on) rejects missing reasons, duplicate titles/instructions, and intents
+beyond the caps. Loop guards (`--loop-guard-repeats`, default 3) detect
+a worker repeating the same tool call with the same result (volatile
+fields like elapsed time are ignored) or the same error: at the
+threshold the worker is nudged to change approach, and one repeat later
+the intent is paused as `blocked` with a `hunt.loop_guard` event. A run
+also stops with status `no_progress` after
+`--max-no-progress-rounds` (default 2) consecutive rounds that add no
+new facts, notes, or findings.
 
 ### Output choke point: nonce framing, spill, secret hygiene
 

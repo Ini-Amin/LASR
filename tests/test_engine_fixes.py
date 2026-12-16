@@ -171,7 +171,8 @@ def test_worker_systemerror_keeps_writeback_credit(tmp_path):
 
     planner = _planner(
         tool_call_response("add_intent", {"title": "Probe",
-                                          "instruction": "note then crash"},
+                                          "instruction": "note then crash",
+                                          "reason": "prove write-back credit survives a worker crash"},
                            call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "done"}, call_id="p2"),
@@ -280,7 +281,8 @@ def test_held_finding_upgraded_by_verified_duplicate(tmp_path):
 def test_per_intent_tool_cap_wraps_up_and_planner_round_two(tmp_path):
     planner = _planner(
         tool_call_response("add_intent", {"title": "Burn",
-                                          "instruction": "probe a lot"},
+                                          "instruction": "probe a lot",
+                                          "reason": "prove the per-intent tool cap wraps up"},
                            call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "capped"}, call_id="p2"),

@@ -1,0 +1,437 @@
+"""Typed blackboard primitives, intent admission, and loop guards.
+
+Facts are observed statements (optionally hash-bound to an evidence blob with
+a verbatim quote). Hints are unverified leads from the planner, operator, or
+target text. Reasons explain why an intent exists or why a conclusion was
+drawn. All three are append-only entries on the shared blackboard and are
+projected into bounded snapshots for planner and worker context.
+
+Intent admission rejects intents without a reason, duplicates of existing
+intents, and intents beyond the configured caps. Loop guards detect repeated
+identical tool calls, repeated identical failures, and rounds with no new
+facts or findings.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import threading
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+KINDS = ("fact", "hint", "reason", "note")
+CONFIDENCES = ("observed", "inferred")
+FACT_SOURCES = ("tool_output", "target_response", "operator_input", "inference",
+                "planner", "worker", "agent")
+
+
+class BlackboardError(ValueError):
+    """Structured blackboard validation failure."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def normalize_text(text: str) -> str:
+    """Lowercase, strip punctuation, collapse whitespace for dedupe."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).split())
+
+
+def classify_kind(category: str = "", kind: str | None = None) -> str:
+    """Map an explicit kind or a free-form category to a blackboard kind."""
+    if kind is not None and str(kind).strip():
+        value = str(kind).strip().lower()
+        aliases = {"facts": "fact", "hints": "hint", "reasons": "reason",
+                   "notes": "note"}
+        value = aliases.get(value, value)
+        if value not in KINDS:
+            raise BlackboardError(
+                "invalid_kind",
+                f"kind must be one of {', '.join(KINDS)}; got {kind!r}")
+        return value
+    value = str(category or "").strip().lower()
+    if value in {"fact", "facts", "observed", "observation"}:
+        return "fact"
+    if value in {"hint", "hints", "hypothesis", "lead", "leads", "suspicion",
+                 "unverified", "target_claim"}:
+        return "hint"
+    if value in {"reason", "reasons", "rationale", "why"}:
+        return "reason"
+    return "note"
+
+
+@dataclass
+class Fact:
+    id: str
+    text: str
+    source: str = "tool_output"
+    confidence: str = "observed"
+    evidence_sha256: str = ""
+    quote: str = ""
+    category: str = "fact"
+    intent_id: str | None = None
+    role: str | None = None
+    created_at: str = ""
+    kind: str = "fact"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "text": self.text,
+                "source": self.source, "confidence": self.confidence,
+                "evidence_sha256": self.evidence_sha256, "quote": self.quote,
+                "category": self.category, "intent_id": self.intent_id,
+                "role": self.role, "created_at": self.created_at}
+
+
+@dataclass
+class Hint:
+    id: str
+    text: str
+    origin: str = "planner"
+    category: str = "hint"
+    intent_id: str | None = None
+    role: str | None = None
+    created_at: str = ""
+    kind: str = "hint"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "text": self.text,
+                "origin": self.origin, "category": self.category,
+                "intent_id": self.intent_id, "role": self.role,
+                "created_at": self.created_at}
+
+
+@dataclass
+class Reason:
+    id: str
+    text: str
+    intent_id: str | None = None
+    refs: list[str] = field(default_factory=list)
+    category: str = "reason"
+    role: str | None = None
+    created_at: str = ""
+    kind: str = "reason"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "text": self.text,
+                "intent_id": self.intent_id, "refs": list(self.refs),
+                "category": self.category, "role": self.role,
+                "created_at": self.created_at}
+
+
+class Blackboard:
+    """Thread-safe typed entry list shared with ToolExecutor.notes."""
+
+    def __init__(self, store: Any = None, run_id: str = "",
+                 entries: list[dict[str, Any]] | None = None):
+        self.store = store
+        self.run_id = run_id
+        self._entries = entries if entries is not None else []
+        self._lock = threading.Lock()
+
+    @property
+    def entries(self) -> list[dict[str, Any]]:
+        return self._entries
+
+    def _append(self, entry: dict[str, Any], event_type: str) -> dict[str, Any]:
+        with self._lock:
+            self._entries.append(entry)
+        if self.store is not None:
+            self.store.append(event_type, {"run_id": self.run_id, **entry})
+        return entry
+
+    def _validate_evidence(self, evidence_sha256: str, quote: str) -> None:
+        if not evidence_sha256:
+            return
+        if self.store is None:
+            raise BlackboardError(
+                "evidence_unverifiable",
+                "evidence_sha256 requires an event store to verify the blob")
+        blob = self.store.get_evidence(evidence_sha256)
+        if blob is None:
+            raise BlackboardError(
+                "evidence_not_found",
+                f"no evidence blob with sha256 {evidence_sha256}")
+        if quote:
+            if quote.encode("utf-8") not in blob \
+                    and quote not in blob.decode("utf-8", "replace"):
+                raise BlackboardError(
+                    "quote_not_in_evidence",
+                    "quote does not occur verbatim in the evidence blob")
+
+    def add_fact(self, text: str, *, source: str = "tool_output",
+                 confidence: str = "observed", evidence_sha256: str = "",
+                 quote: str = "", category: str = "fact",
+                 intent_id: str | None = None,
+                 role: str | None = None) -> dict[str, Any]:
+        text = str(text or "").strip()
+        if not text:
+            raise BlackboardError("text_required", "fact text is required")
+        source = str(source or ("planner" if role == "planner" else "tool_output")).strip()
+        if source not in FACT_SOURCES:
+            raise BlackboardError(
+                "invalid_source",
+                f"source must be one of {', '.join(FACT_SOURCES)}; got {source!r}")
+        confidence = str(confidence or ("inferred" if source == "inference"
+                                        else "observed")).strip().lower()
+        if confidence not in CONFIDENCES:
+            raise BlackboardError(
+                "invalid_confidence",
+                f"confidence must be one of {', '.join(CONFIDENCES)}; got {confidence!r}")
+        evidence_sha256 = str(evidence_sha256 or "").strip()
+        quote = str(quote or "")
+        self._validate_evidence(evidence_sha256, quote)
+        entry = Fact(id=_new_id(), text=text, source=source,
+                     confidence=confidence, evidence_sha256=evidence_sha256,
+                     quote=quote, category=category or "fact",
+                     intent_id=intent_id, role=role,
+                     created_at=_now()).to_dict()
+        return self._append(entry, "hunt.fact")
+
+    def add_hint(self, text: str, *, origin: str = "planner",
+                 category: str = "hint", intent_id: str | None = None,
+                 role: str | None = None) -> dict[str, Any]:
+        text = str(text or "").strip()
+        if not text:
+            raise BlackboardError("text_required", "hint text is required")
+        origin = str(origin or role or "planner").strip()
+        entry = Hint(id=_new_id(), text=text, origin=origin,
+                     category=category or "hint", intent_id=intent_id,
+                     role=role, created_at=_now()).to_dict()
+        return self._append(entry, "hunt.hint")
+
+    def add_reason(self, text: str, *, intent_id: str | None = None,
+                   refs: list[str] | tuple[str, ...] = (),
+                   category: str = "reason",
+                   role: str | None = None) -> dict[str, Any]:
+        text = str(text or "").strip()
+        if not text:
+            raise BlackboardError("text_required", "reason text is required")
+        entry = Reason(id=_new_id(), text=text, intent_id=intent_id,
+                       refs=[str(r) for r in refs], category=category or "reason",
+                       role=role, created_at=_now()).to_dict()
+        return self._append(entry, "hunt.reason")
+
+    def add_note(self, text: str, *, category: str = "note",
+                 kind: str | None = None, source: str = "",
+                 confidence: str = "", evidence_sha256: str = "",
+                 quote: str = "", intent_id: str | None = None,
+                 role: str | None = None) -> dict[str, Any]:
+        resolved = classify_kind(category, kind)
+        if resolved == "fact":
+            return self.add_fact(
+                text, source=source or ("planner" if role == "planner"
+                                        else "tool_output"),
+                confidence=confidence, evidence_sha256=evidence_sha256,
+                quote=quote, category=category or "fact",
+                intent_id=intent_id, role=role)
+        if resolved == "hint":
+            return self.add_hint(text, origin=role or "planner",
+                                 category=category or "hint",
+                                 intent_id=intent_id, role=role)
+        if resolved == "reason":
+            return self.add_reason(text, intent_id=intent_id,
+                                   category=category or "reason", role=role)
+        text = str(text or "").strip()
+        if not text:
+            raise BlackboardError("text_required", "note text is required")
+        entry = {"id": _new_id(), "kind": "note", "text": text,
+                 "category": category or "note", "intent_id": intent_id,
+                 "role": role, "created_at": _now()}
+        return self._append(entry, "hunt.note")
+
+    def counts(self) -> dict[str, int]:
+        with self._lock:
+            entries = list(self._entries)
+        counts = {"facts": 0, "hints": 0, "reasons": 0, "notes": 0}
+        for entry in entries:
+            kind = entry.get("kind") or "note"
+            if kind == "fact":
+                counts["facts"] += 1
+            elif kind == "hint":
+                counts["hints"] += 1
+            elif kind == "reason":
+                counts["reasons"] += 1
+            else:
+                counts["notes"] += 1
+        counts["total"] = len(entries)
+        return counts
+
+    def snapshot(self, limit: int = 20) -> dict[str, list[dict[str, Any]]]:
+        with self._lock:
+            entries = list(self._entries)
+        facts = [e for e in entries
+                 if (e.get("kind") or "note") in {"fact", "note"}][-limit:]
+        hints = [e for e in entries if e.get("kind") == "hint"][-limit:]
+        reasons = [e for e in entries if e.get("kind") == "reason"][-limit:]
+        return {"facts": facts, "hints": hints, "reasons": reasons}
+
+
+@dataclass
+class AdmissionDecision:
+    admitted: bool
+    reason_code: str = ""
+    message: str = ""
+    duplicate_of: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"admitted": self.admitted, "reason_code": self.reason_code,
+                "message": self.message, "duplicate_of": self.duplicate_of}
+
+
+def _field(item: Any, name: str) -> str:
+    if isinstance(item, dict):
+        return str(item.get(name) or "")
+    return str(getattr(item, name, "") or "")
+
+
+class IntentAdmission:
+    """Admission control for planner intents."""
+
+    def __init__(self, *, max_intents: int = 64,
+                 max_intents_per_round: int = 8,
+                 require_reason: bool = True):
+        self.max_intents = int(max_intents)
+        self.max_intents_per_round = int(max_intents_per_round)
+        self.require_reason = bool(require_reason)
+
+    def check(self, *, title: str, instruction: str, reason: str = "",
+              existing: Any = (), round_added: int = 0) -> AdmissionDecision:
+        title = str(title or "").strip()
+        instruction = str(instruction or "").strip()
+        reason = str(reason or "").strip()
+        if not title or not instruction:
+            return AdmissionDecision(
+                False, "missing_fields", "title and instruction are required")
+        if self.require_reason and not reason:
+            return AdmissionDecision(
+                False, "reason_required",
+                "reason is required: say why this intent is worth running")
+        norm_title = normalize_text(title)
+        norm_instruction = normalize_text(instruction)
+        for item in existing:
+            existing_title = normalize_text(_field(item, "title"))
+            existing_instruction = normalize_text(_field(item, "instruction"))
+            existing_id = _field(item, "id") or None
+            if norm_title == existing_title \
+                    and norm_instruction == existing_instruction:
+                return AdmissionDecision(
+                    False, "duplicate_intent",
+                    f"intent duplicates existing '{_field(item, 'title')}' "
+                    f"({existing_id}); narrow or split it instead",
+                    duplicate_of=existing_id)
+            if norm_instruction == existing_instruction:
+                return AdmissionDecision(
+                    False, "duplicate_instruction",
+                    f"instruction duplicates existing intent "
+                    f"'{_field(item, 'title')}' ({existing_id})",
+                    duplicate_of=existing_id)
+        if len(existing) >= self.max_intents:
+            return AdmissionDecision(
+                False, "intent_cap",
+                f"intent cap reached ({self.max_intents})")
+        if int(round_added) >= self.max_intents_per_round:
+            return AdmissionDecision(
+                False, "round_intent_cap",
+                f"per-round intent cap reached ({self.max_intents_per_round})")
+        return AdmissionDecision(True)
+
+
+def canonical_json(value: Any) -> str:
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          default=str)
+    except (TypeError, ValueError):
+        return str(value)
+
+
+_VOLATILE_RESULT_KEYS = {"id", "created_at", "timestamp", "elapsed_seconds",
+                         "duration_seconds"}
+
+
+def _result_hash(result: Any) -> str:
+    if isinstance(result, dict):
+        cleaned = {k: v for k, v in result.items()
+                   if k not in _VOLATILE_RESULT_KEYS}
+    else:
+        cleaned = result
+    return hashlib.sha256(canonical_json(cleaned).encode("utf-8")).hexdigest()
+
+
+@dataclass
+class LoopHit:
+    kind: str
+    tool: str
+    count: int
+    block: bool
+    message: str
+    signature: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"kind": self.kind, "tool": self.tool, "count": self.count,
+                "block": self.block, "message": self.message,
+                "signature": self.signature}
+
+
+class LoopGuard:
+    """Per-intent loop guard for repeated calls and repeated failures."""
+
+    def __init__(self, threshold: int = 3):
+        self.threshold = max(2, int(threshold))
+        self.last_sig = ""
+        self.last_hash = ""
+        self.streak = 0
+        self.fail_counts: dict[str, int] = {}
+
+    def observe(self, tool: str, arguments: Any, result: Any) -> LoopHit | None:
+        sig = f"{tool}:{canonical_json(arguments)}"
+        is_error = isinstance(result, dict) and bool(result.get("error"))
+        result_hash = _result_hash(result)
+        if is_error:
+            self.last_sig = ""
+            self.last_hash = ""
+            self.streak = 0
+            key = f"{sig}\x00{result_hash}"
+            self.fail_counts[key] = self.fail_counts.get(key, 0) + 1
+            count = self.fail_counts[key]
+            if count >= self.threshold:
+                return LoopHit(
+                    "failure_loop", tool, count, True,
+                    f"loop guard: {tool} returned the same error {count} times "
+                    "for identical input; stop retrying and change approach",
+                    signature=sig)
+            return None
+        prefix = f"{sig}\x00"
+        for key in list(self.fail_counts):
+            if key.startswith(prefix):
+                del self.fail_counts[key]
+        if sig == self.last_sig and result_hash == self.last_hash:
+            self.streak += 1
+        else:
+            self.last_sig = sig
+            self.last_hash = result_hash
+            self.streak = 1
+        if self.streak == self.threshold:
+            return LoopHit(
+                "repeated_tool_call", tool, self.streak, False,
+                f"loop guard: {tool} repeated the same call and result "
+                f"{self.streak} times; change approach, record a fact or "
+                "finding, or finish", signature=sig)
+        if self.streak > self.threshold:
+            return LoopHit(
+                "repeated_tool_call", tool, self.streak, True,
+                f"loop guard: {tool} repeated the same call {self.streak} "
+                "times; intent paused", signature=sig)
+        return None

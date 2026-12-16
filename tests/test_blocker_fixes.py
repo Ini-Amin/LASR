@@ -79,10 +79,12 @@ def test_snapshot_capped_and_trimmed(tmp_path):
 def test_depends_on_blocks_until_dependency_done(tmp_path):
     planner = ScriptedProvider(responses=[
         tool_call_response("add_intent", {"title": "Recon",
-                                          "instruction": "map surface"},
+                                          "instruction": "map surface",
+                                          "reason": "map the surface before exploiting"},
                            call_id="p1"),
         tool_call_response("add_intent", {"title": "Exploit",
                                           "instruction": "use recon",
+                                          "reason": "use recon output to test access",
                                           "depends_on": ["Recon"]},
                            call_id="p2"),
         text_response("queued"),
@@ -120,6 +122,7 @@ def test_unknown_dependency_rejected_and_blocked_reason_recorded(tmp_path):
     planner = ScriptedProvider(responses=[
         tool_call_response("add_intent", {"title": "Orphan",
                                           "instruction": "x",
+                                          "reason": "prove unknown dependencies are rejected",
                                           "depends_on": ["Nope"]},
                            call_id="p1"),
         text_response("ok"),
@@ -203,7 +206,8 @@ def test_shell_env_strips_secrets(tmp_path, monkeypatch):
 def test_severe_deception_pauses_intent(tmp_path):
     planner = ScriptedProvider(responses=[
         tool_call_response("add_intent", {"title": "Fetch page",
-                                          "instruction": "read it"},
+                                          "instruction": "read it",
+                                          "reason": "check for severe deception signals"},
                            call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "stop"}, call_id="p2"),
@@ -228,7 +232,8 @@ def test_severe_deception_pauses_intent(tmp_path):
 def test_untrusted_label_in_worker_context(tmp_path):
     planner = ScriptedProvider(responses=[
         tool_call_response("add_intent", {"title": "Probe",
-                                          "instruction": "echo hi"},
+                                          "instruction": "echo hi",
+                                          "reason": "verify untrusted framing in worker context"},
                            call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "done"}, call_id="p2"),
@@ -250,7 +255,8 @@ def test_untrusted_label_in_worker_context(tmp_path):
 def test_live_status_file_written(tmp_path):
     planner = ScriptedProvider(responses=[
         tool_call_response("add_intent", {"title": "Recon",
-                                          "instruction": "map"},
+                                          "instruction": "map",
+                                          "reason": "prove the live status file is written"},
                            call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "done"}, call_id="p2"),
@@ -289,7 +295,8 @@ def test_honeypot_scoring():
 def test_honeypot_pauses_intent_quarantines_and_alerts(tmp_path):
     planner = ScriptedProvider(responses=[
         tool_call_response("add_intent", {"title": "Check admin",
-                                          "instruction": "look"},
+                                          "instruction": "look",
+                                          "reason": "prove honeypot disengagement pauses the intent"},
                            call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "stop"}, call_id="p2"),

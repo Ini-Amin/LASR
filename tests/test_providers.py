@@ -91,7 +91,8 @@ def _chat_text(text: str) -> dict:
 def test_two_fake_servers_planner_and_worker_land_on_different_providers(tmp_path):
     planner_server = FakeLLMServer(
         ["planner-model"], [
-            _chat_tool("add_intent", {"title": "Recon", "instruction": "GET /"},
+            _chat_tool("add_intent", {"title": "Recon", "instruction": "GET /",
+                                      "reason": "prove role routing with a real intent"},
                        "p1"),
             _chat_text("queued"),
             _chat_tool("conclude", {"summary": "done"}, "p2"),

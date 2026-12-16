@@ -128,8 +128,20 @@ def main() -> None:
             "verified": verified, "evidence_sha256": evidence_sha256,
             "evidence_quote": evidence_quote})
 
-    def add_note(text, category="note"):
-        return rpc.call("add_note", {"text": text, "category": category})
+    def add_note(text, category="note", kind=None, source="",
+                 confidence="", evidence_sha256="", evidence_quote=""):
+        payload = {"text": text, "category": category}
+        if kind is not None:
+            payload["kind"] = kind
+        if source:
+            payload["source"] = source
+        if confidence:
+            payload["confidence"] = confidence
+        if evidence_sha256:
+            payload["evidence_sha256"] = evidence_sha256
+        if evidence_quote:
+            payload["evidence_quote"] = evidence_quote
+        return rpc.call("add_note", payload)
 
     def browser(action, **kwargs):
         return rpc.call("browser", {"action": action, **kwargs})

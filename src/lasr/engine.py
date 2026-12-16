@@ -138,6 +138,11 @@ class HuntConfig:
     approval_mode: str = "auto"  # auto | ask | block | allow
     approval_timeout: float = 30.0
     kill_switch_path: str | Path | None = None
+    max_intents: int = 64
+    max_intents_per_round: int = 8
+    require_intent_reason: bool = True
+    loop_guard_repeats: int = 3
+    max_no_progress_rounds: int = 2
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -164,6 +169,12 @@ class HuntConfig:
             raise ValueError("approval_mode must be auto, ask, block, or allow")
         if self.approval_timeout < 0:
             raise ValueError("approval_timeout must be >= 0")
+        if self.max_intents < 1 or self.max_intents_per_round < 1:
+            raise ValueError("intent caps must be positive")
+        if self.loop_guard_repeats < 2:
+            raise ValueError("loop_guard_repeats must be at least 2")
+        if self.max_no_progress_rounds < 1:
+            raise ValueError("max_no_progress_rounds must be positive")
 
 
 @dataclass
