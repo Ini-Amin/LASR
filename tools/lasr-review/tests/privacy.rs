@@ -149,3 +149,46 @@ fn p04_bad_json_never_publishes() {
         }
     }
 }
+
+#[test]
+fn v01_render_only_verified_content_as_inert_html() {
+    let dir = Scratch::new();
+    dir.write(br#"{"title":"</pre><script>example()</script>&ok"}"#);
+    let out = dir.run(&["finalize","report_draft","source","report.json"]);
+    assert!(out.status.success());
+    let args = ["render-report","report.json","review.html"];
+    assert!(dir.run(&args).status.success());
+    let path = dir.0.join("review.html");
+    let html = fs::read_to_string(&path).unwrap();
+    assert!(html.contains("&lt;/pre&gt;&lt;script&gt;example()&lt;/script&gt;&amp;ok"));
+    assert!(html.contains("default-src 'none'"));
+    assert!(!html.contains("<script"));
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(dir.run(&args).status.code(), Some(2));
+    fs::remove_file(&path).unwrap();
+    let input = dir.0.join("report.json");
+    let mut report: Value = serde_json::from_slice(&fs::read(&input).unwrap()).unwrap();
+    report["content"] = json!("modified");
+    fs::write(&input, report.to_string()).unwrap();
+    let wrong = dir.run(&args);
+    assert_eq!(wrong.status.code(), Some(1));
+    assert!(wrong.stdout.is_empty() && !path.exists());
+}
+
+#[test]
+fn v02_require_a_real_calendar_date_and_timezone() {
+    let dir = Scratch::new();
+    dir.write(b"{}");
+    assert!(dir.run(&["finalize","report_draft","source","stamp.json"]).status.success());
+    let mut report: Value = serde_json::from_slice(&fs::read(dir.0.join("stamp.json")).unwrap()).unwrap();
+    for bad in ["x", "2025-02-29T00:00:00Z", "2000-02-29T00:00:00",
+                "2026-04-31T01:01:01Z", "2026-04-01T23:61:01+00:00",
+                "2026-04-01T23:00:01+24:00", "2026-04-01T23:00:01.Z"] {
+        report["finalized_at"] = json!(bad);
+        assert!(verify_report(report.to_string().as_bytes()).is_err());
+    }
+    for good in ["2000-02-29T00:00:00Z", "2026-12-16T09:32:17.123456+08:00"] {
+        report["finalized_at"] = json!(good);
+        assert_eq!(verify_report(report.to_string().as_bytes()), Ok(true));
+    }
+}
