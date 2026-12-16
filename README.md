@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, findings held until verified, done_empty write-back gate, typed delivery contract, proof levels, adversarial reviewer |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, typed delivery contract, proof levels, adversarial reviewer |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
 | Interface | CLI and standalone offline finalized-report reader |
@@ -59,7 +59,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 - Persistent interactive execution and workspace replay.
 - Complete operational Web UI.
 - Claim-to-Evidence Matrix across all capabilities.
-- Resource-aware degradation and long-running reliability tests.
+- Long-running reliability soak tests beyond the hermetic resource/reliability tests.
 - And for the last i want to test the harness with Sec-ACE integration and evaluation.
 
 ## 04 / Hunt engine
@@ -150,6 +150,52 @@ Legacy env-only setups keep the exact old behavior. Local gateway presets
 base URL. `lasr lab --port 8765` serves a loopback lab target for the first
 hunt; `lasr init --smoke` runs an offline scripted hunt against it with no
 API key.
+
+### Resource budgets, fallback, and settlement
+
+Resource limits and failure handling are recorded in the same event store
+and run summary:
+
+- **USD usage ledger**: `--max-cost-usd` sets an objective budget reserved
+  before every provider call and settled with actual token usage (released
+  on provider failure). `--prices-file` (or `LASR_PRICES_FILE`) supplies a
+  JSON price table; builtin prices are approximate list prices and unknown
+  models are recorded as unpriced at cost 0. `lasr usage --db lasr.db
+  [--run-id ID] [--json]` prints the ledger totals.
+- **Disk budgets and cleanup**: `--max-workspace-bytes` (default 256 MiB),
+  `--max-db-bytes` (default 512 MiB), `--max-spill-files` (default 200;
+  0 disables the count cap), and `--min-free-disk-bytes` bound workspace
+  and database growth (0 disables a byte budget). Cleanup
+  removes leftover spill temp files, excess spill files, and stale
+  `*.tmp` files; it never deletes the database or evidence blobs. When the
+  workspace budget denies a spill, the result carries `_spill.skipped`.
+  Disk pressure is recorded as `hunt.degraded` and skips reviewer and
+  delivery repair calls. `lasr cleanup WORKSPACE [--max-spill-files N]
+  [--max-spill-bytes N] [--stale-tmp-seconds N] [--json]` runs cleanup
+  directly.
+- **Provider concurrency and fallback**: `--provider-max-concurrency`
+  (default 4 per role, 0 disables) bounds concurrent provider calls.
+  `--circuit-failure-threshold` (default 3) and `--circuit-cooldown`
+  (default 30s) open a per-role circuit after consecutive failures and
+  allow one half-open probe after cooldown. `--fallback-provider`,
+  `--fallback-model`, and `--fallback-base-url` (or
+  `LASR_FALLBACK_BASE_URL`, `LASR_FALLBACK_MODEL`,
+  `LASR_FALLBACK_API_KEY`) configure a fallback provider used while the
+  circuit is open. Events: `provider.primary_failed`,
+  `provider.circuit_open`, `provider.circuit_closed`,
+  `provider.fallback_used`, `provider.fallback_failed`.
+- **Settlement turn**: `--settlement` (default on; `--no-settlement`
+  disables) makes one bounded final summary call after an unclean stop
+  when LLM budget remains. It writes `hunt.settlement`; failure degrades
+  without failing the run. In team mode the planner provider is used.
+
+Each run summary includes `cost_usd`, `usd`, `disk`, `degraded`,
+`degradations`, `settlement`, and `provider_health`. Honest limits: the
+builtin price table is approximate and can be stale; unpriced models cost
+0; disk budgets are enforced by cleanup and degradation, not a hard
+filesystem quota; the fallback provider is not independently
+circuit-broken; and long-running soak tests are not yet part of the
+suite.
 
 ### Execution gate, approvals, and scope approval
 

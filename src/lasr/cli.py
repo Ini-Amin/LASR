@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import __version__
 from .benchmark import benchmark_json
+from .budget import BudgetLedger
 from .context import ContextCompiler
 from .delivery import (CompletenessGate, build_delivery, render_markdown,
                        repair_delivery)
@@ -17,9 +18,10 @@ from .demo import run_demo
 from .engine import HuntConfig, HuntEngine
 from .llm import OpenAICompatibleProvider
 from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
-                        preset_defaults, resolve_hunt_providers,
-                        resolve_provider_for_role, resolve_reviewer_provider,
-                        check_profile)
+                        preset_defaults, resolve_fallback_provider,
+                        resolve_hunt_providers, resolve_provider_for_role,
+                        resolve_reviewer_provider, check_profile)
+from .reliability import DiskBudget
 from .replay import replay_context
 from .store import EventStore
 from .team import TeamEngine
@@ -101,6 +103,32 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="team mode: identical tool call/error repeats before a loop guard fires")
     hunt.add_argument("--max-no-progress-rounds", type=int, default=2,
                       help="team mode: consecutive rounds with no new facts/findings before stopping")
+    hunt.add_argument("--max-cost-usd", type=float,
+                      help="objective USD budget for LLM usage, reserved before each call")
+    hunt.add_argument("--prices-file",
+                      help="JSON model price table (default LASR_PRICES_FILE or builtin)")
+    hunt.add_argument("--max-workspace-bytes", type=int, default=256 * 1024 * 1024,
+                      help="workspace disk budget in bytes (0 disables)")
+    hunt.add_argument("--max-db-bytes", type=int, default=512 * 1024 * 1024,
+                      help="SQLite database disk budget in bytes (0 disables)")
+    hunt.add_argument("--max-spill-files", type=int, default=200,
+                      help="keep at most this many spill files per workspace (0 disables the cap)")
+    hunt.add_argument("--min-free-disk-bytes", type=int, default=0,
+                      help="degrade when free disk space falls below this")
+    hunt.add_argument("--settlement", action=argparse.BooleanOptionalAction,
+                      default=True,
+                      help="one bounded final summary turn after an unclean stop")
+    hunt.add_argument("--provider-max-concurrency", type=int, default=4,
+                      help="max concurrent provider calls per role (0 disables the cap)")
+    hunt.add_argument("--circuit-failure-threshold", type=int, default=3,
+                      help="consecutive provider failures before the circuit opens")
+    hunt.add_argument("--circuit-cooldown", type=float, default=30.0,
+                      help="seconds before a half-open provider probe")
+    hunt.add_argument("--fallback-provider",
+                      help="saved provider profile used when the primary circuit opens")
+    hunt.add_argument("--fallback-model", help="fallback model override")
+    hunt.add_argument("--fallback-base-url",
+                      help="fallback OpenAI-compatible base URL (or LASR_FALLBACK_BASE_URL)")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -568,6 +596,54 @@ def _cmd_delivery(args: argparse.Namespace) -> None:
     finally:
         store.close()
 
+def _add_usage(sub: argparse._SubParsersAction) -> None:
+    usage = sub.add_parser(
+        "usage", help="show the USD usage ledger and budget summary")
+    usage.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    usage.add_argument("--run-id", help="objective/run id (default: all runs)")
+    usage.add_argument("--json", action="store_true", help="emit JSON")
+
+def _cmd_usage(args: argparse.Namespace) -> None:
+    store = EventStore(args.db)
+    try:
+        ledger = BudgetLedger(store)
+        summary = ledger.summary(objective_id=args.run_id)
+        if args.json:
+            print(json.dumps(summary, indent=2))
+            return
+        print(f"calls: {summary['calls']}")
+        print(f"input_tokens: {summary['input_tokens']}")
+        print(f"output_tokens: {summary['output_tokens']}")
+        print(f"cached_input_tokens: {summary['cached_input_tokens']}")
+        print(f"cost_usd: {summary['cost_usd']:.6f}")
+    finally:
+        store.close()
+
+def _add_cleanup(sub: argparse._SubParsersAction) -> None:
+    cleanup = sub.add_parser(
+        "cleanup", help="clean spill temp files and excess spill files in a workspace")
+    cleanup.add_argument("workspace", help="workspace directory to clean")
+    cleanup.add_argument("--max-spill-files", type=int, default=200)
+    cleanup.add_argument("--max-spill-bytes", type=int)
+    cleanup.add_argument("--stale-tmp-seconds", type=float, default=300.0)
+    cleanup.add_argument("--json", action="store_true", help="emit JSON")
+
+def _cmd_cleanup(args: argparse.Namespace) -> None:
+    budget = DiskBudget(
+        args.workspace, max_spill_files=args.max_spill_files,
+        max_spill_bytes=args.max_spill_bytes,
+        stale_tmp_seconds=args.stale_tmp_seconds)
+    removed = budget.cleanup()
+    status = budget.status().to_dict()
+    payload = {"removed": removed, "status": status}
+    if args.json:
+        print(json.dumps(payload, indent=2))
+        return
+    print(f"removed_files: {removed['files']}")
+    print(f"removed_bytes: {removed['bytes']}")
+    print(f"workspace_bytes: {status['workspace_bytes']}")
+    print(f"spill_files: {status['spill_files']}")
+
 def _cmd_scope(args: argparse.Namespace) -> None:
     from .gate import HostRegistry
 
@@ -620,6 +696,8 @@ def main() -> None:
     _add_blackboard(sub)
     _add_coverage(sub)
     _add_delivery(sub)
+    _add_usage(sub)
+    _add_cleanup(sub)
 
     status = sub.add_parser("status", help="print live hunt status JSON")
     status.add_argument("path", nargs="?", default="lasr-status.json",
@@ -656,6 +734,10 @@ def main() -> None:
         _cmd_coverage(args)
     elif args.command == "delivery":
         _cmd_delivery(args)
+    elif args.command == "usage":
+        _cmd_usage(args)
+    elif args.command == "cleanup":
+        _cmd_cleanup(args)
     elif args.command == "lab":
         from .local_lab import serve_lab
         serve_lab(args.host, args.port)
@@ -682,7 +764,20 @@ def main() -> None:
                 max_no_progress_rounds=args.max_no_progress_rounds,
                 reviewer_enabled=not args.no_reviewer,
                 reviewer_max_calls=args.reviewer_max_calls,
-                reviewer_batch_size=args.reviewer_batch_size)
+                reviewer_batch_size=args.reviewer_batch_size,
+                max_cost_usd=args.max_cost_usd,
+                prices_file=args.prices_file,
+                max_workspace_bytes=args.max_workspace_bytes,
+                max_db_bytes=args.max_db_bytes,
+                max_spill_files=args.max_spill_files,
+                min_free_disk_bytes=args.min_free_disk_bytes,
+                settlement_enabled=args.settlement,
+                provider_max_concurrency=args.provider_max_concurrency,
+                circuit_failure_threshold=args.circuit_failure_threshold,
+                circuit_cooldown_seconds=args.circuit_cooldown)
+            fallback_spec = resolve_fallback_provider(args)
+            fallback_provider = (_provider_from_spec(fallback_spec, args.llm_timeout)
+                                 if fallback_spec is not None else None)
             store = EventStore(args.db)
             try:
                 if args.mode == "single":
@@ -699,7 +794,8 @@ def main() -> None:
                             reviewer_spec, args.llm_timeout)
                     summary = HuntEngine(
                         provider, store, config,
-                        reviewer_provider=reviewer_provider).run()
+                        reviewer_provider=reviewer_provider,
+                        fallback_provider=fallback_provider).run()
                 else:
                     planner_spec, worker_spec = resolve_hunt_providers(args)
                     planner = _provider_from_spec(planner_spec, args.llm_timeout)
@@ -715,7 +811,8 @@ def main() -> None:
                             reviewer_spec, args.llm_timeout)
                     summary = TeamEngine(
                         planner, worker, store, config,
-                        reviewer_provider=reviewer_provider).run()
+                        reviewer_provider=reviewer_provider,
+                        fallback_provider=fallback_provider).run()
             finally:
                 store.close()
         except ValueError as exc:

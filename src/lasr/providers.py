@@ -402,3 +402,39 @@ def resolve_reviewer_provider(args: Any, worker_spec: ResolvedProvider, *,
     return ResolvedProvider(worker_spec.profile_name, worker_spec.base_url,
                             worker_spec.api_key, model,
                             worker_spec.reasoning_effort, worker_spec.source)
+
+
+def resolve_fallback_provider(args: Any, *, env: Mapping[str, str] | None = None,
+                              store: ProviderStore | None = None) -> ResolvedProvider | None:
+    """Resolve an optional fallback provider: profile flag or LASR_FALLBACK_* env."""
+    env = os.environ if env is None else env
+    store = store or ProviderStore()
+    name = getattr(args, "fallback_provider", None)
+    if name:
+        profile = store.get(name)
+        if profile is None:
+            available = ", ".join(sorted(store.profiles())) or "(none)"
+            raise ValueError(
+                f"unknown fallback provider profile {name!r}; available: {available}.")
+        model = (getattr(args, "fallback_model", None)
+                 or env.get("LASR_FALLBACK_MODEL") or profile.model)
+        if not model:
+            raise ValueError(
+                f"fallback profile {name!r} has no model; pass --fallback-model.")
+        return ResolvedProvider(profile.name, profile.base_url,
+                                profile.resolve_api_key(env), model,
+                                env.get("LASR_LLM_REASONING_EFFORT")
+                                or profile.reasoning_effort, "fallback_profile")
+    base_url = (getattr(args, "fallback_base_url", None)
+                or env.get("LASR_FALLBACK_BASE_URL"))
+    model = (getattr(args, "fallback_model", None)
+             or env.get("LASR_FALLBACK_MODEL"))
+    if not base_url and not model:
+        return None
+    if not base_url or not model:
+        raise ValueError(
+            "fallback requires both a base URL and a model "
+            "(--fallback-provider, or LASR_FALLBACK_BASE_URL and LASR_FALLBACK_MODEL).")
+    return ResolvedProvider("", base_url, env.get("LASR_FALLBACK_API_KEY", ""),
+                            model, env.get("LASR_LLM_REASONING_EFFORT", ""),
+                            "fallback_env")

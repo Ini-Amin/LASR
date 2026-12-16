@@ -18,6 +18,7 @@ lessons baked in from ARTEX runs:
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import traceback
 import time
@@ -25,15 +26,20 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .blackboard import (Blackboard, IntentAdmission, LoopGuard)
 from .browser import BrowserTool
-from .budget import BudgetLedger
+from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt
 from .delivery import finalize_delivery
 from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
 from .llm import LLMError
+from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
+                          DiskBudget, PriceTable, UsageTracker,
+                          UsageTrackingProvider, provider_health,
+                          settlement_messages, settlement_record,
+                          wrap_provider)
 from .store import EventStore
 from .tools import HuntScope, ToolExecutor, _schema, parse_identify_header, worker_tool_schemas as _worker_schemas
 
@@ -162,6 +168,7 @@ class _SharedBudget:
         self.llm_calls = 0
         self.tool_calls = 0
         self.stop_reason = ""
+        self.error = ""
         self._lock = threading.Lock()
 
     def _check_locked(self) -> None:
@@ -186,6 +193,23 @@ class _SharedBudget:
                 self.stop_reason = "budget_tool_calls"
                 raise _BudgetStop("budget_tool_calls")
             self.tool_calls += 1
+
+    def stop(self, reason: str, error: str = "") -> None:
+        with self._lock:
+            if not self.stop_reason:
+                self.stop_reason = reason
+            if error and not self.error:
+                self.error = error
+
+    def reserve_settlement(self) -> None:
+        """Allow one final summary call even after a timeout, if budget remains."""
+        with self._lock:
+            if self.stop_reason in {"budget_llm_calls", "budget_cost_usd",
+                                    "budget_tool_calls"}:
+                raise _BudgetStop(self.stop_reason)
+            if self.llm_calls >= self.max_llm_calls:
+                raise _BudgetStop("budget_llm_calls")
+            self.llm_calls += 1
 
 
 @dataclass
@@ -240,6 +264,13 @@ class TeamSummary:
     reviewer: dict[str, Any] = field(default_factory=dict)
     delivery: dict[str, Any] = field(default_factory=dict)
     delivery_completeness: dict[str, Any] = field(default_factory=dict)
+    cost_usd: float = 0.0
+    usd: dict[str, Any] = field(default_factory=dict)
+    disk: dict[str, Any] = field(default_factory=dict)
+    degraded: bool = False
+    degradations: list[dict[str, Any]] = field(default_factory=list)
+    settlement: dict[str, Any] = field(default_factory=dict)
+    provider_health: dict[str, Any] = field(default_factory=dict)
 
     @property
     def budget_stop_reason(self) -> str:
@@ -272,6 +303,13 @@ class TeamSummary:
             "reviewer": self.reviewer,
             "delivery": self.delivery,
             "delivery_completeness": self.delivery_completeness,
+            "cost_usd": self.cost_usd,
+            "usd": self.usd,
+            "disk": self.disk,
+            "degraded": self.degraded,
+            "degradations": self.degradations,
+            "settlement": self.settlement,
+            "provider_health": self.provider_health,
         }
 
 
@@ -286,23 +324,39 @@ class TeamEngine:
                  extra_planner_tools: list[dict[str, Any]] | None = None,
                  extra_planner_tool_handler: Any = None,
                  reviewer_provider: Any = None,
-                 repair_provider: Any = None):
+                 repair_provider: Any = None,
+                 fallback_provider: Any = None):
         # Injection points for benchmark adapters (e.g. Sec-ACE): a custom
         # tool executor + schemas replace the default http/browser/shell
         # toolset, prompt templates replace the hunt prompts, and extra
         # planner tools (e.g. submit_answer) route to the adapter handler.
         # Defaults preserve the standalone hunt behavior exactly.
-        self.planner = planner_provider
-        self.worker = worker_provider
-        self.reviewer_provider = reviewer_provider
-        self.repair_provider = (repair_provider if repair_provider is not None
-                                else reviewer_provider)
         self.store = store
         self.config = config
         self.scope = HuntScope.build(config.target, config.scope)
         self.identify = parse_identify_header(config.identify)
         self.run_id = uuid.uuid4().hex[:12]
         workspace = Path(config.workspace) if config.workspace else Path("lasr-runs") / self.run_id
+        self.ledger = BudgetLedger(store)
+        self._ledger_lock = threading.Lock()
+        self.prices = PriceTable.load(config.prices_file)
+        self.usage = UsageTracker(self.ledger, self.run_id, self.prices,
+                                  max_cost_usd=config.max_cost_usd, store=store)
+        self.disk = DiskBudget(workspace, db_path=store.path,
+                               max_workspace_bytes=config.max_workspace_bytes,
+                               max_db_bytes=config.max_db_bytes,
+                               max_spill_files=config.max_spill_files,
+                               min_free_bytes=config.min_free_disk_bytes,
+                               store=store)
+        self.degrade = DegradationLog(store, self.run_id)
+        self._disk_pressure = False
+        self._fallback_provider = fallback_provider
+        self.planner = self._wrap_provider(planner_provider, "planner")
+        self.worker = self._wrap_provider(worker_provider, "worker")
+        self.reviewer_provider = self._wrap_provider(reviewer_provider, "reviewer")
+        self.repair_provider = self._wrap_provider(
+            repair_provider if repair_provider is not None else reviewer_provider,
+            "repair")
         self.browser = BrowserTool(store=store, run_id=self.run_id, workspace=workspace,
                                    scope=self.scope, identify=self.identify,
                                    backend=browser_backend, backend_factory=browser_factory,
@@ -314,25 +368,24 @@ class TeamEngine:
             codemode_max_inner_calls=config.codemode_max_inner_calls,
             approval_mode=config.approval_mode,
             approval_timeout=config.approval_timeout,
-            kill_switch_path=config.kill_switch_path)
+            kill_switch_path=config.kill_switch_path,
+            disk_budget=self.disk)
         self.worker_tool_schemas = worker_tool_schemas or _worker_schemas(
             bool(config.codemode))
         self.worker_prompt_template = worker_prompt_template or WORKER_PROMPT
         self.planner_prompt_template = planner_prompt_template or PLANNER_PROMPT
         self.extra_planner_tools = extra_planner_tools or []
         self.extra_planner_tool_handler = extra_planner_tool_handler
-        self.ledger = BudgetLedger(store)
-        self._ledger_lock = threading.Lock()
         self.intents: list[Intent] = []
         self._intents_lock = threading.Lock()
         self._stats_lock = threading.Lock()
         self._role_stats = {
-            "planner": _RoleStats(model=getattr(planner_provider, "model", "")),
-            "worker": _RoleStats(model=getattr(worker_provider, "model", "")),
+            "planner": _RoleStats(model=getattr(self.planner, "model", "")),
+            "worker": _RoleStats(model=getattr(self.worker, "model", "")),
         }
-        if reviewer_provider is not None:
+        if self.reviewer_provider is not None:
             self._role_stats["reviewer"] = _RoleStats(
-                model=getattr(reviewer_provider, "model", ""))
+                model=getattr(self.reviewer_provider, "model", ""))
         self._usage_estimated = False
         self.status_path = (Path(config.status_path) if config.status_path
                             else workspace / "lasr-status.json")
@@ -345,6 +398,65 @@ class TeamEngine:
         self.rejected_intents: list[dict[str, Any]] = []
         self.loop_guards: list[dict[str, Any]] = []
         self._round_added = 0
+
+    def _on_provider_event(self, event: str, payload: dict[str, Any]) -> None:
+        try:
+            self.store.append(event, {"run_id": self.run_id, **payload})
+        except Exception:
+            pass
+        if event in {"provider.circuit_open", "provider.fallback_used",
+                     "provider.fallback_failed"}:
+            self.degrade.record(event, "provider_fallback",
+                                payload.get("error", payload.get("primary_error", "")))
+
+    def _wrap_provider(self, provider: Any, role: str) -> Any:
+        if provider is None:
+            return None
+        breaker = CircuitBreaker(
+            failure_threshold=self.config.circuit_failure_threshold,
+            cooldown_seconds=self.config.circuit_cooldown_seconds)
+        wrapped = wrap_provider(
+            provider,
+            max_concurrency=self.config.provider_max_concurrency,
+            fallback=self._fallback_provider,
+            breaker=breaker,
+            on_event=self._on_provider_event,
+            enable_breaker=self.config.circuit_failure_threshold > 0)
+        return UsageTrackingProvider(wrapped, self.usage, role=role)
+
+    def _safe_append(self, event_type: str, payload: dict[str, Any]) -> bool:
+        try:
+            self.store.append(event_type, payload)
+            return True
+        except Exception as exc:
+            self.degrade.record("event_append_failed", "continue",
+                                f"{event_type}: {type(exc).__name__}: {exc}")
+            return False
+
+    def _disk_event(self, stage: str) -> Any:
+        try:
+            cleaned = self.disk.cleanup()
+        except Exception:
+            cleaned = {"files": 0, "bytes": 0}
+        status = self.disk.status()
+        self._safe_append("hunt.disk", {
+            "run_id": self.run_id, "stage": stage,
+            "status": status.to_dict(), "cleanup": cleaned})
+        if status.over_budget:
+            self._disk_pressure = True
+            self.degrade.record(
+                "disk_budget_exceeded", "cleanup",
+                f"workspace={status.workspace_bytes} db={status.db_bytes}")
+        return status
+
+    def _provider_health(self) -> dict[str, Any]:
+        health: dict[str, Any] = {}
+        for role, provider in (("planner", self.planner), ("worker", self.worker),
+                               ("reviewer", self.reviewer_provider),
+                               ("repair", self.repair_provider)):
+            if provider is not None:
+                health[role] = provider_health(provider)
+        return health
 
     def _blackboard(self) -> Blackboard:
         board = getattr(self.tools, "blackboard", None)
@@ -367,11 +479,17 @@ class TeamEngine:
     # -- LLM plumbing ---------------------------------------------------------
     def _chat(self, role: str, provider: Any, messages: list[dict[str, Any]],
               tools: list[dict[str, Any]], budget: _SharedBudget,
-              intent_id: str | None = None) -> Any:
-        budget.reserve_llm()
-        response = provider.chat(messages, tools)
+              intent_id: str | None = None,
+              reserve: Callable[[], None] | None = None) -> Any:
+        (reserve or budget.reserve_llm)()
+        try:
+            response = provider.chat(messages, tools)
+        except BudgetExceeded as exc:
+            budget.stop("budget_cost_usd", str(exc))
+            raise _BudgetStop("budget_cost_usd") from exc
         with self._stats_lock:
-            stats = self._role_stats[role]
+            stats = self._role_stats.setdefault(
+                role, _RoleStats(model=getattr(provider, "model", "")))
             stats.llm_calls += 1
             stats.input_tokens += response.input_tokens
             stats.output_tokens += response.output_tokens
@@ -386,14 +504,6 @@ class TeamEngine:
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
             "usage_estimated": response.usage_estimated})
-        with self._ledger_lock:  # ledger projection is not thread-safe alone
-            self.ledger.record(
-                self.run_id, getattr(provider, "name", "llm"),
-                response.model or getattr(provider, "model", "unknown"),
-                input_tokens=response.input_tokens, output_tokens=response.output_tokens,
-                cached_input_tokens=response.cached_input_tokens, cost_usd=0.0,
-                metadata={"usage_estimated": response.usage_estimated,
-                          "role": role, "intent_id": intent_id})
         self._write_status()
         return response
 
@@ -414,20 +524,16 @@ class TeamEngine:
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
             "usage_estimated": response.usage_estimated})
-        with self._ledger_lock:
-            self.ledger.record(
-                self.run_id, getattr(provider, "name", "llm"),
-                model or getattr(provider, "model", "unknown"),
-                input_tokens=response.input_tokens, output_tokens=response.output_tokens,
-                cached_input_tokens=response.cached_input_tokens, cost_usd=0.0,
-                metadata={"usage_estimated": response.usage_estimated,
-                          "role": role, "intent_id": None})
         self._write_status()
 
     def _run_reviewer(self, budget: _SharedBudget) -> None:
         if self.reviewer_provider is None or not self.config.reviewer_enabled:
             return
         if not self.tools.findings or budget.stop_reason:
+            return
+        if self._disk_pressure:
+            self.degrade.record("disk_budget_exceeded", "skip_reviewer",
+                                "reviewer skipped under disk pressure")
             return
         from .reviewer import FalsificationReviewer, collect_intent_traces
         traces = collect_intent_traces(self.store, self.run_id)
@@ -438,12 +544,83 @@ class TeamEngine:
                 "reviewer", self.reviewer_provider, response, messages),
             max_calls=self.config.reviewer_max_calls,
             batch_size=self.config.reviewer_batch_size)
-        result = reviewer.review_and_apply(self.tools, list(self.tools.findings),
-                                           intent_traces=traces)
-        self.store.append("hunt.reviewer", {
+        try:
+            result = reviewer.review_and_apply(self.tools, list(self.tools.findings),
+                                               intent_traces=traces)
+        except Exception as exc:
+            self.degrade.record("reviewer_failed", "skip_reviewer",
+                                f"{type(exc).__name__}: {exc}")
+            return
+        self._safe_append("hunt.reviewer", {
             "run_id": self.run_id, "counts": result["counts"],
             "decisions": len(result["decisions"]),
             "reviewer_model": getattr(self.reviewer_provider, "model", "")})
+
+    def _settlement_snapshot(self) -> str:
+        with self._intents_lock:
+            intents = [{"title": i.title, "status": i.status,
+                        "result_summary": i.result_summary[:200]}
+                       for i in self.intents]
+        data = {
+            "intents": intents,
+            "findings": [{"title": f.get("title", ""),
+                          "severity": f.get("severity", ""),
+                          "status": f.get("status", "")}
+                         for f in self.tools.findings],
+            "held_findings": [{"title": f.get("title", ""),
+                               "severity": f.get("severity", ""),
+                               "held_reason": f.get("held_reason", "")}
+                              for f in self.tools.held_findings],
+            "notes": [str(n.get("text", ""))[:200]
+                      for n in self.tools.notes[-20:]],
+        }
+        return json.dumps(data, indent=1)[:12000]
+
+    def _settlement_turn(self, budget: _SharedBudget,
+                         summary: TeamSummary) -> dict[str, Any]:
+        if not self.config.settlement_enabled:
+            return settlement_record(attempted=False, status="skipped",
+                                     reason="disabled")
+        if summary.status == "finished":
+            return settlement_record(attempted=False, status="skipped",
+                                     reason="finished")
+        if budget.stop_reason in {"budget_llm_calls", "budget_cost_usd",
+                                  "budget_tool_calls"}:
+            return settlement_record(attempted=False, status="skipped",
+                                     reason="no_llm_budget")
+        if budget.llm_calls >= budget.max_llm_calls:
+            return settlement_record(attempted=False, status="skipped",
+                                     reason="no_llm_budget")
+        messages = settlement_messages(
+            goal=self.config.goal, target=self.config.target,
+            status=summary.status, snapshot=self._settlement_snapshot(),
+            error=summary.error)
+        try:
+            response = self._chat(
+                "settlement", self.planner, messages, [], budget,
+                reserve=budget.reserve_settlement)
+        except _BudgetStop as stop:
+            result = settlement_record(
+                attempted=False, status="skipped", reason=stop.reason)
+        except Exception as exc:
+            result = settlement_record(
+                attempted=True, status="failed", reason="provider_error",
+                model=getattr(self.planner, "model", ""),
+                error=f"{type(exc).__name__}: {exc}", llm_calls=1)
+            self.degrade.record("settlement_failed", "skip_settlement",
+                                result["error"])
+        else:
+            content = (response.content or "").strip()
+            result = settlement_record(
+                attempted=True, status="ok" if content else "empty",
+                model=response.model or getattr(self.planner, "model", ""),
+                content=content, llm_calls=1)
+            if content:
+                summary.final_message = content[:4000]
+        if result.get("attempted"):
+            self._safe_append("hunt.settlement", {
+                "run_id": self.run_id, **result})
+        return result
 
     def _write_status(self) -> None:
         """Live status JSON: per-intent state, blocked reason, token usage."""
@@ -472,6 +649,8 @@ class TeamEngine:
                 "blackboard": self._blackboard().counts(),
                 "intents_rejected": len(self.rejected_intents),
                 "loop_guards": list(self.loop_guards),
+                "cost_usd": round(self.usage.cost_usd, 6),
+                "degraded": bool(self.degrade.events),
             }
             self.status_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.status_path.with_suffix(".tmp")
@@ -967,7 +1146,7 @@ class TeamEngine:
             deadline=started + config.timeout_seconds)
         self._budget_ref = budget
         self._write_status()
-        self.store.append("hunt.started", {
+        self._safe_append("hunt.started", {
             "run_id": self.run_id, "mode": "team", "goal": config.goal,
             "target": config.target, "scope": list(self.scope.allowed_hosts),
             "identify": f"{self.identify[0]}: {self.identify[1]}",
@@ -984,8 +1163,10 @@ class TeamEngine:
                         "max_intents_per_round": config.max_intents_per_round,
                         "loop_guard_repeats": config.loop_guard_repeats,
                         "max_no_progress_rounds": config.max_no_progress_rounds,
-                        "timeout_seconds": config.timeout_seconds},
+                        "timeout_seconds": config.timeout_seconds,
+                        "max_cost_usd": config.max_cost_usd},
             "workspace": str(self.tools.workspace)})
+        self._disk_event("start")
         no_progress_rounds = 0
         try:
             for round_number in range(1, config.max_rounds + 1):
@@ -1006,6 +1187,7 @@ class TeamEngine:
                     break
                 if budget.stop_reason:
                     summary.status = budget.stop_reason
+                    summary.error = budget.error
                     break
                 with self._intents_lock:
                     pending = any(i.status == "pending" for i in self.intents)
@@ -1028,13 +1210,27 @@ class TeamEngine:
                 summary.status = "budget_rounds"
         except _BudgetStop as stop:
             summary.status = stop.reason
+            summary.error = budget.error
+        except BudgetExceeded as exc:
+            summary.status = "budget_cost_usd"
+            summary.error = str(exc)
+            self.degrade.record("cost_budget_exceeded", "stop", str(exc))
         except LLMError as exc:
             if getattr(exc, "credential_error", False):
                 summary.status = "credential_error"
                 summary.error = str(exc)
+            elif isinstance(exc, CircuitOpenError):
+                summary.status = "provider_unavailable"
+                summary.error = str(exc)
+                self.degrade.record("provider_circuit_open", "stop", str(exc))
             else:
                 summary.status = "error"
                 summary.error = f"planner LLM failed: {exc}"
+        except (OSError, sqlite3.OperationalError) as exc:
+            text = str(exc)
+            summary.status = "disk_full" if "full" in text.lower() else "disk_error"
+            summary.error = f"{type(exc).__name__}: {text}"
+            self.degrade.record("disk_error", "stop", summary.error)
         except Exception as exc:  # summary must still be written
             if getattr(exc, "credential_error", False):
                 summary.status = "credential_error"
@@ -1050,21 +1246,6 @@ class TeamEngine:
         for intent in summary.intents:
             states[intent["status"]] = states.get(intent["status"], 0) + 1
         summary.intents_by_state = states
-        summary.llm_calls = budget.llm_calls
-        summary.steps = budget.llm_calls
-        summary.tool_calls = budget.tool_calls
-        summary.per_role = {role: stats.to_dict() for role, stats in self._role_stats.items()}
-        summary.input_tokens = sum(s.input_tokens for s in self._role_stats.values())
-        summary.output_tokens = sum(s.output_tokens for s in self._role_stats.values())
-        summary.usage_estimated = self._usage_estimated
-        self._run_reviewer(budget)
-        summary.llm_calls = budget.llm_calls
-        summary.steps = budget.llm_calls
-        summary.tool_calls = budget.tool_calls
-        summary.per_role = {role: stats.to_dict() for role, stats in self._role_stats.items()}
-        summary.input_tokens = sum(s.input_tokens for s in self._role_stats.values())
-        summary.output_tokens = sum(s.output_tokens for s in self._role_stats.values())
-        summary.usage_estimated = self._usage_estimated
         summary.findings = list(self.tools.findings)
         summary.held_findings = list(self.tools.held_findings)
         summary.duplicate_findings = len(self.tools.duplicate_findings)
@@ -1079,28 +1260,77 @@ class TeamEngine:
         summary.reasons = counts["reasons"]
         summary.intents_rejected = len(self.rejected_intents)
         summary.loop_guards = list(self.loop_guards)
-        analysis = analyze_hunt(self.store, self.run_id)
-        summary.coverage = analysis.summary
-        self.store.append("hunt.coverage", {
-            "run_id": self.run_id, "summary": analysis.summary,
-            "matrix": analysis.matrix.to_dict()})
-        delivery, completeness, repair_info = finalize_delivery(
-            self.store, self.run_id, summary, analysis=analysis,
-            repair_provider=self.repair_provider,
-            reserve_llm=budget.reserve_llm,
-            on_call=lambda response, messages: self._record_aux_call(
-                "repair", self.repair_provider, response, messages))
+        try:
+            summary.settlement = self._settlement_turn(budget, summary)
+        except Exception as exc:
+            self.degrade.record("settlement_failed", "skip_settlement",
+                                f"{type(exc).__name__}: {exc}")
+            summary.settlement = settlement_record(
+                attempted=False, status="failed", reason="exception",
+                error=f"{type(exc).__name__}: {exc}")
+        self._run_reviewer(budget)
+        summary.llm_calls = budget.llm_calls
+        summary.steps = budget.llm_calls
+        summary.tool_calls = budget.tool_calls
+        summary.per_role = {role: stats.to_dict() for role, stats in self._role_stats.items()}
+        summary.input_tokens = sum(s.input_tokens for s in self._role_stats.values())
+        summary.output_tokens = sum(s.output_tokens for s in self._role_stats.values())
+        summary.usage_estimated = self._usage_estimated
+        summary.findings = list(self.tools.findings)
+        summary.held_findings = list(self.tools.held_findings)
+        try:
+            analysis = analyze_hunt(self.store, self.run_id)
+            summary.coverage = analysis.summary
+            self._safe_append("hunt.coverage", {
+                "run_id": self.run_id, "summary": analysis.summary,
+                "matrix": analysis.matrix.to_dict()})
+        except Exception as exc:
+            analysis = None
+            self.degrade.record("coverage_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+        repair_provider = None if self._disk_pressure else self.repair_provider
+        if self._disk_pressure and self.repair_provider is not None:
+            self.degrade.record("disk_budget_exceeded", "skip_repair",
+                                "delivery repair skipped under disk pressure")
+        try:
+            delivery, completeness, repair_info = finalize_delivery(
+                self.store, self.run_id, summary, analysis=analysis,
+                repair_provider=repair_provider,
+                reserve_llm=budget.reserve_llm,
+                on_call=lambda response, messages: self._record_aux_call(
+                    "repair", repair_provider, response, messages))
+        except Exception as exc:
+            self.degrade.record("delivery_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+            delivery = {
+                "run_id": self.run_id, "goal": config.goal,
+                "target": config.target, "status": summary.status,
+                "summary": summary.final_message or summary.status,
+                "findings": [], "held_findings": [],
+                "limitations": [str(exc)], "next_steps": [], "alerts": [],
+                "usage": self.usage.summary()}
+            completeness = {"passed": False, "errors": [str(exc)],
+                            "warnings": [], "score": 0.0, "checks": 0}
+            repair_info = {"attempted": False}
         if repair_info.get("attempted"):
-            self.store.append("hunt.delivery_repair", {
+            self._safe_append("hunt.delivery_repair", {
                 "run_id": self.run_id, **repair_info})
         summary.delivery = delivery
         summary.delivery_completeness = completeness
         summary.proof_summary = delivery.get("proof_summary", {})
         summary.reviewer = delivery.get("reviewer", {})
-        self.store.append("hunt.delivery", {
+        self._safe_append("hunt.delivery", {
             "run_id": self.run_id, "delivery": delivery,
             "completeness": completeness})
+        disk_status = self._disk_event("end")
+        usage = self.usage.summary()
+        summary.usd = usage
+        summary.cost_usd = usage["cost_usd"]
+        summary.disk = disk_status.to_dict()
+        summary.degraded = bool(self.degrade.events)
+        summary.degradations = list(self.degrade.events)
+        summary.provider_health = self._provider_health()
         summary.elapsed_seconds = time.monotonic() - started
         self._write_status()
-        self.store.append("hunt.summary", summary.to_dict())
+        self._safe_append("hunt.summary", summary.to_dict())
         return summary
