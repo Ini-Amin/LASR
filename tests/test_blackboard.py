@@ -197,6 +197,20 @@ def test_loop_guard_repeated_failure_blocks_at_threshold():
     other = guard.observe("http_request", args, {"error": "timeout"})
     assert other is None
 
+def test_loop_guard_ignores_volatile_date_header():
+    guard = LoopGuard(threshold=3)
+    args = {"method": "GET", "url": "http://127.0.0.1/"}
+    first = {"status": 200, "body": "same",
+             "headers": {"Content-Type": "text/plain", "Date": "Mon, 01 Jan 2026 00:00:00 GMT"}}
+    second = {"status": 200, "body": "same",
+              "headers": {"Content-Type": "text/plain", "Date": "Mon, 01 Jan 2026 00:00:01 GMT"}}
+    assert guard.observe("http_request", args, first) is None
+    assert guard.observe("http_request", args, second) is None
+    warn = guard.observe("http_request", args, first)
+    assert warn is not None and warn.block is False and warn.count == 3
+    block = guard.observe("http_request", args, second)
+    assert block is not None and block.block is True and block.count == 4
+
 
 # -- team integration ---------------------------------------------------------
 

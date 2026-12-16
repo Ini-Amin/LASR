@@ -131,7 +131,7 @@ See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
 ## Supporting local utilities (not phase releases)
 
 - Operator protection: inert previews, private finalized-report export and local digest inspection.
-- Interface: standalone offline report reader; not an integrated dashboard or agent runtime.
+- Interface: standalone offline report reader, loopback live hunt dashboard (`lasr dashboard`) and CLI steering; not a full operational web UI or agent runtime.
 - Defensive evaluation: imported-result accounting with separate denominators for missing input, output and cached token measurements. No official Sec-ACE run is claimed.
 
 See docs/reviews/local-report-reader-review.md. P5–P8 remain PLANNED.
