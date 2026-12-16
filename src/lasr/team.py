@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import threading
+import traceback
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -81,10 +82,11 @@ Identification header sent on every HTTP and browser request: {identify}
 Intent: {title}
 Instruction: {instruction}
 {skill_line}
-Budget for this intent: at most {max_steps} steps.
+Budget for this intent: at most {max_steps} steps and {max_tool_calls} tool calls. When the tool budget is hit you must wrap up: record your fact or finding, then finish.
 
 How to work:
-- Execute the instruction with http_request, browser, shell, and file tools. Prefer concrete requests over speculation.
+- Execute the instruction with http_request, browser, shell, and file tools. Prefer concrete requests over speculation, and prefer http_request over shell curl loops.
+- Check the shared facts and findings below before probing. Do not re-verify a confirmed finding; record_finding deduplicates and will tell you if another worker already has it.
 - You MUST write back at least one fact with add_note (assets, endpoints, auth state, dead ends) or a finding with record_finding before finishing. An intent finished with zero write-backs is marked done_empty and treated as wasted work.
 - Evidence discipline: separate observed from suspected. record_finding confirmed status requires verified=true plus verbatim evidence and the verification method; otherwise it is held.
 - Stay inside the scope allowlist. Denied requests are logged; do not retry them.
@@ -188,6 +190,7 @@ class TeamSummary:
     notes: int = 0
     findings: list[dict[str, Any]] = field(default_factory=list)
     held_findings: list[dict[str, Any]] = field(default_factory=list)
+    duplicate_findings: int = 0
     per_role: dict[str, dict[str, Any]] = field(default_factory=dict)
     goal_proven: bool = False
     final_message: str = ""
@@ -209,6 +212,7 @@ class TeamSummary:
             "intents": self.intents, "intents_by_state": self.intents_by_state,
             "facts": self.facts, "notes": self.notes,
             "findings": self.findings, "held_findings": self.held_findings,
+            "duplicate_findings": self.duplicate_findings,
             "per_role": self.per_role, "goal_proven": self.goal_proven,
             "budget_stop_reason": self.budget_stop_reason,
             "final_message": self.final_message, "error": self.error,
@@ -230,7 +234,8 @@ class TeamEngine:
         workspace = Path(config.workspace) if config.workspace else Path("lasr-runs") / self.run_id
         self.browser = BrowserTool(store=store, run_id=self.run_id, workspace=workspace,
                                    scope=self.scope, identify=self.identify,
-                                   backend=browser_backend, backend_factory=browser_factory)
+                                   backend=browser_backend, backend_factory=browser_factory,
+                                   max_tabs=config.max_browser_tabs)
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
                                   scope=self.scope, identify=self.identify,
                                   browser=self.browser)
@@ -288,7 +293,8 @@ class TeamEngine:
             intents = [intent.to_dict() for intent in self.intents]
         notes = [{"text": n["text"], "category": n["category"], "intent_id": n.get("intent_id")}
                  for n in list(self.tools.notes)[-50:]]
-        findings = [{"title": f["title"], "severity": f["severity"], "status": f["status"],
+        findings = [{"id": f.get("id"), "title": f["title"], "severity": f["severity"],
+                     "status": f["status"], "duplicate_count": f.get("duplicate_count", 0),
                      "intent_id": f.get("intent_id")}
                     for f in (*self.tools.findings, *self.tools.held_findings)]
         return json.dumps({"intents": intents, "facts": notes, "findings": findings},
@@ -365,25 +371,67 @@ class TeamEngine:
         return None
 
     def _run_worker_pool(self, budget: _SharedBudget) -> None:
-        def work() -> None:
+        def work(slot: int) -> None:
             while not budget.stop_reason:
                 intent = self._claim_next()
                 if intent is None:
                     return
-                self._run_intent(intent, budget)
+                try:
+                    self._run_intent(intent, budget, slot)
+                except Exception as exc:  # last-resort guard, run continues
+                    self._record_worker_error(intent, exc)
 
         with ThreadPoolExecutor(max_workers=self.config.workers,
                                 thread_name_prefix="lasr-worker") as pool:
-            futures = [pool.submit(work) for _ in range(self.config.workers)]
+            futures = [pool.submit(work, slot)
+                       for slot in range(self.config.workers)]
             for future in futures:
-                future.result()  # worker errors are handled per intent
+                try:
+                    future.result()
+                except Exception:
+                    pass  # already recorded per intent; never kill the run
 
-    def _run_intent(self, intent: Intent, budget: _SharedBudget) -> None:
+    def _record_worker_error(self, intent: Intent, exc: BaseException) -> None:
+        """Record a worker crash; write-back credit already earned stands."""
+        intent.error = f"{type(exc).__name__}: {exc}"
+        intent.facts_written = self.tools.count_for_intent(intent.id)
+        try:
+            self.store.append("hunt.worker_error", {
+                "run_id": self.run_id, "intent_id": intent.id,
+                "title": intent.title, "attempt": intent.attempts,
+                "error": intent.error,
+                "traceback": traceback.format_exc()[-4000:],
+                "facts_written": intent.facts_written})
+        except Exception:
+            pass
+        with self._intents_lock:
+            if intent.facts_written > 0:
+                # Findings/facts already recorded: done, not requeued.
+                intent.status = "done"
+                event = "hunt.intent_completed"
+            elif intent.attempts <= MAX_REQUEUES:
+                intent.status = "pending"
+                event = "hunt.intent_requeued"
+            else:
+                intent.status = "failed"
+                event = "hunt.intent_failed"
+        try:
+            self.store.append(event, {
+                "run_id": self.run_id, "intent_id": intent.id,
+                "title": intent.title, "status": intent.status,
+                "attempt": intent.attempts, "error": intent.error,
+                "facts_written": intent.facts_written})
+        except Exception:
+            pass
+
+    def _run_intent(self, intent: Intent, budget: _SharedBudget,
+                    slot: int = 0) -> None:
         config = self.config
-        context = {"role": "worker", "intent_id": intent.id}
+        context = {"role": "worker", "intent_id": intent.id,
+                   "worker_id": f"worker-{slot}"}
         self.store.append("hunt.intent_claimed", {
             "run_id": self.run_id, "intent_id": intent.id, "title": intent.title,
-            "attempt": intent.attempts})
+            "attempt": intent.attempts, "worker_id": context["worker_id"]})
         skill_line = (f"Skill/playbook to invoke first: {intent.skill}. Follow its method."
                       if intent.skill else "No skill named for this intent.")
         messages: list[dict[str, Any]] = [
@@ -392,11 +440,23 @@ class TeamEngine:
                 scope=", ".join(self.scope.allowed_hosts),
                 identify=f"{self.identify[0]}: {self.identify[1]}",
                 title=intent.title, instruction=intent.instruction,
-                skill_line=skill_line, max_steps=config.max_steps)},
-            {"role": "user", "content": f"Execute intent: {intent.title}"},
+                skill_line=skill_line, max_steps=config.max_steps,
+                max_tool_calls=config.max_tool_calls_per_intent)},
+            {"role": "user", "content":
+                f"Execute intent: {intent.title}\n\n"
+                f"Shared facts and findings so far:\n{self._state_snapshot()}"},
         ]
+        tool_calls_used = 0
+        wrap_up = False
         try:
             for _step in range(config.max_steps):
+                if tool_calls_used >= config.max_tool_calls_per_intent and not wrap_up:
+                    wrap_up = True
+                    messages.append({"role": "user", "content":
+                        f"[per-intent tool budget reached: "
+                        f"{config.max_tool_calls_per_intent} tool calls. Stop "
+                        "probing. Record your fact or finding with add_note / "
+                        "record_finding now, then finish with a summary.]"})
                 messages = compact_messages(messages, config.context_char_budget)
                 response = self._chat("worker", self.worker, messages,
                                       WORKER_TOOL_SCHEMAS, budget, intent_id=intent.id)
@@ -405,11 +465,27 @@ class TeamEngine:
                     intent.result_summary = response.content.strip()[:4000]
                     break
                 for call in response.tool_calls:
-                    result = self._execute_tool(call.name, call.arguments, budget, context)
+                    write_back = call.name in {"add_note", "record_finding"}
+                    if tool_calls_used >= config.max_tool_calls_per_intent \
+                            and not write_back:
+                        result = {"error": "per_intent_tool_budget",
+                                  "tool": call.name,
+                                  "message": "per-intent tool budget reached; "
+                                             "record a fact/finding or finish"}
+                    else:
+                        result = self._execute_tool(
+                            call.name, call.arguments, budget, context)
+                        tool_calls_used += 1
                     content = json.dumps(result)
                     if len(content) > 12_000:
                         content = content[:12_000] + "\n[truncated for context; full result in event store]"
-                    messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
+                    messages.append({"role": "tool", "tool_call_id": call.id,
+                                     "content": content})
+                if wrap_up:
+                    if not intent.result_summary:
+                        intent.result_summary = (
+                            "per-intent tool budget reached; wrapped up")
+                    break
             else:
                 intent.result_summary = "worker step budget for this intent exhausted"
         except _BudgetStop:
@@ -417,21 +493,16 @@ class TeamEngine:
                 intent.status = "pending"  # not done; run is stopping on budget
                 intent.attempts -= 1
             return
-        except Exception as exc:  # LLM failure after retries, or worker crash
-            intent.error = f"{type(exc).__name__}: {exc}"
-            with self._intents_lock:
-                requeue = intent.attempts <= MAX_REQUEUES
-                intent.status = "pending" if requeue else "failed"
-            self.store.append("hunt.intent_requeued" if requeue else "hunt.intent_failed", {
-                "run_id": self.run_id, "intent_id": intent.id, "title": intent.title,
-                "attempt": intent.attempts, "error": intent.error})
+        except Exception as exc:  # LLM failure, SystemError, worker crash
+            self._record_worker_error(intent, exc)
             return
         intent.facts_written = self.tools.count_for_intent(intent.id)
         intent.status = "done" if intent.facts_written > 0 else "done_empty"
         self.store.append("hunt.intent_completed", {
             "run_id": self.run_id, "intent_id": intent.id, "title": intent.title,
             "status": intent.status, "facts_written": intent.facts_written,
-            "attempts": intent.attempts, "result_summary": intent.result_summary[:1000]})
+            "attempts": intent.attempts, "tool_calls_used": tool_calls_used,
+            "result_summary": intent.result_summary[:1000]})
 
     # -- main loop ---------------------------------------------------------------
     def run(self) -> TeamSummary:
@@ -454,6 +525,8 @@ class TeamEngine:
             "budgets": {"max_steps_per_intent": config.max_steps,
                         "max_llm_calls": budget.max_llm_calls,
                         "max_tool_calls": config.max_tool_calls,
+                        "max_tool_calls_per_intent": config.max_tool_calls_per_intent,
+                        "max_browser_tabs": config.max_browser_tabs,
                         "max_rounds": config.max_rounds,
                         "timeout_seconds": config.timeout_seconds},
             "workspace": str(self.tools.workspace)})
@@ -504,6 +577,7 @@ class TeamEngine:
         summary.usage_estimated = self._usage_estimated
         summary.findings = list(self.tools.findings)
         summary.held_findings = list(self.tools.held_findings)
+        summary.duplicate_findings = len(self.tools.duplicate_findings)
         summary.notes = len(self.tools.notes)
         summary.facts = summary.notes
         summary.elapsed_seconds = time.monotonic() - started

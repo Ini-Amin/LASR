@@ -90,10 +90,17 @@ remove or spoof it. Worker tools: `http_request` (any method), `browser`,
 `shell` (per-run workspace, operator-trusted), `read_file` / `write_file`
 (confined to the workspace), `record_finding` (confirmed only with
 `verified=true` plus evidence and verification method, otherwise held),
-and `add_note`. Planner tools: `add_intent`, `add_note`, `conclude`; the
+and `add_note`. Findings are deduplicated by fingerprint (normalised
+title, endpoint/parameter, severity): a second worker recording the same
+finding gets `status: duplicate` with `duplicate_of` instead of a second
+confirmed finding, and a verified duplicate upgrades a held finding.
+Planner tools: `add_intent`, `add_note`, `conclude`; the
 planner never executes target tools. Budgets are shared across roles:
 `--max-llm-calls` and `--max-tool-calls` are global, `--max-steps` is per
-intent in team mode (total in single mode), `--max-rounds` caps planner
+intent in team mode (total in single mode), `--max-tool-calls-per-intent`
+(default 25) caps what one worker may spend on one intent before it must
+wrap up and report back, so a single intent cannot burn the whole budget
+in round 1, and `--max-rounds` caps planner
 rounds, `--timeout` is wall clock, `--llm-timeout` is per call (default
 120s, retries with backoff on 429/5xx). Role models resolve as
 `--planner-model` / `--worker-model` flag, then `LASR_PLANNER_MODEL` /
@@ -116,14 +123,20 @@ pip install 'lasr-prototype[browser]'
 camoufox fetch        # downloads the Camoufox browser binary
 ```
 
-One persistent browser context per run (profile in the run workspace,
-shared across workers, serialized), humanize on by default
-(`LASR_BROWSER_HUMANIZE=0` disables), headless by default
-(`LASR_BROWSER_HEADLESS=0` shows the window). Actions: `goto`, `click`,
-`fill`, `press`, `text`, `links`, `forms`, `eval`, `screenshot`
-(screenshots land in the workspace and the evidence store). The
-identification header is set on the context and navigation out of scope
-is blocked. If Camoufox or its browser binary is missing, the tool
+One Camoufox instance and one persistent browser context per run
+(profile in the run workspace), shared by all workers: never one browser
+per agent. Inside it is a flexible tab pool (cap `--max-browser-tabs`,
+default 8, to bound RAM): a worker reuses its current tab by default and
+may `new_tab` / `close_tab` / `list_tabs`, passing `tab_id` to act on a
+specific tab. Cookies, session, the identification header, and the scope
+guard are shared across every tab, so an authenticated session carries
+across workers. Humanize is on by default (`LASR_BROWSER_HUMANIZE=0`
+disables), headless by default (`LASR_BROWSER_HEADLESS=0` shows the
+window). Actions: `goto`, `click`, `fill`, `press`, `text`, `links`,
+`forms`, `eval`, `screenshot`, `new_tab`, `close_tab`, `list_tabs`
+(screenshots land in the workspace and the evidence store). Navigation
+out of scope is blocked on every tab, and a crashed tab is recreated
+transparently on the next action. If Camoufox or its browser binary is missing, the tool
 returns a structured `browser_unavailable` error with install steps and
 the run continues without it.
 

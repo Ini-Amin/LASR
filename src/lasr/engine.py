@@ -90,6 +90,8 @@ class HuntConfig:
     mode: str = "team"  # team (planner/worker) | single (v1 loop)
     workers: int = 2
     max_rounds: int = 10
+    max_tool_calls_per_intent: int = 25
+    max_browser_tabs: int = 8
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -100,6 +102,8 @@ class HuntConfig:
             raise ValueError("hunt mode must be 'team' or 'single'")
         if self.workers < 1 or self.max_rounds < 1:
             raise ValueError("workers and max_rounds must be positive")
+        if self.max_tool_calls_per_intent < 1 or self.max_browser_tabs < 1:
+            raise ValueError("per-intent tool cap and browser tab cap must be positive")
         if self.max_llm_calls is None:
             self.max_llm_calls = self.max_steps
 

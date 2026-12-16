@@ -32,7 +32,7 @@ class BudgetLedger:
         if not math.isfinite(cost_usd) or cost_usd < 0:
             raise ValueError("cost_usd must be finite and non-negative")
 
-    def set_budget(self, scope_type: str, scope_id: str, *, max_cost_usd: float | None = None,
+    def _set_budget_impl(self, scope_type: str, scope_id: str, *, max_cost_usd: float | None = None,
                    max_input_tokens: int | None = None, max_output_tokens: int | None = None) -> None:
         if scope_type not in {"objective", "provider"} or not scope_id:
             raise ValueError("budget scope must be objective/provider with a non-empty ID")
@@ -73,7 +73,7 @@ class BudgetLedger:
                 "ON CONFLICT(projection_name) DO UPDATE SET last_seq=excluded.last_seq", (cursor,))
         return applied
 
-    def project_pending(self) -> int:
+    def _project_pending_impl(self) -> int:
         with self.store._db:
             return self._project_usage_locked()
 
@@ -93,7 +93,7 @@ class BudgetLedger:
                 int(row["input_tokens"]) + int(reserved["input_tokens"]),
                 int(row["output_tokens"]) + int(reserved["output_tokens"]))
 
-    def reserve(self, objective_id: str, provider: str, *, estimated_cost_usd: float,
+    def _reserve_impl(self, objective_id: str, provider: str, *, estimated_cost_usd: float,
                 estimated_input_tokens: int, estimated_output_tokens: int,
                 ttl_seconds: int = 3600, idempotency_key: str | None = None) -> str:
         if not objective_id or not provider:
@@ -151,7 +151,7 @@ class BudgetLedger:
                 raise
         return reservation_id
 
-    def settle(self, reservation_id: str, *, model: str, input_tokens: int, output_tokens: int,
+    def _settle_impl(self, reservation_id: str, *, model: str, input_tokens: int, output_tokens: int,
                cached_input_tokens: int = 0, cost_usd: float, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
         self._validate_usage(input_tokens, output_tokens, cached_input_tokens, cost_usd)
         if not model:
@@ -189,7 +189,7 @@ class BudgetLedger:
         row = self.store._db.execute("SELECT * FROM usage_ledger WHERE event_id=?", (event.event_id,)).fetchone()
         return dict(row) if row else {}
 
-    def record(self, objective_id: str, provider: str, model: str, *, input_tokens: int,
+    def _record_impl(self, objective_id: str, provider: str, model: str, *, input_tokens: int,
                output_tokens: int, cached_input_tokens: int = 0, cost_usd: float,
                metadata: dict[str, Any] | None = None, idempotency_key: str | None = None) -> dict[str, Any]:
         reservation_id = self.reserve(
@@ -200,21 +200,21 @@ class BudgetLedger:
                            output_tokens=output_tokens, cached_input_tokens=cached_input_tokens,
                            cost_usd=cost_usd, metadata=metadata)
 
-    def release(self, reservation_id: str) -> bool:
+    def _release_impl(self, reservation_id: str) -> bool:
         with self.store._db:
             cursor = self.store._db.execute(
                 "UPDATE budget_reservations SET status='released' WHERE reservation_id=? AND status='reserved'",
                 (reservation_id,))
         return cursor.rowcount == 1
 
-    def release_expired(self) -> int:
+    def _release_expired_impl(self) -> int:
         with self.store._db:
             cursor = self.store._db.execute(
                 "UPDATE budget_reservations SET status='expired' WHERE status='reserved' AND expires_at<=?",
                 (_utc_now(),))
         return cursor.rowcount
 
-    def summary(self, *, objective_id: str | None = None, provider: str | None = None) -> dict[str, Any]:
+    def _summary_impl(self, *, objective_id: str | None = None, provider: str | None = None) -> dict[str, Any]:
         self.project_pending()
         clauses, params = [], []
         if objective_id is not None:
@@ -229,3 +229,36 @@ class BudgetLedger:
             "COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens, "
             f"COALESCE(SUM(cost_usd),0) AS cost_usd FROM usage_ledger{where}", params).fetchone()
         return dict(row)
+
+    # Public entry points hold the store lock (RLock; append re-enters).
+    def set_budget(self, *args: Any, **kwargs: Any) -> None:
+        with self.store._lock:
+            return self._set_budget_impl(*args, **kwargs)
+
+    def project_pending(self) -> int:
+        with self.store._lock:
+            return self._project_pending_impl()
+
+    def reserve(self, *args: Any, **kwargs: Any) -> str:
+        with self.store._lock:
+            return self._reserve_impl(*args, **kwargs)
+
+    def settle(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        with self.store._lock:
+            return self._settle_impl(*args, **kwargs)
+
+    def record(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        with self.store._lock:
+            return self._record_impl(*args, **kwargs)
+
+    def release(self, reservation_id: str) -> bool:
+        with self.store._lock:
+            return self._release_impl(reservation_id)
+
+    def release_expired(self) -> int:
+        with self.store._lock:
+            return self._release_expired_impl()
+
+    def summary(self, **kwargs: Any) -> dict[str, Any]:
+        with self.store._lock:
+            return self._summary_impl(**kwargs)

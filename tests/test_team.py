@@ -230,49 +230,73 @@ def test_role_model_routing(monkeypatch):
     assert resolve_role_models(args) == ("planner-flag", "worker-env")
 
 
+class FakePage:
+    def __init__(self, worker_key):
+        self.worker_key = worker_key
+        self.url = "about:blank"
+        self.closed = False
+
+
 class FakeBrowserBackend:
+    """One shared context, many tabs: pages are FakePage handles."""
+
     def __init__(self):
         self.started_with = None
-        self.url = "about:blank"
+        self.start_count = 0
+        self.pages = []
         self.actions = []
 
     def start(self, scope, identify, workspace=None):
+        self.start_count += 1
         self.started_with = (scope, identify, workspace)
 
-    def goto(self, url):
+    def new_page(self, worker_key):
+        page = FakePage(worker_key)
+        self.pages.append(page)
+        self.actions.append(("new_page", worker_key))
+        return page
+
+    def close_page(self, page):
+        page.closed = True
+        self.actions.append(("close_page", page.worker_key))
+
+    def page_alive(self, page):
+        return not page.closed
+
+    def goto(self, page, url):
         self.actions.append(("goto", url))
-        self.url = url
+        page.url = url
         return {"url": url, "title": "Fake", "status": 200}
 
-    def click(self, selector):
+    def click(self, page, selector):
         self.actions.append(("click", selector))
-        self.url = "http://evil.example.test/landed"
-        return {"url": self.url, "title": "Evil"}
+        page.url = "http://evil.example.test/landed"
+        return {"url": page.url, "title": "Evil"}
 
-    def fill(self, selector, value):
+    def fill(self, page, selector, value):
         return {"filled": selector}
 
-    def press(self, key):
-        return {"pressed": key, "url": self.url}
+    def press(self, page, key):
+        return {"pressed": key, "url": page.url}
 
-    def text(self):
+    def text(self, page):
         return "x" * 50_000
 
-    def links(self):
+    def links(self, page):
         return [{"href": f"http://127.0.0.1/{i}", "text": str(i)} for i in range(300)]
 
-    def forms(self):
+    def forms(self, page):
         return [{"action": "/login", "method": "POST",
                  "inputs": [{"name": "user", "type": "text"}]}]
 
-    def eval(self, js):
+    def eval(self, page, js):
         return {"js": js}
 
-    def screenshot(self):
+    def screenshot(self, page):
         return b"\x89PNG-fake-bytes"
 
-    def current_url(self):
-        return self.url
+    def current_url(self, page):
+        return page.url
 
     def close(self):
         self.actions.append(("close", None))

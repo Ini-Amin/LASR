@@ -7,17 +7,20 @@ its fingerprint gets flagged by Turnstile/hCaptcha-style checks. When
 Camoufox is missing the tool returns a structured ``browser_unavailable``
 error and the run continues without it.
 
-One persistent browser context per run, shared across workers. All backend
-calls are serialized onto a dedicated browser thread, which also keeps
-the sync browser API on the thread that created it. Navigation to
-out-of-scope hosts is blocked (route guard in the real backend, pre-check
-here), and the operator identification header is set on the context so the
-model cannot remove it.
+ONE Camoufox instance and ONE persistent context per run, shared by all
+workers: never one browser per agent. Inside that context is a flexible
+tab pool (default cap 8 tabs): a worker reuses its current tab by default
+and may open/close extra tabs; there is no forced worker-to-tab mapping.
+Cookies, session, the identification header, and the scope guard are
+shared context-wide across every tab, so an authenticated session carries
+across workers. All backend calls are serialized onto a dedicated browser
+thread (sync API thread affinity) and backend start is single-flight.
 
-Backend interface (inject a fake in tests): start(scope, identify, workspace),
-goto(url) -> {url, title, status}, click(selector), fill(selector, value),
-press(key), text() -> str, links() -> list, forms() -> list, eval(js),
-screenshot() -> bytes, current_url() -> str, close().
+Backend interface (inject a fake in tests): start(scope, identify,
+workspace), new_page(worker_key) -> page, close_page(page),
+page_alive(page) -> bool, goto(page, url), click(page, selector),
+fill(page, selector, value), press(page, key), text(page), links(page),
+forms(page), eval(page, js), screenshot(page), current_url(page), close().
 """
 from __future__ import annotations
 
@@ -42,6 +45,10 @@ class BrowserUnavailable(RuntimeError):
     pass
 
 
+class BrowserPageLimit(RuntimeError):
+    pass
+
+
 def _env_flag(name: str, default: bool) -> bool:
     value = os.environ.get(name)
     if value is None:
@@ -63,7 +70,6 @@ class CamoufoxBackend:
         self.humanize = _env_flag("LASR_BROWSER_HUMANIZE", True) if humanize is None else humanize
         self._camoufox = None
         self._context = None
-        self._page = None
 
     def start(self, scope: Any, identify: tuple[str, str],
               workspace: Path | None = None) -> None:
@@ -87,56 +93,77 @@ class CamoufoxBackend:
 
         def _guard(route: Any) -> None:
             request = route.request
-            if request.is_navigation_request() and request.frame == self._page.main_frame:
+            # Context-wide guard: every tab. Main-frame navigations only.
+            if request.is_navigation_request() and request.frame.parent_frame is None:
                 host = urlsplit(request.url).hostname
                 if not scope.allows(host):
                     route.abort()
                     return
             route.continue_()
 
-        self._page = self._context.new_page()
-        self._page.route("**/*", _guard)
+        self._context.route("**/*", _guard)
 
-    def goto(self, url: str) -> dict[str, Any]:
-        response = self._page.goto(url, wait_until="domcontentloaded", timeout=30_000)
-        return {"url": self._page.url, "title": self._page.title(),
+    def new_page(self, worker_key: str) -> Any:
+        return self._context.new_page()
+
+    def close_page(self, page: Any) -> None:
+        try:
+            page.close()
+        except Exception:
+            pass
+
+    def page_alive(self, page: Any) -> bool:
+        try:
+            return not page.is_closed()
+        except Exception:
+            return False
+
+    def goto(self, page: Any, url: str) -> dict[str, Any]:
+        response = page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        return {"url": page.url, "title": page.title(),
                 "status": response.status if response else None}
 
-    def click(self, selector: str) -> dict[str, Any]:
-        self._page.click(selector, timeout=10_000)
-        return {"url": self._page.url, "title": self._page.title()}
+    def click(self, page: Any, selector: str) -> dict[str, Any]:
+        page.click(selector, timeout=10_000)
+        # Click may navigate; wait bounded so a following text read sees
+        # the new page. Non-navigating clicks just time out here.
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=5_000)
+        except Exception:
+            pass
+        return {"url": page.url, "title": page.title()}
 
-    def fill(self, selector: str, value: str) -> dict[str, Any]:
-        self._page.fill(selector, value, timeout=10_000)
+    def fill(self, page: Any, selector: str, value: str) -> dict[str, Any]:
+        page.fill(selector, value, timeout=10_000)
         return {"filled": selector}
 
-    def press(self, key: str) -> dict[str, Any]:
-        self._page.keyboard.press(key)
-        return {"pressed": key, "url": self._page.url}
+    def press(self, page: Any, key: str) -> dict[str, Any]:
+        page.keyboard.press(key)
+        return {"pressed": key, "url": page.url}
 
-    def text(self) -> str:
-        return self._page.inner_text("body", timeout=10_000)
+    def text(self, page: Any) -> str:
+        return page.inner_text("body", timeout=10_000)
 
-    def links(self) -> list[dict[str, Any]]:
-        return self._page.evaluate(
+    def links(self, page: Any) -> list[dict[str, Any]]:
+        return page.evaluate(
             "() => Array.from(document.querySelectorAll('a[href]'))"
             ".map(a => ({href: a.href, text: (a.innerText || '').trim().slice(0, 200)}))")
 
-    def forms(self) -> list[dict[str, Any]]:
-        return self._page.evaluate(
+    def forms(self, page: Any) -> list[dict[str, Any]]:
+        return page.evaluate(
             "() => Array.from(document.querySelectorAll('form')).map(f => ({"
             "action: f.action, method: (f.method || 'get').toUpperCase(),"
             "inputs: Array.from(f.querySelectorAll('input,select,textarea'))"
             ".map(i => ({name: i.name || '', type: i.type || i.tagName.toLowerCase()}))}))")
 
-    def eval(self, js: str) -> Any:
-        return self._page.evaluate(js)
+    def eval(self, page: Any, js: str) -> Any:
+        return page.evaluate(js)
 
-    def screenshot(self) -> bytes:
-        return self._page.screenshot(full_page=False)
+    def screenshot(self, page: Any) -> bytes:
+        return page.screenshot(full_page=False)
 
-    def current_url(self) -> str:
-        return self._page.url if self._page else ""
+    def current_url(self, page: Any) -> str:
+        return page.url if page else ""
 
     def close(self) -> None:
         try:
@@ -149,7 +176,7 @@ class CamoufoxBackend:
                 self._camoufox.__exit__(None, None, None)
         except Exception:
             pass
-        self._camoufox = self._context = self._page = None
+        self._camoufox = self._context = None
 
 
 class _BrowserThread:
@@ -192,7 +219,8 @@ class BrowserTool:
     def __init__(self, *, store: Any, run_id: str, workspace: Path, scope: Any,
                  identify: tuple[str, str] = ("X-Bug-Bounty", "Ini-Amin"),
                  backend: Any = None,
-                 backend_factory: Callable[[], Any] | None = None):
+                 backend_factory: Callable[[], Any] | None = None,
+                 max_tabs: int = 8):
         self.store = store
         self.run_id = run_id
         self.workspace = Path(workspace)
@@ -201,33 +229,83 @@ class BrowserTool:
         self._backend = backend
         self._factory = backend_factory or (lambda: CamoufoxBackend())
         self._started = False
-        self._unavailable: str | None = None
         self._thread = _BrowserThread()
         self._shots = 0
         self._lock = threading.Lock()
+        self.max_tabs = max(1, int(max_tabs))
+        # Tab pool in the ONE shared context. Only touched on the browser
+        # thread (inside queued jobs), so no extra locking is needed.
+        self._tabs: dict[str, Any] = {}
+        self._current_tab: dict[str, str] = {}
+        self._tab_counter = 0
+        # Single-flight start: one caller starts the backend, concurrent
+        # callers wait and share the outcome. The old lockless lazy start
+        # let two workers each create a backend; the second sync-API
+        # start failed with sync-inside-asyncio (smol smoke 16 Dec 2026).
+        self._start_cond = threading.Condition()
+        self._starting = False
+        self._start_generation = 0
+        self._start_error: tuple[int, BaseException] | None = None
 
     # -- lifecycle ---------------------------------------------------------
     def _ensure_backend(self) -> Any:
-        if self._unavailable:
-            raise BrowserUnavailable(self._unavailable)
-        if not self._started:
-            backend = self._backend or self._factory()
+        while True:
+            with self._start_cond:
+                if self._started:
+                    return self._backend
+                if self._starting:
+                    generation = self._start_generation
+                    while self._starting and self._start_generation == generation:
+                        self._start_cond.wait()
+                    if self._started:
+                        return self._backend
+                    if self._start_error and self._start_error[0] == generation:
+                        # Same failure the starter saw; next action retries.
+                        raise self._start_error[1]
+                    continue
+                self._starting = True
+                self._start_generation += 1
+                generation = self._start_generation
             try:
-                self._thread.call(lambda: backend.start(self.scope, self.identify, self.workspace))
-            except BrowserUnavailable as exc:
-                self._unavailable = str(exc)
-                raise
-            self._backend = backend
-            self._started = True
-        return self._backend
+                backend = self._backend or self._factory()
+                self._thread.call(
+                    lambda: backend.start(self.scope, self.identify, self.workspace))
+            except BaseException as exc:
+                error = exc if isinstance(exc, BrowserUnavailable) else BrowserUnavailable(
+                    f"{INSTALL_HINT} ({type(exc).__name__}: {exc})")
+                with self._start_cond:
+                    self._starting = False
+                    self._start_error = (generation, error)
+                    self._start_cond.notify_all()
+                raise error
+            with self._start_cond:
+                self._backend = backend
+                self._started = True
+                self._starting = False
+                self._start_error = None
+                self._start_cond.notify_all()
+            return backend
 
     def close(self) -> None:
+        with self._start_cond:
+            while self._starting:
+                self._start_cond.wait()
+            backend = self._backend if self._started else None
+            self._started = False
         try:
-            if self._started and self._backend is not None:
-                self._thread.call(self._backend.close)
+            if backend is not None:
+                def _close_all() -> None:
+                    for page in list(self._tabs.values()):
+                        try:
+                            backend.close_page(page)
+                        except Exception:
+                            pass
+                    self._tabs.clear()
+                    self._current_tab.clear()
+                    backend.close()
+                self._thread.call(_close_all)
         except Exception:
             pass
-        self._started = False
         self._thread.stop()
 
     # -- dispatch ------------------------------------------------------------
@@ -239,29 +317,145 @@ class BrowserTool:
             "goto": self._goto, "click": self._click, "fill": self._fill,
             "press": self._press, "text": self._text, "links": self._links,
             "forms": self._forms, "eval": self._eval,
-            "screenshot": self._screenshot,
+            "screenshot": self._screenshot, "new_tab": self._new_tab,
+            "close_tab": self._close_tab, "list_tabs": self._list_tabs,
         }.get(action)
         if handler is None:
             return {"error": "unknown_browser_action", "action": action,
                     "allowed": ["goto", "click", "fill", "press", "text",
-                                "links", "forms", "eval", "screenshot"]}
+                                "links", "forms", "eval", "screenshot",
+                                "new_tab", "close_tab", "list_tabs"]}
         try:
-            result = handler(args)
+            result = handler(args, context)
         except BrowserUnavailable as exc:
             return {"error": "browser_unavailable", "message": str(exc)}
+        except BrowserPageLimit as exc:
+            return {"error": "browser_page_limit", "message": str(exc)}
         except Exception as exc:  # page errors go back to the model
             result = {"error": "browser_error", "action": action,
                       "message": f"{type(exc).__name__}: {exc}"}
         self.store.append("hunt.browser_action", {
             "run_id": self.run_id, "action": action,
             "role": context.get("role"), "intent_id": context.get("intent_id"),
+            "worker_id": context.get("worker_id"),
+            "tab_id": result.get("tab_id") if isinstance(result, dict) else None,
             "url": result.get("url") if isinstance(result, dict) else None,
             "error": result.get("error") if isinstance(result, dict) else None})
         return result
 
-    def _call(self, method: str, *call_args: Any) -> Any:
+    @staticmethod
+    def _worker_key(context: dict[str, Any] | None) -> str:
+        context = context or {}
+        return str(context.get("worker_id") or context.get("intent_id")
+                   or context.get("role") or "default")
+
+    def _resolve_tab(self, backend: Any, worker_key: str,
+                     tab_id: str | None, *, create: bool = True) -> tuple[str, Any]:
+        """Browser-thread only: get or create a tab, recreating dead ones."""
+        if tab_id:
+            page = self._tabs.get(tab_id)
+            if page is None:
+                raise BrowserPageLimit(f"unknown tab_id {tab_id!r}; list_tabs first")
+        else:
+            tab_id = self._current_tab.get(worker_key)
+            page = self._tabs.get(tab_id) if tab_id else None
+            if page is None:
+                if not create:
+                    raise BrowserPageLimit("no open tab for this worker")
+                if len(self._tabs) >= self.max_tabs:
+                    raise BrowserPageLimit(
+                        f"tab cap reached ({self.max_tabs} tabs in the shared "
+                        "browser); close_tab before opening more")
+                self._tab_counter += 1
+                tab_id = f"tab-{self._tab_counter}"
+                page = backend.new_page(worker_key)
+                self._tabs[tab_id] = page
+            self._current_tab[worker_key] = tab_id
+        if not backend.page_alive(page):
+            try:
+                backend.close_page(page)
+            except Exception:
+                pass
+            page = backend.new_page(worker_key)
+            self._tabs[tab_id] = page
+        return tab_id, page
+
+    def _call(self, method: str, context: dict[str, Any] | None,
+              args: dict[str, Any], *call_args: Any) -> Any:
         backend = self._ensure_backend()
-        return self._thread.call(lambda: getattr(backend, method)(*call_args))
+        worker_key = self._worker_key(context)
+        wanted_tab = str(args.get("tab_id") or "") or None
+
+        def dispatch() -> tuple[str, Any]:
+            tab_id, page = self._resolve_tab(backend, worker_key, wanted_tab)
+            return tab_id, getattr(backend, method)(page, *call_args)
+
+        tab_id, result = self._thread.call(dispatch)
+        if isinstance(result, dict):
+            result.setdefault("tab_id", tab_id)
+        return result
+
+    def _new_tab(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        backend = self._ensure_backend()
+        worker_key = self._worker_key(context)
+
+        def dispatch() -> str:
+            if len(self._tabs) >= self.max_tabs:
+                raise BrowserPageLimit(
+                    f"tab cap reached ({self.max_tabs} tabs in the shared "
+                    "browser); close_tab before opening more")
+            self._tab_counter += 1
+            tab_id = f"tab-{self._tab_counter}"
+            self._tabs[tab_id] = backend.new_page(worker_key)
+            self._current_tab[worker_key] = tab_id
+            return tab_id
+
+        tab_id = self._thread.call(dispatch)
+        url = str(args.get("url") or "")
+        if url:
+            result = self._goto({**args, "tab_id": tab_id}, context)
+            return {"action": "new_tab", **result, "tab_id": tab_id}
+        return {"action": "new_tab", "tab_id": tab_id,
+                "open_tabs": self._open_tab_count()}
+
+    def _open_tab_count(self) -> int:
+        return self._thread.call(lambda: len(self._tabs))
+
+    def _close_tab(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        backend = self._ensure_backend()
+        worker_key = self._worker_key(context)
+        wanted = str(args.get("tab_id") or "") or None
+
+        def dispatch() -> dict[str, Any]:
+            tab_id = wanted or self._current_tab.get(worker_key)
+            page = self._tabs.pop(tab_id, None) if tab_id else None
+            if page is None:
+                return {"error": "unknown_tab", "tab_id": tab_id}
+            try:
+                backend.close_page(page)
+            except Exception:
+                pass
+            for key, current in list(self._current_tab.items()):
+                if current == tab_id:
+                    del self._current_tab[key]
+            return {"action": "close_tab", "tab_id": tab_id,
+                    "open_tabs": len(self._tabs)}
+
+        return self._thread.call(dispatch)
+
+    def _list_tabs(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        backend = self._ensure_backend()
+        worker_key = self._worker_key(context)
+
+        def dispatch() -> dict[str, Any]:
+            tabs = [{"tab_id": tab_id, "url": backend.current_url(page),
+                     "alive": backend.page_alive(page),
+                     "current_for_you": self._current_tab.get(worker_key) == tab_id}
+                    for tab_id, page in self._tabs.items()]
+            return {"action": "list_tabs", "tabs": tabs, "open_tabs": len(tabs),
+                    "max_tabs": self.max_tabs}
+
+        return self._thread.call(dispatch)
 
     def _scope_denied(self, url: str, host: str | None) -> dict[str, Any]:
         denial = {"error": "out_of_scope", "denied": True, "url": url,
@@ -272,7 +466,7 @@ class BrowserTool:
         return denial
 
     # -- actions -------------------------------------------------------------
-    def _goto(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _goto(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         url = str(args.get("url") or "")
         parsed = urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
@@ -280,7 +474,7 @@ class BrowserTool:
                     "message": "only absolute http(s) URLs are accepted"}
         if not self.scope.allows(parsed.hostname):
             return self._scope_denied(url, parsed.hostname)
-        result = self._call("goto", url)
+        result = self._call("goto", context, args, url)
         final_url = str(result.get("url") or url) if isinstance(result, dict) else url
         final_host = urlsplit(final_url).hostname
         if final_host and not self.scope.allows(final_host):
@@ -291,11 +485,11 @@ class BrowserTool:
                            "status": result.get("status") if isinstance(result, dict) else None})
         return {"action": "goto", **(result if isinstance(result, dict) else {"url": final_url})}
 
-    def _click(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _click(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         selector = str(args.get("selector") or "")
         if not selector:
             return {"error": "selector_required"}
-        result = self._call("click", selector)
+        result = self._call("click", context, args, selector)
         url = str(result.get("url") or "") if isinstance(result, dict) else ""
         host = urlsplit(url).hostname if url else None
         if host and not self.scope.allows(host):
@@ -303,53 +497,53 @@ class BrowserTool:
         return {"action": "click", "selector": selector,
                 **(result if isinstance(result, dict) else {})}
 
-    def _fill(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _fill(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         selector = str(args.get("selector") or "")
         if not selector:
             return {"error": "selector_required"}
-        result = self._call("fill", selector, str(args.get("value") or ""))
+        result = self._call("fill", context, args, selector, str(args.get("value") or ""))
         return {"action": "fill", "selector": selector,
                 **(result if isinstance(result, dict) else {})}
 
-    def _press(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _press(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         key = str(args.get("key") or "")
         if not key:
             return {"error": "key_required"}
-        result = self._call("press", key)
+        result = self._call("press", context, args, key)
         return {"action": "press", "key": key,
                 **(result if isinstance(result, dict) else {})}
 
-    def _text(self, args: dict[str, Any]) -> dict[str, Any]:
-        text = str(self._call("text") or "")
-        return {"action": "text", "url": self._call("current_url"),
+    def _text(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        text = str(self._call("text", context, args) or "")
+        return {"action": "text", "url": self._call("current_url", context, args),
                 "text": text[:MAX_TEXT_CHARS], "truncated": len(text) > MAX_TEXT_CHARS,
                 "char_length": len(text)}
 
-    def _links(self, args: dict[str, Any]) -> dict[str, Any]:
-        links = list(self._call("links") or [])
-        return {"action": "links", "url": self._call("current_url"),
+    def _links(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        links = list(self._call("links", context, args) or [])
+        return {"action": "links", "url": self._call("current_url", context, args),
                 "links": links[:MAX_LINKS], "truncated": len(links) > MAX_LINKS,
                 "total": len(links)}
 
-    def _forms(self, args: dict[str, Any]) -> dict[str, Any]:
-        forms = list(self._call("forms") or [])
-        return {"action": "forms", "url": self._call("current_url"),
+    def _forms(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        forms = list(self._call("forms", context, args) or [])
+        return {"action": "forms", "url": self._call("current_url", context, args),
                 "forms": forms[:MAX_FORMS], "truncated": len(forms) > MAX_FORMS,
                 "total": len(forms)}
 
-    def _eval(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _eval(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         js = str(args.get("js") or "")
         if not js.strip():
             return {"error": "js_required"}
-        value = self._call("eval", js)
+        value = self._call("eval", context, args, js)
         rendered = value if isinstance(value, (str, int, float, bool, list, dict)) \
             or value is None else str(value)
         if isinstance(rendered, str) and len(rendered) > MAX_TEXT_CHARS:
             rendered = rendered[:MAX_TEXT_CHARS]
         return {"action": "eval", "result": rendered}
 
-    def _screenshot(self, args: dict[str, Any]) -> dict[str, Any]:
-        raw = self._call("screenshot")
+    def _screenshot(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        raw = self._call("screenshot", context, args)
         if not isinstance(raw, (bytes, bytearray)):
             return {"error": "browser_error", "message": "backend returned no screenshot bytes"}
         with self._lock:
@@ -362,4 +556,4 @@ class BrowserTool:
         digest = self.store.put_evidence(bytes(raw), "image/png")
         return {"action": "screenshot", "path": str(path.relative_to(self.workspace)),
                 "byte_length": len(raw), "evidence_sha256": digest,
-                "url": self._call("current_url")}
+                "url": self._call("current_url", context, args)}

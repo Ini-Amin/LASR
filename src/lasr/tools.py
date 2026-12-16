@@ -8,16 +8,19 @@ hunts where that trust level is intended.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from .store import EventStore
 
@@ -144,13 +147,18 @@ BROWSER_SCHEMA = _schema(
     "browser",
     "Drive a real Camoufox browser (optional extra) inside the scope allowlist. "
     "Actions: goto(url), click(selector), fill(selector, value), press(key), "
-    "text(), links(), forms(), eval(js), screenshot(). Navigation out of scope "
+    "text(), links(), forms(), eval(js), screenshot(), new_tab(url?), "
+    "close_tab(tab_id?), list_tabs(). One shared browser for all workers; "
+    "you reuse your current tab by default, pass tab_id to act on another "
+    "tab. Navigation out of scope "
     "is blocked; the identification header is set on the browser context. If the "
     "browser is unavailable the tool returns browser_unavailable and you should "
     "continue with http_request.",
     {"action": {"type": "string",
                 "enum": ["goto", "click", "fill", "press", "text", "links",
-                         "forms", "eval", "screenshot"]},
+                         "forms", "eval", "screenshot", "new_tab",
+                         "close_tab", "list_tabs"]},
+     "tab_id": {"type": "string", "description": "Tab to act on (default: your current tab)"},
      "url": {"type": "string"},
      "selector": {"type": "string"},
      "value": {"type": "string"},
@@ -159,6 +167,51 @@ BROWSER_SCHEMA = _schema(
     ["action"])
 
 WORKER_TOOL_SCHEMAS: list[dict[str, Any]] = TOOL_SCHEMAS + [BROWSER_SCHEMA]
+
+
+_TITLE_STOPWORDS = {"a", "an", "the", "in", "on", "at", "via", "of", "to",
+                    "parameter", "param", "endpoint", "page", "found", "issue"}
+
+
+def _finding_endpoint(text: str) -> tuple[str, tuple[str, ...]]:
+    """Extract (path, query-param-names) from a URL or path in free text."""
+    match = re.search(r"https?://[^\s'\"<>)]+", text)
+    if not match:
+        match = re.search(r"(?<![\w.])/[A-Za-z0-9_\-./~%]+(?:\?[^\s'\"<>)]*)?", text)
+    if not match:
+        return "", ()
+    parsed = urlsplit(match.group(0).rstrip(".,;:"))
+    params = tuple(sorted({name for name, _ in
+                           parse_qsl(parsed.query, keep_blank_values=True)}))
+    return parsed.path.rstrip("/") or "/", params
+
+
+def finding_fingerprint(finding: dict[str, Any]) -> str:
+    """Dedup key: normalised title tokens + endpoint/params + severity.
+
+    Endpoint path segments and parameter names are stripped from the title
+    tokens so "Reflected XSS in /search?q=" and "Reflected XSS on search
+    parameter q" collide, while the same title on a different endpoint
+    does not.
+    """
+    blob = " ".join(str(finding.get(k) or "") for k in
+                    ("title", "description", "evidence"))
+    path, params = "", ()
+    for field_name in ("evidence", "description", "title"):
+        path, params = _finding_endpoint(str(finding.get(field_name) or ""))
+        if path:
+            break
+    named = re.findall(r"parameter\s+`?([A-Za-z_][\w-]*)", blob.lower())
+    named += re.findall(r"`([A-Za-z_][\w-]*)`\s+parameter", blob.lower())
+    params = tuple(sorted(set(params) | set(named)))
+    drop = set(_TITLE_STOPWORDS) | set(params)
+    drop.update(seg for seg in re.split(r"[^a-z0-9]+", path.lower()) if seg)
+    tokens = sorted({tok for tok in re.split(r"[^a-z0-9]+",
+                                              str(finding.get("title") or "").lower())
+                     if tok and tok not in drop})
+    key = "|".join([" ".join(tokens), path, ",".join(params),
+                    str(finding.get("severity") or "info").lower()])
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 @dataclass
@@ -171,6 +224,7 @@ class ToolExecutor:
     findings: list[dict[str, Any]] = field(default_factory=list)
     held_findings: list[dict[str, Any]] = field(default_factory=list)
     notes: list[dict[str, Any]] = field(default_factory=list)
+    duplicate_findings: list[dict[str, Any]] = field(default_factory=list)
     browser: Any = None  # BrowserTool or None (single mode keeps v1 tools)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -181,7 +235,8 @@ class ToolExecutor:
     def count_for_intent(self, intent_id: str) -> int:
         """Facts/findings a worker wrote back for one intent (write-back gate)."""
         with self._lock:
-            return sum(1 for item in (*self.notes, *self.findings, *self.held_findings)
+            return sum(1 for item in (*self.notes, *self.findings, *self.held_findings,
+                                  *self.duplicate_findings)
                        if item.get("intent_id") == intent_id)
 
     # -- dispatch ---------------------------------------------------------
@@ -344,12 +399,14 @@ class ToolExecutor:
         if severity not in SEVERITIES:
             return {"error": "invalid_severity", "allowed": list(SEVERITIES)}
         finding = {
+            "id": uuid.uuid4().hex[:12],
             "title": str(args.get("title") or "").strip(),
             "severity": severity,
             "description": str(args.get("description") or ""),
             "evidence": str(args.get("evidence") or ""),
             "verification_method": str(args.get("verification_method") or ""),
             "verified": bool(args.get("verified", False)),
+            "duplicate_count": 0,
         }
         if not finding["title"]:
             return {"error": "title_required"}
@@ -362,11 +419,42 @@ class ToolExecutor:
         context = context or {}
         finding["role"] = context.get("role")
         finding["intent_id"] = context.get("intent_id")
+        finding["fingerprint"] = finding_fingerprint(finding)
         with self._lock:
+            existing = next((f for f in (*self.findings, *self.held_findings)
+                             if f.get("fingerprint") == finding["fingerprint"]), None)
+            if existing is not None:
+                existing["duplicate_count"] = existing.get("duplicate_count", 0) + 1
+                upgraded = existing["status"] == "held" and confirmed
+                if upgraded:
+                    self.held_findings.remove(existing)
+                    existing.update({k: finding[k] for k in
+                                     ("description", "evidence", "verification_method",
+                                      "verified", "role", "intent_id")})
+                    existing["status"] = "confirmed"
+                    existing.pop("held_reason", None)
+                    self.findings.append(existing)
+                duplicate = {**finding, "status": "duplicate",
+                             "duplicate_of": existing["id"]}
+                self.duplicate_findings.append(duplicate)
+                result = {"recorded": upgraded, "status": "duplicate",
+                          "duplicate_of": existing["id"],
+                          "finding_status": existing["status"],
+                          "duplicate_count": existing["duplicate_count"],
+                          "title": existing["title"], "severity": severity,
+                          "message": ("already recorded by another worker; "
+                                      + ("held finding upgraded to confirmed. "
+                                         if upgraded else "")
+                                      + "do not re-verify, move on")}
+                event = ("hunt.finding_upgraded" if upgraded
+                         else "hunt.finding_duplicate")
+                self.store.append(event, {"run_id": self.run_id, **duplicate,
+                                          "existing_status": existing["status"]})
+                return result
             (self.findings if confirmed else self.held_findings).append(finding)
         self.store.append("hunt.finding", {"run_id": self.run_id, **finding})
-        return {"recorded": True, "status": finding["status"], "title": finding["title"],
-                "severity": severity,
+        return {"recorded": True, "status": finding["status"], "id": finding["id"],
+                "title": finding["title"], "severity": severity,
                 **({"held_reason": finding["held_reason"]} if not confirmed else {})}
 
     def _add_note(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:

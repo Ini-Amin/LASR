@@ -46,6 +46,11 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="single mode: total steps; team mode: steps per intent")
     hunt.add_argument("--max-llm-calls", type=int)
     hunt.add_argument("--max-tool-calls", type=int, default=200)
+    hunt.add_argument("--max-tool-calls-per-intent", type=int, default=25,
+                      help="team mode: tool calls one worker may spend on one intent "
+                           "before it must wrap up and report back")
+    hunt.add_argument("--max-browser-tabs", type=int, default=8,
+                      help="cap on open tabs in the one shared Camoufox browser")
     hunt.add_argument("--timeout", type=float, default=1800.0, help="wall-clock budget seconds")
 
 
@@ -89,7 +94,9 @@ def main() -> None:
                 identify=args.identify, max_steps=args.max_steps,
                 max_llm_calls=args.max_llm_calls, max_tool_calls=args.max_tool_calls,
                 timeout_seconds=args.timeout, workspace=args.workspace,
-                mode=args.mode, workers=args.workers, max_rounds=args.max_rounds)
+                mode=args.mode, workers=args.workers, max_rounds=args.max_rounds,
+                max_tool_calls_per_intent=args.max_tool_calls_per_intent,
+                max_browser_tabs=args.max_browser_tabs)
             store = EventStore(args.db)
             try:
                 if args.mode == "single":
