@@ -4,22 +4,22 @@ use lasr_review::Result;
 use std::path::Path;
 
 #[cfg(not(target_os = "linux"))]
-pub fn publish(_: &Path, _: &[u8]) -> Result<()> {
+pub fn publish(_: &Path, _: &[u8], _: &str) -> Result<()> {
     Err("private export requires Linux with procfs")
 }
 
 #[cfg(target_os = "linux")]
-pub fn publish(path: &Path, data: &[u8]) -> Result<()> {
+pub fn publish(path: &Path, data: &[u8], extension: &str) -> Result<()> {
     use std::fs::{self, File, OpenOptions, Permissions};
     use std::io::Write;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::path::PathBuf;
 
-    if path.extension().and_then(|e| e.to_str()) != Some("json")
+    if path.extension().and_then(|e| e.to_str()) != Some(extension)
         || path.as_os_str().as_encoded_bytes().ends_with(b"/")
     {
-        return Err("expected a named .json file");
+        return Err("invalid destination extension");
     }
     let name = path.file_name().ok_or("invalid destination")?;
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));

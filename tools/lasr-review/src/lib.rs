@@ -3,6 +3,7 @@
 
 pub mod metrics;
 pub mod privacy;
+pub mod viewer;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -129,6 +130,10 @@ fn integer_json(v: &Value, depth: usize) -> Result<()> {
 /// Verify only the output digest of an existing finalized report. Not a signature,
 /// a source-hash check, or proof of complete redaction.
 pub fn verify_report(data: &[u8]) -> Result<bool> {
+    Ok(checked_report(data)?.is_some())
+}
+
+fn checked_report(data: &[u8]) -> Result<Option<Value>> {
     let v = parse(data)?;
     let obj = v.as_object().ok_or("report must be an object")?;
     let fields = [
@@ -146,14 +151,15 @@ pub fn verify_report(data: &[u8]) -> Result<bool> {
     if !valid_digest(expected)
         || !obj["source_sha256"].as_str().map(valid_digest).unwrap_or(false)
         || obj["redactions_applied"].as_u64().is_none()
-        || !obj["finalized_at"].as_str().map(|s| !s.trim().is_empty()).unwrap_or(false)
+        || !obj["finalized_at"].as_str().map(viewer::valid_time).unwrap_or(false)
     {
         return Err("invalid report metadata");
     }
     integer_json(&obj["content"], 0)?;
     // serde_json's default map ordering is lexical (no preserve_order feature).
     let canonical = serde_json::to_vec(&obj["content"]).map_err(|_| "invalid report content")?;
-    Ok(digest(&canonical) == expected)
+    let matches = digest(&canonical) == expected;
+    Ok(matches.then_some(v))
 }
 
 #[derive(Deserialize)]

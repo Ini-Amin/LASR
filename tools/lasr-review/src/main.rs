@@ -27,11 +27,19 @@ fn read_local(path: &Path) -> Result<Vec<u8>> {
 fn run() -> Result<bool> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match (args.first().and_then(|a| a.to_str()), args.len()) {
+        (Some("render-report"), 3) => {
+            let data = read_local(Path::new(&args[1]))?;
+            let Some(page) = lasr_review::viewer::render(&data)? else {
+                return Ok(false);
+            };
+            export::publish(Path::new(&args[2]), &page, "html")?;
+            Ok(true)
+        }
         (Some("finalize"), 4) => {
             let kind = args[1].to_str().ok_or("invalid report type")?;
             let source = read_local(Path::new(&args[2]))?;
             let report = lasr_review::privacy::finalize(kind, &source)?;
-            export::publish(Path::new(&args[3]), &report)?;
+            export::publish(Path::new(&args[3]), &report, "json")?;
             Ok(true)
         }
         (Some("preview-evidence"), 3 | 4) => {
@@ -68,7 +76,7 @@ fn run() -> Result<bool> {
             println!("{}", serde_json::to_string_pretty(&result).map_err(|_| "unable to serialize summary")?);
             Ok(true)
         }
-        _ => Err("usage: lasr-review verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE | preview-evidence FILE SHA256 [LIMIT] | finalize KIND SOURCE DEST.json"),
+        _ => Err("usage: lasr-review verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE | preview-evidence FILE SHA256 [LIMIT] | finalize KIND SOURCE DEST.json | render-report FILE DEST.html"),
     }
 }
 
