@@ -27,6 +27,16 @@
 - Final report/task redaction operates on a copy and records source/output hashes.
 - Run manifests reject credential-named configuration fields rather than silently rewriting them.
 
+## Hunt runtime controls
+
+- Explicit host allowlist scope plus operator-approved discovered hosts; every tool call, including shell and codemode inner calls, passes one execution gate.
+- Operator identification header is always sent and cannot be removed or spoofed by model or script.
+- Target content is untrusted data, framed with a fresh nonce per result; confirmed findings require hash-bound evidence and a verbatim quote.
+- Never-list patterns, POSIX sandbox limits, and a loopback traffic-recording proxy are defense in depth, not OS isolation or a sandbox.
+- Secrets are redacted from events, evidence, spills, reports, benchmark records and bundles; provider config files use mode 600 in mode 700 directories.
+- Resumable sessions reconstruct state from the append-only event log; in-flight tool calls are not replayed.
+- The safety lab is a loopback practice target, not a vulnerability benchmark or a security boundary.
+
 ## Redaction and data handling
 
 Raw event history, response evidence, usage metadata and operational telemetry are preserved verbatim. They are not automatically redacted during collection or analysis. Apply finalize_report_draft() or finalize_completed_task() before sharing a report or completed task artifact.
@@ -37,9 +47,9 @@ Because raw telemetry is preserved, keep the event database and logs access-cont
 
 Local evidence previews verify the complete SHA-256 digest and escape nonliteral bytes without opening or executing content. Explicit report export writes only finalized JSON to a private POSIX directory and refuses overwrite. These controls do not identify honeypots or provide a malware scanner. Reports still require human review before sharing.
 
-## Planned P5 — Target Trust & Deception Assessment (not implemented)
+## Planned P5 — Target Trust & Deception Assessment (deterministic slice shipped, full phase not implemented)
 
-P5 design is documented in docs/ttda/spec.md and reviewed in docs/reviews/p5-ttda-design-discriminator-review.md. The following are design requirements, not currently implemented controls:
+P5 design is documented in docs/ttda/spec.md and reviewed in docs/reviews/p5-ttda-design-discriminator-review.md. A deterministic counterdeception slice shipped 16 Dec 2026 (see docs/ttda/counterdeception-slice.md). The following are design requirements for the full phase, not all currently implemented controls:
 
 - Assess only observations already collected under an explicit authorization scope.
 - Keep risk score, evidence coverage, evidence confidence, trust state and policy action separate.
