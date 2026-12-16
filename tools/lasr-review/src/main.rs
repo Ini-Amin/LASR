@@ -2,12 +2,40 @@
 mod dashboard;
 mod export;
 
-use lasr_review::{manifest, read_local, release, summarize, verify_evidence, verify_report, Result};
+use lasr_review::{evidence, manifest, read_local, release, summarize, telemetry, verify_report, Result};
 use std::{env, path::Path, process::ExitCode};
+
+const USAGE: &str = "usage: lasr-review ui | release-gate ROOT | create-manifest REQUEST DEST.json | verify-manifest FILE | verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE | preview-evidence FILE SHA256 [LIMIT] | review-telemetry FILE SHA256 REQUEST.json | finalize KIND SOURCE DEST.json | render-report FILE DEST.html";
+
+const TELEMETRY_HELP: &str = r#"Offline telemetry review (no command execution or network access):
+  review-telemetry FILE SHA256 REQUEST.json
+  Request: {"format":"flow_csv", "filters":[], "group_by":[], "metrics":[]}
+  format: flow_csv (network flow CSV) or mail_jsonl (mail metadata JSONL).
+  Omitted filters/group_by/metrics default to empty. Output always includes
+  rows_total, rows_matched, field_count, groups with key/count/metrics.
+  Example filter: {"field":"Label","op":"eq","value":"Benign"}
+  Predicates (AND): eq, ne, in (array), gt, ge, lt, le, contains_ci, word_ci.
+  Example metric: {"name":"average","op":"mean","field":"Tot Fwd Pkts"}
+  Metrics: distinct, sum, mean, min, max, p95 (linear), correlation (requires other).
+  Group fields for flow_csv: Label, Dst Port, Protocol. Numeric metrics support
+  standard flow counters (duration, packets, bytes, rate, length, flags, IAT).
+  Group fields for mail_jsonl: from_domain, reply_domain, x_mailer, reply_domain_diff.
+  Numeric mail fields: body_length (characters), reply_domain_diff (0 or 1).
+  reply_to supports distinct counts only. body supports literal contains_ci or word_ci
+  filters only; raw addresses, subjects and content are not emitted by telemetry.
+  Limits: evidence <=64 MiB, preview <=16 KiB, <=200000 rows, <=512 groups,
+  <=8 filters, <=2 group fields, <=8 metrics. Missing/nonfinite numeric values are
+  excluded; valid_count is reported. Reports and requests retain the 4 MiB limit.
+  All evidence is SHA-256 verified before any preview or aggregate is published.
+"#;
 
 fn run() -> Result<bool> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match (args.first().and_then(|a| a.to_str()), args.len()) {
+        (Some("--help" | "-h" | "help"), 1) => {
+            println!("{USAGE}\n{TELEMETRY_HELP}");
+            Ok(true)
+        }
         (Some("release-gate"), 2) => {
             let gate = release::validate(Path::new(&args[1]))?;
             println!("{}", serde_json::to_string_pretty(&gate).map_err(|_| "cannot encode gate result")?);
@@ -52,8 +80,7 @@ fn run() -> Result<bool> {
                 None => 4096,
                 Some(arg) => arg.to_str().and_then(|s| s.parse().ok()).ok_or("invalid limit")?,
             };
-            let data = read_local(Path::new(&args[1]))?;
-            let Some(preview) = lasr_review::privacy::preview(&data, expected, limit)? else {
+            let Some(preview) = evidence::preview_file(Path::new(&args[1]), expected, limit)? else {
                 return Ok(false);
             };
             println!("{}", serde_json::to_string(&preview).map_err(|_| "unable to encode preview")?);
@@ -66,9 +93,18 @@ fn run() -> Result<bool> {
         }
         (Some("verify-evidence"), 3) => {
             let expected = args[2].to_str().ok_or("invalid digest")?;
-            let matched = verify_evidence(&read_local(Path::new(&args[1]))?, expected)?;
+            let matched = evidence::verify_file(Path::new(&args[1]), expected)?;
             println!("Evidence digest {}.", if matched {"matches"} else {"does not match"});
             Ok(matched)
+        }
+        (Some("review-telemetry"), 4) => {
+            let expected = args[2].to_str().ok_or("invalid digest")?;
+            let request = read_local(Path::new(&args[3]))?;
+            let Some(report) = telemetry::aggregate(Path::new(&args[1]), expected, &request)? else {
+                return Ok(false);
+            };
+            println!("{}", serde_json::to_string_pretty(&report).map_err(|_| "unable to encode telemetry aggregates")?);
+            Ok(true)
         }
         (Some("dashboard-defense"), 2) => {
             let result = summarize(&read_local(Path::new(&args[1]))?)?;
@@ -80,7 +116,7 @@ fn run() -> Result<bool> {
             println!("{}", serde_json::to_string_pretty(&result).map_err(|_| "unable to serialize summary")?);
             Ok(true)
         }
-        _ => Err("usage: lasr-review ui | release-gate ROOT | create-manifest REQUEST DEST.json | verify-manifest FILE | verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE | preview-evidence FILE SHA256 [LIMIT] | finalize KIND SOURCE DEST.json | render-report FILE DEST.html"),
+        _ => Err(USAGE),
     }
 }
 

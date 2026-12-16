@@ -102,10 +102,33 @@ Completion counts pass and fail verdicts over all planned rows. Pass rate counts
 
 ## Compatibility
 
-- Input must be a regular local file of at most 4 MiB. Final symlinks are refused. Use trusted paths. The file reader does not guarantee isolation from concurrent path changes.
+- Reports, request documents and other review inputs retain the 4 MiB cap. The separate local evidence verifier, preview and telemetry statistics accept regular files up to 64 MiB. Final symlinks are refused. Use trusted paths; the file reader does not guarantee isolation from concurrent path changes.
 - Duplicate JSON keys are refused. Report content supports null, booleans, strings, signed or unsigned 64-bit integers, arrays and objects to depth 64. Decimal numbers are rejected to avoid cross-encoder digest ambiguity. The serialized report must also fit 4 MiB.
 - Timestamps require a real calendar date and time with a T separator, optional 1–9 fractional digits, and Z or a signed HH:MM offset. This covers normal Python finalizer output. The CLI is stricter than the initial Rust release.
 - Exit codes are 0 for success, 1 for digest mismatch or rejected release claims and 2 for usage, validation or file errors.
 - Direct dependencies remain serde, serde_json and sha2. Only Linux CI is verified. No verification of the minimum Rust version or byte-for-byte reproducible builds is claimed.
 
 See the [migration and test handoff](../../docs/rust-handoff.md) for test IDs, limitations and phase status.
+
+## Passive telemetry review
+
+`verify-evidence` and `preview-evidence` authenticate local files up to 64 MiB in chunks without keeping the whole file. Preview remains capped at 16 KiB. A digest mismatch publishes no preview. The 4 MiB cap for report and request documents is unchanged.
+
+`review-telemetry FILE SHA256 REQUEST.json` computes aggregates from authenticated network-flow CSV or mailbox JSONL, without exporting rows or following URLs. It verifies a bounded in-memory snapshot before computing results; it is not a streaming parser for unbounded log files. It does not contact services, execute commands or autonomously investigate targets.
+
+Example request for an invented network log:
+
+```json
+{
+  "format": "flow_csv",
+  "filters": [{"field":"Protocol","op":"eq","value":6}],
+  "group_by": ["Label"],
+  "metrics": [{"name":"mean_packets","op":"mean","field":"Tot Fwd Pkts"}]
+}
+```
+
+The result contains total and matched row counts, field count, group keys/counts, and named metrics with a valid-value count. With no group fields one aggregate group is returned. Supported metrics are distinct count, sum, mean, min, max, p95 (linear interpolation), and Pearson correlation (requires `other`). Nonfinite/missing numeric inputs are excluded with explicit denominators; undefined statistics are null.
+
+Filters are AND-combined: eq, ne, in (array), gt, ge, lt, le, and restricted literal contains_ci/word_ci. Flow group fields are Label, Dst Port, Protocol; numeric fields are a fixed allowlist of standard flow counters. Mail group fields are from_domain, reply_domain, x_mailer, reply_domain_diff. Mail derived numeric fields are body_length (Unicode character count) and reply_domain_diff (0/1); reply_to is permitted for distinct counts only. Body supports literal count filters only and no raw address, subject or body is emitted by telemetry. Group labels are sanitized; treat categories and previews as untrusted data.
+
+Resource bounds: 64 MiB evidence, 200,000 records, 512 groups, at most 8 filters, 2 group fields and 8 metrics per request. Invalid formats, unsupported fields and checksum mismatches fail closed. Run `lasr-review --help` for the CLI syntax.

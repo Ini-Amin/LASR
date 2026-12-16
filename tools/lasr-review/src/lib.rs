@@ -6,6 +6,8 @@ pub mod release;
 pub mod metrics;
 pub mod privacy;
 pub mod viewer;
+pub mod evidence;
+pub mod telemetry;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};

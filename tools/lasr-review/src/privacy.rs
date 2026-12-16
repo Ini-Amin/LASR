@@ -23,21 +23,27 @@ pub fn preview(data: &[u8], expected: &str, limit: usize) -> Result<Option<Previ
         return Ok(None);
     }
     let count = data.len().min(limit);
+    Ok(Some(escaped_preview(&data[..count], data.len(), expected)?))
+}
+
+// The caller must authenticate the complete file before publishing a prefix.
+pub(crate) fn escaped_preview(prefix: &[u8], byte_length: usize, expected: &str) -> Result<Preview> {
+    let count = prefix.len();
     let mut text = String::with_capacity(count);
-    for &b in &data[..count] {
+    for &b in prefix {
         if b.is_ascii_alphanumeric() || b" .,_-".contains(&b) {
             text.push(char::from(b));
         } else {
             write!(text, "\\x{b:02x}").map_err(|_| "unable to escape preview")?;
         }
     }
-    Ok(Some(Preview {
+    Ok(Preview {
         sha256: expected.to_owned(),
-        byte_length: data.len(),
+        byte_length,
         displayed_bytes: count,
-        truncated: count < data.len(),
+        truncated: count < byte_length,
         escaped_text: text,
-    }))
+    })
 }
 
 pub(crate) fn sensitive(name: &str) -> bool {
@@ -51,7 +57,7 @@ pub(crate) fn sensitive(name: &str) -> bool {
 
 // Mask the entire value, including multi-line continuations. Avoid trying to
 // extract or reconstruct a substring from potentially malformed text.
-fn risky_text(text: &str) -> bool {
+pub(crate) fn risky_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     if ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "akia", "sk-",
         "private key-----"].iter().any(|m| lower.contains(*m)) {
