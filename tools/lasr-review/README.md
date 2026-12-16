@@ -1,6 +1,6 @@
 # lasr-review
 
-Review existing reports, evidence and externally graded defensive results on one machine. All eight commands run from the same Rust binary. No Python environment, browser server, model credentials or database are required.
+Review existing reports, evidence and externally graded defensive results on one machine. All eleven commands run from the same Rust binary. No Python environment, browser server, model credentials or database are required.
 
 ## Install
 
@@ -25,6 +25,26 @@ Open [ui/index.html](ui/index.html) from a local checkout or use the bundled `LA
 - **History** keeps at most 25 session events with aggregate snapshots. Refreshing the page or resetting the demo clears them. This is volatile local history without persistent audit guarantees.
 
 This interactive app contains browser JavaScript. It works offline, reads user-selected files and uses browser downloads. The Rust CLI embeds and emits the app. Calculation in the page uses browser numbers and accepts safe integer counts and totals. The CLI is authoritative for strict numeric validation. Local IDs and opened report contents are visible on screen. Only share the blank app or a reviewed summary. The existing `dashboard-defense` command still produces a script-free static summary.
+
+## Check the release record
+
+From this crate directory, run `"$bin" release-gate ../..`. This reads README and roadmap statuses P0–P8. P0–P4 have legacy status. For each later SHIPPED phase it checks order, acceptance boxes, review metadata, CI declaration, both document digests and finding resolutions. See [gate rules](../../docs/reviews/quality-gate.md).
+
+JSON output includes `valid`, `issues`, `review_records` and `model_evaluation`. The last field is always false. Zero review records is possible even when status documents agree. The program does not invoke an AI model, contact GitHub, verify reviewer identity or judge document quality. Inspect only stable, trusted checkouts. The Rust checker rejects symlinked status documents and applies the 4 MiB limit per file.
+
+## Create and verify a run manifest
+
+```sh
+work=$(mktemp -d)
+"$bin" create-manifest examples/manifest-request.json "$work/run.json"
+"$bin" verify-manifest "$work/run.json"
+```
+
+The request contains a nonblank `run_id`, a `safe_config` object and optional `repository_revision` and `tokenizer` strings. The manifest stores these fields unchanged. Use reviewed non-sensitive inputs only. A credential-like key anywhere inside the configuration causes rejection. This check cannot identify every private value.
+
+Rust writes schema 2 with producer name, crate version, platform and UTC timestamp. It verifies both schema 2 and the existing Python RunManifest schema 1 within the supported integer JSON subset. Verification checks sorted compact UTF-8 JSON hashes of the configuration and of the envelope excluding `manifest_sha256`. A matching digest alone cannot establish origin. The CLI never prints configuration values.
+
+Private creation uses the same Linux file publication rules as report finalization. Verification and release checks are read-only. The legacy Python code is only used for the optional cross-language tests, never at runtime.
 
 ## Inspect a local file
 
@@ -85,7 +105,7 @@ Completion counts pass and fail verdicts over all planned rows. Pass rate counts
 - Input must be a regular local file of at most 4 MiB. Final symlinks are refused. Use trusted paths. The file reader does not guarantee isolation from concurrent path changes.
 - Duplicate JSON keys are refused. Report content supports null, booleans, strings, signed or unsigned 64-bit integers, arrays and objects to depth 64. Decimal numbers are rejected to avoid cross-encoder digest ambiguity. The serialized report must also fit 4 MiB.
 - Timestamps require a real calendar date and time with a T separator, optional 1–9 fractional digits, and Z or a signed HH:MM offset. This covers normal Python finalizer output. The CLI is stricter than the initial Rust release.
-- Exit codes are 0 for success, 1 for digest mismatch and 2 for usage, validation or file errors.
+- Exit codes are 0 for success, 1 for digest mismatch or rejected release claims and 2 for usage, validation or file errors.
 - Direct dependencies remain serde, serde_json and sha2. Only Linux CI is verified. No verification of the minimum Rust version or byte-for-byte reproducible builds is claimed.
 
 See the [migration and test handoff](../../docs/rust-handoff.md) for test IDs, limitations and phase status.

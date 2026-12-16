@@ -4,6 +4,12 @@ Starting at P5, a phase may be marked SHIPPED only after its implementation, acc
 
 Run `python -m lasr.release_gate` from the repository root. CI runs the same command after pytest. A failed check returns a nonzero exit code.
 
+## Rust CLI
+
+Run `cargo run --locked --manifest-path tools/lasr-review/Cargo.toml -- release-gate .` at the repository root. No AI model is involved. The CLI reports the number of validated post-legacy review records separately from the overall status. A valid result with zero records means there are no new release claims to validate.
+
+Exit 0 means the checked declarations agree. Exit 1 indicates rejected claims. Exit 2 covers unreadable status files, excessive malformed declarations and invalid invocation. Evidence files must be ordinary local files under the documented paths. Each file must fit within 4 MiB. The checkout must not change while validation runs.
+
 ## Required release record
 
 A new SHIPPED phase requires `docs/reviews/pN-release.json` (N = 5 through 8). Required fields:

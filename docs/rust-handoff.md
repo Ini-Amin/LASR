@@ -6,18 +6,34 @@ Acuan awal [20544b4](https://github.com/Ini-Amin/LASR/commit/20544b43f81c6a73661
 
 Versi berikutnya menambahkan perintah `lasr-review ui` dan [aplikasi interaktif](review-workspace.md). Hasil di bawah mencatat versi tujuh perintah sebelumnya. Lihat [review UI](reviews/review-workspace.md) untuk pengujian terbaru.
 
+## Pemeriksaan rilis dan manifest
+
+[Implementasi Rust](https://github.com/Ini-Amin/LASR/commit/44ec5247e2b9df1119ee3cd01d85ffcbb30f264a) menambahkan tiga perintah. Total sekarang 11 perintah. [Tes awal](https://github.com/Ini-Amin/LASR/actions/runs/49699908637) gagal pada enam tes baru. [CI sesudah implementasi](https://github.com/Ini-Amin/LASR/actions/runs/49700201413) meluluskan 37 tes unik. Enam tes diulang dengan pembanding Python dan tidak dihitung dua kali.
+
+| Modul asal | Perintah Rust | Cakupan |
+|---|---|---|
+| `release_gate.py` | `release-gate ROOT` | Memeriksa status P0–P8, urutan, checklist, metadata review, SHA-256 dokumen dan penyelesaian temuan. |
+| `observability.py` · RunManifest.create | `create-manifest REQUEST DEST.json` | Menulis salinan konfigurasi yang disetujui operator dan metadata produsen Rust dengan skema 2. Publikasi privat di Linux. |
+| `observability.py` · RunManifest.verify | `verify-manifest FILE` | Memeriksa dua digest untuk skema Python 1 dan Rust 2. Hanya subset JSON bilangan bulat yang didukung. |
+
+**Belum ada model AI discriminator.** Nilai `model_evaluation` selalu false. Nilai `review_records` menghitung catatan implementasi valid setelah fase lama. Pada revisi ini nilainya nol karena P5–P8 masih PLANNED. Pemeriksa hanya membaca deklarasi CI, tanpa menghubungi GitHub. Pengujian tidak membuktikan mutu penilaian atau identitas peninjau.
+
+Review implementasi dalam sesi oleh Codex menggunakan contoh sintetis. Tes negatif mencakup fase terlewat, temuan high yang hanya diberi pengecualian, tautan simbolis, bukti berubah dan dua hash yang tidak cocok. Tidak ada audit independen. Sisa pekerjaan P3 mencakup logger JSONL, penyimpanan historis, snapshot dan replay. Kode Python tetap tersedia untuk pembanding.
+
 ## Mulai dari sini
 
 ```sh
 cd tools/lasr-review
 cargo test --locked
+cargo test --locked --test release
 cargo test --locked --test review
 cargo test --locked --test privacy
 cargo build --release --locked
+./target/release/lasr-review release-gate ../..
 ./target/release/lasr-review summarize-defense examples/graded.json
 ```
 
-Tes privasi di atas memerlukan Linux. Gunakan direktori privat dan data sintetis. Saat menambahkan perilaku, buat tes yang gagal karena alasan yang diharapkan, implementasikan perubahan, lalu jalankan ulang seluruh rangkaian. Lakukan pemeriksaan ulang terhadap file hasil dan kode keluar. Status 0 berarti sukses, 1 berarti digest tidak cocok, 2 berarti input, penggunaan atau operasi file bermasalah.
+Tes privasi di atas memerlukan Linux. Gunakan direktori privat dan data sintetis. Saat menambahkan perilaku, buat tes yang gagal karena alasan yang diharapkan, implementasikan perubahan, lalu jalankan ulang seluruh rangkaian. Lakukan pemeriksaan ulang terhadap file hasil dan kode keluar. Status 0 berarti sukses, 1 berarti digest tidak cocok atau klaim rilis ditolak, 2 berarti input, penggunaan atau operasi file bermasalah.
 
 ## Peta migrasi
 

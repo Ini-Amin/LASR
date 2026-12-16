@@ -94,13 +94,14 @@ A matching digest is not authentication or proof that redaction is complete. Ori
 
 [lasr-review](tools/lasr-review/README.md) is a standalone Rust utility. The [interactive review app](tools/lasr-review/ui/index.html) can be opened directly from a local checkout. Select **Open JSON** to load graded records or a finalized report. The app opens with synthetic data and runs offline. See [workspace behavior and references](docs/review-workspace.md) and the [implementation review](docs/reviews/review-workspace.md).
 
-The CLI has eight commands. Verify evidence, preview escaped bytes, finalize private reports, verify their contents, render reports as HTML, or review existing grades in JSON and an offline dashboard. The binary uses three direct dependencies and runs without Python. Private file publication currently requires Linux with procfs.
+The CLI has eleven commands, including release checks and run manifests. Verify evidence, preview escaped bytes, finalize private reports, verify their contents, render reports as HTML, or review existing grades in JSON and an offline dashboard. The binary uses three direct dependencies and runs without Python. Private file publication currently requires Linux with procfs.
 
 ```sh
 cd tools/lasr-review
 cargo test --locked
 cargo build --release --locked
 umask 077
+./target/release/lasr-review release-gate ../..
 ./target/release/lasr-review ui > LASR.html
 ./target/release/lasr-review summarize-defense examples/graded.json
 ./target/release/lasr-review dashboard-defense examples/graded.json > dashboard.html
@@ -109,6 +110,8 @@ umask 077
 [Handoff Rust dan TDD](docs/rust-handoff.md) maps Python modules, tested Rust behavior, pending work and exclusions. The Python runtime remains in place. Dashboard figures from the example describe synthetic records only.
 
 ## 06 / Quality gate
+
+**Discriminator Review** is a documented review process. No discriminator model is configured or invoked. The Rust and Python gates check declarations and file digests. A green gate does not establish that an independent reviewer examined the work.
 
 [Offline report privacy evaluation](docs/benchmarks/report-privacy.md) compares the explicit finalization code with a pinned prior revision using synthetic report fixtures. It is not an official Sec-ACE score.
 

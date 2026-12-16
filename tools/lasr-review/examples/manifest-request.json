@@ -1,0 +1,10 @@
+{
+  "run_id": "local-review-001",
+  "safe_config": {
+    "mode": "offline",
+    "locale": "id-ID",
+    "token_budget": 512
+  },
+  "repository_revision": null,
+  "tokenizer": null
+}
