@@ -206,16 +206,25 @@ def _executor(tmp_path):
 XSS = {"title": "Reflected XSS in /search?q=", "severity": "high",
        "evidence": "GET /search?q=<script>alert(1)</script> reflected unescaped",
        "verification_method": "replayed request, payload in response body",
-       "verified": True}
+       "verified": True,
+       "evidence_quote": "<script>alert(1)</script> reflected unescaped"}
+
+
+def _xss(store, **overrides):
+    """XSS finding args with hash-bound evidence blob in the store."""
+    digest = store.put_evidence(
+        b"response body: <script>alert(1)</script> reflected unescaped",
+        "text/html")
+    return {**XSS, "evidence_sha256": digest, **overrides}
 
 
 def test_duplicate_finding_across_workers_deduped(tmp_path):
     tools, store = _executor(tmp_path)
-    first = tools.execute("record_finding", dict(XSS),
+    first = tools.execute("record_finding", _xss(store),
                           {"role": "worker", "intent_id": "i1"})
     second = tools.execute(
         "record_finding",
-        {**XSS, "title": "Reflected XSS on search parameter q"},
+        _xss(store, title="Reflected XSS on search parameter q"),
         {"role": "worker", "intent_id": "i2"})
     assert first["status"] == "confirmed" and first["id"]
     assert second["status"] == "duplicate"
@@ -233,16 +242,18 @@ def test_duplicate_finding_across_workers_deduped(tmp_path):
 
 def test_same_title_different_endpoint_not_deduped(tmp_path):
     tools, store = _executor(tmp_path)
+    digest = store.put_evidence(b"q=x reflected unescaped", "text/html")
+    bound = {"evidence_sha256": digest, "evidence_quote": "q=x reflected"}
     tools.execute("record_finding",
                   {"title": "Reflected XSS", "severity": "high", "verified": True,
                    "evidence": "GET /search?q=x reflected",
-                   "verification_method": "replay"},
+                   "verification_method": "replay", **bound},
                   {"role": "worker", "intent_id": "i1"})
     other = tools.execute("record_finding",
                           {"title": "Reflected XSS", "severity": "high",
                            "verified": True,
                            "evidence": "GET /profile?q=x reflected",
-                           "verification_method": "replay"},
+                           "verification_method": "replay", **bound},
                           {"role": "worker", "intent_id": "i2"})
     assert other["status"] == "confirmed"
     assert len(tools.findings) == 2
@@ -252,10 +263,10 @@ def test_same_title_different_endpoint_not_deduped(tmp_path):
 def test_held_finding_upgraded_by_verified_duplicate(tmp_path):
     tools, store = _executor(tmp_path)
     held = tools.execute("record_finding",
-                         {**XSS, "verified": False, "verification_method": ""},
+                         _xss(store, verified=False, verification_method=""),
                          {"role": "worker", "intent_id": "i1"})
     assert held["status"] == "held" and len(tools.held_findings) == 1
-    upgrade = tools.execute("record_finding", dict(XSS),
+    upgrade = tools.execute("record_finding", _xss(store),
                             {"role": "worker", "intent_id": "i2"})
     assert upgrade["status"] == "duplicate"
     assert upgrade["finding_status"] == "confirmed"

@@ -52,6 +52,8 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--max-browser-tabs", type=int, default=8,
                       help="cap on open tabs in the one shared Camoufox browser")
     hunt.add_argument("--timeout", type=float, default=1800.0, help="wall-clock budget seconds")
+    hunt.add_argument("--status-file", help="live status JSON path (team mode; "
+                      "default <workspace>/lasr-status.json)")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -79,6 +81,10 @@ def main() -> None:
 
     _add_hunt(sub)
 
+    status = sub.add_parser("status", help="print live hunt status JSON")
+    status.add_argument("path", nargs="?", default="lasr-status.json",
+                        help="status file written by lasr hunt (team mode)")
+
     args = parser.parse_args()
     if args.command == "demo":
         run_demo(args.db, args.token_budget)
@@ -87,6 +93,13 @@ def main() -> None:
     elif args.command == "replay":
         plan = replay_context(args.record, ContextCompiler())
         print(f"Replay matched: {len(plan.selected)} selected, {len(plan.omitted_ids)} omitted, {plan.estimated_tokens} estimated tokens")
+    elif args.command == "status":
+        try:
+            with open(args.path, encoding="utf-8") as handle:
+                print(handle.read())
+        except OSError as exc:
+            print(f"lasr status: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
     elif args.command == "hunt":
         try:
             config = HuntConfig(
@@ -96,7 +109,8 @@ def main() -> None:
                 timeout_seconds=args.timeout, workspace=args.workspace,
                 mode=args.mode, workers=args.workers, max_rounds=args.max_rounds,
                 max_tool_calls_per_intent=args.max_tool_calls_per_intent,
-                max_browser_tabs=args.max_browser_tabs)
+                max_browser_tabs=args.max_browser_tabs,
+                status_path=args.status_file)
             store = EventStore(args.db)
             try:
                 if args.mode == "single":

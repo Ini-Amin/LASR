@@ -1,6 +1,7 @@
 """Hermetic tests for the hunt engine: scripted LLM, local HTTP fixture, no network."""
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -67,7 +68,11 @@ def test_hunt_loop_executes_http_identifies_and_records_finding(tmp_path, target
                            {"title": "Reflected marker", "severity": "medium",
                             "evidence": "GET / returned ok=true verbatim",
                             "verification_method": "replayed request, same response",
-                            "verified": True}, call_id="c3"),
+                            "verified": True,
+                            "evidence_sha256": hashlib.sha256(
+                                json.dumps({"ok": True, "path": "/",
+                                            "echo": ""}).encode()).hexdigest(),
+                            "evidence_quote": '"ok": true'}, call_id="c3"),
         tool_call_response("record_finding",
                            {"title": "Maybe SQLi", "severity": "high"}, call_id="c4"),
         text_response("Done. One confirmed, one held."),
