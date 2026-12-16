@@ -49,6 +49,9 @@ jobs:
           grep -Fq '[REDACTED]' "$work/review.html"
           grep -Fq '66.67%' "$work/summary.html"
           if grep -Fq 'SYNTHETIC_ONLY' "$work/review.html"; then exit 1; fi
+          printf '%s' '{"family":"Defense","planned_case_ids":["a"],"results":[]}' > "$work/empty.json"
+          "$bin" dashboard-defense "$work/empty.json" > "$work/empty.html"
+          node tests/layout.cjs "$work"
           mkdir -p dist
           cp "$bin" README.md dist/
           cd dist

@@ -192,3 +192,23 @@ fn v02_require_a_real_calendar_date_and_timezone() {
         assert_eq!(verify_report(report.to_string().as_bytes()), Ok(true));
     }
 }
+
+#[test]
+fn p05_concurrent_publication_has_exactly_one_winner() {
+    let dir = Scratch::new();
+    dir.write(b"{}");
+    let barrier = std::sync::Barrier::new(2);
+    let publish = || {
+        barrier.wait();
+        dir.run(&["finalize","report_draft","source","race.json"]).status.code().unwrap()
+    };
+    let mut codes = std::thread::scope(|scope| {
+        let other = scope.spawn(&publish);
+        [publish(), other.join().unwrap()]
+    });
+    codes.sort();
+    assert_eq!(codes, [0, 2]);
+    let data = fs::read(dir.0.join("race.json")).unwrap();
+    assert_eq!(verify_report(&data), Ok(true));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
