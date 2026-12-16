@@ -62,9 +62,11 @@ def test_team_end_to_end_done_and_done_empty(tmp_path, target_server):
     planner = _planner(
         tool_call_response("add_intent", {"title": "Recon root",
                                           "instruction": "GET / and note what answers",
+                                          "reason": "map the root surface first",
                                           "skill": "api-recon"}, call_id="p1"),
         tool_call_response("add_intent", {"title": "Idle intent",
-                                          "instruction": "look around"}, call_id="p2"),
+                                          "instruction": "look around",
+                                          "reason": "confirm an empty intent is visible"}, call_id="p2"),
         text_response("queued two intents"),
         tool_call_response("conclude", {"summary": "surface covered",
                                         "goal_proven": False}, call_id="p3"),
@@ -108,7 +110,8 @@ def test_worker_llm_failure_requeues_then_succeeds(tmp_path, target_server):
         raise LLMError("provider returned HTTP 429 after retries", status=429)
 
     planner = _planner(
-        tool_call_response("add_intent", {"title": "Flaky", "instruction": "note a fact"},
+        tool_call_response("add_intent", {"title": "Flaky", "instruction": "note a fact",
+                                          "reason": "prove a failed worker requeues"},
                            call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "done"}, call_id="p2"),
@@ -134,7 +137,8 @@ def test_worker_llm_failure_exhausts_requeues(tmp_path, target_server):
         raise LLMError("provider down", status=503)
 
     planner = _planner(
-        tool_call_response("add_intent", {"title": "Doomed", "instruction": "try"},
+        tool_call_response("add_intent", {"title": "Doomed", "instruction": "try",
+                                          "reason": "prove exhausted requeues fail"},
                            call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "giving up"}, call_id="p2"),
@@ -151,7 +155,8 @@ def test_worker_llm_failure_exhausts_requeues(tmp_path, target_server):
 def test_team_budget_stops(tmp_path, target_server):
     base, _ = target_server
     planner = _planner(
-        tool_call_response("add_intent", {"title": "Spend", "instruction": "request + note"},
+        tool_call_response("add_intent", {"title": "Spend", "instruction": "request + note",
+                                          "reason": "prove the tool budget stops the run"},
                            call_id="p1"),
         text_response("queued"),
     )
@@ -169,7 +174,8 @@ def test_team_budget_stops(tmp_path, target_server):
     store.close()
 
     planner = _planner(
-        tool_call_response("add_intent", {"title": "Spend", "instruction": "note"},
+        tool_call_response("add_intent", {"title": "Spend", "instruction": "note",
+                                          "reason": "prove the LLM budget stops the run"},
                            call_id="p1"),
         text_response("queued"),
     )
@@ -183,9 +189,11 @@ def test_team_budget_stops(tmp_path, target_server):
 def test_parallel_workers_share_store_and_budget(tmp_path, target_server):
     base, _ = target_server
     planner = _planner(
-        tool_call_response("add_intent", {"title": "Alpha", "instruction": "note alpha"},
+        tool_call_response("add_intent", {"title": "Alpha", "instruction": "note alpha",
+                                          "reason": "parallel worker alpha"},
                            call_id="p1"),
-        tool_call_response("add_intent", {"title": "Beta", "instruction": "note beta"},
+        tool_call_response("add_intent", {"title": "Beta", "instruction": "note beta",
+                                          "reason": "parallel worker beta"},
                            call_id="p2"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "both done"}, call_id="p3"),
@@ -391,7 +399,8 @@ def test_browser_tool_through_worker(tmp_path, target_server):
     backend = FakeBrowserBackend()
     planner = _planner(
         tool_call_response("add_intent", {"title": "Browse login",
-                                          "instruction": "open /login in browser, note forms"},
+                                          "instruction": "open /login in browser, note forms",
+                                          "reason": "inspect the login form in a real browser"},
                            call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "browsed"}, call_id="p2"),

@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from .codemode_child import check_script
+from .blackboard import Blackboard, BlackboardError
 from .gate import ExecutionGate, HostRegistry, ShellPolicy
 from .output import OutputChokePoint
 from .secret_hygiene import (contains_operator_secret, redact_value,
@@ -155,9 +156,23 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "evidence_quote": {"type": "string",
                                 "description": "Verbatim quote occurring in that evidence blob"}},
             ["title", "severity"]),
-    _schema("add_note", "Record a fact or note (asset, endpoint, hypothesis, dead end).",
+    _schema("add_note",
+            "Record a typed blackboard entry. kind=fact is an observed statement "
+            "(optionally hash-bound with evidence_sha256 and a verbatim quote); "
+            "kind=hint is an unverified lead; kind=reason explains a decision; "
+            "kind=note is a generic note. category is kept for compatibility.",
             {"text": {"type": "string"},
-             "category": {"type": "string", "default": "note"}}, ["text"]),
+             "category": {"type": "string", "default": "note"},
+             "kind": {"type": "string", "enum": ["fact", "hint", "reason", "note"]},
+             "source": {"type": "string",
+                        "enum": ["tool_output", "target_response", "operator_input",
+                                 "inference", "planner", "worker", "agent"]},
+             "confidence": {"type": "string", "enum": ["observed", "inferred"]},
+             "evidence_sha256": {"type": "string",
+                                 "description": "SHA-256 of an evidence blob from a prior tool result"},
+             "evidence_quote": {"type": "string",
+                                "description": "Verbatim quote occurring in that blob"}},
+            ["text"]),
 ]
 
 
@@ -189,7 +204,7 @@ CODEMODE_SCHEMA = _schema(
     "Run a short Python script that calls LASR tools as functions: "
     "http_request(method, url, headers=None, body=None), "
     "read_file(path), write_file(path, content), "
-    "record_finding(title, severity, ...), add_note(text, category='note'), "
+    "record_finding(title, severity, ...), add_note(text, category='note', kind=None, ...), "
     "browser(action, ...). Print or assign result with only the summary you "
     "need; intermediate results stay out of your context. Scope, "
     "identification header, budgets, and evidence recording apply to every "
@@ -347,6 +362,7 @@ class ToolExecutor:
     kill_switch_path: str | Path | None = None
     host_registry: Any = None
     output: Any = None
+    blackboard: Any = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -354,6 +370,9 @@ class ToolExecutor:
         self.workspace.mkdir(parents=True, exist_ok=True)
         if self.output is None:
             self.output = OutputChokePoint(self.workspace)
+        if self.blackboard is None:
+            self.blackboard = Blackboard(store=self.store, run_id=self.run_id,
+                                         entries=self.notes)
         if self.gate is None:
             self.gate = ExecutionGate(
                 store=self.store, run_id=self.run_id, scope=self.scope,
@@ -392,11 +411,15 @@ class ToolExecutor:
         return moved
 
     def count_for_intent(self, intent_id: str) -> int:
-        """Facts/findings a worker wrote back for one intent (write-back gate)."""
+        """Facts/findings a worker wrote back for one intent (write-back gate).
+
+        Planner reasons linked to an intent are not worker write-backs.
+        """
         with self._lock:
             return sum(1 for item in (*self.notes, *self.findings, *self.held_findings,
                                   *self.duplicate_findings)
-                       if item.get("intent_id") == intent_id)
+                       if item.get("intent_id") == intent_id
+                       and item.get("role") != "planner")
 
     # -- dispatch ---------------------------------------------------------
     def _gate_denial(self, decision: Any, name: str, arguments: dict[str, Any],
@@ -950,14 +973,21 @@ class ToolExecutor:
 
     def _add_note(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         context = context or {}
-        note = {"text": str(args.get("text") or ""), "category": str(args.get("category") or "note"),
-                "role": context.get("role"), "intent_id": context.get("intent_id")}
-        if not note["text"].strip():
-            return {"error": "text_required"}
-        with self._lock:
-            self.notes.append(note)
-        self.store.append("hunt.note", {"run_id": self.run_id, **note})
-        return {"recorded": True, "category": note["category"]}
+        try:
+            entry = self.blackboard.add_note(
+                str(args.get("text") or ""),
+                category=str(args.get("category") or "note"),
+                kind=args.get("kind"),
+                source=str(args.get("source") or ""),
+                confidence=str(args.get("confidence") or ""),
+                evidence_sha256=str(args.get("evidence_sha256") or ""),
+                quote=str(args.get("evidence_quote") or ""),
+                intent_id=context.get("intent_id"),
+                role=context.get("role"))
+        except BlackboardError as exc:
+            return {"error": exc.code, "message": exc.message}
+        return {"recorded": True, "kind": entry["kind"],
+                "id": entry["id"], "category": entry.get("category", "note")}
 
 
 def _bounded_for_store(result: dict[str, Any], limit: int = 200_000) -> dict[str, Any]:

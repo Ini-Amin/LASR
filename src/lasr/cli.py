@@ -75,6 +75,17 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="seconds to wait for approval; timeout always blocks")
     hunt.add_argument("--kill-switch", help="path to a kill switch file; while it "
                       "exists every tool call is denied")
+    hunt.add_argument("--max-intents", type=int, default=64,
+                      help="team mode: total admitted intents cap")
+    hunt.add_argument("--max-intents-per-round", type=int, default=8,
+                      help="team mode: admitted intents cap per planner round")
+    hunt.add_argument("--require-intent-reason", action=argparse.BooleanOptionalAction,
+                      default=True,
+                      help="team mode: require a reason on every add_intent (default on)")
+    hunt.add_argument("--loop-guard-repeats", type=int, default=3,
+                      help="team mode: identical tool call/error repeats before a loop guard fires")
+    hunt.add_argument("--max-no-progress-rounds", type=int, default=2,
+                      help="team mode: consecutive rounds with no new facts/findings before stopping")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -362,6 +373,64 @@ def _add_scope(sub: argparse._SubParsersAction) -> None:
     approve.add_argument("--by", default="operator")
 
 
+def _add_blackboard(sub: argparse._SubParsersAction) -> None:
+    blackboard = sub.add_parser(
+        "blackboard",
+        help="list typed blackboard entries (facts, hints, reasons, notes) from a run database")
+    blackboard.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    blackboard.add_argument("--run-id", help="run id (default: latest hunt run in the database)")
+    blackboard.add_argument("--kind", choices=["fact", "hint", "reason", "note"],
+                            help="filter by entry kind")
+    blackboard.add_argument("--json", action="store_true")
+
+def _cmd_blackboard(args: argparse.Namespace) -> None:
+    store = EventStore(args.db)
+    try:
+        events = store.list_events(limit=100_000)
+    finally:
+        store.close()
+    event_kinds = {"hunt.fact": "fact", "hunt.hint": "hint",
+                   "hunt.reason": "reason", "hunt.note": "note"}
+    run_id = args.run_id
+    if not run_id:
+        for event in reversed(events):
+            if event.event_type == "hunt.started" and event.payload.get("run_id"):
+                run_id = event.payload["run_id"]
+                break
+        if not run_id:
+            for event in reversed(events):
+                if event.payload.get("run_id"):
+                    run_id = event.payload["run_id"]
+                    break
+    entries = []
+    for event in events:
+        kind = event_kinds.get(event.event_type)
+        if kind is None:
+            continue
+        if run_id and event.payload.get("run_id") != run_id:
+            continue
+        if args.kind and kind != args.kind:
+            continue
+        entries.append({"seq": event.seq, "event_type": event.event_type,
+                        **event.payload})
+    if args.json:
+        print(json.dumps({"run_id": run_id, "entries": entries}, indent=2))
+        return
+    if not entries:
+        print("No blackboard entries found.")
+        return
+    for entry in entries:
+        kind = event_kinds[entry["event_type"]]
+        text = entry.get("text", "")
+        extra = ""
+        if kind == "fact":
+            extra = f" [{entry.get('source', '')}/{entry.get('confidence', '')}]"
+            if entry.get("evidence_sha256"):
+                extra += f" sha256={entry['evidence_sha256'][:12]}"
+        elif kind == "hint":
+            extra = f" [origin={entry.get('origin', '')}]"
+        print(f"{kind:6} {entry.get('id', '')} {text}{extra}")
+
 def _cmd_scope(args: argparse.Namespace) -> None:
     from .gate import HostRegistry
 
@@ -411,6 +480,7 @@ def main() -> None:
     _add_provider(sub)
     _add_init(sub)
     _add_scope(sub)
+    _add_blackboard(sub)
 
     status = sub.add_parser("status", help="print live hunt status JSON")
     status.add_argument("path", nargs="?", default="lasr-status.json",
@@ -441,6 +511,8 @@ def main() -> None:
         _cmd_init(args)
     elif args.command == "scope":
         _cmd_scope(args)
+    elif args.command == "blackboard":
+        _cmd_blackboard(args)
     elif args.command == "lab":
         from .local_lab import serve_lab
         serve_lab(args.host, args.port)
@@ -459,7 +531,12 @@ def main() -> None:
                 codemode_max_inner_calls=args.codemode_max_inner_calls,
                 approval_mode=args.approval_mode,
                 approval_timeout=args.approval_timeout,
-                kill_switch_path=args.kill_switch)
+                kill_switch_path=args.kill_switch,
+                max_intents=args.max_intents,
+                max_intents_per_round=args.max_intents_per_round,
+                require_intent_reason=args.require_intent_reason,
+                loop_guard_repeats=args.loop_guard_repeats,
+                max_no_progress_rounds=args.max_no_progress_rounds)
             store = EventStore(args.db)
             try:
                 if args.mode == "single":

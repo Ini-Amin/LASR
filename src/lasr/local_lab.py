@@ -93,6 +93,7 @@ def run_offline_hunt(db_path: str | Path | None = None,
             tool_call_response("add_intent", {
                 "title": "Recon lab root",
                 "instruction": f"GET {base}/ and record what answers",
+                "reason": "map the local lab root before any deeper test",
                 "skill": "api-recon"}, call_id="p1"),
             text_response("queued recon"),
             tool_call_response("conclude", {"summary": "local lab recon complete",
