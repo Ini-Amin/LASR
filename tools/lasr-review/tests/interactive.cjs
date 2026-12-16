@@ -21,7 +21,9 @@ async function exercise(sample, report) {
   try {
     check(stats.planned===24 && demoMode,'sample');
     bounds();
-    click('[data-status=failed]');
+    check($('#outcome').getBoundingClientRect().width>=120,'filter width');
+    check(!document.body.innerText.includes('1 errors excluded'),'singular label');
+    $('.hub[data-status=failed]').dispatchEvent(new MouseEvent('click',{bubbles:true}));
     check(document.querySelectorAll('tbody tr').length===4,'filter');
     $('#search').value='REV-003';
     $('#search').dispatchEvent(new Event('input',{bubbles:true}));

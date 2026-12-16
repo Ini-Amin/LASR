@@ -58,7 +58,7 @@ main{max-width:1520px;margin:auto;padding:32px 3.4vw 54px}
 .modes .active{background:white;color:var(--ink);box-shadow:0 1px 4px #0002}
 .plot{position:relative;background-image:radial-gradient(#dbd9d1 .75px,transparent .95px);background-size:14px 14px;min-height:208px;flex:1;display:grid;place-items:center;margin:0 13px}
 .plot>svg{display:block;width:100%;height:214px}
-.plot .pt{cursor:pointer;outline:none}.pt:hover .dot,.pt:focus .dot{stroke:var(--ink);stroke-width:2.5px}
+.hub{cursor:pointer}.hub:hover,.hub:focus{stroke:#191918;stroke-width:2}.plot .pt{cursor:pointer;outline:none}.pt:hover .dot,.pt:focus .dot{stroke:var(--ink);stroke-width:2.5px}
 .plot text{font:11px var(--mono);fill:var(--ink);letter-spacing:.04em}
 .plot .hint{position:absolute;max-width:90%;background:#191918;color:white;bottom:6px;left:8px;padding:6px 10px;font-size:12px;pointer-events:none;overflow-wrap:anywhere}
 .figure{display:flex;flex-direction:column}
@@ -74,7 +74,7 @@ main{max-width:1520px;margin:auto;padding:32px 3.4vw 54px}
 .datahead,.tools,.actions{flex-wrap:wrap}
 .find{padding:0 10px;gap:7px;font-weight:400;min-height:35px}
 .find input{border:none;background:transparent;width:140px;min-width:0;outline:none}.find:focus-within{outline:2px solid var(--red)}
-select{padding:0 9px;min-height:35px}
+select{padding:0 9px;min-width:133px;min-height:35px}
 .tablewrap{overflow-x:auto}
 table{border-collapse:collapse;width:100%;white-space:nowrap}
 th,td{padding:12px 20px;border-top:1px solid #e5e3dc;text-align:right}
@@ -105,7 +105,7 @@ bdi{overflow-wrap:anywhere}.stat{min-width:0}.stat strong{min-width:0}#inspector
 @media(max-width:1100px){:root{--rail:184px}.pair{grid-template-columns:minmax(0,1.5fr) minmax(272px,1fr)}.kpi{padding:15px}main,header{padding-inline:24px}td,th{padding-inline:12px}aside button{padding-inline:18px}.kpi .line svg{display:none}}
 @media(max-width:940px){:root{--rail:0px}aside{display:none;width:218px}.menu aside{display:flex}.menu #veil{display:block;background:#0006;position:fixed;inset:0;z-index:4}#menu{display:flex}header{height:58px}.pair{gap:12px}}
 @media(max-width:735px){.pair{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}.kpi:nth-child(3){border-left:none}.kpi:nth-child(n+3){border-top:1px solid var(--rule)}.kpi{padding:13px}.kpi .line{font-size:12px}.head{margin-bottom:17px}main{padding:22px 14px}header{padding:0 14px}header .row{gap:8px}.wide{display:none!important}.panel>.line,.datahead{padding:13px}.legend,.list{padding-inline:13px}.tools{width:100%;gap:6px}.find{flex:1;min-width:0}.find input{width:100%}td:first-child button{max-width:31vw}.plot>svg{height:auto;max-height:250px}.plot{min-height:136px;margin:0 5px}.figfoot{padding-inline:12px}.outcome{height:40px}.state{font-size:12px}.note{font-size:11px}td,th{padding:12px 9px}td:last-child,th:last-child{width:24px;padding-right:8px}.pag{padding:12px}.btn{padding-inline:11px}h2{font-size:17px}.actions{gap:7px}.head>.actions{width:100%}.head>.actions .btn{flex:1}.metricbar{margin-top:0}}
-@media(max-width:390px){.micro{font-size:10px}.kpi{padding:11px}.big{font-size:27px}.state{gap:4px}.tools select{max-width:115px}.plot .hint{font-size:11px}.row{gap:6px}}
+@media(max-width:390px){.micro{font-size:10px}.kpi{padding:11px}.big{font-size:27px}.state{gap:4px}.tools select{max-width:140px}.plot .hint{font-size:11px}.row{gap:6px}}
 #inspector{min-width:0}#inspector>.panel{height:100%}#inspector .stat{padding:10px 0}#inspector .title{min-width:0;overflow-wrap:anywhere}#inspector .square{flex:none}.pt.selected .dot{stroke:var(--red);stroke-width:4px}@media print{aside,header,.actions,.tools,.modes,.pag,#notice,.figfoot button{display:none!important}.shell{margin:0}.panel,.kpis{break-inside:avoid}main{padding:0}}
 </style></head>
 <body>
@@ -288,7 +288,7 @@ function graph(){
     paths+=`<path d="M${cx} ${cy}L${x} ${y}" stroke="#9c9a93" stroke-width="1"/>`;
     nodes+=dot(r,x,y)
    });
-   paths+=`<circle cx="${cx}" cy="${cy}" r="11" fill="${swatches[group[0].outcome]}"/>`
+   paths+=`<circle class="hub" data-status="${group[0].outcome}" role="button" tabindex="0" aria-label="Show ${group[0].outcome} cases" cx="${cx}" cy="${cy}" r="11" fill="${swatches[group[0].outcome]}"/>`
   })
  }else{
   const max=points.reduce((m,r)=>Math.max(m,r.input_tokens??0),1);
@@ -305,7 +305,7 @@ function graph(){
 }
 function overview(){
  const s=stats;
- return `<div class="kpis">${kpi('Planned cases',num(s.planned),num(s.planned-s.counts.missing)+' reported','cases')}${kpi('Completion',s.completion,num(s.completed)+' verdicts','check')}${kpi('Failed cases',num(s.counts.failed),num(s.counts.error)+' errors excluded','target',s.counts.failed>0)}${kpi('F1 score',s.f1,num(s.labels)+' labeled cases','metrics')}</div><div class="pair">${graph()}<div id="inspector">${breakdown()}</div></div>`+caseTable()
+ return `<div class="kpis">${kpi('Planned cases',num(s.planned),num(s.planned-s.counts.missing)+' reported','cases')}${kpi('Completion',s.completion,num(s.completed)+' verdicts','check')}${kpi('Failed cases',num(s.counts.failed),num(s.counts.error)+(s.counts.error===1?' error excluded':' errors excluded'),'target',s.counts.failed>0)}${kpi('F1 score',s.f1,num(s.labels)+' labeled cases','metrics')}</div><div class="pair">${graph()}<div id="inspector">${breakdown()}</div></div>`+caseTable()
 }
 function caseTable(){
  return `<section class="panel"><div class="datahead">${caption('Case results')}<div class="tools"><label class="find">${icon('search')}<input id="search" type="search" aria-label="Search case IDs" placeholder="Search cases" value="${safe(query)}"></label><select id="outcome" aria-label="Outcome">${['all',...outcomes].map(o=>`<option value="${o}" ${o===filter?'selected':''}>${o==='all'?'All outcomes':o[0].toUpperCase()+o.slice(1)}</option>`).join('')}</select></div></div><div id="table"></div></section>`
@@ -415,6 +415,7 @@ document.addEventListener('click',e=>{
 });
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape')menu(false);
+ if(e.target.matches('.hub')&&['Enter',' '].includes(e.key)){e.preventDefault();go('cases',e.target.dataset.status)}
  if(e.target.matches('.pt')&&['Enter',' '].includes(e.key)){e.preventDefault();inspectCase(Number(e.target.dataset.case))}
 });
 for(const event of ['mouseover','focusin','mouseout','focusout'])document.addEventListener(event,e=>{
