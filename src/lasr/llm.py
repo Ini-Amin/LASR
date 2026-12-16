@@ -140,7 +140,8 @@ class OpenAICompatibleProvider:
                  timeout: float = DEFAULT_TIMEOUT, max_retries: int = 3,
                  transport: Transport | None = None,
                  sleep: Callable[[float], None] = time.sleep,
-                 extra_headers: Mapping[str, str] | None = None):
+                 extra_headers: Mapping[str, str] | None = None,
+                 reasoning_effort: str | None = None):
         if not model:
             raise ValueError("LLM model is required (LASR_LLM_MODEL or --model)")
         if timeout <= 0:
@@ -155,6 +156,11 @@ class OpenAICompatibleProvider:
         self._transport = transport or _urllib_transport
         self._sleep = sleep
         self._extra_headers = dict(extra_headers or {})
+        # Env fallback here (not only from_env) so direct construction in
+        # adapters also picks it up. Empty string disables explicitly.
+        if reasoning_effort is None:
+            reasoning_effort = os.environ.get("LASR_LLM_REASONING_EFFORT", "")
+        self.reasoning_effort = reasoning_effort.strip()
 
     @classmethod
     def from_env(cls, *, model: str | None = None, base_url: str | None = None,
@@ -177,6 +183,8 @@ class OpenAICompatibleProvider:
     def chat(self, messages: Sequence[Mapping[str, Any]],
              tools: Sequence[Mapping[str, Any]] | None = None) -> LLMResponse:
         payload: dict[str, Any] = {"model": self.model, "messages": list(messages)}
+        if self.reasoning_effort:
+            payload["reasoning"] = {"effort": self.reasoning_effort}
         if tools:
             payload["tools"] = list(tools)
             payload["tool_choice"] = "auto"

@@ -189,6 +189,30 @@ def _ok_payload(content="hi"):
                        "usage": {"prompt_tokens": 7, "completion_tokens": 3}}).encode()
 
 
+def test_provider_reasoning_effort_from_env_and_param(monkeypatch):
+    bodies = []
+
+    def transport(url, headers, body, timeout):
+        bodies.append(json.loads(body))
+        return 200, {}, _ok_payload()
+
+    monkeypatch.setenv("LASR_LLM_REASONING_EFFORT", "max")
+    provider = OpenAICompatibleProvider(model="m", transport=transport)
+    provider.chat([{"role": "user", "content": "hi"}])
+    assert bodies[-1]["reasoning"] == {"effort": "max"}
+
+    # Explicit empty string disables even when env is set.
+    provider = OpenAICompatibleProvider(model="m", transport=transport,
+                                        reasoning_effort="")
+    provider.chat([{"role": "user", "content": "hi"}])
+    assert "reasoning" not in bodies[-1]
+
+    monkeypatch.delenv("LASR_LLM_REASONING_EFFORT")
+    provider = OpenAICompatibleProvider(model="m", transport=transport)
+    provider.chat([{"role": "user", "content": "hi"}])
+    assert "reasoning" not in bodies[-1]
+
+
 def test_provider_retries_429_honoring_retry_after():
     attempts, sleeps = [], []
 
