@@ -273,3 +273,41 @@ def test_context_compaction_bounds_history(tmp_path, target_server):
     assert sum(len(json.dumps(m)) for m in compacted) <= 2600
     assert any("context compacted" in str(m.get("content")) for m in compacted)
     store.close()
+
+
+def test_shell_timeout_kills_process_group_and_keeps_partial(tmp_path):
+    # Regression: worker script driving an interactive binary deadlocked
+    # on p.stdout.read(); killing only the shell left the child holding
+    # the stdout pipe and communicate blocked past the timeout.
+    import time as _time
+    store = EventStore(tmp_path / "lasr.db")
+    tools = ToolExecutor(store=store, run_id="t", workspace=tmp_path / "ws",
+                         scope=HuntScope.build("https://example.test"))
+    started = _time.monotonic()
+    result = tools.execute("shell", {
+        "command": "python3 -c \"import subprocess,time; "
+                   "p=subprocess.Popen(['sleep','30']); "
+                   "print('partial-line', flush=True); time.sleep(30)\"",
+        "timeout": 1})
+    elapsed = _time.monotonic() - started
+    assert result["timed_out"] is True and result["status"] == "timeout"
+    assert result["exit_code"] is None
+    assert "partial-line" in result["stdout"]
+    assert elapsed < 8, elapsed
+    assert result["evidence_sha256"]
+    store.close()
+
+
+def test_shell_stdin_closed_and_normal_command_unaffected(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    tools = ToolExecutor(store=store, run_id="t", workspace=tmp_path / "ws",
+                         scope=HuntScope.build("https://example.test"))
+    interactive = tools.execute("shell", {
+        "command": "python3 -c \"import sys; print(repr(sys.stdin.read()))\"",
+        "timeout": 5})
+    assert interactive["exit_code"] == 0 and "''" in interactive["stdout"]
+    normal = tools.execute("shell", {"command": "python3 -c \"import sys; print('ok'); print('err', file=sys.stderr)\""})
+    assert normal["exit_code"] == 0 and normal["timed_out"] is False
+    assert normal["status"] == "ok" and normal["timeout_seconds"] == 120
+    assert "ok" in normal["stdout"] and "err" in normal["stderr"]
+    store.close()
