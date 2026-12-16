@@ -31,6 +31,7 @@ from .blackboard import (Blackboard, IntentAdmission, LoopGuard)
 from .browser import BrowserTool
 from .budget import BudgetLedger
 from .coverage import analyze_hunt
+from .delivery import finalize_delivery
 from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
 from .llm import LLMError
 from .store import EventStore
@@ -235,6 +236,10 @@ class TeamSummary:
     intents_rejected: int = 0
     loop_guards: list[dict[str, Any]] = field(default_factory=list)
     coverage: dict[str, Any] = field(default_factory=dict)
+    proof_summary: dict[str, Any] = field(default_factory=dict)
+    reviewer: dict[str, Any] = field(default_factory=dict)
+    delivery: dict[str, Any] = field(default_factory=dict)
+    delivery_completeness: dict[str, Any] = field(default_factory=dict)
 
     @property
     def budget_stop_reason(self) -> str:
@@ -263,6 +268,10 @@ class TeamSummary:
             "intents_rejected": self.intents_rejected,
             "loop_guards": self.loop_guards,
             "coverage": self.coverage,
+            "proof_summary": self.proof_summary,
+            "reviewer": self.reviewer,
+            "delivery": self.delivery,
+            "delivery_completeness": self.delivery_completeness,
         }
 
 
@@ -275,7 +284,9 @@ class TeamEngine:
                  worker_prompt_template: str | None = None,
                  planner_prompt_template: str | None = None,
                  extra_planner_tools: list[dict[str, Any]] | None = None,
-                 extra_planner_tool_handler: Any = None):
+                 extra_planner_tool_handler: Any = None,
+                 reviewer_provider: Any = None,
+                 repair_provider: Any = None):
         # Injection points for benchmark adapters (e.g. Sec-ACE): a custom
         # tool executor + schemas replace the default http/browser/shell
         # toolset, prompt templates replace the hunt prompts, and extra
@@ -283,6 +294,9 @@ class TeamEngine:
         # Defaults preserve the standalone hunt behavior exactly.
         self.planner = planner_provider
         self.worker = worker_provider
+        self.reviewer_provider = reviewer_provider
+        self.repair_provider = (repair_provider if repair_provider is not None
+                                else reviewer_provider)
         self.store = store
         self.config = config
         self.scope = HuntScope.build(config.target, config.scope)
@@ -316,6 +330,9 @@ class TeamEngine:
             "planner": _RoleStats(model=getattr(planner_provider, "model", "")),
             "worker": _RoleStats(model=getattr(worker_provider, "model", "")),
         }
+        if reviewer_provider is not None:
+            self._role_stats["reviewer"] = _RoleStats(
+                model=getattr(reviewer_provider, "model", ""))
         self._usage_estimated = False
         self.status_path = (Path(config.status_path) if config.status_path
                             else workspace / "lasr-status.json")
@@ -379,6 +396,54 @@ class TeamEngine:
                           "role": role, "intent_id": intent_id})
         self._write_status()
         return response
+
+    def _record_aux_call(self, role: str, provider: Any, response: Any,
+                         messages: list[dict[str, Any]]) -> None:
+        with self._stats_lock:
+            stats = self._role_stats.setdefault(
+                role, _RoleStats(model=getattr(provider, "model", "")))
+            stats.llm_calls += 1
+            stats.input_tokens += response.input_tokens
+            stats.output_tokens += response.output_tokens
+            self._usage_estimated = self._usage_estimated or response.usage_estimated
+        model = response.model or getattr(provider, "model", "")
+        self.store.append("hunt.llm_call", {
+            "run_id": self.run_id, "role": role, "intent_id": None,
+            "model": model, "finish_reason": response.finish_reason,
+            "content": response.content[:8000], "tool_calls": [],
+            "input_tokens": response.input_tokens,
+            "output_tokens": response.output_tokens,
+            "usage_estimated": response.usage_estimated})
+        with self._ledger_lock:
+            self.ledger.record(
+                self.run_id, getattr(provider, "name", "llm"),
+                model or getattr(provider, "model", "unknown"),
+                input_tokens=response.input_tokens, output_tokens=response.output_tokens,
+                cached_input_tokens=response.cached_input_tokens, cost_usd=0.0,
+                metadata={"usage_estimated": response.usage_estimated,
+                          "role": role, "intent_id": None})
+        self._write_status()
+
+    def _run_reviewer(self, budget: _SharedBudget) -> None:
+        if self.reviewer_provider is None or not self.config.reviewer_enabled:
+            return
+        if not self.tools.findings or budget.stop_reason:
+            return
+        from .reviewer import FalsificationReviewer, collect_intent_traces
+        traces = collect_intent_traces(self.store, self.run_id)
+        reviewer = FalsificationReviewer(
+            self.reviewer_provider, self.store, run_id=self.run_id,
+            reserve_llm=budget.reserve_llm,
+            on_call=lambda response, messages: self._record_aux_call(
+                "reviewer", self.reviewer_provider, response, messages),
+            max_calls=self.config.reviewer_max_calls,
+            batch_size=self.config.reviewer_batch_size)
+        result = reviewer.review_and_apply(self.tools, list(self.tools.findings),
+                                           intent_traces=traces)
+        self.store.append("hunt.reviewer", {
+            "run_id": self.run_id, "counts": result["counts"],
+            "decisions": len(result["decisions"]),
+            "reviewer_model": getattr(self.reviewer_provider, "model", "")})
 
     def _write_status(self) -> None:
         """Live status JSON: per-intent state, blocked reason, token usage."""
@@ -992,6 +1057,14 @@ class TeamEngine:
         summary.input_tokens = sum(s.input_tokens for s in self._role_stats.values())
         summary.output_tokens = sum(s.output_tokens for s in self._role_stats.values())
         summary.usage_estimated = self._usage_estimated
+        self._run_reviewer(budget)
+        summary.llm_calls = budget.llm_calls
+        summary.steps = budget.llm_calls
+        summary.tool_calls = budget.tool_calls
+        summary.per_role = {role: stats.to_dict() for role, stats in self._role_stats.items()}
+        summary.input_tokens = sum(s.input_tokens for s in self._role_stats.values())
+        summary.output_tokens = sum(s.output_tokens for s in self._role_stats.values())
+        summary.usage_estimated = self._usage_estimated
         summary.findings = list(self.tools.findings)
         summary.held_findings = list(self.tools.held_findings)
         summary.duplicate_findings = len(self.tools.duplicate_findings)
@@ -1011,6 +1084,22 @@ class TeamEngine:
         self.store.append("hunt.coverage", {
             "run_id": self.run_id, "summary": analysis.summary,
             "matrix": analysis.matrix.to_dict()})
+        delivery, completeness, repair_info = finalize_delivery(
+            self.store, self.run_id, summary, analysis=analysis,
+            repair_provider=self.repair_provider,
+            reserve_llm=budget.reserve_llm,
+            on_call=lambda response, messages: self._record_aux_call(
+                "repair", self.repair_provider, response, messages))
+        if repair_info.get("attempted"):
+            self.store.append("hunt.delivery_repair", {
+                "run_id": self.run_id, **repair_info})
+        summary.delivery = delivery
+        summary.delivery_completeness = completeness
+        summary.proof_summary = delivery.get("proof_summary", {})
+        summary.reviewer = delivery.get("reviewer", {})
+        self.store.append("hunt.delivery", {
+            "run_id": self.run_id, "delivery": delivery,
+            "completeness": completeness})
         summary.elapsed_seconds = time.monotonic() - started
         self._write_status()
         self.store.append("hunt.summary", summary.to_dict())

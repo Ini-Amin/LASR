@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, findings held until verified, done_empty write-back gate |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, findings held until verified, done_empty write-back gate, typed delivery contract, proof levels, adversarial reviewer |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
 | Interface | CLI and standalone offline finalized-report reader |
@@ -55,7 +55,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 - Multi-language semantic CodeGraph.
 - Advanced context intelligence and automatic compaction.
 - Complete runtime isolation and enforced egress.
-- Independent evidence-based finding verification.
+- Independent reviewer A/B evaluation on Sec-ACE (the reviewer role itself is implemented).
 - Persistent interactive execution and workspace replay.
 - Complete operational Web UI.
 - Claim-to-Evidence Matrix across all capabilities.
@@ -245,6 +245,46 @@ matrix. The run summary includes a compact `coverage` block, the planner
 snapshot shows the current ratio and uncovered cells, and each run
 writes one `hunt.coverage` event with the summary and matrix. Codemode
 inner calls are attributed to their intent and appear in both graphs.
+
+### Typed delivery, proof levels, and adversarial reviewer
+
+`lasr delivery --db lasr.db [--run-id ID] [--json] [--markdown] [--out PATH] [--repair]`
+builds a typed delivery contract from the event ledger without touching
+the network: schema version, run id, goal, target, status, summary,
+confirmed and held findings, coverage, matrix, asset/exploration counts,
+proof summary, reviewer summary, limitations, next steps, evidence index,
+and alerts. Confirmed findings carry a proof level: 0 claim, 1 observed
+blob, 2 verbatim quote in the blob, 3 independent verification event, 4
+reviewer upheld. Evidence is re-checked when the delivery is built, so a
+changed or missing blob downgrades the level.
+
+`CompletenessGate` deterministically checks required fields, confirmed
+findings (status, proof level at least 3, SHA-256 hash, verbatim quote in
+the stored blob, verification method, `finding.verified` event), held
+reasons, matrix counts, proof summary counts, and evidence index sizes.
+`--repair` runs one bounded LLM repair turn when the gate fails; the
+repair cannot invent evidence and the result is re-checked by the same
+gate. `--out` writes the JSON atomically with mode 600.
+
+The adversarial reviewer runs after the hunt loop on confirmed findings
+only, in bounded batches (`--reviewer-batch-size`, default 10) with a
+per-run call cap (`--reviewer-max-calls`, default 4). It receives each
+finding's hash-bound evidence excerpt, quote, verification method,
+intent, and bounded tool trace references, and returns a structured
+verdict: `uphold`, `downgrade_held`, or `reject` with reasons, missing
+evidence, and confidence. Downgrade or reject moves the finding to held
+and records `finding.reviewed`; failures record `finding.review_failed`.
+Reviewer calls spend the same shared LLM budget and usage ledger. The
+reviewer model resolves as `--reviewer-model` / `LASR_REVIEWER_MODEL` /
+worker model, or use `--reviewer-provider` for a separate gateway;
+`--no-reviewer` skips the pass. Deterministic gates (hash-bound quote
+verification and honeypot quarantine) run before any reviewer call, and
+unbound claims are skipped without spending tokens. Each run writes
+`hunt.reviewer`, `hunt.delivery`, and `hunt.delivery_repair` (when
+attempted) events before the final `hunt.summary`; the summary includes
+`proof_summary`, `reviewer`, `delivery`, and `delivery_completeness`.
+Honest limit: the reviewer is not yet A/B benchmarked on Sec-ACE, so its
+precision gain versus token cost is unmeasured.
 
 ### Output choke point: nonce framing, spill, secret hygiene
 

@@ -18,6 +18,7 @@ from typing import Any
 
 from .budget import BudgetLedger
 from .coverage import analyze_hunt
+from .delivery import finalize_delivery
 from .llm import LLMError
 from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
@@ -144,6 +145,9 @@ class HuntConfig:
     require_intent_reason: bool = True
     loop_guard_repeats: int = 3
     max_no_progress_rounds: int = 2
+    reviewer_enabled: bool = True
+    reviewer_max_calls: int = 4
+    reviewer_batch_size: int = 10
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -176,6 +180,10 @@ class HuntConfig:
             raise ValueError("loop_guard_repeats must be at least 2")
         if self.max_no_progress_rounds < 1:
             raise ValueError("max_no_progress_rounds must be positive")
+        if self.reviewer_max_calls < 0:
+            raise ValueError("reviewer_max_calls must be >= 0")
+        if self.reviewer_batch_size < 1:
+            raise ValueError("reviewer_batch_size must be positive")
 
 
 @dataclass
@@ -200,6 +208,10 @@ class HuntSummary:
     elapsed_seconds: float = 0.0
     codemode: dict[str, Any] = field(default_factory=dict)
     coverage: dict[str, Any] = field(default_factory=dict)
+    proof_summary: dict[str, Any] = field(default_factory=dict)
+    reviewer: dict[str, Any] = field(default_factory=dict)
+    delivery: dict[str, Any] = field(default_factory=dict)
+    delivery_completeness: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -212,6 +224,10 @@ class HuntSummary:
             "notes": self.notes, "final_message": self.final_message,
             "error": self.error, "elapsed_seconds": round(self.elapsed_seconds, 3),
             "coverage": self.coverage,
+            "proof_summary": self.proof_summary,
+            "reviewer": self.reviewer,
+            "delivery": self.delivery,
+            "delivery_completeness": self.delivery_completeness,
         }
 
 
@@ -225,10 +241,14 @@ CODEMODE_GUIDANCE = """
 
 
 class HuntEngine:
-    def __init__(self, provider: Any, store: EventStore, config: HuntConfig):
+    def __init__(self, provider: Any, store: EventStore, config: HuntConfig, *,
+                 reviewer_provider: Any = None, repair_provider: Any = None):
         self.provider = provider
         self.store = store
         self.config = config
+        self.reviewer_provider = reviewer_provider
+        self.repair_provider = (repair_provider if repair_provider is not None
+                                else reviewer_provider)
         self.scope = HuntScope.build(config.target, config.scope)
         self.identify = parse_identify_header(config.identify)
         self.run_id = uuid.uuid4().hex[:12]
@@ -245,6 +265,54 @@ class HuntEngine:
     # -- context management -------------------------------------------------
     def _compact(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return compact_messages(messages, self.config.context_char_budget)
+
+    def _aux_reserve(self, summary: HuntSummary) -> None:
+        limit = self.config.max_llm_calls or self.config.max_steps
+        if summary.llm_calls >= limit:
+            raise RuntimeError("llm budget exhausted")
+        summary.llm_calls += 1
+
+    def _aux_on_call(self, summary: HuntSummary, role: str, provider: Any,
+                     response: Any, messages: list[dict[str, Any]]) -> None:
+        summary.input_tokens += response.input_tokens
+        summary.output_tokens += response.output_tokens
+        summary.usage_estimated = summary.usage_estimated or response.usage_estimated
+        model = response.model or getattr(provider, "model", "")
+        self.store.append("hunt.llm_call", {
+            "run_id": self.run_id, "step": summary.steps, "role": role,
+            "model": model, "finish_reason": response.finish_reason,
+            "content": response.content[:8000], "tool_calls": [],
+            "input_tokens": response.input_tokens,
+            "output_tokens": response.output_tokens,
+            "usage_estimated": response.usage_estimated})
+        self.ledger.record(
+            self.run_id, getattr(provider, "name", "llm"),
+            model or getattr(provider, "model", "unknown"),
+            input_tokens=response.input_tokens, output_tokens=response.output_tokens,
+            cached_input_tokens=response.cached_input_tokens, cost_usd=0.0,
+            metadata={"usage_estimated": response.usage_estimated,
+                      "role": role, "step": summary.steps})
+
+    def _run_reviewer(self, summary: HuntSummary) -> None:
+        if self.reviewer_provider is None or not self.config.reviewer_enabled:
+            return
+        if not self.tools.findings:
+            return
+        from .reviewer import FalsificationReviewer, collect_intent_traces
+        traces = collect_intent_traces(self.store, self.run_id)
+        reviewer = FalsificationReviewer(
+            self.reviewer_provider, self.store, run_id=self.run_id,
+            reserve_llm=lambda: self._aux_reserve(summary),
+            on_call=lambda response, messages: self._aux_on_call(
+                summary, "reviewer", self.reviewer_provider, response, messages),
+            max_calls=self.config.reviewer_max_calls,
+            batch_size=self.config.reviewer_batch_size)
+        result = reviewer.review_and_apply(self.tools, list(self.tools.findings),
+                                           intent_traces=traces)
+        self.store.append("hunt.reviewer", {
+            "run_id": self.run_id, "counts": result["counts"],
+            "decisions": len(result["decisions"]),
+            "reviewer_model": getattr(self.reviewer_provider, "model", "")})
 
     # -- main loop ------------------------------------------------------------
     def run(self) -> HuntSummary:
@@ -343,6 +411,7 @@ class HuntEngine:
         except Exception as exc:  # summary must still be written
             summary.status = "error"
             summary.error = f"{type(exc).__name__}: {exc}"
+        self._run_reviewer(summary)
         summary.findings = list(self.tools.findings)
         summary.held_findings = list(self.tools.held_findings)
         summary.notes = len(self.tools.notes)
@@ -353,6 +422,22 @@ class HuntEngine:
         self.store.append("hunt.coverage", {
             "run_id": self.run_id, "summary": analysis.summary,
             "matrix": analysis.matrix.to_dict()})
+        delivery, completeness, repair_info = finalize_delivery(
+            self.store, self.run_id, summary, analysis=analysis,
+            repair_provider=self.repair_provider,
+            reserve_llm=lambda: self._aux_reserve(summary),
+            on_call=lambda response, messages: self._aux_on_call(
+                summary, "repair", self.repair_provider, response, messages))
+        if repair_info.get("attempted"):
+            self.store.append("hunt.delivery_repair", {
+                "run_id": self.run_id, **repair_info})
+        summary.delivery = delivery
+        summary.delivery_completeness = completeness
+        summary.proof_summary = delivery.get("proof_summary", {})
+        summary.reviewer = delivery.get("reviewer", {})
+        self.store.append("hunt.delivery", {
+            "run_id": self.run_id, "delivery": delivery,
+            "completeness": completeness})
         summary.elapsed_seconds = time.monotonic() - started
         self.store.append("hunt.summary", summary.to_dict())
         return summary

@@ -5,16 +5,21 @@ import getpass
 import json
 import os
 import sys
+import tempfile
+from pathlib import Path
 
 from . import __version__
 from .benchmark import benchmark_json
 from .context import ContextCompiler
+from .delivery import (CompletenessGate, build_delivery, render_markdown,
+                       repair_delivery)
 from .demo import run_demo
 from .engine import HuntConfig, HuntEngine
 from .llm import OpenAICompatibleProvider
 from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
                         preset_defaults, resolve_hunt_providers,
-                        resolve_provider_for_role, check_profile)
+                        resolve_provider_for_role, resolve_reviewer_provider,
+                        check_profile)
 from .replay import replay_context
 from .store import EventStore
 from .team import TeamEngine
@@ -47,6 +52,16 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="planner model (default LASR_PLANNER_MODEL, then --model/LASR_LLM_MODEL)")
     hunt.add_argument("--worker-model",
                       help="worker model (default LASR_WORKER_MODEL, then --model/LASR_LLM_MODEL)")
+    hunt.add_argument("--reviewer-provider",
+                      help="saved provider profile for the reviewer (default: worker provider)")
+    hunt.add_argument("--reviewer-model",
+                      help="reviewer model (default LASR_REVIEWER_MODEL, then worker model)")
+    hunt.add_argument("--no-reviewer", action="store_true",
+                      help="skip the adversarial reviewer/falsification pass")
+    hunt.add_argument("--reviewer-max-calls", type=int, default=4,
+                      help="cap reviewer LLM calls per run")
+    hunt.add_argument("--reviewer-batch-size", type=int, default=10,
+                      help="findings per reviewer call")
     hunt.add_argument("--base-url", help="OpenAI-compatible base URL (default LASR_LLM_BASE_URL)")
     hunt.add_argument("--llm-timeout", type=float, help="per-call LLM timeout seconds (default 120)")
     hunt.add_argument("--max-steps", type=int, default=50,
@@ -96,6 +111,11 @@ def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
     return planner, worker
 
 
+def resolve_reviewer_model(args: argparse.Namespace, worker_model: str) -> str:
+    """Reviewer model routing: --reviewer-model > LASR_REVIEWER_MODEL > worker model."""
+    return (getattr(args, "reviewer_model", None)
+            or os.environ.get("LASR_REVIEWER_MODEL") or worker_model)
+
 def _provider_from_spec(spec, timeout: float | None):
     return OpenAICompatibleProvider(
         model=spec.model, base_url=spec.base_url, api_key=spec.api_key,
@@ -118,6 +138,7 @@ def _add_provider(sub: argparse._SubParsersAction) -> None:
     add.add_argument("--model")
     add.add_argument("--planner-model")
     add.add_argument("--worker-model")
+    add.add_argument("--reviewer-model")
     add.add_argument("--reasoning-effort")
     add.add_argument("--default", action="store_true")
     add.add_argument("--no-fetch", action="store_true", help="do not call GET /models")
@@ -249,7 +270,8 @@ def _provider_add(args: argparse.Namespace, store: ProviderStore) -> None:
     profile = ProviderProfile(
         name=name, base_url=base_url, protocol=args.protocol,
         model=args.model or "", planner_model=args.planner_model or "",
-        worker_model=args.worker_model or "", api_key_env=api_key_env,
+        worker_model=args.worker_model or "",
+        reviewer_model=args.reviewer_model or "", api_key_env=api_key_env,
         api_key=api_key, reasoning_effort=args.reasoning_effort or "",
         preset=preset or "")
     key = _key_for_profile(profile)
@@ -308,7 +330,8 @@ def _cmd_init(args: argparse.Namespace) -> None:
     profile = ProviderProfile(
         name=name, base_url=base_url, protocol="openai",
         model=args.model or "", planner_model=args.planner_model or "",
-        worker_model=args.worker_model or "", api_key_env=api_key_env,
+        worker_model=args.worker_model or "",
+        reviewer_model=args.reviewer_model or "", api_key_env=api_key_env,
         api_key=api_key, reasoning_effort=args.reasoning_effort or "",
         preset=preset or "")
     key = _key_for_profile(profile)
@@ -354,6 +377,7 @@ def _add_init(sub: argparse._SubParsersAction) -> None:
     init.add_argument("--model")
     init.add_argument("--planner-model")
     init.add_argument("--worker-model")
+    init.add_argument("--reviewer-model")
     init.add_argument("--reasoning-effort")
     init.add_argument("--smoke", action="store_true",
                       help="run an offline scripted hunt against a local lab after setup")
@@ -473,6 +497,77 @@ def _cmd_coverage(args: argparse.Namespace) -> None:
         return
     print(format_matrix(analysis, max_rows=max(1, args.max_rows)))
 
+def _add_delivery(sub: argparse._SubParsersAction) -> None:
+    delivery = sub.add_parser(
+        "delivery",
+        help="build the typed delivery contract, proof summary, and matrix for a run")
+    delivery.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    delivery.add_argument("--run-id", help="run id (default: latest hunt run)")
+    delivery.add_argument("--json", action="store_true",
+                          help="emit delivery, completeness, and repair info as JSON")
+    delivery.add_argument("--markdown", action="store_true",
+                          help="emit the human-readable Markdown report")
+    delivery.add_argument("--out", help="write the delivery JSON to this path (mode 600)")
+    delivery.add_argument("--repair", action="store_true",
+                          help="run one bounded LLM repair turn if the completeness gate fails")
+    delivery.add_argument("--provider", help="saved provider profile for repair")
+    delivery.add_argument("--model", help="model for repair")
+    delivery.add_argument("--base-url", help="OpenAI-compatible base URL for repair")
+    delivery.add_argument("--llm-timeout", type=float)
+
+def _cmd_delivery(args: argparse.Namespace) -> None:
+    store = EventStore(args.db)
+    try:
+        events = store.list_events(limit=1_000_000)
+        delivery = build_delivery(store, args.run_id, events=events)
+        gate = CompletenessGate(store)
+        result = gate.check(delivery)
+        repair_info: dict = {"attempted": False}
+        if not result.passed and args.repair:
+            try:
+                spec = resolve_provider_for_role("worker", args)
+                provider = _provider_from_spec(spec, args.llm_timeout)
+            except ValueError as exc:
+                print(f"lasr delivery: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+            delivery, repair_info = repair_delivery(
+                provider, delivery, result.errors, gate=gate)
+            result = gate.check(delivery)
+            if repair_info.get("attempted"):
+                store.append("hunt.delivery_repair", {
+                    "run_id": delivery.get("run_id", ""), **repair_info})
+        if args.out:
+            path = Path(args.out)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=".delivery-", dir=str(path.parent))
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(delivery, handle, indent=2)
+                    handle.write("\n")
+                os.replace(tmp_name, path)
+                os.chmod(path, 0o600)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+        if args.json:
+            print(json.dumps({"delivery": delivery,
+                              "completeness": result.to_dict(),
+                              "repair": repair_info}, indent=2))
+        elif args.markdown:
+            print(render_markdown(delivery))
+        else:
+            print(render_markdown(delivery))
+            print(f"Completeness gate: {'PASS' if result.passed else 'FAIL'} "
+                  f"({result.score:.2f})")
+            for error in result.errors:
+                print(f"  - {error}")
+    finally:
+        store.close()
+
 def _cmd_scope(args: argparse.Namespace) -> None:
     from .gate import HostRegistry
 
@@ -524,6 +619,7 @@ def main() -> None:
     _add_scope(sub)
     _add_blackboard(sub)
     _add_coverage(sub)
+    _add_delivery(sub)
 
     status = sub.add_parser("status", help="print live hunt status JSON")
     status.add_argument("path", nargs="?", default="lasr-status.json",
@@ -558,6 +654,8 @@ def main() -> None:
         _cmd_blackboard(args)
     elif args.command == "coverage":
         _cmd_coverage(args)
+    elif args.command == "delivery":
+        _cmd_delivery(args)
     elif args.command == "lab":
         from .local_lab import serve_lab
         serve_lab(args.host, args.port)
@@ -581,18 +679,43 @@ def main() -> None:
                 max_intents_per_round=args.max_intents_per_round,
                 require_intent_reason=args.require_intent_reason,
                 loop_guard_repeats=args.loop_guard_repeats,
-                max_no_progress_rounds=args.max_no_progress_rounds)
+                max_no_progress_rounds=args.max_no_progress_rounds,
+                reviewer_enabled=not args.no_reviewer,
+                reviewer_max_calls=args.reviewer_max_calls,
+                reviewer_batch_size=args.reviewer_batch_size)
             store = EventStore(args.db)
             try:
                 if args.mode == "single":
                     spec = resolve_provider_for_role("worker", args)
                     provider = _provider_from_spec(spec, args.llm_timeout)
-                    summary = HuntEngine(provider, store, config).run()
+                    reviewer_provider = None
+                    if not args.no_reviewer:
+                        reviewer_spec = resolve_reviewer_provider(args, spec)
+                        if not reviewer_spec.model:
+                            raise ValueError(
+                                "no model configured for the reviewer. Pass "
+                                "--reviewer-model or --model, or set LASR_REVIEWER_MODEL.")
+                        reviewer_provider = _provider_from_spec(
+                            reviewer_spec, args.llm_timeout)
+                    summary = HuntEngine(
+                        provider, store, config,
+                        reviewer_provider=reviewer_provider).run()
                 else:
                     planner_spec, worker_spec = resolve_hunt_providers(args)
                     planner = _provider_from_spec(planner_spec, args.llm_timeout)
                     worker = _provider_from_spec(worker_spec, args.llm_timeout)
-                    summary = TeamEngine(planner, worker, store, config).run()
+                    reviewer_provider = None
+                    if not args.no_reviewer:
+                        reviewer_spec = resolve_reviewer_provider(args, worker_spec)
+                        if not reviewer_spec.model:
+                            raise ValueError(
+                                "no model configured for the reviewer. Pass "
+                                "--reviewer-model or --model, or set LASR_REVIEWER_MODEL.")
+                        reviewer_provider = _provider_from_spec(
+                            reviewer_spec, args.llm_timeout)
+                    summary = TeamEngine(
+                        planner, worker, store, config,
+                        reviewer_provider=reviewer_provider).run()
             finally:
                 store.close()
         except ValueError as exc:
