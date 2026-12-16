@@ -33,3 +33,32 @@ jobs:
           printf 'abc' > evidence.tmp
           ./target/release/lasr-review verify-evidence evidence.tmp ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
           rm evidence.tmp
+      - name: Exercise the release binary and package it with a checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          bin=./target/release/lasr-review
+          printf '%s' '{"summary":"Reviewed","password":"SYNTHETIC_ONLY"}' > "$work/source.json"
+          "$bin" finalize report_draft "$work/source.json" "$work/private.json"
+          "$bin" verify-report "$work/private.json"
+          "$bin" render-report "$work/private.json" "$work/review.html"
+          "$bin" dashboard-defense examples/graded.json > "$work/summary.html"
+          grep -Fq '[REDACTED]' "$work/review.html"
+          grep -Fq '66.67%' "$work/summary.html"
+          if grep -Fq 'SYNTHETIC_ONLY' "$work/review.html"; then exit 1; fi
+          mkdir -p dist
+          cp "$bin" README.md dist/
+          cd dist
+          sha256sum lasr-review > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          wc -c lasr-review
+      - name: Save the Linux CLI
+        uses: actions/upload-artifact@v4
+        with:
+          name: lasr-review-linux-x86_64
+          path: tools/lasr-review/dist/
+          if-no-files-found: error
+          retention-days: 14
