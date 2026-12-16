@@ -359,12 +359,18 @@ def canonical_json(value: Any) -> str:
 
 _VOLATILE_RESULT_KEYS = {"id", "created_at", "timestamp", "elapsed_seconds",
                          "duration_seconds"}
+_VOLATILE_HEADER_KEYS = {"date"}
 
 
 def _result_hash(result: Any) -> str:
     if isinstance(result, dict):
         cleaned = {k: v for k, v in result.items()
                    if k not in _VOLATILE_RESULT_KEYS}
+        headers = cleaned.get("headers")
+        if isinstance(headers, dict):
+            cleaned["headers"] = {
+                k: v for k, v in headers.items()
+                if str(k).lower() not in _VOLATILE_HEADER_KEYS}
     else:
         cleaned = result
     return hashlib.sha256(canonical_json(cleaned).encode("utf-8")).hexdigest()

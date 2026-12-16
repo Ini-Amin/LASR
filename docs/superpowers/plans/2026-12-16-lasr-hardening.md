@@ -30,7 +30,7 @@
 - [x] Task 6: Typed delivery contract, repair turn, completeness gate, proof levels, matrix view, reviewer falsification (`delivery.py`, `reviewer.py`, tests).
 - [x] Task 7: Resource and reliability: disk budget, cleanup, provider concurrency, fallback circuit breaker, degradation, USD ledger, settlement turn (`reliability.py`, tests).
 - [x] Task 8: Skill playbooks, specialists, trace search, semantic dedup (`skills.py`, tests).
-- [ ] Task 9: Live loopback dashboard with SSE, approval queue, decision log, coverage, graph, plus CLI steering (`dashboard.py`, tests).
+- [x] Task 9: Live loopback dashboard with SSE, approval queue, decision log, coverage, graph, plus CLI steering (`dashboard.py`, tests).
 - [ ] Task 10: Runtime security: never-list, sandbox limits, traffic recording proxy pipeline (`runtime_security.py`, `proxy.py`, tests).
 - [ ] Task 11: Safety lab, offline demo, beginner path, benchmark records, diff_identity, mutation leases, multi-language CodeGraph, resumable sessions (`safety_lab.py`, tests).
 - [ ] Task 12: Honest README/docs update, full suite, release gate, commit and push.

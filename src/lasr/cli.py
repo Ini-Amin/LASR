@@ -12,6 +12,7 @@ from . import __version__
 from .benchmark import benchmark_json
 from .budget import BudgetLedger
 from .context import ContextCompiler
+from .dashboard import ControlPlane, serve_dashboard
 from .delivery import (CompletenessGate, build_delivery, render_markdown,
                        repair_delivery)
 from .demo import run_demo
@@ -134,6 +135,9 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--skills-dir",
                       help="custom skill playbooks and specialists directory "
                            "(default LASR_SKILLS_DIR or ~/.config/lasr/skills)")
+    hunt.add_argument("--control-dir",
+                      help="operator control queue directory for approvals and "
+                           "steering (default <db>.control)")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -751,6 +755,105 @@ def _cmd_trace_search(args: argparse.Namespace) -> None:
     if result["truncated"]:
         print(f"... {result['total']} total matches; showing {result['count']}")
 
+def _add_dashboard(sub: argparse._SubParsersAction) -> None:
+    dash = sub.add_parser(
+        "dashboard",
+        help="serve the live loopback ledger dashboard (SSE, approvals, steering)")
+    dash.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    dash.add_argument("--host", default="127.0.0.1",
+                      help="loopback bind host (127.0.0.1, localhost, or ::1)")
+    dash.add_argument("--port", type=int, default=8787, help="TCP port (0 picks a free port)")
+    dash.add_argument("--control-dir",
+                      help="operator control queue directory (default <db>.control)")
+    dash.add_argument("--run-id", help="run id (default: latest hunt run in the database)")
+    dash.add_argument("--poll-interval", type=float, default=0.5,
+                      help="SSE ledger poll interval seconds")
+
+def _cmd_dashboard(args: argparse.Namespace) -> None:
+    try:
+        serve_dashboard(args.db, host=args.host, port=args.port,
+                        control_dir=args.control_dir, run_id=args.run_id,
+                        poll_interval=args.poll_interval)
+    except (ValueError, OSError) as exc:
+        print(f"lasr dashboard: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+def _add_steer(sub: argparse._SubParsersAction) -> None:
+    steer = sub.add_parser(
+        "steer", help="queue operator steering or answer approvals for a hunt")
+    ssub = steer.add_subparsers(dest="steer_command", required=True)
+    def common(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--db", default="lasr.db", help="SQLite event database path")
+        parser.add_argument("--control-dir",
+                            help="operator control queue directory (default <db>.control)")
+        parser.add_argument("--by", default="operator")
+    message = ssub.add_parser("message", help="queue a message for the planner")
+    message.add_argument("text")
+    common(message)
+    message.add_argument("--json", action="store_true")
+    for name in ("pause", "resume", "stop"):
+        cmd = ssub.add_parser(name, help=f"queue a {name} command")
+        common(cmd)
+        cmd.add_argument("--json", action="store_true")
+    approve = ssub.add_parser("approve", help="approve a pending tool request")
+    approve.add_argument("request_id")
+    approve.add_argument("--reason", default="operator approved")
+    common(approve)
+    approve.add_argument("--json", action="store_true")
+    deny = ssub.add_parser("deny", help="deny a pending tool request")
+    deny.add_argument("request_id")
+    deny.add_argument("--reason", default="operator denied")
+    common(deny)
+    deny.add_argument("--json", action="store_true")
+    pending = ssub.add_parser("pending", help="show pending approvals and queued commands")
+    pending.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    pending.add_argument("--control-dir",
+                         help="operator control queue directory (default <db>.control)")
+    pending.add_argument("--json", action="store_true")
+
+def _cmd_steer(args: argparse.Namespace) -> None:
+    control = ControlPlane(args.db, args.control_dir)
+    command = args.steer_command
+    if command == "pending":
+        payload = {"approvals": control.approvals.pending(),
+                   "steering": control.steering.pending()}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+            return
+        if not payload["approvals"] and not payload["steering"]:
+            print("No pending approvals or steering commands.")
+            return
+        for item in payload["approvals"]:
+            print(f"approval {item.get('request_id', '')}  {item.get('tool', '')}  "
+                  f"{item.get('risk_level', '')}  {item.get('intent_id', '')}")
+        for item in payload["steering"]:
+            print(f"steer    {item.get('command', '')}  {item.get('text', '')}")
+        return
+    if command in {"approve", "deny"}:
+        try:
+            decision = control.approvals.decide(
+                args.request_id, command == "approve",
+                reason=args.reason, by=args.by)
+        except (KeyError, ValueError) as exc:
+            print(f"lasr steer: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        if args.json:
+            print(json.dumps(decision, indent=2))
+        else:
+            print(f"{'approved' if decision['approved'] else 'denied'} "
+                  f"{decision['request_id']}")
+        return
+    text = getattr(args, "text", "")
+    try:
+        record = control.steering.submit(command, text, by=args.by)
+    except ValueError as exc:
+        print(f"lasr steer: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    if args.json:
+        print(json.dumps(record, indent=2))
+    else:
+        print(f"queued {record['command']} {record['id']}")
+
 def _cmd_scope(args: argparse.Namespace) -> None:
     from .gate import HostRegistry
 
@@ -807,6 +910,8 @@ def main() -> None:
     _add_cleanup(sub)
     _add_skills(sub)
     _add_trace_search(sub)
+    _add_dashboard(sub)
+    _add_steer(sub)
 
     status = sub.add_parser("status", help="print live hunt status JSON")
     status.add_argument("path", nargs="?", default="lasr-status.json",
@@ -851,6 +956,10 @@ def main() -> None:
         _cmd_skills(args)
     elif args.command == "trace-search":
         _cmd_trace_search(args)
+    elif args.command == "dashboard":
+        _cmd_dashboard(args)
+    elif args.command == "steer":
+        _cmd_steer(args)
     elif args.command == "lab":
         from .local_lab import serve_lab
         serve_lab(args.host, args.port)
@@ -888,7 +997,8 @@ def main() -> None:
                 provider_max_concurrency=args.provider_max_concurrency,
                 circuit_failure_threshold=args.circuit_failure_threshold,
                 circuit_cooldown_seconds=args.circuit_cooldown,
-                skills_dir=args.skills_dir)
+                skills_dir=args.skills_dir,
+                control_dir=args.control_dir)
             fallback_spec = resolve_fallback_provider(args)
             fallback_provider = (_provider_from_spec(fallback_spec, args.llm_timeout)
                                  if fallback_spec is not None else None)

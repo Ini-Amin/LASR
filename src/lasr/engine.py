@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt
+from .dashboard import ControlPlane, SteeringController
 from .delivery import finalize_delivery
 from .llm import LLMError
 from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
@@ -166,6 +167,7 @@ class HuntConfig:
     circuit_failure_threshold: int = 3
     circuit_cooldown_seconds: float = 30.0
     skills_dir: str | Path | None = None
+    control_dir: str | Path | None = None
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -307,6 +309,8 @@ class HuntEngine:
                                min_free_bytes=config.min_free_disk_bytes,
                                store=store)
         self.degrade = DegradationLog(store, self.run_id)
+        self.control = ControlPlane(store.path, config.control_dir)
+        self.steering = SteeringController(self.control, store, self.run_id)
         self._disk_pressure = False
         self._breaker = CircuitBreaker(
             failure_threshold=config.circuit_failure_threshold,
@@ -323,6 +327,7 @@ class HuntEngine:
                                   codemode_max_inner_calls=config.codemode_max_inner_calls,
                                   approval_mode=config.approval_mode,
                                   approval_timeout=config.approval_timeout,
+                                  approver=self.control.approvals.approver,
                                   kill_switch_path=config.kill_switch_path,
                                   disk_budget=self.disk)
 
@@ -356,6 +361,15 @@ class HuntEngine:
             self.degrade.record("event_append_failed", "continue",
                                 f"{event_type}: {type(exc).__name__}: {exc}")
             return False
+
+    def _apply_steering(self, deadline: float) -> str:
+        """Consume operator steering; return running, stop, or timeout."""
+        self.steering.poll()
+        if self.steering.stop_requested:
+            return "stop"
+        if self.steering.paused:
+            return self.steering.wait_if_paused(deadline=deadline)
+        return "running"
 
     def _disk_event(self, stage: str) -> Any:
         try:
@@ -535,6 +549,7 @@ class HuntEngine:
                 + (CODEMODE_GUIDANCE if config.codemode else "")},
             {"role": "user", "content": f"Begin the hunt. Goal: {config.goal}"},
         ]
+        seen_operator_ids: set[str] = set()
         try:
             while True:
                 if summary.steps >= config.max_steps:
@@ -546,6 +561,19 @@ class HuntEngine:
                 if time.monotonic() >= deadline:
                     summary.status = "timeout"
                     break
+                steer = self._apply_steering(deadline)
+                if steer == "stop":
+                    summary.status = "operator_stopped"
+                    summary.error = "operator requested stop"
+                    break
+                if steer == "timeout":
+                    summary.status = "timeout"
+                    break
+                for message in self.steering.messages():
+                    if message["id"] not in seen_operator_ids:
+                        seen_operator_ids.add(message["id"])
+                        messages.append({"role": "user",
+                                         "content": f"[operator steering] {message['text']}"})
                 messages = self._compact(messages)
                 response = self._call_provider(
                     "single", self.provider, messages,

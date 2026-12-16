@@ -14,6 +14,7 @@ import re
 import shlex
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -193,7 +194,8 @@ class ApprovalGate:
         if self.mode == "block":
             return False, "approval_mode_block", "deny"
         request_payload = {
-            "run_id": self.run_id, "tool": tool, "risk_level": risk,
+            "run_id": self.run_id, "request_id": uuid.uuid4().hex[:12],
+            "tool": tool, "risk_level": risk,
             "arguments": args, "role": context.get("role"),
             "intent_id": context.get("intent_id"),
             "mode": self.mode, "timeout_seconds": self.timeout,

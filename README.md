@@ -41,14 +41,14 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
-| Interface | CLI and standalone offline finalized-report reader |
+| Interface | CLI, live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, CLI steering (`lasr steer`), and standalone offline finalized-report reader |
 
 ## 03 Planned and will shipped. ETA 1-2 Days 
 
 - Full target-trust/deception assessment, credential protection and honeypot evasion.
-- Traffic-recording proxy and a web dashboard for hunts. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace; its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
+- Traffic-recording proxy for hunts. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace; its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
 - Advanced multi-language graph analysis beyond the current Python implementation.
-- A full integrated web dashboard or general-purpose autonomous runtime. The standalone viewers and the Rust dashboard work on local files.
+- A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
 - Advanced multi-agent scheduling and recovery.
 - General state-space search engine.
@@ -228,6 +228,37 @@ confidence, reason, and next steps. The gate enforces:
   closed. There is no approve-all shortcut.
 - Kill switch: `--kill-switch PATH`; while the file exists every tool call
   is denied with `kill_switch`.
+
+### Live loopback dashboard and operator steering
+
+`lasr dashboard --db lasr.db` serves a stdlib-only HTTP dashboard bound to
+loopback (`127.0.0.1`, `localhost`, or `::1`; default port 8787). The page is
+self-contained with inline CSS/JS and no CDN references, and reads the
+append-only event ledger plus the control queue files only. It shows the
+current run, intents, findings, coverage matrix, asset and exploration
+graphs, the decision log (`gate.decision`, approval requests and decisions,
+kill switch, scope denials, loop guards, rejected intents, steering), recent
+events, and streams new ledger events over SSE (`/api/events`).
+
+Operator controls are file-based under `<db>.control` (override with
+`--control-dir`; directories mode 700, files mode 600), so the dashboard, CLI,
+and a running hunt in another process share the same queues:
+
+- Approval queue: with `--approval-mode ask` (or `auto` on production with an
+  approver), medium/high-risk tool calls publish a pending request and wait.
+  Approve or deny from the dashboard or with
+  `lasr steer pending --db lasr.db` and
+  `lasr steer approve <request_id> --reason "..." --db lasr.db` (or `deny`).
+  Timeout still blocks; there is no approve-all shortcut.
+- Steering: `lasr steer message "focus on /login" --db lasr.db`,
+  `lasr steer pause`, `lasr steer resume`, and `lasr steer stop` queue
+  commands consumed by the running hunt. Messages are added to planner and
+  worker context, pause blocks before the next turn, and stop ends the run
+  with status `operator_stopped`. Applied commands are recorded as
+  `hunt.steer_applied` (pause/resume also as `hunt.steer_state`).
+
+The dashboard is a live ledger view and control surface, not a full
+operational web UI or a sandbox.
 
 ### Typed blackboard, intent admission, and loop guards
 
@@ -470,6 +501,7 @@ pytest
 python -m lasr.release_gate
 lasr demo --db ./lasr-demo.db --token-budget 450
 lasr benchmark
+lasr dashboard --db ./lasr-demo.db --port 8787
 ```
 
 Windows PowerShell: activate with `.\.venv\Scripts\Activate.ps1` after creating the virtual environment. Private JSON export requires POSIX permissions.

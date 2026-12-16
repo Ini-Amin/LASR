@@ -35,6 +35,7 @@ from .coverage import analyze_hunt
 from .delivery import finalize_delivery
 from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
 from .llm import LLMError
+from .dashboard import ControlPlane, SteeringController
 from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           DiskBudget, PriceTable, UsageTracker,
                           UsageTrackingProvider, provider_health,
@@ -376,6 +377,8 @@ class TeamEngine:
                                min_free_bytes=config.min_free_disk_bytes,
                                store=store)
         self.degrade = DegradationLog(store, self.run_id)
+        self.control = ControlPlane(store.path, config.control_dir)
+        self.steering = SteeringController(self.control, store, self.run_id)
         self._disk_pressure = False
         self._fallback_provider = fallback_provider
         self.planner = self._wrap_provider(planner_provider, "planner")
@@ -395,6 +398,7 @@ class TeamEngine:
             codemode_max_inner_calls=config.codemode_max_inner_calls,
             approval_mode=config.approval_mode,
             approval_timeout=config.approval_timeout,
+            approver=self.control.approvals.approver,
             kill_switch_path=config.kill_switch_path,
             disk_budget=self.disk)
         self.worker_tool_schemas = worker_tool_schemas or _worker_schemas(
@@ -461,6 +465,19 @@ class TeamEngine:
             self.degrade.record("event_append_failed", "continue",
                                 f"{event_type}: {type(exc).__name__}: {exc}")
             return False
+
+    def _apply_steering(self, budget: _SharedBudget) -> None:
+        """Consume operator steering and honor pause/stop before the next turn."""
+        self.steering.poll()
+        if self.steering.stop_requested:
+            budget.stop("operator_stopped", "operator requested stop")
+            return
+        if self.steering.paused:
+            outcome = self.steering.wait_if_paused(deadline=budget.deadline)
+            if outcome == "stop":
+                budget.stop("operator_stopped", "operator requested stop")
+            elif outcome == "timeout":
+                budget.stop("timeout", "timeout while paused")
 
     def _disk_event(self, stage: str) -> Any:
         try:
@@ -759,6 +776,12 @@ class TeamEngine:
         """One planner turn. Returns {added, rejected, concluded, goal_proven, summary}."""
         config = self.config
         self._round_added = 0
+        operator_messages = self.steering.messages()
+        operator_block = ""
+        if operator_messages:
+            operator_block = (
+                "\n\nOperator steering messages (follow within scope):\n"
+                + "\n".join(f"- {item['text']}" for item in operator_messages[-5:]))
         messages = [
             {"role": "system", "content": self.planner_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
@@ -768,7 +791,8 @@ class TeamEngine:
             {"role": "user", "content":
                 f"Round {round_number} of {config.max_rounds}. Shared state:\n"
                 f"{self._state_snapshot()}\n\n"
-                "Add intents for the next productive tests, or conclude."},
+                "Add intents for the next productive tests, or conclude."
+                + operator_block},
         ]
         outcome = {"added": 0, "rejected": 0, "concluded": False,
                    "goal_proven": False, "summary": ""}
@@ -1066,6 +1090,7 @@ class TeamEngine:
         tool_calls_used_box = [0]
         wrap_up = False
         loop_guard = LoopGuard(threshold=config.loop_guard_repeats)
+        seen_operator_ids: set[str] = set()
 
         def reserve_inner(tool: str) -> dict[str, Any] | None:
             # Inner codemode calls spend the same budgets as normal calls.
@@ -1083,6 +1108,12 @@ class TeamEngine:
             return None
         try:
             for _step in range(config.max_steps):
+                self._apply_steering(budget)
+                for message in self.steering.messages():
+                    if message["id"] not in seen_operator_ids:
+                        seen_operator_ids.add(message["id"])
+                        messages.append({"role": "user",
+                                         "content": f"[operator steering] {message['text']}"})
                 if tool_calls_used_box[0] >= config.max_tool_calls_per_intent and not wrap_up:
                     wrap_up = True
                     messages.append({"role": "user", "content":
@@ -1248,6 +1279,11 @@ class TeamEngine:
         try:
             for round_number in range(1, config.max_rounds + 1):
                 summary.rounds = round_number
+                self._apply_steering(budget)
+                if budget.stop_reason:
+                    summary.status = budget.stop_reason
+                    summary.error = budget.error
+                    break
                 progress_before = self._progress_count()
                 outcome = self._planner_round(budget, round_number)
                 if outcome["summary"]:
