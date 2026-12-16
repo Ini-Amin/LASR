@@ -1,5 +1,7 @@
 # LASR — Release inventory
 
+> **Historical record.** The [current Rust handoff](rust-handoff.md) documents the seven-command CLI and the migration tests. The inventory below refers to an earlier revision.
+
 Snapshot: 4558be820107a86e59d4580b7a805a097f64824c
 
 This is a factual record of what is and is not available in the prototype at the above revision. It is not a development specification or a set of instructions for reproducing omitted capabilities.

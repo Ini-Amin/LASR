@@ -47,10 +47,10 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 - P5–P8 as complete, acceptance-tested releases.
 - Full target-trust/deception assessment. Honeypot evasion and autonomous attack execution are not available capabilities.
 - Advanced multi-language graph analysis beyond the current Python implementation.
-- A full integrated web dashboard or general-purpose autonomous runtime. The report reader is a standalone local viewer, not an agent interface.
+- A full integrated web dashboard or general-purpose autonomous runtime. The standalone viewers and the Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
 
-[Detailed release inventory](docs/release-inventory.md) records availability, reasons for non-delivery and measured results.
+[Historical release inventory](docs/release-inventory.md) records the earlier Python snapshot. See the [Rust handoff](docs/rust-handoff.md) for the current migration.
 
 These are statements of current availability, not implementation instructions. See the [roadmap](docs/roadmap.md) for existing delivery status and the [operator-protection review](docs/reviews/operator-protection-increment.md) for limitations.
 
@@ -92,7 +92,18 @@ A matching digest is not authentication or proof that redaction is complete. Ori
 
 ## Rust review utility
 
-A standalone Rust binary for local report/evidence integrity checks and already-graded defensive result accounting is available under [tools/lasr-review](tools/lasr-review/README.md). It uses three direct dependencies and a checked-in Cargo.lock. It does not replace the Python core or provide an agent runtime.
+[lasr-review](tools/lasr-review/README.md) is a standalone Rust binary with seven commands. Verify evidence, preview escaped bytes, finalize private reports, verify their contents, render reports as HTML, or review existing grades in JSON and an offline dashboard. The binary uses three direct dependencies and runs without Python. Private file publication currently requires Linux with procfs.
+
+```sh
+cd tools/lasr-review
+cargo test --locked
+cargo build --release --locked
+umask 077
+./target/release/lasr-review summarize-defense examples/graded.json
+./target/release/lasr-review dashboard-defense examples/graded.json > dashboard.html
+```
+
+[Handoff Rust dan TDD](docs/rust-handoff.md) maps Python modules, tested Rust behavior, pending work and exclusions. The Python runtime remains in place. Dashboard figures from the example describe synthetic records only.
 
 ## 06 / Quality gate
 
