@@ -30,6 +30,7 @@ from typing import Any
 from .blackboard import (Blackboard, IntentAdmission, LoopGuard)
 from .browser import BrowserTool
 from .budget import BudgetLedger
+from .coverage import analyze_hunt
 from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
 from .llm import LLMError
 from .store import EventStore
@@ -233,6 +234,7 @@ class TeamSummary:
     blackboard: dict[str, int] = field(default_factory=dict)
     intents_rejected: int = 0
     loop_guards: list[dict[str, Any]] = field(default_factory=list)
+    coverage: dict[str, Any] = field(default_factory=dict)
 
     @property
     def budget_stop_reason(self) -> str:
@@ -260,6 +262,7 @@ class TeamSummary:
             "blackboard": self.blackboard,
             "intents_rejected": self.intents_rejected,
             "loop_guards": self.loop_guards,
+            "coverage": self.coverage,
         }
 
 
@@ -466,8 +469,16 @@ class TeamEngine:
                      "duplicate_count": f.get("duplicate_count", 0),
                      "intent_id": f.get("intent_id")}
                     for f in (*self.tools.findings, *self.tools.held_findings)]
+        coverage = analyze_hunt(self.store, self.run_id).summary.get("matrix", {})
+        coverage_view = {
+            "coverage_ratio": coverage.get("coverage_ratio", 0.0),
+            "covered": coverage.get("covered", 0),
+            "cells": coverage.get("cells", 0),
+            "uncovered": coverage.get("uncovered", [])[:10],
+        }
         return json.dumps({"intents": intents, "facts": facts, "hints": hints,
-                           "reasons": reasons, "findings": findings},
+                           "reasons": reasons, "findings": findings,
+                           "coverage": coverage_view},
                           indent=1)[:self.config.snapshot_char_cap]
 
     def _planner_round(self, budget: _SharedBudget, round_number: int) -> dict[str, Any]:
@@ -995,6 +1006,11 @@ class TeamEngine:
         summary.reasons = counts["reasons"]
         summary.intents_rejected = len(self.rejected_intents)
         summary.loop_guards = list(self.loop_guards)
+        analysis = analyze_hunt(self.store, self.run_id)
+        summary.coverage = analysis.summary
+        self.store.append("hunt.coverage", {
+            "run_id": self.run_id, "summary": analysis.summary,
+            "matrix": analysis.matrix.to_dict()})
         summary.elapsed_seconds = time.monotonic() - started
         self._write_status()
         self.store.append("hunt.summary", summary.to_dict())

@@ -18,15 +18,15 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 
 | Phase | Status | Focus |
 |---|---|---|
-| P0: Runtime foundation | **SHIPPED** | Event history, evidence, graph projection |
-| P1: Context quality | **SHIPPED** | Tokenizers, lexical/hybrid retrieval, context compiler |
-| P2: Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph |
-| P3: Runtime reliability | **SHIPPED** | Snapshots, usage accounting, manifests |
-| P4: Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
-| P5: Target Trust & Deception Intelligence | **PLANNED** | Operator protection controls available; phase incomplete |
-| P6: Advanced Code & Context Intelligence | **PLANNED** | Existing Python graph and context foundation; phase incomplete |
-| P7: Autonomous Research Runtime | **PLANNED** | Hunt engine v2 available (`lasr hunt`, planner/worker team + Camoufox browser tool); phase incomplete, not acceptance-tested as a release |
-| P8: Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
+| P0 — Runtime foundation | **SHIPPED** | Event history, evidence, graph projection |
+| P1 — Context quality | **SHIPPED** | Tokenizers, lexical/hybrid retrieval, context compiler |
+| P2 — Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph |
+| P3 — Runtime reliability | **SHIPPED** | Snapshots, usage accounting, manifests |
+| P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
+| P5 — Target Trust & Deception Intelligence | **PLANNED** | Operator protection controls available; phase incomplete |
+| P6 — Advanced Code & Context Intelligence | **PLANNED** | Existing Python graph and context foundation; phase incomplete |
+| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 available (`lasr hunt`, planner/worker team + Camoufox browser tool); phase incomplete, not acceptance-tested as a release |
+| P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
 
 PLANNED includes partial implementation. A green CI run is not a phase release.
 
@@ -215,6 +215,36 @@ the intent is paused as `blocked` with a `hunt.loop_guard` event. A run
 also stops with status `no_progress` after
 `--max-no-progress-rounds` (default 2) consecutive rounds that add no
 new facts, notes, or findings.
+
+### Dual asset/exploration graphs and coverage matrix
+
+`lasr coverage --db lasr.db [--run-id ID] [--json] [--max-rows N]`
+projects two linked graphs from the hunt event ledger without touching
+the network:
+
+- **Asset graph**: hosts, endpoints (`METHOD host/path`), query/body
+  parameters, files, findings, and evidence blobs. Edges record
+  `serves`, `accepts`, `observed_as`, `has_finding`, `proven_by`, and
+  `duplicate_of`.
+- **Exploration graph**: intents, tools used, facts, hints, reasons,
+  findings, denied requests, rejected intents, loop guards, and
+  conclusions. Edges record `used`, `produced`, `depends_on`, `denied`,
+  `triggered`, and `duplicate_of`.
+- **Cross-graph links**: intent to touched endpoint/file (`touched`),
+  intent to observed evidence (`observed`), and fact to evidence
+  (`bound_to`).
+
+The coverage matrix crosses discovered assets (endpoint and file rows)
+with fixed test classes (`recon`, `auth`, `access_control`, `injection`,
+`xss`, `ssrf`, `misconfig`, `business_logic`, `info_disclosure`,
+`other`). Each cell is `untested`, `tested`, `blocked`, or `finding`;
+intent classes are inferred from the skill, title, instruction, and
+reason, and finding classes from the finding text. Denied-only endpoints
+stay in the asset graph with `denied: true` but do not inflate the
+matrix. The run summary includes a compact `coverage` block, the planner
+snapshot shows the current ratio and uncovered cells, and each run
+writes one `hunt.coverage` event with the summary and matrix. Codemode
+inner calls are attributed to their intent and appear in both graphs.
 
 ### Output choke point: nonce framing, spill, secret hygiene
 

@@ -431,6 +431,48 @@ def _cmd_blackboard(args: argparse.Namespace) -> None:
             extra = f" [origin={entry.get('origin', '')}]"
         print(f"{kind:6} {entry.get('id', '')} {text}{extra}")
 
+def _add_coverage(sub: argparse._SubParsersAction) -> None:
+    coverage = sub.add_parser(
+        "coverage",
+        help="show the asset/exploration graphs and coverage matrix for a hunt run")
+    coverage.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    coverage.add_argument("--run-id", help="run id (default: latest hunt run in the database)")
+    coverage.add_argument("--json", action="store_true",
+                          help="emit summary, matrix, graphs, and links as JSON")
+    coverage.add_argument("--max-rows", type=int, default=40,
+                          help="maximum matrix rows to print in text mode")
+
+def _cmd_coverage(args: argparse.Namespace) -> None:
+    from .coverage import analyze_hunt, format_matrix
+
+    store = EventStore(args.db)
+    try:
+        events = store.list_events(limit=1_000_000)
+        analysis = analyze_hunt(store, run_id=args.run_id, events=events)
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(analysis.to_dict(), indent=2))
+        return
+    summary = analysis.summary
+    matrix = summary["matrix"]
+    assets = summary["assets"]
+    exploration = summary["exploration"]
+    print(f"Run: {analysis.run_id or '(none)'}")
+    print(f"Coverage: {matrix['covered']}/{matrix['cells']} cells "
+          f"({matrix['coverage_ratio'] * 100:.1f}%)")
+    print(f"Assets: {assets['hosts']} hosts, {assets['endpoints']} endpoints, "
+          f"{assets['parameters']} parameters, {assets['files']} files, "
+          f"{assets['findings']} findings, {assets['evidence']} evidence blobs")
+    print(f"Exploration: {exploration['intents']} intents, "
+          f"{exploration['tool_calls']} tool calls, {exploration['facts']} facts, "
+          f"{exploration['hints']} hints, {exploration['reasons']} reasons, "
+          f"{exploration['denied_requests']} denied requests")
+    if not analysis.matrix.rows:
+        print("No assets observed yet.")
+        return
+    print(format_matrix(analysis, max_rows=max(1, args.max_rows)))
+
 def _cmd_scope(args: argparse.Namespace) -> None:
     from .gate import HostRegistry
 
@@ -481,6 +523,7 @@ def main() -> None:
     _add_init(sub)
     _add_scope(sub)
     _add_blackboard(sub)
+    _add_coverage(sub)
 
     status = sub.add_parser("status", help="print live hunt status JSON")
     status.add_argument("path", nargs="?", default="lasr-status.json",
@@ -513,6 +556,8 @@ def main() -> None:
         _cmd_scope(args)
     elif args.command == "blackboard":
         _cmd_blackboard(args)
+    elif args.command == "coverage":
+        _cmd_coverage(args)
     elif args.command == "lab":
         from .local_lab import serve_lab
         serve_lab(args.host, args.port)
