@@ -8,7 +8,7 @@
 
 ---
 
-LASR is a Python research-runtime prototype centered on immutable evidence, rebuildable graph projections, bounded context, and auditable results. Its current capabilities are local and read-only except for explicit report finalization.
+LASR is a Python research-runtime prototype centered on immutable evidence, rebuildable graph projections, bounded context, and auditable results. It now also ships a lean autonomous hunt engine (`lasr hunt`): an LLM planner/worker loop with HTTP and shell tools, an explicit host scope allowlist, operator identification on every request, and every call recorded into the same append-only evidence store. The older local read-only capabilities remain available.
 
 ## 01 / Current release
 
@@ -25,7 +25,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 | P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
 | P5 — Target Trust & Deception Intelligence | **PLANNED** | Operator protection controls available; phase incomplete |
 | P6 — Advanced Code & Context Intelligence | **PLANNED** | Existing Python graph and context foundation; phase incomplete |
-| P7 — Autonomous Research Runtime | **PLANNED** | Local reporting utilities available; phase incomplete |
+| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v1 available (`lasr hunt`); phase incomplete, not acceptance-tested as a release |
 | P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
 
 PLANNED includes partial implementation. A green CI run is not a phase release.
@@ -37,7 +37,8 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Evidence | Append-only event history, SHA-256 blobs, snapshots, inert previews |
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
-| Controls | Explicit scope, loopback-only GET/HEAD, request limits, kill switch |
+| Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch |
+| Hunt engine | `lasr hunt`: OpenAI-compatible LLM loop, http/shell/file tools, host allowlist scope, identification header, step/tool/token budgets, findings held until verified |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
 | Interface | CLI and standalone offline finalized-report reader |
@@ -45,7 +46,8 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 ## 03 / Not shipped
 
 - P5–P8 as complete, acceptance-tested releases.
-- Full target-trust/deception assessment. Honeypot evasion and autonomous attack execution are not available capabilities.
+- Full target-trust/deception assessment and honeypot evasion.
+- Multi-agent planner/worker split, browser automation tool, and traffic-recording proxy. The hunt engine is a single lean loop for now; the shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace.
 - Advanced multi-language graph analysis beyond the current Python implementation.
 - A full integrated web dashboard or general-purpose autonomous runtime. The standalone viewers and the Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
@@ -54,7 +56,35 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 
 These are statements of current availability, not implementation instructions. See the [roadmap](docs/roadmap.md) for existing delivery status and the [operator-protection review](docs/reviews/operator-protection-increment.md) for limitations.
 
-## 04 / Run locally
+## 04 / Hunt engine
+
+```bash
+export LASR_LLM_BASE_URL="https://api.openai.com/v1"   # any OpenAI-compatible endpoint
+export LASR_LLM_API_KEY="..."
+export LASR_LLM_MODEL="gpt-4o"                          # or your gateway's model name
+
+lasr hunt --target https://example.test \
+  --goal "Recon the app, test auth and access control, verify findings end to end" \
+  --scope "*.example.test" \
+  --identify "X-Bug-Bounty: Ini-Amin" \
+  --db ./lasr.db --max-steps 50
+```
+
+Scope is an explicit host allowlist built from `--target` plus any `--scope`
+hosts or `*.wildcards`; `http_request` to anything else (including via
+redirect) is denied and the denial is recorded. The identification header is
+always sent and the model cannot remove or spoof it. Tools: `http_request`
+(any method), `shell` (per-run workspace, operator-trusted), `read_file` /
+`write_file` (confined to the workspace), `record_finding` (confirmed only
+with `verified=true` plus evidence and verification method, otherwise held),
+and `add_note`. Budgets: `--max-steps`, `--max-llm-calls`,
+`--max-tool-calls`, `--timeout` wall clock; `--llm-timeout` is per call
+(default 120s, retries with backoff on 429/5xx). Every LLM call, tool call,
+result, denial, note, and finding is written to the event store in `--db`,
+token usage goes through the usage ledger, and the run ends with a JSON
+summary on stdout. Flags `--model` / `--base-url` override the env vars.
+
+## 05 / Run locally
 
 ```bash
 python -m venv .venv
@@ -74,7 +104,7 @@ Optional tokenizer and embedding dependencies:
 python -m pip install -e ".[tokenizers,embeddings]"
 ```
 
-## 05 / Inspect a report
+## 06 / Inspect a report
 
 Open [ui/report-reader.html](ui/report-reader.html) from a local checkout in your browser, then select a finalized JSON report. The reader uses no remote assets or network requests. It is read-only and does not verify report digests.
 
@@ -109,7 +139,7 @@ umask 077
 
 [Handoff Rust dan TDD](docs/rust-handoff.md) maps Python modules, tested Rust behavior, pending work and exclusions. The Python runtime remains in place. Dashboard figures from the example describe synthetic records only.
 
-## 06 / Quality gate
+## 07 / Quality gate
 
 **Discriminator Review** is a documented review process. No discriminator model is configured or invoked. The Rust and Python gates check declarations and file digests. A green gate does not establish that an independent reviewer examined the work.
 
