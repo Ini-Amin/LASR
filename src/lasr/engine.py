@@ -9,6 +9,7 @@ usage is written through the existing BudgetLedger.
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -18,7 +19,7 @@ from typing import Any
 from .budget import BudgetLedger
 from .llm import LLMError
 from .store import EventStore
-from .tools import TOOL_SCHEMAS, HuntScope, ToolExecutor, parse_identify_header
+from .tools import HuntScope, ToolExecutor, parse_identify_header, single_tool_schemas
 
 SYSTEM_PROMPT = """You are LASR, an autonomous security researcher running a bug bounty hunt.
 
@@ -124,6 +125,8 @@ class HuntConfig:
     max_rounds: int = 10
     max_tool_calls_per_intent: int = 25
     max_browser_tabs: int = 8
+    codemode: bool | None = None  # None: LASR_CODEMODE env, default on
+    codemode_max_inner_calls: int = 50
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -141,6 +144,11 @@ class HuntConfig:
             raise ValueError("context caps are below usable minimums")
         if self.max_llm_calls is None:
             self.max_llm_calls = self.max_steps
+        if self.codemode is None:
+            self.codemode = os.environ.get("LASR_CODEMODE", "on").strip().lower() \
+                not in {"off", "0", "false", "no"}
+        if self.codemode_max_inner_calls < 1:
+            raise ValueError("codemode inner call cap must be positive")
 
 
 @dataclass
@@ -163,6 +171,7 @@ class HuntSummary:
     final_message: str = ""
     error: str = ""
     elapsed_seconds: float = 0.0
+    codemode: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,6 +186,15 @@ class HuntSummary:
         }
 
 
+CODEMODE_GUIDANCE = """
+- Codemode is on: use execute_code for repeated patterns that are already
+  clear (path enumeration, parameter fuzzing, filtering large responses,
+  aggregating many results). Print summaries only, never raw bodies; raw
+  evidence is stored per inner call. Each inner call spends tool budget.
+  record_finding from a script follows the same confirmed gate.
+"""
+
+
 class HuntEngine:
     def __init__(self, provider: Any, store: EventStore, config: HuntConfig):
         self.provider = provider
@@ -187,7 +205,9 @@ class HuntEngine:
         self.run_id = uuid.uuid4().hex[:12]
         workspace = Path(config.workspace) if config.workspace else Path("lasr-runs") / self.run_id
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
-                                  scope=self.scope, identify=self.identify)
+                                  scope=self.scope, identify=self.identify,
+                                  codemode_enabled=bool(config.codemode),
+                                  codemode_max_inner_calls=config.codemode_max_inner_calls)
         self.ledger = BudgetLedger(store)
 
     # -- context management -------------------------------------------------
@@ -217,7 +237,8 @@ class HuntEngine:
                 scope=", ".join(self.scope.allowed_hosts),
                 identify=f"{self.identify[0]}: {self.identify[1]}",
                 max_steps=config.max_steps, max_tool_calls=config.max_tool_calls,
-                timeout_seconds=int(config.timeout_seconds))},
+                timeout_seconds=int(config.timeout_seconds))
+                + (CODEMODE_GUIDANCE if config.codemode else "")},
             {"role": "user", "content": f"Begin the hunt. Goal: {config.goal}"},
         ]
         try:
@@ -232,7 +253,7 @@ class HuntEngine:
                     summary.status = "timeout"
                     break
                 messages = self._compact(messages)
-                response = self.provider.chat(messages, TOOL_SCHEMAS)
+                response = self.provider.chat(messages, single_tool_schemas(bool(config.codemode)))
                 summary.steps += 1
                 summary.llm_calls += 1
                 summary.input_tokens += response.input_tokens
@@ -269,7 +290,15 @@ class HuntEngine:
                         summary.status = "timeout"
                         budget_hit = True
                         break
-                    result = self.tools.execute(call.name, call.arguments)
+                    def reserve_inner(tool: str) -> dict[str, Any] | None:
+                        if summary.tool_calls >= config.max_tool_calls:
+                            return {"error": "budget_tool_calls", "tool": tool,
+                                    "message": "global tool budget reached; wrap up"}
+                        summary.tool_calls += 1
+                        return None
+                    result = self.tools.execute(
+                        call.name, call.arguments,
+                        {"role": "single", "_reserve_inner_tool": reserve_inner})
                     summary.tool_calls += 1
                     content = tool_result_for_context(
                         result, config.tool_result_char_cap)
@@ -285,6 +314,8 @@ class HuntEngine:
         summary.findings = list(self.tools.findings)
         summary.held_findings = list(self.tools.held_findings)
         summary.notes = len(self.tools.notes)
+        summary.codemode = {"enabled": bool(config.codemode),
+                            **self.tools.codemode_stats}
         summary.elapsed_seconds = time.monotonic() - started
         self.store.append("hunt.summary", summary.to_dict())
         return summary
