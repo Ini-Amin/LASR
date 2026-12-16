@@ -28,6 +28,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .codemode_child import check_script
 from .gate import ExecutionGate, HostRegistry, ShellPolicy
+from .output import OutputChokePoint
 from .secret_hygiene import (contains_operator_secret, redact_value,
                              sanitized_shell_env)
 from .store import EventStore
@@ -345,11 +346,14 @@ class ToolExecutor:
     approver: Any = None
     kill_switch_path: str | Path | None = None
     host_registry: Any = None
+    output: Any = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
+        if self.output is None:
+            self.output = OutputChokePoint(self.workspace)
         if self.gate is None:
             self.gate = ExecutionGate(
                 store=self.store, run_id=self.run_id, scope=self.scope,
@@ -440,7 +444,8 @@ class ToolExecutor:
         self.store.append("hunt.tool_call", {"run_id": self.run_id, "tool": name,
                                              "arguments": arguments, **attribution})
         if not decision.allowed:
-            result = self._gate_denial(decision, name, arguments, attribution)
+            result = self.output.process_result(
+                self._gate_denial(decision, name, arguments, attribution), tool=name)
             self.store.append("hunt.tool_result", {
                 "run_id": self.run_id, "tool": name,
                 "result": _bounded_for_store(result), **attribution})
@@ -488,6 +493,7 @@ class ToolExecutor:
                         "score": honeypot["score"],
                         "signals": honeypot["signals"], **attribution})
             result = {**result, "_untrusted": True}
+        result = self.output.process_result(result, tool=name)
         self.store.append("hunt.tool_result", {"run_id": self.run_id, "tool": name,
                                                "result": _bounded_for_store(result),
                                                **attribution})
@@ -955,7 +961,8 @@ class ToolExecutor:
 
 
 def _bounded_for_store(result: dict[str, Any], limit: int = 200_000) -> dict[str, Any]:
-    """Keep event payloads sane; full bodies already live in evidence blobs."""
+    """Keep event payloads sane and secret-free; full bodies live in evidence blobs."""
+    result = redact_value(result)
     bounded: dict[str, Any] = {}
     for key, value in result.items():
         if isinstance(value, str) and len(value) > limit:

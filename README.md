@@ -179,6 +179,30 @@ confidence, reason, and next steps. The gate enforces:
 - Kill switch: `--kill-switch PATH`; while the file exists every tool call
   is denied with `kill_switch`.
 
+### Output choke point: nonce framing, spill, secret hygiene
+
+Every tool result passes one output choke point before it reaches the
+model, the event store, or a spill file. Operator secret values (env vars
+ending in `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`, `_CREDENTIAL`, plus
+`LASR_LLM_API_KEY`) are redacted from results, event payloads, evidence
+blobs, spill files, and finalized reports.
+
+Untrusted tool results (http, shell, file, browser, codemode stdout) are
+wrapped in a frame with a fresh random nonce per result:
+
+```
+[untrusted tool result: nonce=<16 hex> tool=http_request]
+...target-controlled content...
+[end untrusted tool result: nonce=<16 hex>]
+```
+
+The nonce is generated after the content exists, so target content cannot
+forge the closing tag. Context compaction truncates the inner content
+while keeping the opening and closing tags and the same nonce. Results
+larger than 8,000 serialized characters are also spilled to
+`<workspace>/spill/<tool>-<sha>.json` (directory mode 700, file mode 600)
+and the result carries `_spill` with path, SHA-256, and byte length.
+
 ### Browser tool (Camoufox)
 
 The browser tool uses Camoufox, an anti-detect Firefox, because plain
