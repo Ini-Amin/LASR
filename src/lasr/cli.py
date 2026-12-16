@@ -66,6 +66,15 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                            "or LASR_CODEMODE env; off is the baseline)")
     hunt.add_argument("--codemode-max-inner-calls", type=int, default=50,
                       help="cap on inner tool calls per execute_code script")
+    hunt.add_argument("--approval-mode", choices=["auto", "ask", "block", "allow"],
+                      default="auto",
+                      help="medium/high-risk tool approval: auto (ask on production "
+                           "when an approver exists), ask, block, or allow "
+                           "(loopback only; rejected for production targets)")
+    hunt.add_argument("--approval-timeout", type=float, default=30.0,
+                      help="seconds to wait for approval; timeout always blocks")
+    hunt.add_argument("--kill-switch", help="path to a kill switch file; while it "
+                      "exists every tool call is denied")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -339,6 +348,50 @@ def _add_init(sub: argparse._SubParsersAction) -> None:
                       help="run an offline scripted hunt against a local lab after setup")
 
 
+def _add_scope(sub: argparse._SubParsersAction) -> None:
+    scope = sub.add_parser(
+        "scope", help="inspect or approve discovered hosts in a run database")
+    ssub = scope.add_subparsers(dest="scope_command", required=True)
+    lst = ssub.add_parser("list", help="list approved, discovered, and pending hosts")
+    lst.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    lst.add_argument("--json", action="store_true")
+    approve = ssub.add_parser("approve", help="approve a discovered host with a reason")
+    approve.add_argument("host")
+    approve.add_argument("--reason", required=True)
+    approve.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    approve.add_argument("--by", default="operator")
+
+
+def _cmd_scope(args: argparse.Namespace) -> None:
+    from .gate import HostRegistry
+
+    store = EventStore(args.db)
+    try:
+        registry = HostRegistry(store)
+        if args.scope_command == "list":
+            snapshot = registry.snapshot()
+            if args.json:
+                print(json.dumps(snapshot, indent=2))
+                return
+            if not snapshot["approved"] and not snapshot["discovered"]:
+                print("No discovered or approved hosts in this database.")
+                return
+            for host in snapshot["approved"]:
+                reason = snapshot["approvals"].get(host, {}).get("reason", "")
+                print(f"approved  {host}  ({reason})")
+            for host in snapshot["pending"]:
+                print(f"pending   {host}")
+            return
+        try:
+            payload = registry.approve(args.host, args.reason, approved_by=args.by)
+        except ValueError as exc:
+            print(f"lasr scope: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        print(f"Approved host: {payload['host']} ({payload['reason']})")
+    finally:
+        store.close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="lasr", description="LASR runtime prototype")
     parser.add_argument("--version", action="version", version=f"LASR {__version__}")
@@ -357,6 +410,7 @@ def main() -> None:
     _add_hunt(sub)
     _add_provider(sub)
     _add_init(sub)
+    _add_scope(sub)
 
     status = sub.add_parser("status", help="print live hunt status JSON")
     status.add_argument("path", nargs="?", default="lasr-status.json",
@@ -385,6 +439,8 @@ def main() -> None:
         _cmd_provider(args)
     elif args.command == "init":
         _cmd_init(args)
+    elif args.command == "scope":
+        _cmd_scope(args)
     elif args.command == "lab":
         from .local_lab import serve_lab
         serve_lab(args.host, args.port)
@@ -400,7 +456,10 @@ def main() -> None:
                 max_browser_tabs=args.max_browser_tabs,
                 status_path=args.status_file,
                 codemode=None if args.codemode is None else args.codemode == "on",
-                codemode_max_inner_calls=args.codemode_max_inner_calls)
+                codemode_max_inner_calls=args.codemode_max_inner_calls,
+                approval_mode=args.approval_mode,
+                approval_timeout=args.approval_timeout,
+                kill_switch_path=args.kill_switch)
             store = EventStore(args.db)
             try:
                 if args.mode == "single":

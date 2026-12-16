@@ -225,6 +225,7 @@ class BrowserTool:
         self.run_id = run_id
         self.workspace = Path(workspace)
         self.scope = scope
+        self.host_registry: Any = None
         self.identify = identify
         self._backend = backend
         self._factory = backend_factory or (lambda: CamoufoxBackend())
@@ -268,8 +269,12 @@ class BrowserTool:
                 generation = self._start_generation
             try:
                 backend = self._backend or self._factory()
+                start_scope: Any = self.scope
+                if self.host_registry is not None:
+                    from .gate import ScopeView
+                    start_scope = ScopeView(self.scope, self.host_registry)
                 self._thread.call(
-                    lambda: backend.start(self.scope, self.identify, self.workspace))
+                    lambda: backend.start(start_scope, self.identify, self.workspace))
             except BaseException as exc:
                 error = exc if isinstance(exc, BrowserUnavailable) else BrowserUnavailable(
                     f"{INSTALL_HINT} ({type(exc).__name__}: {exc})")
@@ -457,6 +462,14 @@ class BrowserTool:
 
         return self._thread.call(dispatch)
 
+    def _host_allowed(self, host: str | None) -> bool:
+        if not host:
+            return False
+        if self.scope.allows(host):
+            return True
+        registry = self.host_registry
+        return bool(registry is not None and registry.is_approved(host))
+
     def _scope_denied(self, url: str, host: str | None) -> dict[str, Any]:
         denial = {"error": "out_of_scope", "denied": True, "url": url,
                   "host": host, "allowed_hosts": list(self.scope.allowed_hosts),
@@ -472,12 +485,12 @@ class BrowserTool:
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             return {"error": "invalid_url", "url": url,
                     "message": "only absolute http(s) URLs are accepted"}
-        if not self.scope.allows(parsed.hostname):
+        if not self._host_allowed(parsed.hostname):
             return self._scope_denied(url, parsed.hostname)
         result = self._call("goto", context, args, url)
         final_url = str(result.get("url") or url) if isinstance(result, dict) else url
         final_host = urlsplit(final_url).hostname
-        if final_host and not self.scope.allows(final_host):
+        if final_host and not self._host_allowed(final_host):
             return self._scope_denied(final_url, final_host)
         self.store.append("hunt.browser_navigation",
                           {"run_id": self.run_id, "url": final_url,
@@ -492,7 +505,7 @@ class BrowserTool:
         result = self._call("click", context, args, selector)
         url = str(result.get("url") or "") if isinstance(result, dict) else ""
         host = urlsplit(url).hostname if url else None
-        if host and not self.scope.allows(host):
+        if host and not self._host_allowed(host):
             return self._scope_denied(url, host)
         return {"action": "click", "selector": selector,
                 **(result if isinstance(result, dict) else {})}

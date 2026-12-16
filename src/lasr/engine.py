@@ -127,6 +127,9 @@ class HuntConfig:
     max_browser_tabs: int = 8
     codemode: bool | None = None  # None: LASR_CODEMODE env, default on
     codemode_max_inner_calls: int = 50
+    approval_mode: str = "auto"  # auto | ask | block | allow
+    approval_timeout: float = 30.0
+    kill_switch_path: str | Path | None = None
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -149,6 +152,10 @@ class HuntConfig:
                 not in {"off", "0", "false", "no"}
         if self.codemode_max_inner_calls < 1:
             raise ValueError("codemode inner call cap must be positive")
+        if self.approval_mode not in {"auto", "ask", "block", "allow"}:
+            raise ValueError("approval_mode must be auto, ask, block, or allow")
+        if self.approval_timeout < 0:
+            raise ValueError("approval_timeout must be >= 0")
 
 
 @dataclass
@@ -207,7 +214,10 @@ class HuntEngine:
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
                                   scope=self.scope, identify=self.identify,
                                   codemode_enabled=bool(config.codemode),
-                                  codemode_max_inner_calls=config.codemode_max_inner_calls)
+                                  codemode_max_inner_calls=config.codemode_max_inner_calls,
+                                  approval_mode=config.approval_mode,
+                                  approval_timeout=config.approval_timeout,
+                                  kill_switch_path=config.kill_switch_path)
         self.ledger = BudgetLedger(store)
 
     # -- context management -------------------------------------------------

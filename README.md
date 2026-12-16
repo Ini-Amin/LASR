@@ -46,7 +46,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 ## 03 Planned and will shipped. ETA 1-2 Days 
 
 - Full target-trust/deception assessment, credential protection and honeypot evasion.
-- Traffic-recording proxy and a web dashboard for hunts. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace; scope enforcement covers `http_request` and browser navigation, not shell commands.
+- Traffic-recording proxy and a web dashboard for hunts. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace; its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
 - Advanced multi-language graph analysis beyond the current Python implementation.
 - A full integrated web dashboard or general-purpose autonomous runtime. The standalone viewers and the Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
@@ -89,10 +89,12 @@ lasr hunt --target https://example.test \
 ```
 
 Scope is an explicit host allowlist built from `--target` plus any
-`--scope` hosts or `*.wildcards`; `http_request` and browser navigation
-to anything else (including via redirect) are denied and the denial is
-recorded. The identification header is always sent and the model cannot
-remove or spoof it. Worker tools: `http_request` (any method), `browser`,
+`--scope` hosts or `*.wildcards`; every tool call passes one execution
+gate (see below), so `http_request`, browser navigation, shell `curl`/
+`wget`, and codemode inner calls to anything else (including via
+redirect) are denied and the denial is recorded. The identification
+header is always sent and the model cannot remove or spoof it. Worker
+tools: `http_request` (any method), `browser`,
 `shell` (per-run workspace, operator-trusted), `read_file` / `write_file`
 (confined to the workspace), `record_finding` (confirmed only with
 `verified=true` plus evidence and verification method, otherwise held),
@@ -146,6 +148,36 @@ Legacy env-only setups keep the exact old behavior. Local gateway presets
 base URL. `lasr lab --port 8765` serves a loopback lab target for the first
 hunt; `lasr init --smoke` runs an offline scripted hunt against it with no
 API key.
+
+### Execution gate, approvals, and scope approval
+
+Every tool call, including shell commands and codemode inner calls,
+passes one `ExecutionGate` before its handler runs. Each decision is
+written to the event store as `gate.decision` with the tool, risk level,
+disposition (`allow`, `restrict`, `deny`), contributing signals,
+confidence, reason, and next steps. The gate enforces:
+
+- Strict URL matching: ambiguous URLs (userinfo, backslashes,
+  non-canonical IP literals, raw Unicode hosts, trailing dots, invalid
+  ports, control characters) are rejected instead of guessed.
+- Scope allowlist plus operator-approved discovered hosts. Hosts seen in
+  responses or redirects are recorded as `scope.host_discovered` and are
+  never auto-approved. Approve one explicitly with a reason:
+  `lasr scope list --db lasr.db` and
+  `lasr scope approve api.example.test --reason "confirmed in scope" --db lasr.db`.
+- Shell policy: allowlisted local commands only; command substitution and
+  Python network access are rejected; `curl` and `wget` URLs are
+  scope-checked and the operator identification header is injected
+  (model-supplied copies are removed; dangerous curl flags like `-K` and
+  `--proxy` are rejected).
+- Operator secrets in tool arguments are blocked before they leave.
+- Approval modes for medium/high-risk tools: `--approval-mode auto`
+  (default: allow on loopback, ask on production when an approver is
+  configured), `ask`, `block`, or `allow` (loopback only; rejected for
+  production targets). Timeout always blocks, and an approver error fails
+  closed. There is no approve-all shortcut.
+- Kill switch: `--kill-switch PATH`; while the file exists every tool call
+  is denied with `kill_switch`.
 
 ### Browser tool (Camoufox)
 
