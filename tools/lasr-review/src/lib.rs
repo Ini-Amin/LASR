@@ -1,6 +1,8 @@
 //! Standalone, local review only. No target interaction or task execution.
 #![forbid(unsafe_code)]
 
+pub mod metrics;
+
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -161,6 +163,9 @@ struct Case {
     input_tokens: Option<u64>,
     output_tokens: Option<u64>,
     cached_input_tokens: Option<u64>,
+    label: Option<metrics::Label>,
+    context: Option<metrics::Context>,
+    cost_microusd: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -173,6 +178,7 @@ struct Input {
 
 #[derive(Debug, Serialize)]
 pub struct Summary {
+    pub metrics: metrics::Metrics,
     pub family: String,
     pub planned: usize,
     pub reported: usize,
@@ -250,6 +256,7 @@ pub fn summarize(data: &[u8]) -> Result<Summary> {
     let planned = expected.len();
     let reported = seen.len();
     Ok(Summary {
+        metrics: metrics::measure(&input.results, planned, passed + failed)?,
         family: input.family,
         planned, reported, passed, failed, errors, missing: planned - reported,
         pass_rate_all: passed as f64 / planned as f64,

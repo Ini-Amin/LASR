@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+mod dashboard;
+
 use lasr_review::{summarize, verify_evidence, verify_report, Result, MAX_BYTES};
 use std::{env, fs, io::Read, path::Path, process::ExitCode};
 
@@ -35,12 +37,17 @@ fn run() -> Result<bool> {
             println!("Evidence digest {}.", if matched {"matches"} else {"does not match"});
             Ok(matched)
         }
+        (Some("dashboard-defense"), 2) => {
+            let result = summarize(&read_local(Path::new(&args[1]))?)?;
+            println!("{}", dashboard::render(&result));
+            Ok(true)
+        }
         (Some("summarize-defense"), 2) => {
             let result = summarize(&read_local(Path::new(&args[1]))?)?;
             println!("{}", serde_json::to_string_pretty(&result).map_err(|_| "unable to serialize summary")?);
             Ok(true)
         }
-        _ => Err("usage: lasr-review verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE"),
+        _ => Err("usage: lasr-review verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE"),
     }
 }
 
