@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod dashboard;
+mod export;
 
 use lasr_review::{summarize, verify_evidence, verify_report, Result, MAX_BYTES};
 use std::{env, fs, io::Read, path::Path, process::ExitCode};
@@ -26,6 +27,26 @@ fn read_local(path: &Path) -> Result<Vec<u8>> {
 fn run() -> Result<bool> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match (args.first().and_then(|a| a.to_str()), args.len()) {
+        (Some("finalize"), 4) => {
+            let kind = args[1].to_str().ok_or("invalid report type")?;
+            let source = read_local(Path::new(&args[2]))?;
+            let report = lasr_review::privacy::finalize(kind, &source)?;
+            export::publish(Path::new(&args[3]), &report)?;
+            Ok(true)
+        }
+        (Some("preview-evidence"), 3 | 4) => {
+            let expected = args[2].to_str().ok_or("invalid digest")?;
+            let limit = match args.get(3) {
+                None => 4096,
+                Some(arg) => arg.to_str().and_then(|s| s.parse().ok()).ok_or("invalid limit")?,
+            };
+            let data = read_local(Path::new(&args[1]))?;
+            let Some(preview) = lasr_review::privacy::preview(&data, expected, limit)? else {
+                return Ok(false);
+            };
+            println!("{}", serde_json::to_string(&preview).map_err(|_| "unable to encode preview")?);
+            Ok(true)
+        }
         (Some("verify-report"), 2) => {
             let matched = verify_report(&read_local(Path::new(&args[1]))?)?;
             println!("Output digest {}. Author and source not verified.", if matched {"matches"} else {"does not match"});
@@ -47,7 +68,7 @@ fn run() -> Result<bool> {
             println!("{}", serde_json::to_string_pretty(&result).map_err(|_| "unable to serialize summary")?);
             Ok(true)
         }
-        _ => Err("usage: lasr-review verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE"),
+        _ => Err("usage: lasr-review verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE | preview-evidence FILE SHA256 [LIMIT] | finalize KIND SOURCE DEST.json"),
     }
 }
 

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod metrics;
+pub mod privacy;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
