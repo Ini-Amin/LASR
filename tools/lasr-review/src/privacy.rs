@@ -40,7 +40,7 @@ pub fn preview(data: &[u8], expected: &str, limit: usize) -> Result<Option<Previ
     }))
 }
 
-fn sensitive(name: &str) -> bool {
+pub(crate) fn sensitive(name: &str) -> bool {
     let normalized: String = name.bytes().filter(u8::is_ascii_alphanumeric)
         .map(|b| char::from(b.to_ascii_lowercase())).collect();
     ["password", "passwd", "secret", "apikey", "token", "authorization",
@@ -111,7 +111,7 @@ fn mask(v: &mut Value) -> Result<usize> {
     Ok(count)
 }
 
-fn utc(seconds: u64) -> Result<String> {
+pub(crate) fn utc(seconds: u64) -> Result<String> {
     let mut days = seconds / 86400;
     let mut year = 1970;
     while year <= 9999 {
@@ -144,7 +144,7 @@ struct Artifact<'a> {
     finalized_at: String,
 }
 
-fn canonical_hash(content: &Value) -> Result<String> {
+pub(crate) fn canonical_hash(content: &Value) -> Result<String> {
     Ok(digest(&serde_json::to_vec(content).map_err(|_| "cannot encode content")?))
 }
 

@@ -64,6 +64,17 @@ impl Local {
         assert_eq!(out.status.code(), Some(if valid {0} else {1}));
         let result: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(result["valid"], valid);
+        // Only CI opts into this oracle. Standard Cargo tests require no Python.
+        if std::env::var_os("LASR_COMPARE_LEGACY").is_some() {
+            let legacy = Command::new("python3")
+                .args(["-m", "lasr.release_gate", "--root"])
+                .arg(&self.0)
+                .output().unwrap();
+            assert_eq!(legacy.status.code(), Some(if valid {0} else {1}));
+            if !valid {
+                assert!(String::from_utf8_lossy(&legacy.stdout).contains("FAIL:"));
+            }
+        }
         assert_eq!(result["model_evaluation"], false);
         assert_eq!(result["issues"].as_array().unwrap().is_empty(), valid);
         result

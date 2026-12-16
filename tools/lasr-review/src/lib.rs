@@ -1,6 +1,8 @@
 //! Standalone, local review only. No target interaction or task execution.
 #![forbid(unsafe_code)]
 
+pub mod manifest;
+pub mod release;
 pub mod metrics;
 pub mod privacy;
 pub mod viewer;
@@ -11,9 +13,29 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fmt;
+use std::{fs, io::Read, path::Path};
 
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub type Result<T> = std::result::Result<T, &'static str>;
+
+pub fn read_local(path: &Path) -> Result<Vec<u8>> {
+    // Only operator-selected regular files from a trusted local directory.
+    let meta = fs::symlink_metadata(path).map_err(|_| "unable to inspect local file")?;
+    if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
+        return Err("input must be a regular file of at most 4 MiB");
+    }
+    let file = fs::File::open(path).map_err(|_| "unable to open local file")?;
+    if !file.metadata().map_err(|_| "unable to inspect open file")?.is_file() {
+        return Err("input must be a regular file");
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)
+        .map_err(|_| "unable to read local file")?;
+    if bytes.len() > MAX_BYTES {
+        return Err("input exceeds 4 MiB");
+    }
+    Ok(bytes)
+}
 
 pub fn digest(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))

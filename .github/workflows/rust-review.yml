@@ -26,6 +26,41 @@ jobs:
       - run: rustc --version && cargo --version
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - name: Compare release decisions and manifest hashes with Python
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE/src"
+          LASR_COMPARE_LEGACY=1 cargo test --locked --test release
+          bin=./target/release/lasr-review
+          "$bin" release-gate ../..
+          python3 -m lasr.release_gate --root ../..
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          export WORK="$work"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from lasr.observability import RunManifest
+          folder = Path(os.environ["WORK"])
+          config = {"mode": "offline", "token_budget": 10, "nested": [{"label": "café", "flag": True}]}
+          request = {"run_id": "demo", "safe_config": config, "repository_revision": "abc123"}
+          (folder / "request.json").write_text(json.dumps(request), encoding="utf-8")
+          RunManifest.create(folder / "legacy.json", **request)
+          PY
+          "$bin" verify-manifest "$work/legacy.json"
+          "$bin" create-manifest "$work/request.json" "$work/new.json"
+          "$bin" verify-manifest "$work/new.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from lasr.observability import RunManifest
+          folder = Path(os.environ["WORK"])
+          old, new = [json.loads((folder / f"{n}.json").read_text()) for n in ("legacy", "new")]
+          assert old["config_sha256"] == new["config_sha256"]
+          assert RunManifest.verify(folder / "new.json")
+          print("Both producers verified across languages. Configuration hashes match.")
+          PY
       - name: CLI smoke test
         shell: bash
         run: |

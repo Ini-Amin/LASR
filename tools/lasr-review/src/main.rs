@@ -2,31 +2,27 @@
 mod dashboard;
 mod export;
 
-use lasr_review::{summarize, verify_evidence, verify_report, Result, MAX_BYTES};
-use std::{env, fs, io::Read, path::Path, process::ExitCode};
-
-fn read_local(path: &Path) -> Result<Vec<u8>> {
-    // Only operator-selected regular files from a trusted local directory.
-    let meta = fs::symlink_metadata(path).map_err(|_| "unable to inspect local file")?;
-    if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
-        return Err("input must be a regular file of at most 4 MiB");
-    }
-    let file = fs::File::open(path).map_err(|_| "unable to open local file")?;
-    if !file.metadata().map_err(|_| "unable to inspect open file")?.is_file() {
-        return Err("input must be a regular file");
-    }
-    let mut bytes = Vec::new();
-    file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)
-        .map_err(|_| "unable to read local file")?;
-    if bytes.len() > MAX_BYTES {
-        return Err("input exceeds 4 MiB");
-    }
-    Ok(bytes)
-}
+use lasr_review::{manifest, read_local, release, summarize, verify_evidence, verify_report, Result};
+use std::{env, path::Path, process::ExitCode};
 
 fn run() -> Result<bool> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     match (args.first().and_then(|a| a.to_str()), args.len()) {
+        (Some("release-gate"), 2) => {
+            let gate = release::validate(Path::new(&args[1]))?;
+            println!("{}", serde_json::to_string_pretty(&gate).map_err(|_| "cannot encode gate result")?);
+            Ok(gate.valid)
+        }
+        (Some("verify-manifest"), 2) => {
+            let valid = manifest::verify(&read_local(Path::new(&args[1]))?)?;
+            println!("Manifest and configuration digests {}.", if valid { "match" } else { "do not match" });
+            Ok(valid)
+        }
+        (Some("create-manifest"), 3) => {
+            let bytes = manifest::create(&read_local(Path::new(&args[1]))?)?;
+            export::publish(Path::new(&args[2]), &bytes, "json")?;
+            Ok(true)
+        }
         (Some("ui"), 1) => {
             use std::io::Write;
             std::io::stdout()
@@ -84,7 +80,7 @@ fn run() -> Result<bool> {
             println!("{}", serde_json::to_string_pretty(&result).map_err(|_| "unable to serialize summary")?);
             Ok(true)
         }
-        _ => Err("usage: lasr-review ui | verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE | preview-evidence FILE SHA256 [LIMIT] | finalize KIND SOURCE DEST.json | render-report FILE DEST.html"),
+        _ => Err("usage: lasr-review ui | release-gate ROOT | create-manifest REQUEST DEST.json | verify-manifest FILE | verify-report FILE | verify-evidence FILE SHA256 | summarize-defense FILE | dashboard-defense FILE | preview-evidence FILE SHA256 [LIMIT] | finalize KIND SOURCE DEST.json | render-report FILE DEST.html"),
     }
 }
 
