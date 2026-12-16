@@ -143,6 +143,17 @@ def main() -> None:
             payload["evidence_quote"] = evidence_quote
         return rpc.call("add_note", payload)
 
+    def search_trace(query="", tool="", intent_id="", kind="", limit=10,
+                     max_snippet=400):
+        payload = {"query": query, "limit": limit, "max_snippet": max_snippet}
+        if tool:
+            payload["tool"] = tool
+        if intent_id:
+            payload["intent_id"] = intent_id
+        if kind:
+            payload["kind"] = kind
+        return rpc.call("search_trace", payload)
+
     def browser(action, **kwargs):
         return rpc.call("browser", {"action": action, **kwargs})
 
@@ -159,6 +170,7 @@ def main() -> None:
         "write_file": write_file,
         "record_finding": record_finding,
         "add_note": add_note,
+        "search_trace": search_trace,
         "browser": browser,
     }
     status = "ok"
