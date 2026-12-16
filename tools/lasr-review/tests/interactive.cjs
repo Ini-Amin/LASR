@@ -42,8 +42,7 @@ async function exercise(sample, report) {
     const transfer=new DataTransfer();
     transfer.items.add(file(sample));
     Object.defineProperty($('#picker'),'files',{value:transfer.files});
-    $('#picker').dispatchEvent(new Event('change',{bubbles:true}));
-    await new Promise(resolve=>setTimeout(resolve,150));
+    await $('#picker').onchange({target:$('#picker')});
     check(!demoMode && stats.planned===6 && stats.counts.missing===1,'load');
     check(stats.f1==='50.0%' && stats.retrieval_recall==='60.0%' &&
           stats.mean_tokens===90 && stats.mean_microusd===500,'metrics');
@@ -66,25 +65,30 @@ async function exercise(sample, report) {
       await openFile(file(bad));
       check(!$('#notice').hidden && stats.planned===6,'failed import preserves data');
     }
+    click('[data-page=history]');
+    check(document.querySelectorAll('[data-record]').length===6,'history count');
+    click('[data-record="0"]');
+    check($('#detailtitle').textContent==='Import rejected','history detail');
+    click('[data-action=close]');
     await openFile(file(report));
     check(page==='file' && $('pre').innerText.includes('[REDACTED]') &&
           !$('pre').innerText.includes('SYNTHETIC_ONLY'),'report');
     bounds();
     click('[data-action=clear]');
     click('[data-action=sample]');
-    check(stats.planned===24 && demoMode && !window.document.querySelector('pre'),'reset');
-    document.body.textContent='interactive-ok';
+    check(snapshots.length===1 && stats.planned===24 && demoMode && !window.document.querySelector('pre'),'reset');
+    document.body.setAttribute('data-check','passed');
   } catch(error) {
-    document.body.textContent='interactive-failed: '+error.message;
+    document.body.setAttribute('data-check','failed '+error.message);
   }
 }
-fs.writeFileSync(probe,app.replace('</body>',()=>'<script>('+exercise.toString()+')('+
+fs.writeFileSync(probe,app.replace('</body>',()=>'<script>window.addEventListener("load",()=>('+exercise.toString()+')('+
   JSON.stringify(sample).replaceAll('<','\\u003c')+','+
-  JSON.stringify(report).replaceAll('<','\\u003c')+')</script></body>'));
+  JSON.stringify(report).replaceAll('<','\\u003c')+'))</script></body>'));
 fs.mkdirSync('ui-checks',{recursive:true});
 for (const [width,height] of [[390,1500],[1440,1030]]) {
   const dom=chrome(probe,width,height,['--virtual-time-budget=3000','--dump-dom']);
-  if(!dom.includes('<body>interactive-ok</body>')) throw Error('UI check '+width+' '+dom.slice(-170));
+  if(!dom.includes('data-check="passed"')) throw Error('UI check '+width+' '+dom.match(/<body[^>]*>/)?.[0]);
   console.log('Interactive review OK at '+width+'px');
   chrome(source,width,height,['--screenshot='+path.resolve('ui-checks/overview-'+width+'.png')]);
 }

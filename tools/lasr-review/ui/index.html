@@ -121,7 +121,7 @@ bdi{overflow-wrap:anywhere}.stat{min-width:0}.stat strong{min-width:0}#inspector
 'use strict';
 const $=s=>document.querySelector(s);
 const paths={
- overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+ history:'M4 10a8 8 0 1 1 2 8 M4 4v6h6 M12 7v5l3 2',overview:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
  cases:'M3 4h18v16H3z M3 9h18 M3 14h18 M9 9v11',
  metrics:'M3 19V5 M3 19h18 M7 15l4-5 4 2 6-8',
  usage:'M4 20v-6h3v6z M11 20V4h3v16z M18 20V9h3v11z',
@@ -140,7 +140,7 @@ const paths={
 function icon(k){return '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="'+paths[k]+'"/></svg>'}
 function safe(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 const swatches={passed:'#242422',failed:'#d42e19',error:'#aa7850',missing:'#bdbbb3'};
-const outcomes=Object.keys(swatches), pages={overview:'Overview',cases:'Cases',metrics:'Metrics',usage:'Usage',file:'Reports'};
+const outcomes=Object.keys(swatches), pages={overview:'Overview',cases:'Cases',metrics:'Metrics',usage:'Usage',history:'History',file:'Reports'};
 const num=n=>n==null?'—':n.toLocaleString('en-US',{maximumFractionDigits:2});
 const pct=(a,b)=>b?(100*a/b).toFixed(1)+'%':'—';
 const usd=n=>n==null?'—':'$'+(n/1e6).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:6});
@@ -216,9 +216,23 @@ function summary(rows,family){
   usage:Object.fromEntries(countFields.slice(0,3).map(k=>[k,{total:measured(rows,k).length?total(rows,k):null,cases:measured(rows,k).length}]))};
 }
 let rows,stats,demoMode=true,page='overview',filter='all',query='',offset=0,mode='graph',report=null,version=0;
+let snapshots=[];
+function record(kind){
+ snapshots.unshift({kind,time:new Date().toLocaleTimeString('en-GB'),summary:stats,source:demoMode?'Demo':'Local'});
+ snapshots.length=Math.min(25,snapshots.length)
+}
+function journal(){
+ return panel('This session', '<p class="note">Last 25 actions in memory. No filenames or case IDs are retained here. Reset to demo clears this history.</p><br>'+
+ snapshots.map((entry,i)=>'<div class="stat"><div><b>'+entry.kind+'</b><div class="note">'+entry.time+' · '+entry.source+' · '+entry.summary.family+' · '+num(entry.summary.planned)+' planned</div></div><button class="link" data-record="'+i+'">Details '+icon('arrow')+'</button></div>').join(''))
+}
+function snapshot(i){
+ const entry=snapshots[i],s=entry.summary;
+ popup(entry.kind,'<p class="note">'+entry.time+' · '+entry.source+' · '+s.family+'</p>'+stat('Planned cases',num(s.planned))+stat('Completion',s.completion)+stat('F1',s.f1)+stat('Token coverage',s.token_cases+' / '+s.planned)+stat('Cost coverage',s.cost_cases+' / '+s.planned)+stat('Reported cost',usd(s.total_microusd))+
+ '<p class="note">Figures describe the dataset active at this point. Cohorts and reporting coverage may differ between snapshots.</p>')
+}
 function loadSet(v,example=false){
  const next=validate(v),info=summary(next,v.family);
- rows=next;stats=info;demoMode=example;mode='graph';report=null;go('overview')
+ rows=next;stats=info;demoMode=example;mode='graph';report=null;if(example)snapshots=[];record(example?'Demo loaded':'Results opened');go('overview')
 }
 function menu(open){document.body.classList.toggle('menu',open);$('#menu').setAttribute('aria-expanded',String(open))}
 function go(next,status='all'){
@@ -227,14 +241,14 @@ function go(next,status='all'){
 function nav(){
  const item=k=>`<button data-page="${k}" ${k===page?'aria-current="page"':''}>${icon(k)}${pages[k]}${k==='cases'?'<em>'+rows.length+'</em>':''}</button>`;
  $('#rail').innerHTML=`<div class="brand"><svg viewBox="0 0 42 34" aria-hidden="true"><path fill="#ec371f" d="M0 32 4 16h16l-4 16zM18 32l7-30h17l-5 20z"/></svg>LASR</div>
- <nav><small>Evaluation</small>${['overview','cases','metrics','usage'].map(item).join('')}<small>Documents</small>${item('file')}</nav>
+ <nav><small>Evaluation</small>${['overview','cases','metrics','usage','history'].map(item).join('')}<small>Documents</small>${item('file')}</nav>
  <div class="railfoot"><button data-action="sample">${icon('reset')}Reset to demo</button><button data-action="help">${icon('file')}File guide</button><p>${icon('lock')}Local session</p></div>`;
  $('#source').textContent=page==='file'?(report?'Local report':'Reader'):demoMode?'Demo data':'Local data';
  $('#source').classList.toggle('sample',page!=='file'&&demoMode);
  $('#crumb').textContent=pages[page]
 }
 function heading(){
- const title={overview:'Evaluation overview',cases:'Case explorer',metrics:'Quality metrics',usage:'Resource usage',file:'Report reader'}[page];
+ const title={overview:'Evaluation overview',cases:'Case explorer',metrics:'Quality metrics',usage:'Resource usage',history:'Review history',file:'Report reader'}[page];
  return `<div class="head"><div><h1>${title}</h1><p class="subtitle">${page==='file'?'Read a finalized LASR report on this device.':stats.family+' &nbsp; / &nbsp; '+num(rows.length)+' planned cases &nbsp; / &nbsp; '+(demoMode?'Synthetic example':'Imported grades')}</p></div>
  <div class="actions">${page==='file'?(report?'<button class="btn" data-action="clear">Clear report</button>':''):`<button class="btn" data-action="export">${icon('save')}Export</button>`}<button class="btn primary" data-action="open">${icon('open')}Open JSON</button></div></div>`
 }
@@ -327,7 +341,7 @@ function reader(){
  return panel('Report metadata',stat('Type',report.artifact_type)+stat('Finalized',safe(report.finalized_at))+stat('Redactions',num(report.redactions_applied))+stat('Declared output digest',safe(report.output_sha256))+'<p class="note">Preview only. The digest and author have not been verified. Use verify-report for an integrity check.</p>')+'<br>'+panel('Report content','<pre>'+safe(report.pretty)+'</pre>')
 }
 function paint(){
- nav();$('#screen').innerHTML=heading()+({overview,cases:caseTable,metrics,usage,file:reader})[page]();
+ nav();$('#screen').innerHTML=heading()+({overview,cases:caseTable,metrics,usage,history:journal,file:reader})[page]();
  if($('#table'))table()
 }
 function popup(title,body){
@@ -338,7 +352,7 @@ function inspectCase(i){
  const r=rows[i],ctx=r.context;
  const fields=stat('Outcome',state(r))+stat('Expected / predicted',r.label?String(r.label.expected)+' / '+String(r.label.predicted):'—')+stat('Input / output',num(r.input_tokens)+' / '+num(r.output_tokens))+stat('Cached input',num(r.cached_input_tokens))+stat('Recall / relevance',ctx?pct(ctx.hits,ctx.relevant)+' / '+pct(ctx.hits,ctx.selected):'—')+stat('Cost',usd(r.cost_microusd));
  const panel=$('#inspector');
- if(panel&&window.innerWidth>735&&panel.getBoundingClientRect().bottom>210){
+ if(panel&&window.innerWidth>735&&panel.getBoundingClientRect().top>=-10){
    panel.innerHTML=`<section class="panel"><div class="line">${caption('<bdi>'+safe(r.case_id)+'</bdi>')}<button class="square" data-action="dismiss" aria-label="Back to outcomes">${icon('close')}</button></div><div class="list">${fields}</div></section>`;
    panel.querySelector('button').focus({preventScroll:true});
    document.querySelectorAll('.pt').forEach(n=>n.classList.toggle('selected',Number(n.dataset.case)===i))
@@ -375,23 +389,24 @@ async function openFile(file){
     [v.source_sha256,v.output_sha256].every(h=>typeof h==='string'&&/^[a-f0-9]{64}$/.test(h))&&amount(v.redactions_applied)&&typeof v.finalized_at==='string'&&v.finalized_at.length<80,'Invalid finalized report.');
    const compact=JSON.stringify(v.content);
    const pretty=compact.length<50000?JSON.stringify(v.content,null,2):compact;
-   report={...v,pretty};go('file')
+   report={...v,pretty};record('Report opened');go('file')
   }else loadSet(v)
- }catch(error){if(current===version)alertUser(error.message||'Unable to read file.')}
+ }catch(error){if(current===version){record('Import rejected');if(page==='history')paint();alertUser(error.message||'Unable to read file.')}}
 }
 const actions={
  open(){menu(false);$('#picker').click()},
  export(){popup('Export summary','<p>Download aggregate metrics for all '+rows.length+' planned cases. Search text, case IDs, report content and row details are excluded.</p><button class="btn primary" data-action="download">'+icon('save')+'Download JSON</button>')},
- download(){save({source:demoMode?'synthetic':'imported',...stats},'LASR-summary.json');$('#detail').close()},
+ download(){save({source:demoMode?'synthetic':'imported',...stats},'LASR-summary.json');record('Summary download requested');$('#detail').close();if(page==='history')paint()},
  sample(){version++;loadSet(demo(),true)},help,example(){save(demo(),'LASR-sample.json')},
  reset(){go(page)},close(){$('#detail').close()},hide(){$('#notice').hidden=true},
  dismiss(){$('#inspector').innerHTML=breakdown();document.querySelectorAll('.selected').forEach(n=>n.classList.remove('selected'))},
  clear(){version++;report=null;go('file')}
 };
 document.addEventListener('click',e=>{
- const el=e.target.closest('[data-page],[data-action],[data-status],[data-step],[data-mode],[data-case]');if(!el)return;
+ const el=e.target.closest('[data-record],[data-page],[data-action],[data-status],[data-step],[data-mode],[data-case]');if(!el)return;
  const d=el.dataset;
- if(d.action)actions[d.action]();
+ if(d.record!=null)snapshot(Number(d.record));
+ else if(d.action)actions[d.action]();
  else if(d.page)go(d.page);
  else if(d.status)go('cases',d.status);
  else if(d.step){offset+=Number(d.step);table()}
@@ -410,7 +425,7 @@ for(const event of ['mouseover','focusin','mouseout','focusout'])document.addEve
 });
 document.addEventListener('input',e=>{if(e.target.id==='search'){query=e.target.value;offset=0;table()}});
 document.addEventListener('change',e=>{if(e.target.id==='outcome'){filter=e.target.value;offset=0;table()}});
-$('#picker').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)openFile(f)};
+$('#picker').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)return openFile(f)};
 $('#menu').innerHTML=icon('menu');$('#menu').onclick=()=>menu(!document.body.classList.contains('menu'));
 $('#veil').onclick=()=>menu(false);$('#help').onclick=help;
 window.addEventListener('dragover',e=>{e.preventDefault();if(!$('#detail').open)document.body.classList.add('drag')});
