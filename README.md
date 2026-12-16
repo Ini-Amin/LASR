@@ -37,8 +37,8 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Evidence | Append-only event history, SHA-256 blobs, snapshots, inert previews |
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
-| Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer |
+| Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, loopback traffic-recording proxy |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
 | Interface | CLI, live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, CLI steering (`lasr steer`), and standalone offline finalized-report reader |
@@ -46,7 +46,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 ## 03 Planned and will shipped. ETA 1-2 Days 
 
 - Full target-trust/deception assessment, credential protection and honeypot evasion.
-- Traffic-recording proxy for hunts. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace; its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
+- HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits; its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
 - Advanced multi-language graph analysis beyond the current Python implementation.
 - A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
@@ -228,6 +228,38 @@ confidence, reason, and next steps. The gate enforces:
   closed. There is no approve-all shortcut.
 - Kill switch: `--kill-switch PATH`; while the file exists every tool call
   is denied with `kill_switch`.
+- Never-list: built-in patterns block common operator secret paths
+  (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/lasr`, `~/.config/agent-secrets`,
+  `~/.netrc`, `~/.git-credentials`, `~/.docker/config.json`, `~/.kube/config`,
+  shell history, `/etc/shadow`, `/etc/sudoers`, `**/.env`) and destructive
+  commands (`rm -rf /`, `shutdown`, `mkfs`, `dd of=/dev/`, fork bombs) for
+  shell, file tools, and HTTP/browser hosts. Extend it with
+  `--never-list PATH` (text `path:`, `cmd:`, `host:` lines or JSON with
+  `paths`/`commands`/`hosts`); built-in defaults always stay active. Pattern
+  matching is best-effort defense in depth, not an OS sandbox: a shell script
+  can still construct paths dynamically.
+- Sandbox limits: `--sandbox-limits PATH` accepts JSON with `cpu_seconds`,
+  `memory_bytes`, `file_size_bytes`, `open_files`, `processes` (optional),
+  and `max_output_bytes`. Shell commands run under POSIX `ulimit` limits and
+  output caps; `execute_code` children receive the same resource limits.
+  These limit accidents and runaway commands; they are not container or OS
+  isolation.
+
+### Loopback traffic-recording proxy
+
+`lasr hunt --record-proxy` starts a loopback-only forward proxy
+(`127.0.0.1`, ephemeral port by default; `--proxy-port` to pin) and routes
+`http_request` and shell `curl`/`wget` traffic through it. The proxy enforces
+the same scope allowlist, approved-host registry, never-list hosts, and
+operator identification header (model-supplied copies are overwritten). Each
+HTTP exchange appends `proxy.request` and `proxy.response` events with
+redacted headers (`Authorization`, `Cookie`, `Set-Cookie`, API-key headers,
+and operator secret values), body SHA-256 hashes pointing at evidence blobs,
+status, duration, and truncation flag. Denials append `proxy.denied`; upstream
+failures append `proxy.error`. HTTPS `CONNECT` tunnels are relayed without TLS
+interception and recorded as `proxy.tunnel_started` / `proxy.tunnel_closed`
+metadata (host, port, byte counts, duration, truncation). The proxy is a
+recording aid, not a sandbox; the browser tool is not proxied.
 
 ### Live loopback dashboard and operator steering
 
@@ -480,9 +512,10 @@ Limits: 20,000 char scripts, 50 inner calls per script
 char stdout back to the model with the full output in an evidence blob.
 Script stdout is treated as untrusted target content and scanned like
 any tool result. `--codemode off` (or `LASR_CODEMODE=off`) removes the
-tool and is the baseline path. Honest limit: AST checks and restricted
-builtins are defense in depth, not a sandbox; scripts run with operator
-privileges, the same trust level as the shell tool today.
+tool and is the baseline path. Honest limit: AST checks, restricted
+builtins, and POSIX resource limits are defense in depth, not a sandbox;
+scripts run with operator privileges, the same trust level as the shell
+tool today.
 
 Measured locally against a loopback lab (20 path enumeration, 2 KB
 bodies): baseline tool results entering context totalled 49,140 chars

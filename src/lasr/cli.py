@@ -138,6 +138,17 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--control-dir",
                       help="operator control queue directory for approvals and "
                            "steering (default <db>.control)")
+    hunt.add_argument("--never-list",
+                      help="custom never-list file (paths, commands, hosts); "
+                           "built-in defaults always stay active")
+    hunt.add_argument("--sandbox-limits",
+                      help="JSON sandbox limits file (CPU, memory, file size, "
+                           "open files, processes, output cap)")
+    hunt.add_argument("--record-proxy", action="store_true",
+                      help="start a loopback traffic-recording proxy and route "
+                           "tool HTTP/shell traffic through it")
+    hunt.add_argument("--proxy-port", type=int, default=0,
+                      help="loopback port for the recording proxy (0 = ephemeral)")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -998,7 +1009,11 @@ def main() -> None:
                 circuit_failure_threshold=args.circuit_failure_threshold,
                 circuit_cooldown_seconds=args.circuit_cooldown,
                 skills_dir=args.skills_dir,
-                control_dir=args.control_dir)
+                control_dir=args.control_dir,
+                never_list_path=args.never_list,
+                sandbox_limits_path=args.sandbox_limits,
+                record_proxy=args.record_proxy,
+                proxy_port=args.proxy_port)
             fallback_spec = resolve_fallback_provider(args)
             fallback_provider = (_provider_from_spec(fallback_spec, args.llm_timeout)
                                  if fallback_spec is not None else None)

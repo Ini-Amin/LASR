@@ -30,6 +30,8 @@ from .codemode_child import check_script
 from .blackboard import Blackboard, BlackboardError
 from .gate import ExecutionGate, HostRegistry, ShellPolicy
 from .output import OutputChokePoint
+from .proxy import ForcedProxyHandler
+from .runtime_security import NeverList, SandboxLimits
 from .secret_hygiene import (contains_operator_secret, redact_value,
                              sanitized_shell_env)
 from .store import EventStore
@@ -387,6 +389,9 @@ class ToolExecutor:
     output: Any = None
     blackboard: Any = None
     disk_budget: Any = None
+    never_list: Any = None
+    sandbox_limits: Any = None
+    proxy_url: str | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -398,6 +403,8 @@ class ToolExecutor:
         if self.blackboard is None:
             self.blackboard = Blackboard(store=self.store, run_id=self.run_id,
                                          entries=self.notes)
+        if self.sandbox_limits is None:
+            self.sandbox_limits = SandboxLimits()
         if self.gate is None:
             self.gate = ExecutionGate(
                 store=self.store, run_id=self.run_id, scope=self.scope,
@@ -406,7 +413,8 @@ class ToolExecutor:
                 approval_timeout=self.approval_timeout,
                 approver=self.approver,
                 kill_switch_path=self.kill_switch_path,
-                host_registry=self.host_registry)
+                host_registry=self.host_registry,
+                never_list=self.never_list)
         if self.browser is not None and getattr(self.browser, "host_registry", None) is None:
             self.browser.host_registry = self.gate.host_registry
 
@@ -678,7 +686,9 @@ class ToolExecutor:
         status, result, error, result_error = "ok", None, "", ""
         deadline = started + timeout
         try:
-            proc.stdin.write(json.dumps({"code": code, "timeout": timeout}) + "\n")
+            proc.stdin.write(json.dumps({
+                "code": code, "timeout": timeout,
+                "sandbox": self.sandbox_limits.to_dict()}) + "\n")
             proc.stdin.flush()
             # Raw fd reads with manual line buffering: a buffered readline
             # can hide already-read lines from select and deadlock the RPC.
@@ -828,7 +838,11 @@ class ToolExecutor:
                     return None
                 return super().redirect_request(req, fp, code, msg, hdrs, newurl)
 
-        opener = urllib.request.build_opener(_RedirectHandler())
+        handlers: list[Any] = []
+        if self.proxy_url:
+            handlers.append(ForcedProxyHandler(self.proxy_url))
+        handlers.append(_RedirectHandler())
+        opener = urllib.request.build_opener(*handlers)
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         started = time.monotonic()
         try:
@@ -867,6 +881,13 @@ class ToolExecutor:
         env = sanitized_shell_env()
         env["LASR_RUN_ID"] = self.run_id
         env["LASR_WORKSPACE"] = str(self.workspace)
+        if self.proxy_url:
+            for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+                env[key] = self.proxy_url
+            env.pop("no_proxy", None)
+            env.pop("NO_PROXY", None)
+        limits = self.sandbox_limits
+        command = limits.shell_prefix() + command
         started = time.monotonic()
         # Own session/process group plus closed stdin. subprocess.run
         # timeout only kills the shell; a child script or interactive
@@ -899,12 +920,13 @@ class ToolExecutor:
                 except subprocess.TimeoutExpired:
                     stdout = stdout or ""
                     stderr = stderr or ""
+        max_chars = min(MAX_SHELL_CHARS, int(limits.max_output_bytes))
         result = {"exit_code": exit_code, "timed_out": timed_out,
                   "status": "timeout" if timed_out else "ok",
                   "timeout_seconds": timeout,
-                  "stdout": stdout[:MAX_SHELL_CHARS], "stderr": stderr[:MAX_SHELL_CHARS],
-                  "stdout_truncated": len(stdout) > MAX_SHELL_CHARS,
-                  "stderr_truncated": len(stderr) > MAX_SHELL_CHARS,
+                  "stdout": stdout[:max_chars], "stderr": stderr[:max_chars],
+                  "stdout_truncated": len(stdout) > max_chars,
+                  "stderr_truncated": len(stderr) > max_chars,
                   "elapsed_seconds": round(time.monotonic() - started, 3)}
         result["evidence_sha256"] = self.store.put_evidence(
             (f"status={'timeout' if timed_out else 'ok'} "

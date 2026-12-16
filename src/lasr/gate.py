@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
+from .runtime_security import NeverList
 from .secret_hygiene import contains_operator_secret
 from .url_policy import AmbiguousURLError, parse_strict_url, strict_url_allowed
 
@@ -413,7 +414,8 @@ class ExecutionGate:
                  approver: Callable[[dict[str, Any]], Any] | None = None,
                  kill_switch_path: str | Path | None = None,
                  host_registry: HostRegistry | None = None,
-                 shell_policy: ShellPolicy | None = None):
+                 shell_policy: ShellPolicy | None = None,
+                 never_list: NeverList | None = None):
         if approval_mode not in APPROVAL_MODES:
             raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
         self.store = store
@@ -423,6 +425,7 @@ class ExecutionGate:
         self.workspace = Path(workspace)
         self.host_registry = host_registry or HostRegistry(store, run_id)
         self.shell_policy = shell_policy or ShellPolicy()
+        self.never_list = never_list or NeverList.default()
         self.kill_switch_path = Path(kill_switch_path) if kill_switch_path else None
         production = scope_is_production(getattr(scope, "allowed_hosts", ()))
         if approval_mode == "allow" and production:
@@ -495,6 +498,34 @@ class ExecutionGate:
                                     ["use declared test accounts, not operator env secrets"],
                                     effective, error="operator_secret_blocked",
                                     message=f"argument contains operator secret {leaked}; blocked")
+
+        violation = None
+        if tool == "shell":
+            violation = self.never_list.check_shell(
+                str(args.get("command") or ""), cwd=self.workspace)
+        elif tool in {"read_file", "write_file"}:
+            violation = self.never_list.check_path(
+                str(args.get("path") or ""), cwd=self.workspace)
+        elif tool in {"http_request", "browser"}:
+            url = str(args.get("url") or "")
+            if url:
+                host = ""
+                try:
+                    host = parse_strict_url(url).host
+                except AmbiguousURLError:
+                    host = urlsplit(url).hostname or ""
+                violation = self.never_list.check_host(host)
+        if violation is not None:
+            signals.append({"signal": "never_list_violation", "weight": 1.0,
+                            "detail": violation.message,
+                            "kind": violation.kind,
+                            "pattern": violation.pattern})
+            return GateDecision(
+                tool, risk, "deny", signals, 1.0, "never_list_violation",
+                ["avoid never-list paths, commands, and hosts; extend the list "
+                 "with --never-list"],
+                effective, error="never_list_violation",
+                message=violation.message)
 
         if tool == "http_request":
             url = str(args.get("url") or "")
