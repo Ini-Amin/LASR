@@ -29,6 +29,7 @@ from urllib.parse import parse_qsl, urlsplit
 from .codemode_child import check_script
 from .blackboard import Blackboard, BlackboardError
 from .gate import ExecutionGate, HostRegistry, ShellPolicy
+from .leases import LeaseConflict
 from .output import OutputChokePoint
 from .proxy import ForcedProxyHandler
 from .runtime_security import NeverList, SandboxLimits
@@ -392,6 +393,9 @@ class ToolExecutor:
     never_list: Any = None
     sandbox_limits: Any = None
     proxy_url: str | None = None
+    lease_manager: Any = None
+    lease_owner: str = "tool"
+    lease_ttl_seconds: float = 30.0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -957,10 +961,30 @@ class ToolExecutor:
         if len(content.encode()) > MAX_FILE_BYTES:
             return {"error": "too_large", "max_bytes": MAX_FILE_BYTES}
         path = self._confined(str(args.get("path") or ""))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content, encoding="utf-8")
-        return {"path": str(path.relative_to(self.workspace.resolve())),
-                "byte_length": len(content.encode())}
+        relative = path.relative_to(self.workspace.resolve()).as_posix()
+        lease: dict[str, Any] | None = None
+        if self.lease_manager is not None:
+            context = context or {}
+            owner = str(context.get("worker_id") or context.get("role")
+                        or self.lease_owner)
+            try:
+                lease = self.lease_manager.acquire(
+                    relative, owner, self.lease_ttl_seconds)
+            except LeaseConflict as exc:
+                self.store.append("hunt.lease_conflict", {
+                    "run_id": self.run_id, "resource": relative,
+                    "owner": owner, "holder": exc.owner,
+                    "expires_at": exc.expires_at})
+                return {"error": "lease_conflict", "resource": relative,
+                        "holder": exc.owner, "expires_at": exc.expires_at,
+                        "message": f"resource {relative} is leased by {exc.owner}"}
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+        finally:
+            if lease is not None:
+                self.lease_manager.release(relative, lease["token"])
+        return {"path": relative, "byte_length": len(content.encode())}
 
     # -- findings / notes ---------------------------------------------------
     def _record_finding(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:

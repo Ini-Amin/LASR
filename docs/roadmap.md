@@ -85,7 +85,7 @@ Safety boundary: no stealth, anti-detection, honeypot bypass, deception evasion,
 
 Goal: improve source understanding and context efficiency before building the autonomous execution loop.
 
-- [ ] Add multi-language parsing frontends, prioritized by supported benchmark/task demand.
+- [~] Add multi-language parsing frontends, prioritized by supported benchmark/task demand. (Lexical Tree-sitter frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby ship when optional grammars are installed; semantic resolution remains open.)
 - [ ] Extend CodeGraph with module/import resolution, cross-file symbol relationships and conservative call resolution.
 - [ ] Add optional CFG, data-flow and taint-analysis integrations behind isolated, auditable adapters.
 - [ ] Add incremental invalidation for changed files, dependent symbols, derived findings and evidence references.
@@ -108,7 +108,7 @@ Goal: turn the runtime and intelligence layers into a bounded, evidence-first re
 - [ ] Require immutable evidence references and independent verification before a candidate finding can become verified.
 - [ ] Add human approval gates for actions outside the default read-only policy.
 - [ ] Generate report drafts from verified findings and apply redaction only at explicit finalization.
-- [ ] Test interruption recovery, duplicate actions, scope violations, prompt injection, budget exhaustion and evidence integrity.
+- [~] Test interruption recovery, duplicate actions, scope violations, prompt injection, budget exhaustion and evidence integrity. (Event-store session resume for single and team modes ships with hermetic tests; full interruption recovery and duplicate-action coverage remain open.)
 - [ ] Complete acceptance tests and Discriminator Review before marking P7 SHIPPED.
 
 ## P8 — Sec-ACE Integration & Evaluation · PLANNED
@@ -133,6 +133,10 @@ See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
 - Operator protection: inert previews, private finalized-report export and local digest inspection.
 - Runtime security: never-list patterns, POSIX sandbox limits for shell and codemode children, and a loopback traffic-recording proxy for HTTP and shell traffic (HTTPS CONNECT metadata only; browser not proxied). These are defense in depth, not OS isolation.
 - Interface: standalone offline report reader, loopback live hunt dashboard (`lasr dashboard`) and CLI steering; not a full operational web UI or agent runtime.
+- Beginner path and safety lab: loopback `lasr safety-lab` fixtures, offline scripted `lasr safety-demo`, and `lasr quickstart`; practice target, not a vulnerability benchmark.
+- Session resume: `lasr sessions list|show` and `lasr hunt --resume RUN_ID` reconstruct single and team state from the event store; in-flight tool calls are not replayed.
+- Local records and coordination: hash-chained `lasr benchmark --record` ledger with `lasr benchmark-records verify|list`, read-only `lasr diff-identity`, and cooperative SQLite mutation leases for `write_file`.
+- CodeGraph frontends: optional Tree-sitter lexical parsers for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby alongside Python; missing grammars are skipped and reported. Not a semantic CPG.
 - Defensive evaluation: imported-result accounting with separate denominators for missing input, output and cached token measurements. No official Sec-ACE run is claimed.
 
 See docs/reviews/local-report-reader-review.md. P5–P8 remain PLANNED.

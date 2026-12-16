@@ -34,6 +34,7 @@ from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt
 from .delivery import finalize_delivery
 from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
+from .leases import MutationLeaseManager
 from .llm import LLMError
 from .dashboard import ControlPlane, SteeringController
 from .proxy import RecordingProxy
@@ -302,6 +303,7 @@ class TeamSummary:
     settlement: dict[str, Any] = field(default_factory=dict)
     provider_health: dict[str, Any] = field(default_factory=dict)
     runtime: dict[str, Any] = field(default_factory=dict)
+    resumed_from: str = ""
 
     @property
     def budget_stop_reason(self) -> str:
@@ -311,7 +313,8 @@ class TeamSummary:
         return {
             "run_id": self.run_id, "status": self.status, "mode": self.mode,
             "goal": self.goal, "target": self.target, "scope": self.scope,
-            "workspace": self.workspace, "rounds": self.rounds, "steps": self.steps,
+            "workspace": self.workspace, "resumed_from": self.resumed_from,
+            "rounds": self.rounds, "steps": self.steps,
             "llm_calls": self.llm_calls, "tool_calls": self.tool_calls,
             "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
             "usage_estimated": self.usage_estimated,
@@ -368,7 +371,15 @@ class TeamEngine:
         self.scope = HuntScope.build(config.target, config.scope)
         self.identify = parse_identify_header(config.identify)
         self.run_id = uuid.uuid4().hex[:12]
-        workspace = Path(config.workspace) if config.workspace else Path("lasr-runs") / self.run_id
+        self.resume_state: dict[str, Any] | None = None
+        if config.resume_run_id:
+            from .sessions import load_run_state
+            self.resume_state = load_run_state(store, config.resume_run_id)
+            self.run_id = self.resume_state["run_id"]
+        workspace = (Path(config.workspace) if config.workspace
+                     else (Path(self.resume_state["workspace"])
+                           if self.resume_state and self.resume_state.get("workspace")
+                           else Path("lasr-runs") / self.run_id))
         self.ledger = BudgetLedger(store)
         self._ledger_lock = threading.Lock()
         self.prices = PriceTable.load(config.prices_file)
@@ -410,7 +421,13 @@ class TeamEngine:
             kill_switch_path=config.kill_switch_path,
             disk_budget=self.disk,
             never_list=self.never_list,
-            sandbox_limits=self.sandbox_limits)
+            sandbox_limits=self.sandbox_limits,
+            lease_manager=MutationLeaseManager(store.path),
+            lease_owner="worker")
+        if self.resume_state:
+            self.tools.findings = [dict(f) for f in self.resume_state["findings"]]
+            self.tools.held_findings = [dict(f) for f in self.resume_state["held_findings"]]
+            self.tools.notes[:] = [dict(n) for n in self.resume_state["notes"]]
         self.proxy: RecordingProxy | None = None
         if config.record_proxy:
             self.proxy = RecordingProxy(
@@ -429,6 +446,25 @@ class TeamEngine:
         self.extra_planner_tools = extra_planner_tools or []
         self.extra_planner_tool_handler = extra_planner_tool_handler
         self.intents: list[Intent] = []
+        if self.resume_state:
+            for raw in self.resume_state["intents"]:
+                status = str(raw.get("status") or "pending")
+                if status == "running":
+                    status = "pending"
+                self.intents.append(Intent(
+                    id=str(raw.get("id") or ""),
+                    title=str(raw.get("title") or ""),
+                    instruction=str(raw.get("instruction") or ""),
+                    reason=str(raw.get("reason") or ""),
+                    skill=str(raw.get("skill") or ""),
+                    specialist=str(raw.get("specialist") or ""),
+                    depends_on=tuple(raw.get("depends_on") or ()),
+                    blocked_reason=str(raw.get("blocked_reason") or ""),
+                    status=status,
+                    attempts=int(raw.get("attempts") or 0),
+                    facts_written=int(raw.get("facts_written") or 0),
+                    result_summary=str(raw.get("result_summary") or ""),
+                    error=str(raw.get("error") or "")))
         self._intents_lock = threading.Lock()
         self._stats_lock = threading.Lock()
         self._role_stats = {
@@ -1288,6 +1324,25 @@ class TeamEngine:
             max_llm_calls=config.max_llm_calls or config.max_steps,
             max_tool_calls=config.max_tool_calls,
             deadline=started + config.timeout_seconds)
+        prior_rounds = 0
+        if self.resume_state:
+            counters = self.resume_state["counters"]
+            prior_summary = self.resume_state.get("summary") or {}
+            summary.resumed_from = self.resume_state["run_id"]
+            summary.rounds = counters["rounds"]
+            prior_rounds = counters["rounds"]
+            summary.goal_proven = bool(prior_summary.get("goal_proven"))
+            summary.final_message = str(prior_summary.get("final_message") or "")
+            budget.llm_calls = counters["llm_calls"]
+            budget.tool_calls = counters["tool_calls"]
+            self._usage_estimated = bool(counters["usage_estimated"])
+            for role, raw in (self.resume_state.get("per_role") or {}).items():
+                current = self._role_stats.get(role, _RoleStats())
+                self._role_stats[role] = _RoleStats(
+                    model=str(raw.get("model") or current.model),
+                    llm_calls=int(raw.get("llm_calls") or 0),
+                    input_tokens=int(raw.get("input_tokens") or 0),
+                    output_tokens=int(raw.get("output_tokens") or 0))
         self._budget_ref = budget
         self._write_status()
         self._safe_append("hunt.started", {
@@ -1310,10 +1365,19 @@ class TeamEngine:
                         "timeout_seconds": config.timeout_seconds,
                         "max_cost_usd": config.max_cost_usd},
             "workspace": str(self.tools.workspace)})
+        if self.resume_state:
+            self._safe_append("hunt.resumed", {
+                "run_id": self.run_id, "mode": "team",
+                "previous_status": self.resume_state["status"],
+                "counters": self.resume_state["counters"],
+                "intents": len(self.resume_state["intents"]),
+                "findings": len(self.resume_state["findings"]),
+                "held_findings": len(self.resume_state["held_findings"]),
+                "notes": len(self.resume_state["notes"])})
         self._disk_event("start")
         no_progress_rounds = 0
         try:
-            for round_number in range(1, config.max_rounds + 1):
+            for round_number in range(prior_rounds + 1, config.max_rounds + 1):
                 summary.rounds = round_number
                 self._apply_steering(budget)
                 if budget.stop_reason:
