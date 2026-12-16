@@ -369,13 +369,15 @@ class ToolExecutor:
     host_registry: Any = None
     output: Any = None
     blackboard: Any = None
+    disk_budget: Any = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
         if self.output is None:
-            self.output = OutputChokePoint(self.workspace)
+            self.output = OutputChokePoint(self.workspace,
+                                           disk_budget=self.disk_budget)
         if self.blackboard is None:
             self.blackboard = Blackboard(store=self.store, run_id=self.run_id,
                                          entries=self.notes)

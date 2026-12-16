@@ -10,16 +10,22 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from .budget import BudgetLedger
+from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt
 from .delivery import finalize_delivery
 from .llm import LLMError
+from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
+                          DiskBudget, PriceTable, UsageTracker,
+                          UsageTrackingProvider, provider_health,
+                          settlement_messages, settlement_record,
+                          wrap_provider)
 from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
 from .secret_hygiene import redact_value
@@ -148,6 +154,16 @@ class HuntConfig:
     reviewer_enabled: bool = True
     reviewer_max_calls: int = 4
     reviewer_batch_size: int = 10
+    max_cost_usd: float | None = None
+    prices_file: str | Path | None = None
+    max_workspace_bytes: int | None = 256 * 1024 * 1024
+    max_db_bytes: int | None = 512 * 1024 * 1024
+    max_spill_files: int = 200
+    min_free_disk_bytes: int = 0
+    settlement_enabled: bool = True
+    provider_max_concurrency: int = 4
+    circuit_failure_threshold: int = 3
+    circuit_cooldown_seconds: float = 30.0
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -184,6 +200,20 @@ class HuntConfig:
             raise ValueError("reviewer_max_calls must be >= 0")
         if self.reviewer_batch_size < 1:
             raise ValueError("reviewer_batch_size must be positive")
+        if self.max_cost_usd is not None and self.max_cost_usd < 0:
+            raise ValueError("max_cost_usd must be >= 0")
+        if self.max_workspace_bytes is not None and self.max_workspace_bytes < 0:
+            raise ValueError("max_workspace_bytes must be >= 0")
+        if self.max_db_bytes is not None and self.max_db_bytes < 0:
+            raise ValueError("max_db_bytes must be >= 0")
+        if self.max_spill_files < 0 or self.min_free_disk_bytes < 0:
+            raise ValueError("disk limits must be >= 0")
+        if self.provider_max_concurrency < 0:
+            raise ValueError("provider_max_concurrency must be >= 0")
+        if self.circuit_failure_threshold < 1:
+            raise ValueError("circuit_failure_threshold must be >= 1")
+        if self.circuit_cooldown_seconds < 0:
+            raise ValueError("circuit_cooldown_seconds must be >= 0")
 
 
 @dataclass
@@ -212,6 +242,13 @@ class HuntSummary:
     reviewer: dict[str, Any] = field(default_factory=dict)
     delivery: dict[str, Any] = field(default_factory=dict)
     delivery_completeness: dict[str, Any] = field(default_factory=dict)
+    cost_usd: float = 0.0
+    usd: dict[str, Any] = field(default_factory=dict)
+    disk: dict[str, Any] = field(default_factory=dict)
+    degraded: bool = False
+    degradations: list[dict[str, Any]] = field(default_factory=list)
+    settlement: dict[str, Any] = field(default_factory=dict)
+    provider_health: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -228,6 +265,13 @@ class HuntSummary:
             "reviewer": self.reviewer,
             "delivery": self.delivery,
             "delivery_completeness": self.delivery_completeness,
+            "cost_usd": self.cost_usd,
+            "usd": self.usd,
+            "disk": self.disk,
+            "degraded": self.degraded,
+            "degradations": self.degradations,
+            "settlement": self.settlement,
+            "provider_health": self.provider_health,
         }
 
 
@@ -242,25 +286,90 @@ CODEMODE_GUIDANCE = """
 
 class HuntEngine:
     def __init__(self, provider: Any, store: EventStore, config: HuntConfig, *,
-                 reviewer_provider: Any = None, repair_provider: Any = None):
-        self.provider = provider
+                 reviewer_provider: Any = None, repair_provider: Any = None,
+                 fallback_provider: Any = None):
         self.store = store
         self.config = config
-        self.reviewer_provider = reviewer_provider
-        self.repair_provider = (repair_provider if repair_provider is not None
-                                else reviewer_provider)
         self.scope = HuntScope.build(config.target, config.scope)
         self.identify = parse_identify_header(config.identify)
         self.run_id = uuid.uuid4().hex[:12]
         workspace = Path(config.workspace) if config.workspace else Path("lasr-runs") / self.run_id
+        self.ledger = BudgetLedger(store)
+        self.prices = PriceTable.load(config.prices_file)
+        self.usage = UsageTracker(self.ledger, self.run_id, self.prices,
+                                  max_cost_usd=config.max_cost_usd, store=store)
+        self.disk = DiskBudget(workspace, db_path=store.path,
+                               max_workspace_bytes=config.max_workspace_bytes,
+                               max_db_bytes=config.max_db_bytes,
+                               max_spill_files=config.max_spill_files,
+                               min_free_bytes=config.min_free_disk_bytes,
+                               store=store)
+        self.degrade = DegradationLog(store, self.run_id)
+        self._disk_pressure = False
+        self._breaker = CircuitBreaker(
+            failure_threshold=config.circuit_failure_threshold,
+            cooldown_seconds=config.circuit_cooldown_seconds)
+        self._fallback_provider = fallback_provider
+        self.provider = self._wrap_provider(provider, "single")
+        self.reviewer_provider = self._wrap_provider(reviewer_provider, "reviewer")
+        self.repair_provider = self._wrap_provider(
+            repair_provider if repair_provider is not None else reviewer_provider,
+            "repair")
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
                                   scope=self.scope, identify=self.identify,
                                   codemode_enabled=bool(config.codemode),
                                   codemode_max_inner_calls=config.codemode_max_inner_calls,
                                   approval_mode=config.approval_mode,
                                   approval_timeout=config.approval_timeout,
-                                  kill_switch_path=config.kill_switch_path)
-        self.ledger = BudgetLedger(store)
+                                  kill_switch_path=config.kill_switch_path,
+                                  disk_budget=self.disk)
+
+    def _on_provider_event(self, event: str, payload: dict[str, Any]) -> None:
+        try:
+            self.store.append(event, {"run_id": self.run_id, **payload})
+        except Exception:
+            pass
+        if event in {"provider.circuit_open", "provider.fallback_used",
+                     "provider.fallback_failed"}:
+            self.degrade.record(event, "provider_fallback",
+                                payload.get("error", payload.get("primary_error", "")))
+
+    def _wrap_provider(self, provider: Any, role: str) -> Any:
+        if provider is None:
+            return None
+        wrapped = wrap_provider(
+            provider,
+            max_concurrency=self.config.provider_max_concurrency,
+            fallback=self._fallback_provider,
+            breaker=self._breaker,
+            on_event=self._on_provider_event,
+            enable_breaker=self.config.circuit_failure_threshold > 0)
+        return UsageTrackingProvider(wrapped, self.usage, role=role)
+
+    def _safe_append(self, event_type: str, payload: dict[str, Any]) -> bool:
+        try:
+            self.store.append(event_type, payload)
+            return True
+        except Exception as exc:
+            self.degrade.record("event_append_failed", "continue",
+                                f"{event_type}: {type(exc).__name__}: {exc}")
+            return False
+
+    def _disk_event(self, stage: str) -> Any:
+        try:
+            cleaned = self.disk.cleanup()
+        except Exception:
+            cleaned = {"files": 0, "bytes": 0}
+        status = self.disk.status()
+        self._safe_append("hunt.disk", {
+            "run_id": self.run_id, "stage": stage,
+            "status": status.to_dict(), "cleanup": cleaned})
+        if status.over_budget:
+            self._disk_pressure = True
+            self.degrade.record(
+                "disk_budget_exceeded", "cleanup",
+                f"workspace={status.workspace_bytes} db={status.db_bytes}")
+        return status
 
     # -- context management -------------------------------------------------
     def _compact(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -272,31 +381,49 @@ class HuntEngine:
             raise RuntimeError("llm budget exhausted")
         summary.llm_calls += 1
 
+    def _record_call(self, role: str, provider: Any, response: Any, *,
+                     step: int = 0, tool_calls: bool = True) -> None:
+        self.store.append("hunt.llm_call", {
+            "run_id": self.run_id, "step": step, "role": role,
+            "model": response.model or getattr(provider, "model", ""),
+            "finish_reason": response.finish_reason,
+            "content": response.content[:8000],
+            "tool_calls": ([{"name": c.name, "arguments": c.arguments}
+                            for c in response.tool_calls]
+                           if tool_calls else []),
+            "input_tokens": response.input_tokens,
+            "output_tokens": response.output_tokens,
+            "usage_estimated": response.usage_estimated})
+
+    def _call_provider(self, role: str, provider: Any,
+                       messages: list[dict[str, Any]],
+                       tools: list[dict[str, Any]] | None, *,
+                       step: int = 0,
+                       reserve: Callable[[], None] | None = None,
+                       tool_calls: bool = True) -> Any:
+        if reserve is not None:
+            reserve()
+        response = provider.chat(messages, tools)
+        self._record_call(role, provider, response, step=step,
+                          tool_calls=tool_calls)
+        return response
+
     def _aux_on_call(self, summary: HuntSummary, role: str, provider: Any,
                      response: Any, messages: list[dict[str, Any]]) -> None:
         summary.input_tokens += response.input_tokens
         summary.output_tokens += response.output_tokens
         summary.usage_estimated = summary.usage_estimated or response.usage_estimated
-        model = response.model or getattr(provider, "model", "")
-        self.store.append("hunt.llm_call", {
-            "run_id": self.run_id, "step": summary.steps, "role": role,
-            "model": model, "finish_reason": response.finish_reason,
-            "content": response.content[:8000], "tool_calls": [],
-            "input_tokens": response.input_tokens,
-            "output_tokens": response.output_tokens,
-            "usage_estimated": response.usage_estimated})
-        self.ledger.record(
-            self.run_id, getattr(provider, "name", "llm"),
-            model or getattr(provider, "model", "unknown"),
-            input_tokens=response.input_tokens, output_tokens=response.output_tokens,
-            cached_input_tokens=response.cached_input_tokens, cost_usd=0.0,
-            metadata={"usage_estimated": response.usage_estimated,
-                      "role": role, "step": summary.steps})
+        self._record_call(role, provider, response, step=summary.steps,
+                          tool_calls=False)
 
     def _run_reviewer(self, summary: HuntSummary) -> None:
         if self.reviewer_provider is None or not self.config.reviewer_enabled:
             return
         if not self.tools.findings:
+            return
+        if self._disk_pressure:
+            self.degrade.record("disk_budget_exceeded", "skip_reviewer",
+                                "reviewer skipped under disk pressure")
             return
         from .reviewer import FalsificationReviewer, collect_intent_traces
         traces = collect_intent_traces(self.store, self.run_id)
@@ -307,12 +434,75 @@ class HuntEngine:
                 summary, "reviewer", self.reviewer_provider, response, messages),
             max_calls=self.config.reviewer_max_calls,
             batch_size=self.config.reviewer_batch_size)
-        result = reviewer.review_and_apply(self.tools, list(self.tools.findings),
-                                           intent_traces=traces)
-        self.store.append("hunt.reviewer", {
+        try:
+            result = reviewer.review_and_apply(self.tools, list(self.tools.findings),
+                                               intent_traces=traces)
+        except Exception as exc:
+            self.degrade.record("reviewer_failed", "skip_reviewer",
+                                f"{type(exc).__name__}: {exc}")
+            return
+        self._safe_append("hunt.reviewer", {
             "run_id": self.run_id, "counts": result["counts"],
             "decisions": len(result["decisions"]),
             "reviewer_model": getattr(self.reviewer_provider, "model", "")})
+
+    def _settlement_snapshot(self, summary: HuntSummary) -> str:
+        data = {
+            "status": summary.status,
+            "findings": [{"title": f.get("title", ""),
+                          "severity": f.get("severity", ""),
+                          "status": f.get("status", "")}
+                         for f in self.tools.findings],
+            "held_findings": [{"title": f.get("title", ""),
+                               "severity": f.get("severity", ""),
+                               "held_reason": f.get("held_reason", "")}
+                              for f in self.tools.held_findings],
+            "notes": [str(n.get("text", ""))[:200]
+                      for n in self.tools.notes[-20:]],
+        }
+        return json.dumps(data, indent=1)[:12000]
+
+    def _settlement_turn(self, summary: HuntSummary) -> dict[str, Any]:
+        if not self.config.settlement_enabled:
+            return settlement_record(attempted=False, status="skipped",
+                                     reason="disabled")
+        if summary.status == "finished":
+            return settlement_record(attempted=False, status="skipped",
+                                     reason="finished")
+        limit = self.config.max_llm_calls or self.config.max_steps
+        if summary.llm_calls >= limit:
+            return settlement_record(attempted=False, status="skipped",
+                                     reason="no_llm_budget")
+        messages = settlement_messages(
+            goal=self.config.goal, target=self.config.target,
+            status=summary.status, snapshot=self._settlement_snapshot(summary),
+            error=summary.error)
+        try:
+            response = self._call_provider(
+                "settlement", self.provider, messages, [],
+                step=summary.steps,
+                reserve=lambda: self._aux_reserve(summary), tool_calls=False)
+        except Exception as exc:
+            result = settlement_record(
+                attempted=True, status="failed", reason="provider_error",
+                model=getattr(self.provider, "model", ""),
+                error=f"{type(exc).__name__}: {exc}", llm_calls=1)
+            self.degrade.record("settlement_failed", "skip_settlement",
+                                result["error"])
+        else:
+            summary.input_tokens += response.input_tokens
+            summary.output_tokens += response.output_tokens
+            summary.usage_estimated = (summary.usage_estimated
+                                       or response.usage_estimated)
+            content = (response.content or "").strip()
+            result = settlement_record(
+                attempted=True, status="ok" if content else "empty",
+                model=response.model or getattr(self.provider, "model", ""),
+                content=content, llm_calls=1)
+            if content:
+                summary.final_message = content[:4000]
+        self._safe_append("hunt.settlement", {"run_id": self.run_id, **result})
+        return result
 
     # -- main loop ------------------------------------------------------------
     def run(self) -> HuntSummary:
@@ -322,15 +512,17 @@ class HuntEngine:
             scope=list(self.scope.allowed_hosts), workspace=str(self.tools.workspace))
         started = time.monotonic()
         deadline = started + config.timeout_seconds
-        self.store.append("hunt.started", {
+        self._safe_append("hunt.started", {
             "run_id": self.run_id, "goal": config.goal, "target": config.target,
             "scope": list(self.scope.allowed_hosts),
             "identify": f"{self.identify[0]}: {self.identify[1]}",
             "model": getattr(self.provider, "model", ""),
             "budgets": {"max_steps": config.max_steps, "max_llm_calls": config.max_llm_calls,
                         "max_tool_calls": config.max_tool_calls,
-                        "timeout_seconds": config.timeout_seconds},
+                        "timeout_seconds": config.timeout_seconds,
+                        "max_cost_usd": config.max_cost_usd},
             "workspace": str(self.tools.workspace)})
+        self._disk_event("start")
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT.format(
                 goal=config.goal, target=config.target or "(see scope)",
@@ -353,28 +545,15 @@ class HuntEngine:
                     summary.status = "timeout"
                     break
                 messages = self._compact(messages)
-                response = self.provider.chat(messages, single_tool_schemas(bool(config.codemode)))
+                response = self._call_provider(
+                    "single", self.provider, messages,
+                    single_tool_schemas(bool(config.codemode)),
+                    step=summary.steps + 1)
                 summary.steps += 1
                 summary.llm_calls += 1
                 summary.input_tokens += response.input_tokens
                 summary.output_tokens += response.output_tokens
                 summary.usage_estimated = summary.usage_estimated or response.usage_estimated
-                self.store.append("hunt.llm_call", {
-                    "run_id": self.run_id, "step": summary.steps,
-                    "model": response.model or getattr(self.provider, "model", ""),
-                    "finish_reason": response.finish_reason,
-                    "content": response.content[:8000],
-                    "tool_calls": [{"name": c.name, "arguments": c.arguments}
-                                   for c in response.tool_calls],
-                    "input_tokens": response.input_tokens,
-                    "output_tokens": response.output_tokens,
-                    "usage_estimated": response.usage_estimated})
-                self.ledger.record(
-                    self.run_id, getattr(self.provider, "name", "llm"),
-                    response.model or getattr(self.provider, "model", "unknown"),
-                    input_tokens=response.input_tokens, output_tokens=response.output_tokens,
-                    cached_input_tokens=response.cached_input_tokens, cost_usd=0.0,
-                    metadata={"usage_estimated": response.usage_estimated, "step": summary.steps})
                 messages.append(response.to_message())
                 if not response.tool_calls:
                     summary.status = "finished"
@@ -405,39 +584,91 @@ class HuntEngine:
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
                 if budget_hit:
                     break
-        except LLMError as exc:
-            summary.status = "error"
+        except BudgetExceeded as exc:
+            summary.status = "budget_cost_usd"
             summary.error = str(exc)
+            self.degrade.record("cost_budget_exceeded", "stop", str(exc))
+        except LLMError as exc:
+            if isinstance(exc, CircuitOpenError):
+                summary.status = "provider_unavailable"
+                self.degrade.record("provider_circuit_open", "stop", str(exc))
+            else:
+                summary.status = "error"
+            summary.error = str(exc)
+        except (OSError, sqlite3.OperationalError) as exc:
+            text = str(exc)
+            summary.status = "disk_full" if "full" in text.lower() else "disk_error"
+            summary.error = f"{type(exc).__name__}: {text}"
+            self.degrade.record("disk_error", "stop", summary.error)
         except Exception as exc:  # summary must still be written
             summary.status = "error"
             summary.error = f"{type(exc).__name__}: {exc}"
+        try:
+            summary.settlement = self._settlement_turn(summary)
+        except Exception as exc:
+            self.degrade.record("settlement_failed", "skip_settlement",
+                                f"{type(exc).__name__}: {exc}")
+            summary.settlement = settlement_record(
+                attempted=False, status="failed", reason="exception",
+                error=f"{type(exc).__name__}: {exc}")
         self._run_reviewer(summary)
         summary.findings = list(self.tools.findings)
         summary.held_findings = list(self.tools.held_findings)
         summary.notes = len(self.tools.notes)
         summary.codemode = {"enabled": bool(config.codemode),
                             **self.tools.codemode_stats}
-        analysis = analyze_hunt(self.store, self.run_id)
-        summary.coverage = analysis.summary
-        self.store.append("hunt.coverage", {
-            "run_id": self.run_id, "summary": analysis.summary,
-            "matrix": analysis.matrix.to_dict()})
-        delivery, completeness, repair_info = finalize_delivery(
-            self.store, self.run_id, summary, analysis=analysis,
-            repair_provider=self.repair_provider,
-            reserve_llm=lambda: self._aux_reserve(summary),
-            on_call=lambda response, messages: self._aux_on_call(
-                summary, "repair", self.repair_provider, response, messages))
+        try:
+            analysis = analyze_hunt(self.store, self.run_id)
+            summary.coverage = analysis.summary
+            self._safe_append("hunt.coverage", {
+                "run_id": self.run_id, "summary": analysis.summary,
+                "matrix": analysis.matrix.to_dict()})
+        except Exception as exc:
+            analysis = None
+            self.degrade.record("coverage_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+        repair_provider = None if self._disk_pressure else self.repair_provider
+        if self._disk_pressure and self.repair_provider is not None:
+            self.degrade.record("disk_budget_exceeded", "skip_repair",
+                                "delivery repair skipped under disk pressure")
+        try:
+            delivery, completeness, repair_info = finalize_delivery(
+                self.store, self.run_id, summary, analysis=analysis,
+                repair_provider=repair_provider,
+                reserve_llm=lambda: self._aux_reserve(summary),
+                on_call=lambda response, messages: self._aux_on_call(
+                    summary, "repair", repair_provider, response, messages))
+        except Exception as exc:
+            self.degrade.record("delivery_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+            delivery = {
+                "run_id": self.run_id, "goal": config.goal,
+                "target": config.target, "status": summary.status,
+                "summary": summary.final_message or summary.status,
+                "findings": [], "held_findings": [],
+                "limitations": [str(exc)], "next_steps": [], "alerts": [],
+                "usage": self.usage.summary()}
+            completeness = {"passed": False, "errors": [str(exc)],
+                            "warnings": [], "score": 0.0, "checks": 0}
+            repair_info = {"attempted": False}
         if repair_info.get("attempted"):
-            self.store.append("hunt.delivery_repair", {
+            self._safe_append("hunt.delivery_repair", {
                 "run_id": self.run_id, **repair_info})
         summary.delivery = delivery
         summary.delivery_completeness = completeness
         summary.proof_summary = delivery.get("proof_summary", {})
         summary.reviewer = delivery.get("reviewer", {})
-        self.store.append("hunt.delivery", {
+        self._safe_append("hunt.delivery", {
             "run_id": self.run_id, "delivery": delivery,
             "completeness": completeness})
+        disk_status = self._disk_event("end")
+        usage = self.usage.summary()
+        summary.usd = usage
+        summary.cost_usd = usage["cost_usd"]
+        summary.disk = disk_status.to_dict()
+        summary.degraded = bool(self.degrade.events)
+        summary.degradations = list(self.degrade.events)
+        summary.provider_health = provider_health(self.provider)
         summary.elapsed_seconds = time.monotonic() - started
-        self.store.append("hunt.summary", summary.to_dict())
+        self._safe_append("hunt.summary", summary.to_dict())
         return summary

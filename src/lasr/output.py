@@ -91,9 +91,11 @@ def compact_framed(content: str, cap: int) -> str:
 class OutputChokePoint:
     """Redacts secrets, spills large results owner-only, and frames untrusted data."""
 
-    def __init__(self, workspace: str | Path, *, spill_threshold: int = 8_000):
+    def __init__(self, workspace: str | Path, *, spill_threshold: int = 8_000,
+                 disk_budget: Any = None):
         self.workspace = Path(workspace)
         self.spill_threshold = int(spill_threshold)
+        self.disk_budget = disk_budget
 
     def spill_dir(self) -> Path:
         path = self.workspace / "spill"
@@ -108,6 +110,9 @@ class OutputChokePoint:
         directory = self.spill_dir()
         digest = hashlib.sha256(data).hexdigest()
         target = directory / name
+        if self.disk_budget is not None and not self.disk_budget.allow_spill(len(data)):
+            return {"path": "", "sha256": digest, "bytes": len(data),
+                    "skipped": True, "reason": "disk_budget"}
         fd, tmp_name = tempfile.mkstemp(prefix=".spill-", dir=str(directory))
         try:
             os.fchmod(fd, 0o600)
@@ -115,6 +120,14 @@ class OutputChokePoint:
                 handle.write(data)
             os.replace(tmp_name, target)
             os.chmod(target, 0o600)
+        except OSError as exc:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            return {"path": "", "sha256": digest, "bytes": len(data),
+                    "skipped": True, "reason": "disk_error",
+                    "error": str(exc)[:300]}
         except Exception:
             try:
                 os.unlink(tmp_name)
