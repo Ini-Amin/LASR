@@ -223,7 +223,18 @@ class TeamSummary:
 class TeamEngine:
     def __init__(self, planner_provider: Any, worker_provider: Any,
                  store: EventStore, config: HuntConfig, *,
-                 browser_backend: Any = None, browser_factory: Any = None):
+                 browser_backend: Any = None, browser_factory: Any = None,
+                 tool_executor: Any = None,
+                 worker_tool_schemas: list[dict[str, Any]] | None = None,
+                 worker_prompt_template: str | None = None,
+                 planner_prompt_template: str | None = None,
+                 extra_planner_tools: list[dict[str, Any]] | None = None,
+                 extra_planner_tool_handler: Any = None):
+        # Injection points for benchmark adapters (e.g. Sec-ACE): a custom
+        # tool executor + schemas replace the default http/browser/shell
+        # toolset, prompt templates replace the hunt prompts, and extra
+        # planner tools (e.g. submit_answer) route to the adapter handler.
+        # Defaults preserve the standalone hunt behavior exactly.
         self.planner = planner_provider
         self.worker = worker_provider
         self.store = store
@@ -236,9 +247,14 @@ class TeamEngine:
                                    scope=self.scope, identify=self.identify,
                                    backend=browser_backend, backend_factory=browser_factory,
                                    max_tabs=config.max_browser_tabs)
-        self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
-                                  scope=self.scope, identify=self.identify,
-                                  browser=self.browser)
+        self.tools = tool_executor or ToolExecutor(
+            store=store, run_id=self.run_id, workspace=workspace,
+            scope=self.scope, identify=self.identify, browser=self.browser)
+        self.worker_tool_schemas = worker_tool_schemas or WORKER_TOOL_SCHEMAS
+        self.worker_prompt_template = worker_prompt_template or WORKER_PROMPT
+        self.planner_prompt_template = planner_prompt_template or PLANNER_PROMPT
+        self.extra_planner_tools = extra_planner_tools or []
+        self.extra_planner_tool_handler = extra_planner_tool_handler
         self.ledger = BudgetLedger(store)
         self._ledger_lock = threading.Lock()
         self.intents: list[Intent] = []
@@ -304,7 +320,7 @@ class TeamEngine:
         """One planner turn. Returns {added, concluded, goal_proven, summary}."""
         config = self.config
         messages = [
-            {"role": "system", "content": PLANNER_PROMPT.format(
+            {"role": "system", "content": self.planner_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
                 scope=", ".join(self.scope.allowed_hosts), max_rounds=config.max_rounds)},
             {"role": "user", "content":
@@ -315,7 +331,8 @@ class TeamEngine:
         outcome = {"added": 0, "concluded": False, "goal_proven": False, "summary": ""}
         # Planner may need a few turns to emit all intents; cap at 5 per round.
         for _ in range(5):
-            response = self._chat("planner", self.planner, messages, PLANNER_TOOLS, budget)
+            response = self._chat("planner", self.planner, messages,
+                                  PLANNER_TOOLS + self.extra_planner_tools, budget)
             messages.append(response.to_message())
             if not response.tool_calls:
                 if response.content.strip() and not outcome["summary"]:
@@ -357,6 +374,8 @@ class TeamEngine:
                 "summary": str(args.get("summary") or ""),
                 "goal_proven": bool(args.get("goal_proven"))})
             return {"recorded": True, "concluded": True}
+        if self.extra_planner_tool_handler is not None:
+            return self.extra_planner_tool_handler(name, args)
         return {"error": "unknown_planner_tool", "tool": name,
                 "message": "planner cannot execute target tools"}
 
@@ -379,6 +398,8 @@ class TeamEngine:
                 try:
                     self._run_intent(intent, budget, slot)
                 except Exception as exc:  # last-resort guard, run continues
+                    if getattr(exc, "credential_error", False):
+                        raise  # quota/auth: abort run, caller maps to credential_error
                     self._record_worker_error(intent, exc)
 
         with ThreadPoolExecutor(max_workers=self.config.workers,
@@ -388,7 +409,9 @@ class TeamEngine:
             for future in futures:
                 try:
                     future.result()
-                except Exception:
+                except Exception as exc:
+                    if getattr(exc, "credential_error", False):
+                        raise
                     pass  # already recorded per intent; never kill the run
 
     def _record_worker_error(self, intent: Intent, exc: BaseException) -> None:
@@ -435,7 +458,7 @@ class TeamEngine:
         skill_line = (f"Skill/playbook to invoke first: {intent.skill}. Follow its method."
                       if intent.skill else "No skill named for this intent.")
         messages: list[dict[str, Any]] = [
-            {"role": "system", "content": WORKER_PROMPT.format(
+            {"role": "system", "content": self.worker_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
                 scope=", ".join(self.scope.allowed_hosts),
                 identify=f"{self.identify[0]}: {self.identify[1]}",
@@ -459,7 +482,7 @@ class TeamEngine:
                         "record_finding now, then finish with a summary.]"})
                 messages = compact_messages(messages, config.context_char_budget)
                 response = self._chat("worker", self.worker, messages,
-                                      WORKER_TOOL_SCHEMAS, budget, intent_id=intent.id)
+                                      self.worker_tool_schemas, budget, intent_id=intent.id)
                 messages.append(response.to_message())
                 if not response.tool_calls:
                     intent.result_summary = response.content.strip()[:4000]
@@ -494,6 +517,8 @@ class TeamEngine:
                 intent.attempts -= 1
             return
         except Exception as exc:  # LLM failure, SystemError, worker crash
+            if getattr(exc, "credential_error", False):
+                raise
             self._record_worker_error(intent, exc)
             return
         intent.facts_written = self.tools.count_for_intent(intent.id)
@@ -537,7 +562,15 @@ class TeamEngine:
                 if outcome["summary"]:
                     summary.final_message = outcome["summary"]
                 summary.goal_proven = summary.goal_proven or outcome["goal_proven"]
+                if getattr(self.tools, "submitted_answer", None) is not None:
+                    summary.status = "finished"
+                    summary.goal_proven = True
+                    break
                 self._run_worker_pool(budget)
+                if getattr(self.tools, "submitted_answer", None) is not None:
+                    summary.status = "finished"
+                    summary.goal_proven = True
+                    break
                 if budget.stop_reason:
                     summary.status = budget.stop_reason
                     break
@@ -555,11 +588,19 @@ class TeamEngine:
         except _BudgetStop as stop:
             summary.status = stop.reason
         except LLMError as exc:
-            summary.status = "error"
-            summary.error = f"planner LLM failed: {exc}"
+            if getattr(exc, "credential_error", False):
+                summary.status = "credential_error"
+                summary.error = str(exc)
+            else:
+                summary.status = "error"
+                summary.error = f"planner LLM failed: {exc}"
         except Exception as exc:  # summary must still be written
-            summary.status = "error"
-            summary.error = f"{type(exc).__name__}: {exc}"
+            if getattr(exc, "credential_error", False):
+                summary.status = "credential_error"
+                summary.error = str(exc)
+            else:
+                summary.status = "error"
+                summary.error = f"{type(exc).__name__}: {exc}"
         finally:
             self.browser.close()
         with self._intents_lock:
