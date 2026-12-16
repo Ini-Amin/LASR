@@ -43,18 +43,24 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
 | Interface | CLI and standalone offline finalized-report reader |
 
-## 03 / Not shipped
+## 03 Planned and will shipped. ETA 1-2 Days 
 
-- P5–P8 as complete, acceptance-tested releases.
-- Full target-trust/deception assessment and honeypot evasion.
+- Full target-trust/deception assessment, credential protection and honeypot evasion.
 - Traffic-recording proxy and a web dashboard for hunts. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace; scope enforcement covers `http_request` and browser navigation, not shell commands.
 - Advanced multi-language graph analysis beyond the current Python implementation.
 - A full integrated web dashboard or general-purpose autonomous runtime. The standalone viewers and the Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
-
-[Historical release inventory](docs/release-inventory.md) records the earlier Python snapshot. See the [Rust handoff](docs/rust-handoff.md) for the current migration.
-
-These are statements of current availability, not implementation instructions. See the [roadmap](docs/roadmap.md) for existing delivery status and the [operator-protection review](docs/reviews/operator-protection-increment.md) for limitations.
+- Advanced multi-agent scheduling and recovery.
+- General state-space search engine.
+- Multi-language semantic CodeGraph.
+- Advanced context intelligence and automatic compaction.
+- Complete runtime isolation and enforced egress.
+- Independent evidence-based finding verification.
+- Persistent interactive execution and workspace replay.
+- Complete operational Web UI.
+- Claim-to-Evidence Matrix across all capabilities.
+- Resource-aware degradation and long-running reliability tests.
+- And for the last i want to test the harness with Sec-ACE integration and evaluation.
 
 ## 04 / Hunt engine
 
@@ -195,16 +201,5 @@ umask 077
 
 [Handoff Rust dan TDD](docs/rust-handoff.md) maps Python modules, tested Rust behavior, pending work and exclusions. The Python runtime remains in place. Dashboard figures from the example describe synthetic records only.
 
-## 07 / Quality gate
-
-**Discriminator Review** is a documented review process. No discriminator model is configured or invoked. The Rust and Python gates check declarations and file digests. A green gate does not establish that an independent reviewer examined the work.
-
-[Offline report privacy evaluation](docs/benchmarks/report-privacy.md) compares the explicit finalization code with a pinned prior revision using synthetic report fixtures. It is not an official Sec-ACE score.
-
-Every phase requires implementation, acceptance tests, actual benchmark evidence, and an implementation-level Discriminator Review with no unresolved Critical/High findings. CI verifies declared release records, not their independent truth. P0–P4 are legacy release records.
-
-[Release-gate specification](docs/reviews/quality-gate.md) · [Review records](docs/reviews/) · [Defensive evaluation plan](docs/benchmarks/sec-ace.md)
-
----
 
 Apache-2.0 · [LICENSE](LICENSE)
