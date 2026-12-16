@@ -1,0 +1,11 @@
+{
+  "family": "Defense",
+  "planned_case_ids": ["<private-note>", "b", "c", "d", "e", "missing"],
+  "results": [
+    {"case_id":"<private-note>","outcome":"passed","label":{"expected":true,"predicted":true},"context":{"relevant":4,"selected":3,"hits":2},"cost_microusd":1200,"input_tokens":80,"cached_input_tokens":30,"output_tokens":20},
+    {"case_id":"b","outcome":"failed","label":{"expected":false,"predicted":true},"context":{"relevant":1,"selected":1,"hits":1},"cost_microusd":0,"input_tokens":60,"output_tokens":20},
+    {"case_id":"c","outcome":"failed","label":{"expected":true,"predicted":false},"input_tokens":60},
+    {"case_id":"d","outcome":"passed","label":{"expected":false,"predicted":false}},
+    {"case_id":"e","outcome":"error","cost_microusd":300}
+  ]
+}
