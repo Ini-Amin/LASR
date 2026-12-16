@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import EventRecord
+from .secret_hygiene import redact_value, secret_values
 
 GENESIS = "0" * 64
 
@@ -170,6 +171,7 @@ class EventStore:
             raise ValueError("event_type and object payload are required")
         if idempotency_key is not None and (not idempotency_key.strip() or len(idempotency_key) > 256):
             raise ValueError("idempotency_key must be non-empty and at most 256 characters")
+        payload = redact_value(payload)
         payload_json = _canonical(payload)
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
@@ -238,6 +240,10 @@ class EventStore:
         return True, None
 
     def put_evidence(self, content: bytes, media_type: str = "application/octet-stream") -> str:
+        for value in sorted(secret_values().values(), key=len, reverse=True):
+            raw = value.encode("utf-8")
+            if raw and raw in content:
+                content = content.replace(raw, b"[REDACTED]")
         digest = hashlib.sha256(content).hexdigest()
         with self._lock:  # parallel workers share one connection
             with self._db:
