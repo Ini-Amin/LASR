@@ -2,17 +2,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
-const {execFileSync} = require('node:child_process');
+
 const [work, source] = process.argv.slice(2);
 const app = fs.readFileSync(source,'utf8');
 const probe = path.join(work,'interactive-test.html');
 const sample = fs.readFileSync('examples/graded.json','utf8');
 const report = fs.readFileSync(path.join(work,'private.json'),'utf8');
-const chrome = (file, width, height, options) => execFileSync('google-chrome', [
-  '--headless','--disable-background-networking','--disable-gpu','--hide-scrollbars',
-  '--user-data-dir='+path.join(work,'chrome-ui'), '--window-size='+width+','+height,
-  ...options, pathToFileURL(file).href
-], {encoding:'utf8',timeout:30000,maxBuffer:1024*1024*2});
+const {spawn} = require('node:child_process');
 
 async function exercise(sample, report) {
   function check(condition, name) { if(!condition) throw Error(name); }
@@ -86,9 +82,53 @@ fs.writeFileSync(probe,app.replace('</body>',()=>'<script>window.addEventListene
   JSON.stringify(sample).replaceAll('<','\\u003c')+','+
   JSON.stringify(report).replaceAll('<','\\u003c')+'))</script></body>'));
 fs.mkdirSync('ui-checks',{recursive:true});
-for (const [width,height] of [[390,1500],[1440,1030]]) {
-  const dom=chrome(probe,width,height,['--virtual-time-budget=3000','--dump-dom']);
-  if(!dom.includes('data-check="passed"')) throw Error('UI check '+width+' '+dom.match(/<body[^>]*>/)?.[0]);
-  console.log('Interactive review OK at '+width+'px');
-  chrome(source,width,height,['--screenshot='+path.resolve('ui-checks/overview-'+width+'.png')]);
+// File reads and Blob downloads complete outside Chrome's virtual clock.
+// Use WebDriver against our synthetic test page and wait for an explicit verdict.
+async function run(){
+  const driver=spawn("chromedriver",["--port=9515"],{stdio:"inherit"});
+  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  let id;
+  async function call(route, data, method=data?'POST':'GET') {
+    const response=await fetch("http://127.0.0.1:9515"+route,{
+      method, headers:{'Content-Type':'application/json'},
+      body:data?JSON.stringify(data):undefined,
+      signal:AbortSignal.timeout(15000)
+    });
+    const obj=await response.json();
+    if (!response.ok) throw Error(obj.value.message);
+    return obj.value;
+  }
+  try{
+    for(let i=0;i<50;i++){
+      try{await call('/status');break}catch(e){if(i===49)throw e;await pause(100)}
+    }
+    const session=await call('/session',{capabilities:{alwaysMatch:{
+      browserName:'chrome',
+      'goog:chromeOptions':{args:['--headless','--disable-gpu','--disable-background-networking','--hide-scrollbars']}
+    }}});
+    id=session.sessionId;
+    const post=(route,data)=>call('/session/'+id+route,data);
+    const read=script=>post('/execute/sync',{script,args:[]});
+    for(const [width,height] of [[390,1500],[1440,1030]]){
+      await post('/goog/cdp/execute',{cmd:'Emulation.setDeviceMetricsOverride',
+        params:{width,height,deviceScaleFactor:1,mobile:width<600}});
+      await post('/url',{url:pathToFileURL(probe).href});
+      let verdict;
+      for(let i=0;i<120;i++){
+        verdict=await read("return document.body.getAttribute('data-check')");
+        if(verdict)break;
+        await pause(100);
+      }
+      if(verdict!=='passed')throw Error('UI check '+width+' '+verdict+' '+await read("return document.body.innerText.slice(0,140)"));
+      console.log('Interactive review OK at '+width+'px');
+      await post('/url',{url:pathToFileURL(source).href});
+      if(!await read("return !!document.querySelector('.plot') && window.innerWidth==="+width))throw Error('unexpected app viewport');
+      const png=await call('/session/'+id+'/screenshot');
+      fs.writeFileSync('ui-checks/overview-'+width+'.png',Buffer.from(png,'base64'));
+    }
+  }finally{
+    if(id)await call('/session/'+id,undefined,'DELETE').catch(()=>{});
+    driver.kill();
+  }
 }
+run().catch(e=>{console.error(e);process.exitCode=1});
