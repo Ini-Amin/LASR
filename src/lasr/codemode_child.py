@@ -1,0 +1,172 @@
+"""Codemode child process: runs one model-written script.
+
+Protocol (JSON lines): parent sends one init line {"code", "timeout"} on
+stdin. Tool functions in the script send {"id", "tool", "args"} lines on
+stdout and block for the matching response line on stdin. print() is
+captured and streamed back as {"notify": "stdout", "text": ...} lines so
+partial output survives a timeout kill. One final {"done": true, ...}
+line ends the run.
+
+This is defense in depth, not a security sandbox: AST checks and limited
+builtins reduce accidents, but the script runs with operator privileges,
+the same trust level as the shell tool. All enforcement (scope,
+identification header, counterdeception, evidence, budgets) happens in
+the parent, which executes every inner call through ToolExecutor.execute.
+"""
+from __future__ import annotations
+
+import ast
+import builtins
+import json
+import sys
+import traceback
+
+ALLOWED_IMPORTS = {
+    "math", "json", "re", "collections", "itertools", "statistics",
+    "urllib.parse", "base64", "hashlib", "datetime", "time",
+}
+BANNED_NAMES = {
+    "open", "eval", "exec", "compile", "__import__", "input",
+    "breakpoint", "help", "globals", "locals", "vars",
+}
+
+
+def check_script(code: str) -> str | None:
+    """AST gate: return a rejection reason, or None when the script may run."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as exc:
+        return f"syntax_error: {exc.msg} (line {exc.lineno})"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name not in ALLOWED_IMPORTS:
+                    return f"import_not_allowed: {alias.name}"
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module not in ALLOWED_IMPORTS:
+                return f"import_not_allowed: {module}"
+        elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
+            return f"name_not_allowed: {node.id}"
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            return f"dunder_access_not_allowed: {node.attr}"
+    return None
+
+
+def _send(payload: dict) -> None:
+    sys.stdout.write(json.dumps(payload) + "\n")
+    sys.stdout.flush()
+
+
+class _Rpc:
+    def __init__(self) -> None:
+        self._next_id = 0
+
+    def call(self, tool: str, args: dict):
+        self._next_id += 1
+        _send({"id": self._next_id, "tool": tool, "args": args})
+        line = sys.stdin.readline()
+        if not line:
+            return {"error": "codemode_parent_gone", "tool": tool}
+        response = json.loads(line)
+        return response.get("result")
+
+
+def _apply_rlimits(timeout: float) -> None:
+    try:
+        import resource
+    except ImportError:
+        return
+    limits = [
+        (resource.RLIMIT_CPU, max(1, int(timeout) + 1)),
+        (resource.RLIMIT_AS, 512 * 1024 * 1024),
+        (resource.RLIMIT_FSIZE, 16 * 1024 * 1024),
+        (resource.RLIMIT_NOFILE, 64),
+    ]
+    if hasattr(resource, "RLIMIT_NPROC"):
+        limits.append((resource.RLIMIT_NPROC, 0))
+    for kind, value in limits:
+        try:
+            resource.setrlimit(kind, (value, value))
+        except (ValueError, OSError):
+            pass
+
+
+def main() -> None:
+    init_line = sys.stdin.readline()
+    if not init_line:
+        return
+    init = json.loads(init_line)
+    code = str(init.get("code") or "")
+    timeout = float(init.get("timeout") or 120)
+    _apply_rlimits(timeout)
+    rpc = _Rpc()
+
+    def script_print(*args, sep=" ", end="\n", **_kwargs):
+        text = sep.join(str(a) for a in args) + end
+        _send({"notify": "stdout", "text": text})
+
+    def http_request(method, url, headers=None, body=None,
+                     follow_redirects=True, timeout=30, max_bytes=65536):
+        return rpc.call("http_request", {
+            "method": method, "url": url, "headers": headers, "body": body,
+            "follow_redirects": follow_redirects, "timeout": timeout,
+            "max_bytes": max_bytes})
+
+    def read_file(path):
+        return rpc.call("read_file", {"path": path})
+
+    def write_file(path, content):
+        return rpc.call("write_file", {"path": path, "content": content})
+
+    def record_finding(title, severity, description="", evidence="",
+                       verification_method="", verified=False,
+                       evidence_sha256="", evidence_quote=""):
+        return rpc.call("record_finding", {
+            "title": title, "severity": severity, "description": description,
+            "evidence": evidence, "verification_method": verification_method,
+            "verified": verified, "evidence_sha256": evidence_sha256,
+            "evidence_quote": evidence_quote})
+
+    def add_note(text, category="note"):
+        return rpc.call("add_note", {"text": text, "category": category})
+
+    def browser(action, **kwargs):
+        return rpc.call("browser", {"action": action, **kwargs})
+
+    safe_builtins = {
+        name: getattr(builtins, name)
+        for name in dir(builtins)
+        if name not in BANNED_NAMES and not name.startswith("__")
+    }
+    safe_builtins["print"] = script_print
+    namespace: dict = {
+        "__builtins__": safe_builtins,
+        "http_request": http_request,
+        "read_file": read_file,
+        "write_file": write_file,
+        "record_finding": record_finding,
+        "add_note": add_note,
+        "browser": browser,
+    }
+    status = "ok"
+    error = ""
+    try:
+        exec(compile(code, "<codemode>", "exec"), namespace)  # noqa: S102
+    except BaseException:  # script errors return to the model, loop continues
+        status = "error"
+        error = traceback.format_exc()[-2000:]
+    result = namespace.get("result")
+    result_error = ""
+    if result is not None:
+        try:
+            json.dumps(result)
+        except (TypeError, ValueError) as exc:
+            result_error = f"result is not JSON-serializable: {exc}"
+            result = None
+    _send({"done": True, "status": status, "result": result,
+           "result_error": result_error, "error": error})
+
+
+if __name__ == "__main__":
+    main()

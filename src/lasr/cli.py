@@ -54,6 +54,11 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--timeout", type=float, default=1800.0, help="wall-clock budget seconds")
     hunt.add_argument("--status-file", help="live status JSON path (team mode; "
                       "default <workspace>/lasr-status.json)")
+    hunt.add_argument("--codemode", choices=["on", "off"], default=None,
+                      help="execute_code tool for workers (default on, "
+                           "or LASR_CODEMODE env; off is the baseline)")
+    hunt.add_argument("--codemode-max-inner-calls", type=int, default=50,
+                      help="cap on inner tool calls per execute_code script")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -110,7 +115,9 @@ def main() -> None:
                 mode=args.mode, workers=args.workers, max_rounds=args.max_rounds,
                 max_tool_calls_per_intent=args.max_tool_calls_per_intent,
                 max_browser_tabs=args.max_browser_tabs,
-                status_path=args.status_file)
+                status_path=args.status_file,
+                codemode=None if args.codemode is None else args.codemode == "on",
+                codemode_max_inner_calls=args.codemode_max_inner_calls)
             store = EventStore(args.db)
             try:
                 if args.mode == "single":

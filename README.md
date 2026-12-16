@@ -146,6 +146,33 @@ transparently on the next action. If Camoufox or its browser binary is missing, 
 returns a structured `browser_unavailable` error with install steps and
 the run continues without it.
 
+### Codemode (`execute_code`, default on)
+
+Workers can write a short Python script that calls LASR tools as
+functions (`http_request`, `read_file`, `write_file`, `record_finding`,
+`add_note`, `browser`) and prints only a summary, instead of one tool
+call per LLM turn. The script runs in a child process and every inner
+call is forwarded back to the parent, which executes it through the
+same `ToolExecutor.execute` path as a normal tool call: scope allowlist,
+identification header, counterdeception scanning, evidence recording,
+and budgets apply unchanged, and each inner call spends tool budget
+(global and per intent). Shell is not exposed inside scripts in v1.
+Limits: 20,000 char scripts, 50 inner calls per script
+(`--codemode-max-inner-calls`), 120s default timeout (max 300), 4,000
+char stdout back to the model with the full output in an evidence blob.
+Script stdout is treated as untrusted target content and scanned like
+any tool result. `--codemode off` (or `LASR_CODEMODE=off`) removes the
+tool and is the baseline path. Honest limit: AST checks and restricted
+builtins are defense in depth, not a sandbox; scripts run with operator
+privileges, the same trust level as the shell tool today.
+
+Measured locally against a loopback lab (20 path enumeration, 2 KB
+bodies): baseline tool results entering context totalled 49,140 chars
+over 20 turns; one codemode script doing the same 20 requests returned
+a 381 char summary, a 99.2 percent context reduction with identical
+tool-call spend. Script quality decides real-world savings; a script
+that errors repeatedly can waste the turns it saves.
+
 ## 05 / Run locally
 
 ```bash

@@ -29,10 +29,10 @@ from typing import Any
 
 from .browser import BrowserTool
 from .budget import BudgetLedger
-from .engine import HuntConfig, compact_messages, tool_result_for_context
+from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
 from .llm import LLMError
 from .store import EventStore
-from .tools import WORKER_TOOL_SCHEMAS, HuntScope, ToolExecutor, _schema, parse_identify_header
+from .tools import HuntScope, ToolExecutor, _schema, parse_identify_header, worker_tool_schemas as _worker_schemas
 
 MAX_REQUEUES = 2
 
@@ -205,6 +205,7 @@ class TeamSummary:
     final_message: str = ""
     error: str = ""
     elapsed_seconds: float = 0.0
+    codemode: dict[str, Any] = field(default_factory=dict)
 
     @property
     def budget_stop_reason(self) -> str:
@@ -227,6 +228,7 @@ class TeamSummary:
             "budget_stop_reason": self.budget_stop_reason,
             "final_message": self.final_message, "error": self.error,
             "elapsed_seconds": round(self.elapsed_seconds, 3),
+            "codemode": self.codemode,
         }
 
 
@@ -259,8 +261,11 @@ class TeamEngine:
                                    max_tabs=config.max_browser_tabs)
         self.tools = tool_executor or ToolExecutor(
             store=store, run_id=self.run_id, workspace=workspace,
-            scope=self.scope, identify=self.identify, browser=self.browser)
-        self.worker_tool_schemas = worker_tool_schemas or WORKER_TOOL_SCHEMAS
+            scope=self.scope, identify=self.identify, browser=self.browser,
+            codemode_enabled=bool(config.codemode),
+            codemode_max_inner_calls=config.codemode_max_inner_calls)
+        self.worker_tool_schemas = worker_tool_schemas or _worker_schemas(
+            bool(config.codemode))
         self.worker_prompt_template = worker_prompt_template or WORKER_PROMPT
         self.planner_prompt_template = planner_prompt_template or PLANNER_PROMPT
         self.extra_planner_tools = extra_planner_tools or []
@@ -335,6 +340,8 @@ class TeamEngine:
                 "findings": len(self.tools.findings),
                 "held_findings": len(self.tools.held_findings),
                 "alerts": list(self.alerts),
+                "codemode": {"enabled": bool(self.config.codemode),
+                             **getattr(self.tools, "codemode_stats", {})},
             }
             self.status_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.status_path.with_suffix(".tmp")
@@ -586,16 +593,33 @@ class TeamEngine:
                 identify=f"{self.identify[0]}: {self.identify[1]}",
                 title=intent.title, instruction=intent.instruction,
                 skill_line=skill_line, max_steps=config.max_steps,
-                max_tool_calls=config.max_tool_calls_per_intent)},
+                max_tool_calls=config.max_tool_calls_per_intent)
+                + (CODEMODE_GUIDANCE if config.codemode
+                   and self.worker_prompt_template is WORKER_PROMPT else "")},
             {"role": "user", "content":
                 f"Execute intent: {intent.title}\n\n"
                 f"Shared facts and findings so far:\n{self._state_snapshot()}"},
         ]
-        tool_calls_used = 0
+        tool_calls_used_box = [0]
         wrap_up = False
+
+        def reserve_inner(tool: str) -> dict[str, Any] | None:
+            # Inner codemode calls spend the same budgets as normal calls.
+            if tool_calls_used_box[0] >= config.max_tool_calls_per_intent \
+                    and tool not in {"add_note", "record_finding"}:
+                return {"error": "per_intent_tool_budget", "tool": tool,
+                        "message": "per-intent tool budget reached; "
+                                   "record a fact/finding or finish"}
+            try:
+                budget.reserve_tool()
+            except _BudgetStop as stop:
+                return {"error": stop.reason, "tool": tool,
+                        "message": "global budget reached; wrap up"}
+            tool_calls_used_box[0] += 1
+            return None
         try:
             for _step in range(config.max_steps):
-                if tool_calls_used >= config.max_tool_calls_per_intent and not wrap_up:
+                if tool_calls_used_box[0] >= config.max_tool_calls_per_intent and not wrap_up:
                     wrap_up = True
                     messages.append({"role": "user", "content":
                         f"[per-intent tool budget reached: "
@@ -611,7 +635,7 @@ class TeamEngine:
                     break
                 for call in response.tool_calls:
                     write_back = call.name in {"add_note", "record_finding"}
-                    if tool_calls_used >= config.max_tool_calls_per_intent \
+                    if tool_calls_used_box[0] >= config.max_tool_calls_per_intent \
                             and not write_back:
                         result = {"error": "per_intent_tool_budget",
                                   "tool": call.name,
@@ -619,8 +643,9 @@ class TeamEngine:
                                              "record a fact/finding or finish"}
                     else:
                         result = self._execute_tool(
-                            call.name, call.arguments, budget, context)
-                        tool_calls_used += 1
+                            call.name, call.arguments, budget,
+                            {**context, "_reserve_inner_tool": reserve_inner})
+                        tool_calls_used_box[0] += 1
                     content = tool_result_for_context(
                         result, config.tool_result_char_cap)
                     messages.append({"role": "tool", "tool_call_id": call.id,
@@ -691,7 +716,7 @@ class TeamEngine:
         self.store.append("hunt.intent_completed", {
             "run_id": self.run_id, "intent_id": intent.id, "title": intent.title,
             "status": intent.status, "facts_written": intent.facts_written,
-            "attempts": intent.attempts, "tool_calls_used": tool_calls_used,
+            "attempts": intent.attempts, "tool_calls_used": tool_calls_used_box[0],
             "result_summary": intent.result_summary[:1000]})
         self._write_status()
 
@@ -789,6 +814,8 @@ class TeamEngine:
         summary.held_findings = list(self.tools.held_findings)
         summary.duplicate_findings = len(self.tools.duplicate_findings)
         summary.alerts = list(self.alerts)
+        summary.codemode = {"enabled": bool(config.codemode),
+                            **getattr(self.tools, "codemode_stats", {})}
         summary.notes = len(self.tools.notes)
         summary.facts = summary.notes
         summary.elapsed_seconds = time.monotonic() - started
