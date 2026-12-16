@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -139,6 +140,27 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
+BROWSER_SCHEMA = _schema(
+    "browser",
+    "Drive a real Camoufox browser (optional extra) inside the scope allowlist. "
+    "Actions: goto(url), click(selector), fill(selector, value), press(key), "
+    "text(), links(), forms(), eval(js), screenshot(). Navigation out of scope "
+    "is blocked; the identification header is set on the browser context. If the "
+    "browser is unavailable the tool returns browser_unavailable and you should "
+    "continue with http_request.",
+    {"action": {"type": "string",
+                "enum": ["goto", "click", "fill", "press", "text", "links",
+                         "forms", "eval", "screenshot"]},
+     "url": {"type": "string"},
+     "selector": {"type": "string"},
+     "value": {"type": "string"},
+     "key": {"type": "string"},
+     "js": {"type": "string"}},
+    ["action"])
+
+WORKER_TOOL_SCHEMAS: list[dict[str, Any]] = TOOL_SCHEMAS + [BROWSER_SCHEMA]
+
+
 @dataclass
 class ToolExecutor:
     store: EventStore
@@ -149,15 +171,26 @@ class ToolExecutor:
     findings: list[dict[str, Any]] = field(default_factory=list)
     held_findings: list[dict[str, Any]] = field(default_factory=list)
     notes: list[dict[str, Any]] = field(default_factory=list)
+    browser: Any = None  # BrowserTool or None (single mode keeps v1 tools)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace)
         self.workspace.mkdir(parents=True, exist_ok=True)
 
+    def count_for_intent(self, intent_id: str) -> int:
+        """Facts/findings a worker wrote back for one intent (write-back gate)."""
+        with self._lock:
+            return sum(1 for item in (*self.notes, *self.findings, *self.held_findings)
+                       if item.get("intent_id") == intent_id)
+
     # -- dispatch ---------------------------------------------------------
-    def execute(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    def execute(self, name: str, arguments: dict[str, Any],
+                context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
+        attribution = {"role": context.get("role"), "intent_id": context.get("intent_id")}
         self.store.append("hunt.tool_call", {"run_id": self.run_id, "tool": name,
-                                             "arguments": arguments})
+                                             "arguments": arguments, **attribution})
         handler = {
             "http_request": self._http_request,
             "shell": self._shell,
@@ -165,20 +198,28 @@ class ToolExecutor:
             "write_file": self._write_file,
             "record_finding": self._record_finding,
             "add_note": self._add_note,
+            "browser": self._browser,
         }.get(name)
         if handler is None:
             result: dict[str, Any] = {"error": "unknown_tool", "tool": name}
         else:
             try:
-                result = handler(arguments or {})
+                result = handler(arguments or {}, context)
             except Exception as exc:  # tool errors go back to the model, loop continues
                 result = {"error": "tool_error", "tool": name, "message": str(exc)}
         self.store.append("hunt.tool_result", {"run_id": self.run_id, "tool": name,
-                                               "result": _bounded_for_store(result)})
+                                               "result": _bounded_for_store(result),
+                                               **attribution})
         return result
 
+    def _browser(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        if self.browser is None:
+            return {"error": "browser_unavailable",
+                    "message": "browser tool is only wired in team mode"}
+        return self.browser.execute(args, context)
+
     # -- http -------------------------------------------------------------
-    def _http_request(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _http_request(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         method = str(args.get("method") or "GET").upper()
         url = str(args.get("url") or "")
         parsed = urlsplit(url)
@@ -245,7 +286,7 @@ class ToolExecutor:
                 "elapsed_seconds": round(time.monotonic() - started, 3)}
 
     # -- shell ------------------------------------------------------------
-    def _shell(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _shell(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         command = str(args.get("command") or "")
         if not command.strip():
             return {"error": "empty_command"}
@@ -278,7 +319,7 @@ class ToolExecutor:
             raise ValueError(f"path escapes the run workspace: {raw_path}")
         return candidate
 
-    def _read_file(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _read_file(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         path = self._confined(str(args.get("path") or ""))
         if not path.is_file():
             return {"error": "not_found", "path": str(args.get("path"))}
@@ -287,7 +328,7 @@ class ToolExecutor:
                 "content": raw[:MAX_FILE_BYTES].decode("utf-8", "replace"),
                 "truncated": len(raw) > MAX_FILE_BYTES}
 
-    def _write_file(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _write_file(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         content = str(args.get("content") or "")
         if len(content.encode()) > MAX_FILE_BYTES:
             return {"error": "too_large", "max_bytes": MAX_FILE_BYTES}
@@ -298,7 +339,7 @@ class ToolExecutor:
                 "byte_length": len(content.encode())}
 
     # -- findings / notes ---------------------------------------------------
-    def _record_finding(self, args: dict[str, Any]) -> dict[str, Any]:
+    def _record_finding(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         severity = str(args.get("severity") or "info").lower()
         if severity not in SEVERITIES:
             return {"error": "invalid_severity", "allowed": list(SEVERITIES)}
@@ -318,17 +359,24 @@ class ToolExecutor:
         if not confirmed:
             finding["held_reason"] = ("needs verified=true with concrete evidence and "
                                       "verification_method to be confirmed")
-        (self.findings if confirmed else self.held_findings).append(finding)
+        context = context or {}
+        finding["role"] = context.get("role")
+        finding["intent_id"] = context.get("intent_id")
+        with self._lock:
+            (self.findings if confirmed else self.held_findings).append(finding)
         self.store.append("hunt.finding", {"run_id": self.run_id, **finding})
         return {"recorded": True, "status": finding["status"], "title": finding["title"],
                 "severity": severity,
                 **({"held_reason": finding["held_reason"]} if not confirmed else {})}
 
-    def _add_note(self, args: dict[str, Any]) -> dict[str, Any]:
-        note = {"text": str(args.get("text") or ""), "category": str(args.get("category") or "note")}
+    def _add_note(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
+        note = {"text": str(args.get("text") or ""), "category": str(args.get("category") or "note"),
+                "role": context.get("role"), "intent_id": context.get("intent_id")}
         if not note["text"].strip():
             return {"error": "text_required"}
-        self.notes.append(note)
+        with self._lock:
+            self.notes.append(note)
         self.store.append("hunt.note", {"run_id": self.run_id, **note})
         return {"recorded": True, "category": note["category"]}
 

@@ -202,7 +202,8 @@ class EventStore:
     def list_events(self, after_seq: int = 0, limit: int = 1000) -> list[EventRecord]:
         if after_seq < 0 or limit < 1:
             raise ValueError("after_seq must be >= 0 and limit must be >= 1")
-        rows = self._db.execute("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (after_seq, limit)).fetchall()
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (after_seq, limit)).fetchall()
         return [EventRecord(int(r["seq"]), r["event_id"], r["event_type"], r["created_at"],
                             json.loads(r["payload_json"]), r["previous_hash"], r["event_hash"],
                             r["idempotency_key"]) for r in rows]
@@ -238,16 +239,18 @@ class EventStore:
 
     def put_evidence(self, content: bytes, media_type: str = "application/octet-stream") -> str:
         digest = hashlib.sha256(content).hexdigest()
-        with self._db:
-            cursor = self._db.execute(
-                "INSERT OR IGNORE INTO evidence_blobs(sha256,media_type,byte_length,content,created_at) VALUES(?,?,?,?,?)",
-                (digest, media_type, len(content), sqlite3.Binary(content), _utc_now()))
-        if cursor.rowcount:
-            self.append("evidence.stored", {"sha256": digest, "media_type": media_type, "byte_length": len(content)})
+        with self._lock:  # parallel workers share one connection
+            with self._db:
+                cursor = self._db.execute(
+                    "INSERT OR IGNORE INTO evidence_blobs(sha256,media_type,byte_length,content,created_at) VALUES(?,?,?,?,?)",
+                    (digest, media_type, len(content), sqlite3.Binary(content), _utc_now()))
+            if cursor.rowcount:
+                self.append("evidence.stored", {"sha256": digest, "media_type": media_type, "byte_length": len(content)})
         return digest
 
     def get_evidence(self, digest: str) -> bytes | None:
-        row = self._db.execute("SELECT content FROM evidence_blobs WHERE sha256=?", (digest,)).fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT content FROM evidence_blobs WHERE sha256=?", (digest,)).fetchone()
         return bytes(row["content"]) if row else None
 
     def close(self) -> None:

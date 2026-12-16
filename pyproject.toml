@@ -16,6 +16,7 @@ dev = ["pytest>=8.0"]
 tokenizers = ["tiktoken>=0.7", "transformers>=4.40"]
 embeddings = ["sentence-transformers>=3.0"]
 codegraph = ["tree-sitter>=0.23", "tree-sitter-python>=0.23"]
+browser = ["camoufox>=0.4"]
 
 [project.scripts]
 lasr = "lasr.cli:main"

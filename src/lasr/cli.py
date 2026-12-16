@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from . import __version__
@@ -12,6 +13,7 @@ from .engine import HuntConfig, HuntEngine
 from .llm import OpenAICompatibleProvider
 from .replay import replay_context
 from .store import EventStore
+from .team import TeamEngine
 
 
 def _add_hunt(sub: argparse._SubParsersAction) -> None:
@@ -29,13 +31,30 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--workspace", help="per-run workspace dir (default lasr-runs/<run_id>)")
     hunt.add_argument("--identify", default="X-Bug-Bounty: Ini-Amin",
                       help="identification header always sent, 'Name: value'")
+    hunt.add_argument("--mode", choices=["team", "single"], default="team",
+                      help="team = planner/worker split (default); single = v1 loop")
+    hunt.add_argument("--workers", type=int, default=2, help="parallel workers in team mode")
+    hunt.add_argument("--max-rounds", type=int, default=10, help="planner rounds in team mode")
     hunt.add_argument("--model", help="LLM model (default LASR_LLM_MODEL)")
+    hunt.add_argument("--planner-model",
+                      help="planner model (default LASR_PLANNER_MODEL, then --model/LASR_LLM_MODEL)")
+    hunt.add_argument("--worker-model",
+                      help="worker model (default LASR_WORKER_MODEL, then --model/LASR_LLM_MODEL)")
     hunt.add_argument("--base-url", help="OpenAI-compatible base URL (default LASR_LLM_BASE_URL)")
     hunt.add_argument("--llm-timeout", type=float, help="per-call LLM timeout seconds (default 120)")
-    hunt.add_argument("--max-steps", type=int, default=50)
+    hunt.add_argument("--max-steps", type=int, default=50,
+                      help="single mode: total steps; team mode: steps per intent")
     hunt.add_argument("--max-llm-calls", type=int)
     hunt.add_argument("--max-tool-calls", type=int, default=200)
     hunt.add_argument("--timeout", type=float, default=1800.0, help="wall-clock budget seconds")
+
+
+def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
+    """Planner/worker model routing: role flag > role env > --model > LASR_LLM_MODEL."""
+    base = args.model or os.environ.get("LASR_LLM_MODEL", "")
+    planner = args.planner_model or os.environ.get("LASR_PLANNER_MODEL") or base
+    worker = args.worker_model or os.environ.get("LASR_WORKER_MODEL") or base
+    return planner, worker
 
 
 def main() -> None:
@@ -65,16 +84,25 @@ def main() -> None:
         print(f"Replay matched: {len(plan.selected)} selected, {len(plan.omitted_ids)} omitted, {plan.estimated_tokens} estimated tokens")
     elif args.command == "hunt":
         try:
-            provider = OpenAICompatibleProvider.from_env(
-                model=args.model, base_url=args.base_url, timeout=args.llm_timeout)
             config = HuntConfig(
                 goal=args.goal, target=args.target, scope=args.scope,
                 identify=args.identify, max_steps=args.max_steps,
                 max_llm_calls=args.max_llm_calls, max_tool_calls=args.max_tool_calls,
-                timeout_seconds=args.timeout, workspace=args.workspace)
+                timeout_seconds=args.timeout, workspace=args.workspace,
+                mode=args.mode, workers=args.workers, max_rounds=args.max_rounds)
             store = EventStore(args.db)
             try:
-                summary = HuntEngine(provider, store, config).run()
+                if args.mode == "single":
+                    provider = OpenAICompatibleProvider.from_env(
+                        model=args.model, base_url=args.base_url, timeout=args.llm_timeout)
+                    summary = HuntEngine(provider, store, config).run()
+                else:
+                    planner_model, worker_model = resolve_role_models(args)
+                    planner = OpenAICompatibleProvider.from_env(
+                        model=planner_model, base_url=args.base_url, timeout=args.llm_timeout)
+                    worker = OpenAICompatibleProvider.from_env(
+                        model=worker_model, base_url=args.base_url, timeout=args.llm_timeout)
+                    summary = TeamEngine(planner, worker, store, config).run()
             finally:
                 store.close()
         except ValueError as exc:

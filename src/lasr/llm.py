@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -237,14 +238,16 @@ class ScriptedProvider:
     model: str = "scripted"
     name: str = "scripted"
     calls: list[dict[str, Any]] = field(default_factory=list)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def chat(self, messages: Sequence[Mapping[str, Any]],
              tools: Sequence[Mapping[str, Any]] | None = None) -> LLMResponse:
-        self.calls.append({"messages": [dict(m) for m in messages],
-                           "tools": list(tools) if tools else []})
-        if not self.responses:
-            raise LLMError("scripted provider ran out of responses")
-        item = self.responses.pop(0)
+        with self._lock:  # parallel workers share one scripted queue
+            self.calls.append({"messages": [dict(m) for m in messages],
+                               "tools": list(tools) if tools else []})
+            if not self.responses:
+                raise LLMError("scripted provider ran out of responses")
+            item = self.responses.pop(0)
         if callable(item):
             item = item(messages, tools)
         if isinstance(item, LLMResponse):

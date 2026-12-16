@@ -45,6 +45,36 @@ How to work:
 """
 
 
+def compact_messages(messages: list[dict[str, Any]], budget: int) -> list[dict[str, Any]]:
+    """Bound history size: shrink old tool results, then drop oldest turns.
+
+    System prompt and the initial goal message are always kept. Full
+    results remain in the event store; only the model view is bounded.
+    """
+    def size() -> int:
+        return sum(len(json.dumps(m)) for m in messages)
+
+    if size() <= budget:
+        return messages
+    for message in messages[2:-6]:
+        if message.get("role") == "tool" and len(str(message.get("content", ""))) > 600:
+            message["content"] = str(message["content"])[:600] + "\n[compacted; full result in event store]"
+    dropped = 0
+    while size() > budget and len(messages) > 4:
+        removed = messages.pop(2)
+        dropped += 1
+        if removed.get("role") == "assistant" and removed.get("tool_calls"):
+            while len(messages) > 2 and messages[2].get("role") == "tool":
+                messages.pop(2)
+                dropped += 1
+    if dropped:
+        messages.insert(2, {"role": "user", "content":
+                            f"[context compacted: {dropped} earlier messages dropped; "
+                            "facts, findings, and full tool results are in the event store. "
+                            "Continue from the latest state.]"})
+    return messages
+
+
 @dataclass
 class HuntConfig:
     goal: str
@@ -57,12 +87,19 @@ class HuntConfig:
     timeout_seconds: float = 1800.0
     workspace: str | Path | None = None
     context_char_budget: int = 120_000
+    mode: str = "team"  # team (planner/worker) | single (v1 loop)
+    workers: int = 2
+    max_rounds: int = 10
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
             raise ValueError("hunt goal is required")
         if self.max_steps < 1 or self.max_tool_calls < 1 or self.timeout_seconds <= 0:
             raise ValueError("hunt budgets must be positive")
+        if self.mode not in {"team", "single"}:
+            raise ValueError("hunt mode must be 'team' or 'single'")
+        if self.workers < 1 or self.max_rounds < 1:
+            raise ValueError("workers and max_rounds must be positive")
         if self.max_llm_calls is None:
             self.max_llm_calls = self.max_steps
 
@@ -116,36 +153,7 @@ class HuntEngine:
 
     # -- context management -------------------------------------------------
     def _compact(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Bound history size: shrink old tool results, then drop oldest turns.
-
-        System prompt and the initial goal message are always kept. Full
-        results remain in the event store; only the model view is bounded.
-        """
-        budget = self.config.context_char_budget
-
-        def size() -> int:
-            return sum(len(json.dumps(m)) for m in messages)
-
-        if size() <= budget:
-            return messages
-        for message in messages[2:-6]:
-            if message.get("role") == "tool" and len(str(message.get("content", ""))) > 600:
-                message["content"] = str(message["content"])[:600] + "\n[compacted; full result in event store]"
-        dropped = 0
-        while size() > budget and len(messages) > 4:
-            # Drop the oldest turn after system+goal, keeping tool pairs together.
-            removed = messages.pop(2)
-            dropped += 1
-            if removed.get("role") == "assistant" and removed.get("tool_calls"):
-                while len(messages) > 2 and messages[2].get("role") == "tool":
-                    messages.pop(2)
-                    dropped += 1
-        if dropped:
-            messages.insert(2, {"role": "user", "content":
-                                f"[context compacted: {dropped} earlier messages dropped; "
-                                "facts, findings, and full tool results are in the event store. "
-                                "Continue from the latest state.]"})
-        return messages
+        return compact_messages(messages, self.config.context_char_budget)
 
     # -- main loop ------------------------------------------------------------
     def run(self) -> HuntSummary:

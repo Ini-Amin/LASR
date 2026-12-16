@@ -8,7 +8,7 @@
 
 ---
 
-LASR is a Python research-runtime prototype centered on immutable evidence, rebuildable graph projections, bounded context, and auditable results. It now also ships a lean autonomous hunt engine (`lasr hunt`): an LLM planner/worker loop with HTTP and shell tools, an explicit host scope allowlist, operator identification on every request, and every call recorded into the same append-only evidence store. The older local read-only capabilities remain available.
+LASR is a Python research-runtime prototype centered on immutable evidence, rebuildable graph projections, bounded context, and auditable results. It now also ships a lean autonomous hunt engine (`lasr hunt`): a planner/worker team (or single-agent loop) with HTTP, shell, and Camoufox browser tools, an explicit host scope allowlist, operator identification on every request, and every call recorded into the same append-only evidence store. The older local read-only capabilities remain available.
 
 ## 01 / Current release
 
@@ -25,7 +25,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 | P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
 | P5 — Target Trust & Deception Intelligence | **PLANNED** | Operator protection controls available; phase incomplete |
 | P6 — Advanced Code & Context Intelligence | **PLANNED** | Existing Python graph and context foundation; phase incomplete |
-| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v1 available (`lasr hunt`); phase incomplete, not acceptance-tested as a release |
+| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 available (`lasr hunt`, planner/worker team + Camoufox browser tool); phase incomplete, not acceptance-tested as a release |
 | P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
 
 PLANNED includes partial implementation. A green CI run is not a phase release.
@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch |
-| Hunt engine | `lasr hunt`: OpenAI-compatible LLM loop, http/shell/file tools, host allowlist scope, identification header, step/tool/token budgets, findings held until verified |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, findings held until verified, done_empty write-back gate |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation |
 | Interface | CLI and standalone offline finalized-report reader |
@@ -47,7 +47,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 
 - P5–P8 as complete, acceptance-tested releases.
 - Full target-trust/deception assessment and honeypot evasion.
-- Multi-agent planner/worker split, browser automation tool, and traffic-recording proxy. The hunt engine is a single lean loop for now; the shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace.
+- Traffic-recording proxy and a web dashboard for hunts. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace; scope enforcement covers `http_request` and browser navigation, not shell commands.
 - Advanced multi-language graph analysis beyond the current Python implementation.
 - A full integrated web dashboard or general-purpose autonomous runtime. The standalone viewers and the Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
@@ -58,31 +58,74 @@ These are statements of current availability, not implementation instructions. S
 
 ## 04 / Hunt engine
 
+Team mode is the default: a planner decomposes the goal into intents
+(each optionally naming a skill/playbook), parallel workers claim and
+execute them, and the planner sees shared facts, findings, and intent
+states every round. A worker that finishes an intent with zero facts or
+findings written back lands in `done_empty`, visible to the planner,
+never silently done. A worker whose LLM call fails after retries returns
+its intent to the frontier (max 2 requeues, then `failed`); one worker
+dying does not kill the run. `--mode single` keeps the v1 single loop.
+
 ```bash
 export LASR_LLM_BASE_URL="https://api.openai.com/v1"   # any OpenAI-compatible endpoint
-export LASR_LLM_API_KEY="..."
+export LASR_LLM_API_KEY=<redacted>
 export LASR_LLM_MODEL="gpt-4o"                          # or your gateway's model name
+export LASR_PLANNER_MODEL="gpt-4o"                      # optional per-role routing
+export LASR_WORKER_MODEL="gpt-4o-mini"                  # optional per-role routing
 
 lasr hunt --target https://example.test \
   --goal "Recon the app, test auth and access control, verify findings end to end" \
   --scope "*.example.test" \
   --identify "X-Bug-Bounty: Ini-Amin" \
-  --db ./lasr.db --max-steps 50
+  --workers 2 --max-rounds 10 --max-llm-calls 200 --max-tool-calls 400 \
+  --db ./lasr.db
 ```
 
-Scope is an explicit host allowlist built from `--target` plus any `--scope`
-hosts or `*.wildcards`; `http_request` to anything else (including via
-redirect) is denied and the denial is recorded. The identification header is
-always sent and the model cannot remove or spoof it. Tools: `http_request`
-(any method), `shell` (per-run workspace, operator-trusted), `read_file` /
-`write_file` (confined to the workspace), `record_finding` (confirmed only
-with `verified=true` plus evidence and verification method, otherwise held),
-and `add_note`. Budgets: `--max-steps`, `--max-llm-calls`,
-`--max-tool-calls`, `--timeout` wall clock; `--llm-timeout` is per call
-(default 120s, retries with backoff on 429/5xx). Every LLM call, tool call,
-result, denial, note, and finding is written to the event store in `--db`,
-token usage goes through the usage ledger, and the run ends with a JSON
-summary on stdout. Flags `--model` / `--base-url` override the env vars.
+Scope is an explicit host allowlist built from `--target` plus any
+`--scope` hosts or `*.wildcards`; `http_request` and browser navigation
+to anything else (including via redirect) are denied and the denial is
+recorded. The identification header is always sent and the model cannot
+remove or spoof it. Worker tools: `http_request` (any method), `browser`,
+`shell` (per-run workspace, operator-trusted), `read_file` / `write_file`
+(confined to the workspace), `record_finding` (confirmed only with
+`verified=true` plus evidence and verification method, otherwise held),
+and `add_note`. Planner tools: `add_intent`, `add_note`, `conclude`; the
+planner never executes target tools. Budgets are shared across roles:
+`--max-llm-calls` and `--max-tool-calls` are global, `--max-steps` is per
+intent in team mode (total in single mode), `--max-rounds` caps planner
+rounds, `--timeout` is wall clock, `--llm-timeout` is per call (default
+120s, retries with backoff on 429/5xx). Role models resolve as
+`--planner-model` / `--worker-model` flag, then `LASR_PLANNER_MODEL` /
+`LASR_WORKER_MODEL`, then `--model` / `LASR_LLM_MODEL`. Every planner and
+worker call, intent transition, tool call, denial, note, and finding is
+written to the event store in `--db`, token usage goes through the usage
+ledger, and the run ends with a JSON summary (rounds, intents by state,
+facts, findings confirmed/held, per-role calls and tokens, budget stop
+reason).
+
+### Browser tool (Camoufox)
+
+The browser tool uses Camoufox, an anti-detect Firefox, because plain
+Playwright Chromium gets flagged by Turnstile/hCaptcha-style fingerprint
+checks; plain Playwright is intentionally not used. It is an optional
+extra, core LASR stays stdlib-only:
+
+```bash
+pip install 'lasr-prototype[browser]'
+camoufox fetch        # downloads the Camoufox browser binary
+```
+
+One persistent browser context per run (profile in the run workspace,
+shared across workers, serialized), humanize on by default
+(`LASR_BROWSER_HUMANIZE=0` disables), headless by default
+(`LASR_BROWSER_HEADLESS=0` shows the window). Actions: `goto`, `click`,
+`fill`, `press`, `text`, `links`, `forms`, `eval`, `screenshot`
+(screenshots land in the workspace and the evidence store). The
+identification header is set on the context and navigation out of scope
+is blocked. If Camoufox or its browser binary is missing, the tool
+returns a structured `browser_unavailable` error with install steps and
+the run continues without it.
 
 ## 05 / Run locally
 
