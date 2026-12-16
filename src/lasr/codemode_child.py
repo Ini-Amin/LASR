@@ -72,19 +72,26 @@ class _Rpc:
         return response.get("result")
 
 
-def _apply_rlimits(timeout: float) -> None:
+def _apply_rlimits(timeout: float, sandbox: dict | None = None) -> None:
     try:
         import resource
     except ImportError:
         return
+    sandbox = sandbox or {}
+    cpu = sandbox.get("cpu_seconds")
+    memory = sandbox.get("memory_bytes")
+    file_size = sandbox.get("file_size_bytes")
+    open_files = sandbox.get("open_files")
+    processes = sandbox.get("processes")
     limits = [
-        (resource.RLIMIT_CPU, max(1, int(timeout) + 1)),
-        (resource.RLIMIT_AS, 512 * 1024 * 1024),
-        (resource.RLIMIT_FSIZE, 16 * 1024 * 1024),
-        (resource.RLIMIT_NOFILE, 64),
+        (resource.RLIMIT_CPU, max(1, int(cpu if cpu is not None else int(timeout) + 1))),
+        (resource.RLIMIT_AS, int(memory if memory is not None else 512 * 1024 * 1024)),
+        (resource.RLIMIT_FSIZE, int(file_size if file_size is not None else 16 * 1024 * 1024)),
+        (resource.RLIMIT_NOFILE, int(open_files if open_files is not None else 64)),
     ]
     if hasattr(resource, "RLIMIT_NPROC"):
-        limits.append((resource.RLIMIT_NPROC, 0))
+        limits.append((resource.RLIMIT_NPROC,
+                       int(processes) if processes is not None else 0))
     for kind, value in limits:
         try:
             resource.setrlimit(kind, (value, value))
@@ -99,7 +106,7 @@ def main() -> None:
     init = json.loads(init_line)
     code = str(init.get("code") or "")
     timeout = float(init.get("timeout") or 120)
-    _apply_rlimits(timeout)
+    _apply_rlimits(timeout, init.get("sandbox"))
     rpc = _Rpc()
 
     def script_print(*args, sep=" ", end="\n", **_kwargs):

@@ -36,6 +36,8 @@ from .delivery import finalize_delivery
 from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
 from .llm import LLMError
 from .dashboard import ControlPlane, SteeringController
+from .proxy import RecordingProxy
+from .runtime_security import NeverList, SandboxLimits
 from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           DiskBudget, PriceTable, UsageTracker,
                           UsageTrackingProvider, provider_health,
@@ -299,6 +301,7 @@ class TeamSummary:
     degradations: list[dict[str, Any]] = field(default_factory=list)
     settlement: dict[str, Any] = field(default_factory=dict)
     provider_health: dict[str, Any] = field(default_factory=dict)
+    runtime: dict[str, Any] = field(default_factory=dict)
 
     @property
     def budget_stop_reason(self) -> str:
@@ -338,6 +341,7 @@ class TeamSummary:
             "degradations": self.degradations,
             "settlement": self.settlement,
             "provider_health": self.provider_health,
+            "runtime": self.runtime,
         }
 
 
@@ -391,6 +395,10 @@ class TeamEngine:
                                    scope=self.scope, identify=self.identify,
                                    backend=browser_backend, backend_factory=browser_factory,
                                    max_tabs=config.max_browser_tabs)
+        self.never_list = (NeverList.load(config.never_list_path)
+                           if config.never_list_path else NeverList.default())
+        self.sandbox_limits = (SandboxLimits.load(config.sandbox_limits_path)
+                               if config.sandbox_limits_path else SandboxLimits())
         self.tools = tool_executor or ToolExecutor(
             store=store, run_id=self.run_id, workspace=workspace,
             scope=self.scope, identify=self.identify, browser=self.browser,
@@ -400,7 +408,18 @@ class TeamEngine:
             approval_timeout=config.approval_timeout,
             approver=self.control.approvals.approver,
             kill_switch_path=config.kill_switch_path,
-            disk_budget=self.disk)
+            disk_budget=self.disk,
+            never_list=self.never_list,
+            sandbox_limits=self.sandbox_limits)
+        self.proxy: RecordingProxy | None = None
+        if config.record_proxy:
+            self.proxy = RecordingProxy(
+                store=store, run_id=self.run_id, scope=self.scope,
+                identify=self.identify,
+                host_registry=getattr(getattr(self.tools, "gate", None),
+                                      "host_registry", None),
+                never_list=self.never_list, port=config.proxy_port).start()
+            self.tools.proxy_url = self.proxy.url
         self.worker_tool_schemas = worker_tool_schemas or _worker_schemas(
             bool(config.codemode))
         self.worker_prompt_template = worker_prompt_template or WORKER_PROMPT
@@ -431,6 +450,23 @@ class TeamEngine:
         self.rejected_intents: list[dict[str, Any]] = []
         self.loop_guards: list[dict[str, Any]] = []
         self._round_added = 0
+
+    def _runtime_summary(self) -> dict[str, Any]:
+        runtime: dict[str, Any] = {
+            "never_list": self.never_list.summary(),
+            "sandbox_limits": self.sandbox_limits.to_dict(),
+            "proxy": None,
+        }
+        if self.proxy is not None:
+            runtime["proxy"] = {"url": self.proxy.url, "stats": self.proxy.stats()}
+        return runtime
+
+    def _close_proxy(self) -> None:
+        if self.proxy is not None:
+            try:
+                self.proxy.close()
+            except Exception:
+                pass
 
     def _on_provider_event(self, event: str, payload: dict[str, Any]) -> None:
         try:
@@ -1352,7 +1388,10 @@ class TeamEngine:
                 summary.status = "error"
                 summary.error = f"{type(exc).__name__}: {exc}"
         finally:
-            self.browser.close()
+            try:
+                self.browser.close()
+            finally:
+                self._close_proxy()
         with self._intents_lock:
             summary.intents = [intent.to_dict() for intent in self.intents]
         states: dict[str, int] = {}
@@ -1443,6 +1482,7 @@ class TeamEngine:
         summary.degraded = bool(self.degrade.events)
         summary.degradations = list(self.degrade.events)
         summary.provider_health = self._provider_health()
+        summary.runtime = self._runtime_summary()
         summary.elapsed_seconds = time.monotonic() - started
         self._write_status()
         self._safe_append("hunt.summary", summary.to_dict())

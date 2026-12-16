@@ -29,6 +29,8 @@ from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           wrap_provider)
 from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
+from .proxy import RecordingProxy
+from .runtime_security import NeverList, SandboxLimits
 from .secret_hygiene import redact_value
 from .store import EventStore
 from .tools import HuntScope, ToolExecutor, parse_identify_header, single_tool_schemas
@@ -168,6 +170,10 @@ class HuntConfig:
     circuit_cooldown_seconds: float = 30.0
     skills_dir: str | Path | None = None
     control_dir: str | Path | None = None
+    never_list_path: str | Path | None = None
+    sandbox_limits_path: str | Path | None = None
+    record_proxy: bool = False
+    proxy_port: int = 0
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -218,6 +224,9 @@ class HuntConfig:
             raise ValueError("circuit_failure_threshold must be >= 1")
         if self.circuit_cooldown_seconds < 0:
             raise ValueError("circuit_cooldown_seconds must be >= 0")
+        if isinstance(self.proxy_port, bool) or not isinstance(self.proxy_port, int) \
+                or not 0 <= self.proxy_port <= 65535:
+            raise ValueError("proxy_port must be between 0 and 65535")
 
 
 @dataclass
@@ -253,6 +262,7 @@ class HuntSummary:
     degradations: list[dict[str, Any]] = field(default_factory=list)
     settlement: dict[str, Any] = field(default_factory=dict)
     provider_health: dict[str, Any] = field(default_factory=dict)
+    runtime: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -276,6 +286,7 @@ class HuntSummary:
             "degradations": self.degradations,
             "settlement": self.settlement,
             "provider_health": self.provider_health,
+            "runtime": self.runtime,
         }
 
 
@@ -321,6 +332,10 @@ class HuntEngine:
         self.repair_provider = self._wrap_provider(
             repair_provider if repair_provider is not None else reviewer_provider,
             "repair")
+        self.never_list = (NeverList.load(config.never_list_path)
+                           if config.never_list_path else NeverList.default())
+        self.sandbox_limits = (SandboxLimits.load(config.sandbox_limits_path)
+                               if config.sandbox_limits_path else SandboxLimits())
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
                                   scope=self.scope, identify=self.identify,
                                   codemode_enabled=bool(config.codemode),
@@ -329,7 +344,35 @@ class HuntEngine:
                                   approval_timeout=config.approval_timeout,
                                   approver=self.control.approvals.approver,
                                   kill_switch_path=config.kill_switch_path,
-                                  disk_budget=self.disk)
+                                  disk_budget=self.disk,
+                                  never_list=self.never_list,
+                                  sandbox_limits=self.sandbox_limits)
+        self.proxy: RecordingProxy | None = None
+        if config.record_proxy:
+            self.proxy = RecordingProxy(
+                store=store, run_id=self.run_id, scope=self.scope,
+                identify=self.identify,
+                host_registry=getattr(getattr(self.tools, "gate", None),
+                                      "host_registry", None),
+                never_list=self.never_list, port=config.proxy_port).start()
+            self.tools.proxy_url = self.proxy.url
+
+    def _runtime_summary(self) -> dict[str, Any]:
+        runtime: dict[str, Any] = {
+            "never_list": self.never_list.summary(),
+            "sandbox_limits": self.sandbox_limits.to_dict(),
+            "proxy": None,
+        }
+        if self.proxy is not None:
+            runtime["proxy"] = {"url": self.proxy.url, "stats": self.proxy.stats()}
+        return runtime
+
+    def _close_proxy(self) -> None:
+        if self.proxy is not None:
+            try:
+                self.proxy.close()
+            except Exception:
+                pass
 
     def _on_provider_event(self, event: str, payload: dict[str, Any]) -> None:
         try:
@@ -633,6 +676,8 @@ class HuntEngine:
         except Exception as exc:  # summary must still be written
             summary.status = "error"
             summary.error = f"{type(exc).__name__}: {exc}"
+        finally:
+            self._close_proxy()
         try:
             summary.settlement = self._settlement_turn(summary)
         except Exception as exc:
@@ -699,6 +744,7 @@ class HuntEngine:
         summary.degraded = bool(self.degrade.events)
         summary.degradations = list(self.degrade.events)
         summary.provider_health = provider_health(self.provider)
+        summary.runtime = self._runtime_summary()
         summary.elapsed_seconds = time.monotonic() - started
         self._safe_append("hunt.summary", summary.to_dict())
         return summary
