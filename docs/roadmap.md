@@ -64,7 +64,7 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 
 ## P5 — Target Trust & Deception Intelligence (TTDA) · PLANNED
 
-**Design gate complete:** the technical specification and design Discriminator Review are recorded. A local operator-protection increment is submitted; the TTDA detector is not implemented and P5 is not SHIPPED. See docs/reviews/operator-protection-increment.md.
+**Design gate complete:** the technical specification and design Discriminator Review are recorded. A local operator-protection increment is submitted. A deterministic counterdeception slice shipped 16 Dec 2026 (untrusted labeling, injection signals, honeypot detection with pause/quarantine/alert, credential isolation, hash-bound finding gate; see docs/ttda/counterdeception-slice.md), but the full TTDA detector is not implemented and P5 is not SHIPPED. See docs/reviews/operator-protection-increment.md.
 
 - [x] Define the threat model, trust states, event/data contracts, scoring boundaries and policy model.
 - [x] Complete design-only Discriminator Review; see docs/reviews/p5-ttda-design-discriminator-review.md.
@@ -72,9 +72,9 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 - [ ] Add typed observation, signal, assessment and policy-decision models with engagement isolation.
 - [ ] Add idempotent, replayable trust events and evidence-linked projections.
 - [ ] Add versioned offline fingerprint pack with provenance and digest verification.
-- [ ] Add passive, evidence-backed deception and consistency detectors over existing authorized observations.
+- [~] Add passive, evidence-backed deception and consistency detectors over existing authorized observations. (Deterministic slice shipped 16 Dec 2026; correlation-aware scoring still open.)
 - [ ] Add correlation-aware scoring, evidence coverage and explicit uncertainty states.
-- [ ] Add deterministic policy enforcement outside the LLM; TTDA can restrict or pause, never expand scope.
+- [~] Add deterministic policy enforcement outside the LLM; TTDA can restrict or pause, never expand scope. (Severe-signal and honeypot pause shipped; full policy model still open.)
 - [ ] Add stale-assessment invalidation, fail-closed behavior and cross-engagement isolation.
 - [ ] Implement the synthetic benchmark, held-out split and required metrics.
 - [ ] Pass implementation-level Discriminator Review with no unresolved critical/high findings before marking P5 SHIPPED.
