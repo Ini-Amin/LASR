@@ -14,13 +14,13 @@ SurfaceGraph, EvidenceGraph, CoverageGraph and CodeGraph are isolated typed proj
 
 ## 4. Code intelligence
 
-The optional Tree-sitter Python adapter extracts declarations and lexical call sites from explicitly authorized local Git working trees. It updates changed files only and uses repository-root-qualified node IDs. It is an AST and lexical call graph, not a complete Code Property Graph.
+The optional Tree-sitter adapters extract declarations and lexical call sites from explicitly authorized local Git working trees. Python is supported by default; JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby are dispatched by extension when their optional `tree_sitter_<lang>` grammar is installed, and missing grammars are skipped with a recorded reason. Indexing updates changed files only and uses repository-root-qualified node IDs. It is an AST and lexical call graph, not a complete Code Property Graph.
 
 ## 5. Authorization and capability boundaries
 
-Authorization is loaded from an explicit, time-bounded JSON scope file. Repository paths must resolve beneath an approved root. The local-lab gateway accepts only literal loopback IPs, exact approved origins, explicit path prefixes, and GET/HEAD. DNS names, external IPs, state-changing methods, dot-segment paths, redirects, cookies, credentials and arbitrary headers are not supported. A kill switch, request budget, rate governor and audit events apply to every request.
+The legacy capability layer loads authorization from an explicit, time-bounded JSON scope file. Repository paths must resolve beneath an approved root. The local-lab gateway accepts only literal loopback IPs, exact approved origins, explicit path prefixes, and GET/HEAD. DNS names, external IPs, state-changing methods, dot-segment paths, redirects, cookies, credentials and arbitrary headers are not supported. A kill switch, request budget, rate governor and audit events apply to every request.
 
-The gateway is an application-level control; deployment should additionally isolate the process at the OS/container network layer.
+The hunt runtime uses an explicit host allowlist plus operator-approved discovered hosts. Every tool call, including shell and codemode inner calls, passes one execution gate that enforces scope, the operator identification header, never-list patterns, approvals, the kill switch, and budgets. The gate is an application-level control; deployment should additionally isolate the process at the OS/container network layer.
 
 ## 6. Evidence verification
 
@@ -36,4 +36,4 @@ Idempotent events, immutable snapshots, atomic budget reservations, usage projec
 
 ## 9. Remaining boundaries
 
-The prototype provides read-only source indexing and a local-only HTTP observation capability. It does not include exploit payload execution, state-changing requests, credential handling, arbitrary shell, persistence, evasion or external target automation.
+The prototype ships a bounded hunt engine (planner/worker team or single loop) with HTTP, shell, file, browser and codemode tools behind one execution gate, plus event-store session resume. It does not include a semantic CodeGraph, container isolation, enforced egress, persistence, evasion, or official Sec-ACE evaluation. The shell tool is operator-trusted and runs with operator privileges under POSIX resource limits, not as a sandbox.
