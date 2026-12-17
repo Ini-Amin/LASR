@@ -41,7 +41,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, rabbit-hole cap, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
-| Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, CLI steering (`lasr steer`), and standalone offline finalized-report reader |
+| Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), and standalone offline finalized-report reader |
 
 ## 03 / Planned and not yet shipped
 
@@ -605,6 +605,23 @@ matrix. The run summary includes a compact `coverage` block, the planner
 snapshot shows the current ratio and uncovered cells, and each run
 writes one `hunt.coverage` event with the summary and matrix. Codemode
 inner calls are attributed to their intent and appear in both graphs.
+
+### Bounded state graph
+
+`lasr state-graph --db lasr.db [--run-id ID] [--json] [--max-nodes N]
+[--max-edges N] [--max-rows N]` projects a read-only state graph from the
+event ledger. Nodes cover runs, intents, tool calls, evidence blobs,
+findings, blackboard entries (fact/hint/reason/note), identities,
+identity diffs, canary detections, OOB tokens, OOB interactions, OOB
+polls, and finding reviews. Edges record `has_intent`, `called`,
+`produced_evidence`, `bound_evidence`, `negative_control`, `found`,
+`wrote`, `used_identity`, `requested`, `compared`, `detected_on`,
+`issued`, `correlated`, `observed_in`, `polled`, and `reviewed`. The
+projection is bounded (default 2000 nodes, 4000 edges), deterministic
+(sorted ids), filters strictly by run id, and sets `truncated: true` when
+a cap is hit. It only reads recorded events and never contacts the
+network. Honest limit: it is a projection of recorded state, not a
+causal model or a proof of exploitability.
 
 ### Typed delivery, proof levels, and adversarial reviewer
 
