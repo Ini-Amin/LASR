@@ -429,20 +429,28 @@ Facts are qualified observations. A fact may carry `identity` (use
 `anonymous` for unauthenticated observations), `method`, `endpoint`,
 `status`, `conditions`, `verdict`, and `untested_identities` (identities
 the observation does not cover). A conclusive blocked/safe verdict, whether
-stated in `verdict` or in the text, is rejected unless it names an explicit
-identity and is hash-bound with `evidence_sha256`: a 403 seen as identity A
-can never be recorded as "endpoint inaccessible" in general, and identity B
-stays untested. Qualified `observed` facts likewise require evidence.
-Plain unqualified observed statements remain accepted for compatibility.
+stated in `verdict` or in the text (including "denied", "forbidden", "not
+accessible"), is rejected unless it names an explicit identity and is
+hash-bound with `evidence_sha256`: a 403 seen as identity A can never be
+recorded as "endpoint inaccessible" in general, and identity B stays
+untested. Qualified `observed` facts likewise require evidence. When the
+evidence hash matches a recorded tool result, the observation's identity,
+method, endpoint, and status must match that tool call/result or the fact is
+rejected with `evidence_metadata_mismatch`. Plain unqualified observed
+statements remain accepted for compatibility.
 
 Planner and worker snapshots are scoped instead of dumping the whole
 blackboard. The planner sees a recent window plus a `delta` of entries new
-since its last snapshot, `blackboard_counts`, and the blind-spot frontier
-(below); each worker sees only entries for its own intent plus globals
-(`scope_mode: "worker_intent"`). Both remain bounded by
+since its last snapshot (at most 10 per snapshot; unsent entries stay queued
+for later snapshots), `blackboard_counts`, and the blind-spot frontier
+(below); each worker sees only entries and findings for its own intent plus
+globals (`scope_mode: "worker_intent"`). Snapshots include qualified
+observation fields and `conditions`, and are trimmed as valid JSON within
 `--snapshot` caps in `HuntConfig` (`snapshot_char_cap`). Honest limit:
 scoping is by intent id and recent-window/delta caps, not semantic
-retrieval; `search_trace` remains the recall path for older entries.
+retrieval; `search_trace` remains the recall path for older entries. A
+synthetic long-horizon fixture in `tests/test_frontier.py` measures snapshot
+size and time; no real-provider long-horizon token benchmark has been run.
 
 Intent admission (`--max-intents`, default 64;
 `--max-intents-per-round`, default 8; `--require-intent-reason`, default
@@ -749,17 +757,24 @@ inner calls are attributed to their intent and appear in both graphs.
 The blind-spot frontier (`src/lasr/frontier.py`) refines the matrix to
 endpoint x identity x method x vuln_class verdicts projected from the same
 ledger. Unqualified facts close no cell; a blocked verdict for one identity
-leaves the same endpoint untested for other identities. The planner
+leaves the same endpoint untested for other identities; tool errors and
+timeouts leave cells untested instead of counting as coverage. The planner
 snapshot lists the top frontier cells (`--frontier-limit`, default 10) in
-priority order as the next-intent input, the run summary records a
-`frontier` block with counts and `saturated`, and with
-`--frontier-gate-conclude` (default on) the runtime vetoes the planner's
-first `conclude` while blocked and untested cells coexist (the
-identity-isolation case), recording `hunt.frontier_open` and showing the
-frontier again; a purely untested frontier remains planner judgment.
-Honest limit: identity verdicts come from qualified facts, tool-call
-identity arguments, and findings; class-level coverage marks only close
-cells when the identity universe is exactly `anonymous`.
+priority order as the next-intent input. The run summary records a
+`frontier` block with counts, `saturated`, `universal_coverage`, `open`,
+`reachability` (existential reachability: endpoints/identities with at least
+one tested or finding cell), plus top-level `frontier_open` and
+`universal_coverage`; `finished` means the loop ended, not that every cell
+was covered. With `--frontier-gate-conclude` (default on) the runtime vetoes
+the planner's first `conclude` while blocked and untested cells coexist
+(identity-isolation) or while an attempted surface is still purely untested,
+recording `hunt.frontier_open` and showing the frontier again; a second
+conclude accepts the open frontier explicitly, and a no-claimable-intents
+finish also records `hunt.frontier_open`. Honest limit: identity verdicts
+come from qualified facts, tool-call identity arguments, and findings;
+class-level coverage marks only close cells when the identity universe is
+exactly `anonymous`; partial tested-plus-untested frontiers remain planner
+judgment.
 
 ### Bounded state graph
 
@@ -836,20 +851,27 @@ unmeasured.
 ### Layer-2 defensive pack (`lasr defensive-pack`)
 
 Confirmed findings with a `replay_request` become candidate detection
-patterns (method, path, distinctive query/body tokens).
-`lasr defensive-pack --db lasr.db [--run-id ID] --traffic-file legit.json
-[--out pack.json]` replays each candidate offline against
+patterns (method, path, distinctive query/body tokens). A candidate must
+match its own source request, and findings later downgraded by
+`finding.reviewed` are excluded; held findings upgraded via
+`hunt.finding_upgraded` are included. `lasr defensive-pack --db lasr.db
+[--run-id ID] --traffic-file legit.json [--out pack.json]
+[--include-patterns]` replays each candidate offline against
 operator-supplied legitimate traffic (`[{method, url, headers, body,
 label}]`) and emits a rule only when validation is `pass_zero_fp`: zero
 matches on legitimate traffic. Candidates with a false positive
 (`reject_fp`), unverifiable recorded bodies (`unverifiable`), or no
 validation traffic (`no_traffic`) are reported in the pack summary but
-emit no rule. Each build appends a `defensive.pack_built` event. The team
-run summary carries a `defensive` block with candidate counts (hunts
-capture no legitimate traffic by default, so candidates report
-`no_traffic` until validated offline). Honest limit: matching is exact
-method/path/token matching, not a WAF engine; rules are operator-reviewed
-candidates, and LASR does not deploy them.
+emit no rule. By default the exported pack keeps metadata and a
+`pattern_sha256` digest only, because raw query/body/header values can carry
+secrets; pass `--include-patterns` with sanitized traffic to emit full
+`match` rules. False-positive labels fall back to `traffic[i]` instead of
+leaking URLs. Each build appends a `defensive.pack_built` event and writes
+the pack with mode 600. The team run summary carries a `defensive` block
+with candidate counts (hunts capture no legitimate traffic by default, so
+candidates report `no_traffic` until validated offline). Honest limit:
+matching is exact method/path/token matching, not a WAF engine; rules are
+operator-reviewed candidates, and LASR does not deploy them.
 
 ### Output choke point: nonce framing, spill, secret hygiene
 

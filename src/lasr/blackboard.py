@@ -35,9 +35,11 @@ CONCLUSIVE_VERDICTS = {"blocked", "safe", "secure", "denied", "inaccessible",
                        "allowed", "vulnerable", "not_vulnerable",
                        "not vulnerable"}
 _CONCLUSION_RE = re.compile(
-    r"\b(blocked|inaccessible|cannot be accessed|can't be accessed|"
-    r"tidak bisa diakses|tidak dapat diakses|safe|secure|not vulnerable|"
-    r"endpoint (?:is )?(?:blocked|denied|inaccessible))\b", re.I)
+    r"\b(blocked|denied|forbidden|inaccessible|unreachable|"
+    r"cannot be accessed|can't be accessed|not accessible|"
+    r"access denied|tidak bisa diakses|tidak dapat diakses|safe|secure|"
+    r"not vulnerable|endpoint (?:is )?(?:blocked|denied|inaccessible))\b",
+    re.I)
 
 
 def _normalize_status(value: Any) -> Any:
@@ -243,6 +245,98 @@ class Blackboard:
                     "quote_not_in_evidence",
                     "quote does not occur verbatim in the evidence blob")
 
+    @staticmethod
+    def _endpoint_parts(value: str) -> tuple[str, str, str]:
+        text = str(value or "").strip()
+        method = ""
+        parts = text.split(" ", 1)
+        if len(parts) == 2 and parts[0].upper() in {
+                "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}:
+            method, text = parts[0].upper(), parts[1].strip()
+        host, path = "", "/"
+        if "://" in text:
+            from urllib.parse import urlsplit
+            parsed = urlsplit(text)
+            host = (parsed.netloc or parsed.hostname or "").lower()
+            path = parsed.path or "/"
+        else:
+            host, sep, rest = text.partition("/")
+            path = "/" + rest if sep else "/"
+            host = host.lower()
+        return method, host, path
+
+    def _validate_metadata(self, evidence_sha256: str, *, identity: str,
+                           method: str, endpoint: str, status: Any) -> None:
+        """Bind observation metadata to the tool result that produced evidence."""
+        if not evidence_sha256 or self.store is None:
+            return
+        if not (identity or method or endpoint or status != ""):
+            return
+        try:
+            events = self.store.list_events(limit=1_000_000)
+        except Exception:
+            return
+        pending: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        candidates: list[dict[str, Any]] = []
+        for event in events:
+            payload = event.payload or {}
+            if event.event_type == "hunt.tool_call":
+                key = (str(payload.get("tool") or ""),
+                       str(payload.get("intent_id") or ""),
+                       str(payload.get("role") or ""))
+                pending.setdefault(key, []).append(
+                    payload.get("arguments") or {})
+            elif event.event_type == "hunt.tool_result":
+                key = (str(payload.get("tool") or ""),
+                       str(payload.get("intent_id") or ""),
+                       str(payload.get("role") or ""))
+                queue = pending.get(key)
+                arguments = queue.pop(0) if queue else {}
+                result = payload.get("result") or {}
+                if str(result.get("evidence_sha256") or "") == evidence_sha256:
+                    candidates.append({"arguments": arguments,
+                                       "result": result})
+            elif event.event_type == "identity.request":
+                if str(payload.get("evidence_sha256") or "") == evidence_sha256:
+                    candidates.append({"arguments": {
+                        "method": "GET", "url": payload.get("url"),
+                        "identity": payload.get("identity")},
+                        "result": {"status": payload.get("status")}})
+        if not candidates:
+            return
+        fact_method, fact_host, fact_path = self._endpoint_parts(endpoint)
+        for candidate in candidates:
+            arguments = candidate["arguments"]
+            result = candidate["result"]
+            result_status = result.get("status")
+            if status != "" and isinstance(result_status, int) \
+                    and status != result_status:
+                continue
+            if status != "" and not isinstance(result_status, int) \
+                    and result_status not in (None, ""):
+                continue
+            call_identity = str(arguments.get("identity")
+                                or result.get("identity") or "anonymous").strip()
+            if identity and identity != call_identity:
+                continue
+            call_method = str(arguments.get("method") or "GET").upper()
+            if method and method != call_method:
+                continue
+            if endpoint:
+                url = str(arguments.get("url") or result.get("url") or "")
+                if not url:
+                    continue
+                _m, call_host, call_path = self._endpoint_parts(url)
+                if fact_host and fact_host != call_host:
+                    continue
+                if fact_path and fact_path != call_path:
+                    continue
+            return
+        raise BlackboardError(
+            "evidence_metadata_mismatch",
+            "observation identity/method/endpoint/status does not match the "
+            "tool result that produced evidence_sha256")
+
     def add_fact(self, text: str, *, source: str = "tool_output",
                  confidence: str = "observed", evidence_sha256: str = "",
                  quote: str = "", category: str = "fact",
@@ -299,6 +393,9 @@ class Blackboard:
                 "evidence_required",
                 "qualified observed facts require evidence_sha256")
         self._validate_evidence(evidence_sha256, quote)
+        self._validate_metadata(evidence_sha256, identity=identity,
+                                method=method, endpoint=endpoint,
+                                status=status_value)
         entry = Fact(id=_new_id(), text=text, source=source,
                      confidence=confidence, evidence_sha256=evidence_sha256,
                      quote=quote, category=category or "fact",
