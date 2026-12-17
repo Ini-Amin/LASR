@@ -24,6 +24,7 @@ forms(page), eval(page, js), screenshot(page), current_url(page), close().
 """
 from __future__ import annotations
 
+import json
 import os
 import queue
 import threading
@@ -32,9 +33,19 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from .identities import REDACTED, SECRET_HEADERS
+from .secret_hygiene import redact_secrets
+
 MAX_TEXT_CHARS = 20_000
 MAX_LINKS = 200
 MAX_FORMS = 50
+MAX_NETWORK_RECORDS = 200
+MAX_NETWORK_LOG = 500
+MAX_NETWORK_BUFFER = 500
+MAX_NETWORK_URL_CHARS = 2000
+MAX_NETWORK_HEADER_CHARS = 500
+MAX_NETWORK_HEADERS = 50
+MAX_NETWORK_POST_CHARS = 2000
 
 INSTALL_HINT = ("browser tool unavailable: install the optional extra with "
                 "pip install 'lasr-prototype[browser]' and then run "
@@ -70,6 +81,9 @@ class CamoufoxBackend:
         self.humanize = _env_flag("LASR_BROWSER_HUMANIZE", True) if humanize is None else humanize
         self._camoufox = None
         self._context = None
+        self._network: list[dict[str, Any]] = []
+        self._network_lock = threading.Lock()
+        self._network_limit = MAX_NETWORK_BUFFER
 
     def start(self, scope: Any, identify: tuple[str, str],
               workspace: Path | None = None) -> None:
@@ -104,7 +118,62 @@ class CamoufoxBackend:
         self._context.route("**/*", _guard)
 
     def new_page(self, worker_key: str) -> Any:
-        return self._context.new_page()
+        page = self._context.new_page()
+        self._attach_network_listeners(page)
+        return page
+
+    def _attach_network_listeners(self, page: Any) -> None:
+        """Record page request/response metadata via Playwright page events.
+
+        No TLS MITM: the browser reports what it sent and received. Bodies
+        are not read here; BrowserTool bounds and redacts before storing.
+        """
+        def record(item: dict[str, Any]) -> None:
+            with self._network_lock:
+                self._network.append(item)
+                if len(self._network) > self._network_limit:
+                    del self._network[:-self._network_limit]
+
+        def on_request(request: Any) -> None:
+            try:
+                record({
+                    "kind": "request",
+                    "method": str(getattr(request, "method", "") or ""),
+                    "url": str(getattr(request, "url", "") or ""),
+                    "resource_type": str(
+                        getattr(request, "resource_type", "") or ""),
+                    "headers": dict(getattr(request, "headers", {}) or {}),
+                    "post_data": getattr(request, "post_data", None),
+                })
+            except Exception:
+                pass
+
+        def on_response(response: Any) -> None:
+            try:
+                request = getattr(response, "request", None)
+                record({
+                    "kind": "response",
+                    "url": str(getattr(response, "url", "") or ""),
+                    "status": getattr(response, "status", None),
+                    "request_method": (
+                        str(getattr(request, "method", "") or "")
+                        if request is not None else ""),
+                    "headers": dict(getattr(response, "headers", {}) or {}),
+                })
+            except Exception:
+                pass
+
+        try:
+            page.on("request", on_request)
+            page.on("response", on_response)
+        except Exception:
+            pass
+
+    def drain_network(self) -> list[dict[str, Any]]:
+        with self._network_lock:
+            records = list(self._network)
+            self._network.clear()
+        return records
 
     def close_page(self, page: Any) -> None:
         try:
@@ -239,6 +308,7 @@ class BrowserTool:
         self._tabs: dict[str, Any] = {}
         self._current_tab: dict[str, str] = {}
         self._tab_counter = 0
+        self._network_log: list[dict[str, Any]] = []
         # Single-flight start: one caller starts the backend, concurrent
         # callers wait and share the outcome. The old lockless lazy start
         # let two workers each create a backend; the second sync-API
@@ -324,12 +394,16 @@ class BrowserTool:
             "forms": self._forms, "eval": self._eval,
             "screenshot": self._screenshot, "new_tab": self._new_tab,
             "close_tab": self._close_tab, "list_tabs": self._list_tabs,
+            "network": self._network,
         }.get(action)
         if handler is None:
             return {"error": "unknown_browser_action", "action": action,
                     "allowed": ["goto", "click", "fill", "press", "text",
                                 "links", "forms", "eval", "screenshot",
-                                "new_tab", "close_tab", "list_tabs"]}
+                                "new_tab", "close_tab", "list_tabs",
+                                "network"]}
+        if action == "network":
+            self._drain_network(action, context)
         try:
             result = handler(args, context)
         except BrowserUnavailable as exc:
@@ -339,6 +413,10 @@ class BrowserTool:
         except Exception as exc:  # page errors go back to the model
             result = {"error": "browser_error", "action": action,
                       "message": f"{type(exc).__name__}: {exc}"}
+        if action != "network":
+            network = self._drain_network(action, context)
+            if network and isinstance(result, dict):
+                result = {**result, "network": network}
         self.store.append("hunt.browser_action", {
             "run_id": self.run_id, "action": action,
             "role": context.get("role"), "intent_id": context.get("intent_id"),
@@ -477,6 +555,80 @@ class BrowserTool:
         self.store.append("hunt.scope_denied",
                           {"run_id": self.run_id, "tool": "browser", **denial})
         return denial
+
+    # -- network recorder ----------------------------------------------------
+    @staticmethod
+    def _sanitize_network_records(records: Any) -> list[dict[str, Any]]:
+        if not isinstance(records, (list, tuple)):
+            return []
+        out: list[dict[str, Any]] = []
+        for record in list(records)[:MAX_NETWORK_RECORDS]:
+            if not isinstance(record, dict):
+                continue
+            item: dict[str, Any] = {}
+            for key in ("kind", "method", "request_method", "resource_type"):
+                if record.get(key) is not None:
+                    item[key] = redact_secrets(str(record[key]))[:100]
+            if record.get("url") is not None:
+                item["url"] = redact_secrets(
+                    str(record["url"]))[:MAX_NETWORK_URL_CHARS]
+            if record.get("status") is not None:
+                try:
+                    item["status"] = int(record["status"])
+                except (TypeError, ValueError):
+                    pass
+            headers = record.get("headers")
+            if isinstance(headers, dict):
+                clean: dict[str, str] = {}
+                for key, value in list(headers.items())[:MAX_NETWORK_HEADERS]:
+                    name = str(key)
+                    if name.lower() in SECRET_HEADERS:
+                        clean[name] = REDACTED
+                    else:
+                        clean[name] = redact_secrets(
+                            str(value))[:MAX_NETWORK_HEADER_CHARS]
+                item["headers"] = clean
+            if record.get("post_data") is not None:
+                item["post_data"] = redact_secrets(
+                    str(record["post_data"]))[:MAX_NETWORK_POST_CHARS]
+            out.append(item)
+        return out
+
+    def _drain_network(self, action: str,
+                       context: dict[str, Any]) -> dict[str, Any] | None:
+        backend = self._backend if self._started else None
+        drain = getattr(backend, "drain_network", None)
+        if drain is None:
+            return None
+        try:
+            raw = self._thread.call(lambda: list(drain() or []))
+        except Exception:
+            return None
+        records = self._sanitize_network_records(raw)
+        if not records:
+            return None
+        with self._lock:
+            self._network_log.extend(records)
+            if len(self._network_log) > MAX_NETWORK_LOG:
+                self._network_log = self._network_log[-MAX_NETWORK_LOG:]
+        blob = json.dumps(records, sort_keys=True).encode("utf-8")
+        digest = self.store.put_evidence(blob, "application/json")
+        self.store.append("browser.network", {
+            "run_id": self.run_id, "action": action,
+            "role": context.get("role"), "intent_id": context.get("intent_id"),
+            "worker_id": context.get("worker_id"),
+            "count": len(records), "evidence_sha256": digest,
+            "records": records})
+        return {"count": len(records), "evidence_sha256": digest}
+
+    def _network(self, args: dict[str, Any],
+                 context: dict[str, Any]) -> dict[str, Any]:
+        limit = max(1, min(int(args.get("limit") or 50), MAX_NETWORK_RECORDS))
+        with self._lock:
+            records = list(self._network_log[-limit:])
+            total = len(self._network_log)
+        return {"action": "network", "records": records,
+                "count": len(records), "total": total}
 
     # -- actions -------------------------------------------------------------
     def _goto(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:

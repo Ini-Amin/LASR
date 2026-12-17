@@ -1,0 +1,150 @@
+"""Hermetic tests for the Camoufox/Playwright network recorder."""
+from __future__ import annotations
+
+import json
+
+from lasr.browser import BrowserTool, CamoufoxBackend
+from lasr.store import EventStore
+from lasr.tools import BROWSER_SCHEMA, HuntScope
+from test_team import FakeBrowserBackend
+
+
+class _FakePage:
+    def __init__(self):
+        self.handlers: dict[str, list] = {}
+        self.url = "about:blank"
+
+    def on(self, event, handler):
+        self.handlers.setdefault(event, []).append(handler)
+
+    def emit(self, event, payload):
+        for handler in self.handlers.get(event, []):
+            handler(payload)
+
+
+class _FakeContext:
+    def __init__(self):
+        self.pages: list[_FakePage] = []
+
+    def new_page(self):
+        page = _FakePage()
+        self.pages.append(page)
+        return page
+
+
+class _Request:
+    def __init__(self, method="GET", url="http://127.0.0.1:9999/",
+                 resource_type="document", headers=None, post_data=None):
+        self.method = method
+        self.url = url
+        self.resource_type = resource_type
+        self.headers = headers or {}
+        self.post_data = post_data
+
+
+class _Response:
+    def __init__(self, request, status=200, headers=None):
+        self.request = request
+        self.url = request.url
+        self.status = status
+        self.headers = headers or {}
+
+
+def test_camoufox_backend_attaches_request_response_listeners():
+    backend = CamoufoxBackend()
+    backend._context = _FakeContext()  # noqa: SLF001 - inject fake context
+    page = backend.new_page("worker-1")
+    assert "request" in page.handlers and "response" in page.handlers
+    request = _Request(method="POST", url="http://127.0.0.1:9999/login",
+                       resource_type="fetch",
+                       headers={"Authorization": "Bearer secret-token",
+                                "Accept": "application/json"},
+                       post_data="user=alice")
+    page.emit("request", request)
+    page.emit("response", _Response(request, status=200,
+                                    headers={"Set-Cookie": "sid=abc",
+                                             "Content-Type": "application/json"}))
+    records = backend.drain_network()
+    assert len(records) == 2
+    assert records[0]["kind"] == "request"
+    assert records[0]["method"] == "POST"
+    assert records[0]["url"].endswith("/login")
+    assert records[0]["post_data"] == "user=alice"
+    assert records[1]["kind"] == "response"
+    assert records[1]["status"] == 200
+    assert records[1]["request_method"] == "POST"
+    assert backend.drain_network() == []
+
+
+class _NetworkBackend(FakeBrowserBackend):
+    def __init__(self, records):
+        super().__init__()
+        self.pending = list(records)
+
+    def drain_network(self):
+        records, self.pending = self.pending, []
+        return records
+
+
+def _tool(tmp_path, backend):
+    store = EventStore(tmp_path / "lasr.db")
+    (tmp_path / "ws").mkdir(parents=True, exist_ok=True)
+    tool = BrowserTool(store=store, run_id="net", workspace=tmp_path / "ws",
+                       scope=HuntScope.build("http://127.0.0.1:9999"),
+                       identify=("X-Bug-Bounty", "Ini-Amin"),
+                       backend=backend)
+    return tool, store
+
+
+def test_browser_tool_records_bounded_redacted_network_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("LASR_TEST_API_TOKEN", "supersecretvalue")
+    records = []
+    for i in range(250):
+        records.append({
+            "kind": "request", "method": "GET",
+            "url": f"http://127.0.0.1:9999/item/{i}?token=supersecretvalue",
+            "resource_type": "xhr",
+            "headers": {"Authorization": "Bearer supersecretvalue",
+                        "Accept": "application/json"},
+            "post_data": "x" * 5000,
+        })
+    backend = _NetworkBackend(records)
+    tool, store = _tool(tmp_path, backend)
+    result = tool.execute({"action": "goto",
+                           "url": "http://127.0.0.1:9999/"},
+                          {"role": "worker", "intent_id": "i1"})
+    assert result["status"] == 200
+    assert result["network"]["count"] == 200
+    digest = result["network"]["evidence_sha256"]
+    blob = store.get_evidence(digest)
+    assert blob is not None
+    stored = json.loads(blob)
+    assert len(stored) == 200
+    assert "supersecretvalue" not in blob.decode()
+    assert stored[0]["headers"]["Authorization"] == "[REDACTED]"
+    assert stored[0]["headers"]["Accept"] == "application/json"
+    assert len(stored[0]["url"]) <= 2000
+    assert len(stored[0]["post_data"]) <= 2000
+    events = [e for e in store.list_events(limit=200)
+              if e.event_type == "browser.network"]
+    assert events and events[-1].payload["count"] == 200
+    assert events[-1].payload["evidence_sha256"] == digest
+    assert "supersecretvalue" not in json.dumps(events[-1].payload)
+
+    listing = tool.execute({"action": "network", "limit": 5},
+                           {"role": "worker", "intent_id": "i1"})
+    assert listing["count"] == 5 and listing["total"] == 200
+    assert "network" in BROWSER_SCHEMA["function"]["parameters"]["properties"]["action"]["enum"]
+    tool.close()
+    store.close()
+
+
+def test_browser_tool_without_recorder_keeps_old_results(tmp_path):
+    backend = FakeBrowserBackend()
+    tool, store = _tool(tmp_path, backend)
+    result = tool.execute({"action": "goto",
+                           "url": "http://127.0.0.1:9999/"})
+    assert result["status"] == 200
+    assert "network" not in result
+    tool.close()
+    store.close()
