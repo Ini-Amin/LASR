@@ -37,7 +37,8 @@ from .knowledge import (MAX_SOURCE_BYTES, chunk_text, detect_install_suggestion,
 from .leases import LeaseConflict
 from .output import OutputChokePoint
 from .proxy import ForcedProxyHandler
-from .runtime_security import NeverList, SandboxLimits
+from .runtime_security import (NeverList, SandboxLimits, bwrap_argv,
+                               detect_os_sandbox)
 from .secret_hygiene import (contains_operator_secret, redact_value,
                              sanitized_shell_env)
 from .store import EventStore
@@ -500,6 +501,8 @@ class ToolExecutor:
     disk_budget: Any = None
     never_list: Any = None
     sandbox_limits: Any = None
+    sandbox_backend: str = "none"
+    sandbox_info: dict[str, Any] = field(default_factory=dict)
     proxy_url: str | None = None
     lease_manager: Any = None
     lease_owner: str = "tool"
@@ -517,6 +520,8 @@ class ToolExecutor:
                                          entries=self.notes)
         if self.sandbox_limits is None:
             self.sandbox_limits = SandboxLimits()
+        if not self.sandbox_info:
+            self.sandbox_info = detect_os_sandbox(self.sandbox_backend)
         if self.gate is None:
             self.gate = ExecutionGate(
                 store=self.store, run_id=self.run_id, scope=self.scope,
@@ -1304,10 +1309,17 @@ class ToolExecutor:
         # timeout only kills the shell; a child script or interactive
         # binary holding the stdout pipe then blocks communicate forever
         # (Sec-ACE heapie deadlock, 16 Dec 2026). Kill the whole group.
-        proc = subprocess.Popen(
-            command, shell=True, cwd=self.workspace, env=env,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, start_new_session=True)
+        if self.sandbox_info.get("os_sandbox"):
+            argv = bwrap_argv(self.workspace, ["/bin/sh", "-c", command])
+            proc = subprocess.Popen(
+                argv, shell=False, cwd=self.workspace, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        else:
+            proc = subprocess.Popen(
+                command, shell=True, cwd=self.workspace, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
             exit_code, timed_out = proc.returncode, False

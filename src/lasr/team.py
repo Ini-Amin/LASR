@@ -439,6 +439,7 @@ class TeamEngine:
             disk_budget=self.disk,
             never_list=self.never_list,
             sandbox_limits=self.sandbox_limits,
+            sandbox_backend=config.sandbox_backend,
             source_index=self.source_index,
             lease_manager=MutationLeaseManager(store.path),
             lease_owner="worker")
@@ -510,6 +511,7 @@ class TeamEngine:
         runtime: dict[str, Any] = {
             "never_list": self.never_list.summary(),
             "sandbox_limits": self.sandbox_limits.to_dict(),
+            "sandbox": dict(self.tools.sandbox_info),
             "proxy": None,
         }
         if self.proxy is not None:

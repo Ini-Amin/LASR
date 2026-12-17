@@ -18,9 +18,11 @@ import json
 import os
 import re
 import shlex
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 class NeverListError(ValueError):
     """Invalid never-list configuration."""
@@ -350,3 +352,64 @@ class SandboxLimits:
         if self.processes is not None:
             parts.append(f"ulimit -u {self.processes} 2>/dev/null")
         return "; ".join(parts) + "; "
+
+
+SANDBOX_BACKENDS = ("none", "auto", "bwrap")
+
+
+def detect_os_sandbox(preferred: str = "none") -> dict[str, Any]:
+    """Detect an optional OS sandbox backend; honest when absent.
+
+    ``none`` disables OS isolation (POSIX rlimits still apply). ``auto``
+    uses bubblewrap when it is installed and its probe succeeds, otherwise
+    falls back to ``none`` with a reason. ``bwrap`` requests bubblewrap
+    explicitly but still falls back honestly when missing or unusable.
+    """
+    requested = str(preferred or "none").strip().lower()
+    if requested not in SANDBOX_BACKENDS:
+        raise ValueError(
+            f"sandbox backend must be one of {', '.join(SANDBOX_BACKENDS)}")
+    if requested == "none":
+        return {"requested": "none", "backend": "none", "available": False,
+                "os_sandbox": False, "reason": "disabled by operator"}
+    path = shutil.which("bwrap")
+    if not path:
+        return {"requested": requested, "backend": "none", "available": False,
+                "os_sandbox": False, "reason": "bwrap not found on PATH"}
+    try:
+        probe = subprocess.run(
+            [path, "--die-with-parent", "--unshare-all", "--share-net",
+             "--ro-bind", "/", "/", "--", "/bin/sh", "-c", "true"],
+            capture_output=True, text=True, timeout=5)
+    except Exception as exc:  # probe failure falls back honestly
+        return {"requested": requested, "backend": "none", "available": False,
+                "os_sandbox": False,
+                "reason": f"bwrap probe failed: {type(exc).__name__}: {exc}"}
+    if probe.returncode != 0:
+        detail = (probe.stderr or probe.stdout or "").strip()[:200]
+        return {"requested": requested, "backend": "none", "available": False,
+                "os_sandbox": False,
+                "reason": f"bwrap probe failed: {detail or probe.returncode}"}
+    return {"requested": requested, "backend": "bwrap", "available": True,
+            "os_sandbox": True, "reason": ""}
+
+
+def bwrap_argv(workspace: str | Path, inner_argv: Sequence[str], *,
+               chdir: str | Path | None = None,
+               ro_paths: Sequence[str | Path] = ()) -> list[str]:
+    """Build a bubblewrap argv with a read-write workspace and read-only system."""
+    workspace = str(Path(workspace).resolve())
+    args = ["bwrap", "--die-with-parent", "--unshare-all", "--share-net",
+            "--tmpfs", "/tmp",
+            "--bind", workspace, workspace,
+            "--chdir", str(Path(chdir or workspace).resolve()),
+            "--dev", "/dev", "--proc", "/proc"]
+    seen: set[str] = set()
+    for raw in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", *ro_paths):
+        path = str(Path(raw))
+        if path in seen or not os.path.exists(path):
+            continue
+        seen.add(path)
+        args += ["--ro-bind", path, path]
+    args += ["--", *[str(part) for part in inner_argv]]
+    return args

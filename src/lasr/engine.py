@@ -182,6 +182,7 @@ class HuntConfig:
     control_dir: str | Path | None = None
     never_list_path: str | Path | None = None
     sandbox_limits_path: str | Path | None = None
+    sandbox_backend: str | None = None
     record_proxy: bool = False
     proxy_port: int = 0
     resume_run_id: str | None = None
@@ -221,6 +222,11 @@ class HuntConfig:
                 self.policy_path = env_policy
         if not self.oob_base:
             self.oob_base = os.environ.get("LASR_OOB_BASE", "").strip()
+        if self.sandbox_backend is None:
+            self.sandbox_backend = os.environ.get("LASR_SANDBOX", "").strip() or "none"
+        self.sandbox_backend = str(self.sandbox_backend).strip().lower()
+        if self.sandbox_backend not in {"none", "auto", "bwrap"}:
+            raise ValueError("sandbox_backend must be none, auto, or bwrap")
         if self.approval_mode not in {"auto", "ask", "block", "allow"}:
             raise ValueError("approval_mode must be auto, ask, block, or allow")
         if self.approval_timeout < 0:
@@ -395,6 +401,7 @@ class HuntEngine:
                                   disk_budget=self.disk,
                                   never_list=self.never_list,
                                   sandbox_limits=self.sandbox_limits,
+                                  sandbox_backend=config.sandbox_backend,
                                   source_index=self.source_index,
                                   lease_manager=MutationLeaseManager(store.path),
                                   lease_owner="single")
@@ -416,6 +423,7 @@ class HuntEngine:
         runtime: dict[str, Any] = {
             "never_list": self.never_list.summary(),
             "sandbox_limits": self.sandbox_limits.to_dict(),
+            "sandbox": dict(self.tools.sandbox_info),
             "proxy": None,
         }
         if self.proxy is not None:
