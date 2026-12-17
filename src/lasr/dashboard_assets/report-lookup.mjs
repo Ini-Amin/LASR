@@ -1,10 +1,72 @@
 /** Deterministic report lookup. No model, tool execution, or external requests. */
 import { validationMessage } from "./review-data.mjs";
 
+function lookupInsights(info, q, agentId) {
+  const { usage: u, quality: r, health: h, evidence: e, audit: a } = info;
+  const n = (v) => v ?? "unreported";
+  let result;
+  if (/\b(token usage|tokens?|biaya|costs?|penggunaan token)\b/.test(q)) {
+    const cost =
+      u.unpriced_calls > 0 && !u.priced_calls && !u.cost_usd
+        ? "unpriced"
+        : u.cost_usd == null
+          ? "unreported"
+          : "USD " + u.cost_usd;
+    result = [
+      "usage",
+      "Usage & cost",
+      `Model calls · ${n(u.calls)}\nInput tokens · ${n(u.input_tokens)}\nOutput tokens · ${n(u.output_tokens)}\nRecorded cost · ${cost}${u.unpriced_calls > 0 ? " (some calls unpriced)" : ""}${u.estimated ? "\nIncludes estimates." : ""}${u.partial ? "\nPartial totals from recorded calls." : ""}`,
+    ];
+  } else if (
+    /\b(report quality|kualitas laporan|completeness|kelengkapan laporan)\b/.test(
+      q,
+    )
+  ) {
+    result = [
+      "quality",
+      "Report quality",
+      `Completeness · ${r.passed == null ? "unreported" : r.passed ? "passed" : "failed"}\nChecks · ${n(r.checks)}\nReviewer decisions · ${n(r.reviewed)}`,
+    ];
+  } else if (/\b(health|kesehatan|disk|penyimpanan|alerts?)\b/.test(q)) {
+    result = [
+      "health",
+      "System health",
+      `Session alerts · ${n(h.alerts)}\nHealth events · ${a.totals.health}\nProvider snapshots · ${h.providers.length}`,
+    ];
+  } else if (/\b(evidence index|indeks bukti)\b/.test(q)) {
+    result = [
+      "evidence",
+      "Evidence index",
+      e.indexed
+        ? `${e.total} digests in the delivery index · ${e.present} available · ${e.missing} missing · ${e.total - e.present - e.missing} unchecked.`
+        : `No delivery index was recorded. The session references ${e.total} finding digests.`,
+    ];
+  } else if (/\b(audit log|log audit|riwayat keputusan)\b/.test(q)) {
+    result = [
+      "audit",
+      "Audit log",
+      `Policy · ${a.totals.policy}\nApprovals · ${a.totals.approval}\nReviews · ${a.totals.review}\nHealth · ${a.totals.health}`,
+    ];
+  }
+  if (!result) return null;
+  if (agentId !== "all")
+    return {
+      text: "Choose all agents to view session-wide insights.",
+      sources: [],
+    };
+  const [id, label, text] = result;
+  return {
+    text,
+    sources: [{ kind: "insights", id, label: label + " · Latest" }],
+  };
+}
+
 export function answerReport(data, question, agentId = "all") {
   if (!data?.run_id)
     return { text: "Choose a saved session first.", sources: [] };
   const q = question.toLowerCase();
+  const insight = data.insights && lookupInsights(data.insights, q, agentId);
+  if (insight) return insight;
   const findings = data.findings.filter(
     (f) => agentId === "all" || f.agent_id === agentId,
   );

@@ -43,6 +43,39 @@ const data = {
     },
   ],
 };
+test("session insight answers route to the right view in both languages", () => {
+  const session = {
+    ...data,
+    insights: {
+      usage: {
+        calls: 3,
+        cost_usd: 0,
+        unpriced_calls: 3,
+        priced_calls: 0,
+        estimated: true,
+      },
+      quality: { passed: false, checks: 7, reviewed: 1 },
+      health: { alerts: 0, providers: [] },
+      evidence: { indexed: false, total: 2 },
+      audit: { totals: { health: 1, approval: 3, policy: 5, review: 2 } },
+    },
+  };
+  for (const [q, id, match] of [
+    ["Berapa biaya sesi ini?", "usage", /unpriced/],
+    ["Token usage", "usage", /Includes estimates/],
+    ["Kualitas laporan", "quality", /failed/],
+    ["System health", "health", /Health events · 1/],
+    ["Indeks bukti", "evidence", /No delivery index/],
+    ["Log audit", "audit", /Approvals · 3/],
+  ]) {
+    const reply = answerReport(session, q);
+    assert.match(reply.text, match);
+    assert.equal(reply.sources[0].kind, "insights");
+    assert.equal(reply.sources[0].id, id);
+    assert.deepEqual(answerReport(session, q, "codeaudit").sources, []);
+  }
+});
+
 test("evidence answers retain recorded text and finding source", () => {
   const a = answerReport(data, "Tunjukkan bukti");
   assert.match(a.text, /Last successful snapshot/);

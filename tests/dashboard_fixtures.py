@@ -3,7 +3,7 @@
 from lasr.store import EventStore
 
 
-def seed_workspace(path):
+def seed_workspace(path, *, insights=False):
     store = EventStore(path)
 
     def record(kind, **payload):
@@ -184,17 +184,117 @@ def seed_workspace(path):
         model="review-checker",
         content="The recorded observation supports the usability finding. Keep the evidence visible beside the conversation, and distinguish a saved session from a currently running process.",
     )
+    if insights:
+        for status in ["allow", "restrict", "allow", "allow", "deny", "allow"]:
+            record("gate.decision", disposition=status, reason="private-gate-detail")
+        record("gate.approval_requested", request_id="private-ref")
+        record("gate.approval_decision", approved=False, approver="private-name")
+        record("hunt.degraded", reason="provider_fallback", detail="private-details")
+        record("finding.reviewed", finding_id="review-finding-1", verdict="uphold")
     record(
         "hunt.summary",
         status="finished",
+        **(insights_summary() if insights else {}),
         final_message="Review complete. The team recorded a documentation map and one interface finding. Open a finding to inspect its evidence, or select a teammate to follow their contributions.",
     )
     store.close()
 
 
-def seed_review(path):
+def insights_summary():
+    """Synthetic totals for a completed session. No provider or tool calls."""
+    return {
+        "elapsed_seconds": 942.17,
+        "llm_calls": 36,
+        "usage_estimated": True,
+        "usd": {
+            "calls": 36,
+            "cost_usd": 1.428,
+            "max_cost_usd": 3,
+            "priced_calls": 36,
+            "unpriced_calls": 0,
+            "input_tokens": 74820,
+            "output_tokens": 12900,
+            "cached_input_tokens": 28450,
+            "by_role": {
+                "worker": dict(
+                    calls=20, input_tokens=40000, output_tokens=7600, cost_usd=0.82
+                ),
+                "planner": dict(
+                    calls=10, input_tokens=25320, output_tokens=4100, cost_usd=0.43
+                ),
+                "reviewer": dict(
+                    calls=6, input_tokens=9500, output_tokens=1200, cost_usd=0.178
+                ),
+            },
+            "by_model": {
+                "review-worker": dict(calls=20, cost_usd=0.82),
+                "review-planner": dict(calls=16, cost_usd=0.608),
+            },
+            "prices_source": "private-prices-path",
+        },
+        "degraded": True,
+        "alerts": ["private-alert"],
+        "provider_health": {
+            "worker": dict(
+                primary_failures=1,
+                fallback_calls=1,
+                fallback_failures=0,
+                breaker={"state": "closed"},
+                concurrency={"max_active": 3, "max_concurrency": 4},
+            ),
+            "planner": dict(
+                primary_failures=0,
+                fallback_calls=0,
+                fallback_failures=0,
+                breaker={"state": "closed"},
+                concurrency={"max_active": 1, "max_concurrency": 2},
+            ),
+        },
+        "disk": dict(
+            workspace_bytes=51 << 20,
+            db_bytes=6 << 20,
+            evidence_bytes=5 << 20,
+            max_workspace_bytes=128 << 20,
+            max_db_bytes=32 << 20,
+            spill_files=2,
+            spill_bytes=9024,
+            free_bytes=24 << 30,
+        ),
+        "proof_summary": {
+            "levels": {"0": 0, "1": 0, "2": 0, "3": 0, "4": 1},
+            "reviewed_upheld": 1,
+            "verified_confirmed": 1,
+        },
+        "reviewer": {
+            "reviewed": 1,
+            "failed": 0,
+            "verdicts": {"uphold": 1, "reject": 0, "downgrade_held": 0},
+        },
+        "delivery_completeness": {
+            "checks": 32,
+            "passed": True,
+            "score": 1,
+            "errors": [],
+            "warnings": ["private-warning"],
+        },
+        "delivery": {
+            "evidence_index": [
+                dict(
+                    sha256=d * 64,
+                    exists=d != "e",
+                    size=4096 if d != "e" else 0,
+                    used_by=["private-ref"],
+                )
+                for d in "abcde"
+            ]
+        },
+        "settlement": {"content": "private-settlement"},
+    }
+
+
+def seed_review(path, *, insights=False):
     """Add two historical results and return a synthetic local pack for UI checks."""
-    seed_workspace(path)
+    seed_workspace(path, insights=insights)
     run_id = "review-current"
     initial = dict(
         candidates=6,

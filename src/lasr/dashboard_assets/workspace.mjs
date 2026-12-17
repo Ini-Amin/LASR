@@ -1,9 +1,16 @@
 import { answerReport } from "./report-lookup.mjs";
 import { graphSvg } from "./workspace-graph.mjs";
 import { createReview, reviewState } from "./review.mjs";
+import { createInsights } from "./insights.mjs";
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const paths = {
+  insights: "M4 20V10m6 10V4m6 16v-7m5 7H2",
+  coins:
+    "M3 6a9 3 0 1 0 18 0a9 3 0 1 0-18 0M3 6v12c0 4 18 4 18 0V6M3 12c0 4 18 4 18 0",
+  pulse: "M2 12h5l3-8 4 16 3-8h5",
+  quality: "M5 3h14v18H5zM9 12l2 2 5-5",
+  archive: "M3 4h18v5H3zM5 9v11h14V9m-9 4h4",
   shield:
     "M12 2 4 5v6c0 5 3.5 9 8 11 4.5-2 8-6 8-11V5z M8.5 11.5l2.5 2.5 4.5-5",
   chat: "M4 4h16v12H9l-5 4z",
@@ -129,6 +136,18 @@ function openDialog(id) {
   const dialog = $(id);
   if (!dialog.open) dialog.showModal();
 }
+const insights = createInsights({
+  el,
+  icon,
+  button,
+  mascot,
+  agentFor,
+  openFinding,
+  openDialog,
+  showPanel,
+});
+for (const id of ["insights-button", "open-insights"])
+  $(id).addEventListener("click", () => insights.open(state.data));
 document
   .querySelectorAll("[data-close]")
   .forEach((node) =>
@@ -860,6 +879,7 @@ function renderSessions() {
     );
 }
 function render() {
+  insights.sync(state.data);
   const active = document.activeElement;
   const focused = active?.dataset.focus;
   const inputId = active?.matches("input, textarea") ? active.id : "";
@@ -1292,6 +1312,10 @@ function buildPanel() {
   }
   if (state.panel === "summary") {
     frag.append(
+      button("View session insights", () => {
+        if ($("detail-dialog").open) $("detail-dialog").close();
+        insights.open(state.data);
+      }),
       section(
         "SESSION SUMMARY",
         el("h2", { text: state.data?.goal || "No session selected" }),
@@ -1466,7 +1490,9 @@ function readChat() {
           t.sources.some(
             (s) =>
               !s ||
-              !["finding", "event", "agent", "validation"].includes(s.kind) ||
+              !["finding", "event", "agent", "validation", "insights"].includes(
+                s.kind,
+              ) ||
               typeof s.id !== "string" ||
               (s.kind === "validation" && !/^\d+$/.test(s.id)) ||
               typeof s.label !== "string",
@@ -1510,6 +1536,7 @@ function sourceButton(source) {
         openFinding(source.id);
       else announce("Source no longer in the loaded session.");
     } else if (source.kind === "agent") chooseAgent(source.id);
+    else if (source.kind === "insights") insights.open(state.data, source.id);
     else if (source.kind === "validation") {
       Object.assign(state.review, {
         tab: "rules",
@@ -1640,6 +1667,9 @@ function renderComposer() {
     ...[
       "Summarize this report",
       "Show the evidence",
+      ...(state.agent === "all" && state.data?.insights?.usage?.calls != null
+        ? ["Token usage"]
+        : []),
       state.agent === "all" && state.data?.review?.validation_total
         ? "Review detection rules"
         : "Who contributed?",
