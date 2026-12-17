@@ -1,4 +1,6 @@
 /** Deterministic report lookup. No model, tool execution, or external requests. */
+import { validationMessage } from "./review-data.mjs";
+
 export function answerReport(data, question, agentId = "all") {
   if (!data?.run_id)
     return { text: "Choose a saved session first.", sources: [] };
@@ -18,6 +20,51 @@ export function answerReport(data, question, agentId = "all") {
     id: String(a.seq),
     label: `Record #${a.seq}`,
   });
+  if (
+    /\b(detection rules?|defensive pack|rule validation|false positives?|aturan deteksi|validasi aturan|positif palsu)\b/.test(
+      q,
+    )
+  ) {
+    if (agentId !== "all")
+      return {
+        text: "Rule validation covers the whole session. Choose all agents to review it.",
+        sources: [],
+      };
+    const row = data.review?.validations[0];
+    const s = row?.summary;
+    const summary = s
+      ? `LASR emitted ${s.rules_emitted} of ${s.candidates} candidate ${s.candidates === 1 ? "rule" : "rules"}. The sample contained ${s.legitimate_checked} legitimate ${s.legitimate_checked === 1 ? "request" : "requests"}.\n\n${s.rejected_fp} rejected for false positives · ${s.unverifiable} unverifiable · ${s.no_traffic} untested.\n\n`
+      : "";
+    return {
+      text: summary + validationMessage(row),
+      sources: row
+        ? [
+            {
+              kind: "validation",
+              id: String(row.seq),
+              label: `Defense review · #${row.seq}`,
+            },
+          ]
+        : [],
+    };
+  }
+  if (/\b(observations?|observasi)\b/.test(q)) {
+    const rows = activity
+      .filter((a) => a.observation)
+      .slice(-5)
+      .reverse();
+    return {
+      text: rows.length
+        ? rows
+            .map(
+              (a) =>
+                `#${a.seq} · ${a.observation.confidence}\n${a.text.slice(0, 900)}`,
+            )
+            .join("\n\n")
+        : "No observations in the loaded activity for this selection.",
+      sources: rows.map(eventSource),
+    };
+  }
   if (/\b(evidence|bukti|proof)\b/.test(q)) {
     if (!findings.length)
       return {
