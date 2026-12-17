@@ -128,12 +128,22 @@ def main() -> None:
 
     def record_finding(title, severity, description="", evidence="",
                        verification_method="", verified=False,
-                       evidence_sha256="", evidence_quote=""):
-        return rpc.call("record_finding", {
+                       evidence_sha256="", evidence_quote="",
+                       caller_privilege="", upstream_verified=False,
+                       stubbed_components=None, negative_control_sha256="",
+                       replay_request=None):
+        payload = {
             "title": title, "severity": severity, "description": description,
             "evidence": evidence, "verification_method": verification_method,
             "verified": verified, "evidence_sha256": evidence_sha256,
-            "evidence_quote": evidence_quote})
+            "evidence_quote": evidence_quote,
+            "caller_privilege": caller_privilege,
+            "upstream_verified": upstream_verified,
+            "stubbed_components": list(stubbed_components or []),
+            "negative_control_sha256": negative_control_sha256}
+        if replay_request is not None:
+            payload["replay_request"] = replay_request
+        return rpc.call("record_finding", payload)
 
     def add_note(text, category="note", kind=None, source="",
                  confidence="", evidence_sha256="", evidence_quote=""):

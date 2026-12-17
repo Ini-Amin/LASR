@@ -155,6 +155,7 @@ def test_confirmed_requires_hash_bound_quote(tmp_path):
     assert "evidence_sha256" in tools.held_findings[0]["held_reason"]
 
     digest = store.put_evidence(b"GET /admin -> 200 dashboard", "text/plain")
+    baseline = store.put_evidence(b"GET /login -> 200 login", "text/plain")
     wrong_quote = tools.execute("record_finding", {
         **base, "title": "Admin open 2", "evidence_sha256": digest,
         "evidence_quote": "not in the blob"})
@@ -162,7 +163,9 @@ def test_confirmed_requires_hash_bound_quote(tmp_path):
 
     confirmed = tools.execute("record_finding", {
         **base, "title": "Admin open 3", "evidence_sha256": digest,
-        "evidence_quote": "200 dashboard"})
+        "evidence_quote": "200 dashboard",
+        "caller_privilege": "user", "upstream_verified": True,
+        "stubbed_components": [], "negative_control_sha256": baseline})
     assert confirmed["status"] == "confirmed"
     assert tools.findings[0]["evidence_sha256"] == digest
     assert tools.findings[0]["proof_event_id"]
@@ -335,10 +338,13 @@ def test_credential_lure_blocked(tmp_path, monkeypatch):
 def test_quarantine_moves_confirmed_to_suspected_decoy(tmp_path):
     tools, store = _executor(tmp_path)
     digest = store.put_evidence(b"200 dashboard", "text/plain")
+    baseline = store.put_evidence(b"200 login", "text/plain")
     tools.execute("record_finding", {
         "title": "Admin open", "severity": "high", "verified": True,
         "evidence": "dashboard", "verification_method": "replay",
-        "evidence_sha256": digest, "evidence_quote": "200 dashboard"},
+        "evidence_sha256": digest, "evidence_quote": "200 dashboard",
+        "caller_privilege": "user", "upstream_verified": True,
+        "stubbed_components": [], "negative_control_sha256": baseline},
         {"role": "worker", "intent_id": "i1"})
     assert len(tools.findings) == 1
     moved = tools.quarantine_intent_findings("i1", "suspected honeypot")

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 
 from .coverage import analyze_hunt
+from .finding_policy import normalize_stubbed
 
 DELIVERY_SCHEMA_VERSION = 1
 PROOF_LEVELS: dict[int, str] = {
@@ -92,6 +93,13 @@ def _finding_record(payload: dict[str, Any]) -> dict[str, Any]:
         "verified": bool(payload.get("verified")),
         "evidence_sha256": str(payload.get("evidence_sha256") or ""),
         "evidence_quote": str(payload.get("evidence_quote") or ""),
+        "caller_privilege": str(payload.get("caller_privilege") or ""),
+        "upstream_verified": bool(payload.get("upstream_verified")),
+        "stubbed_components": normalize_stubbed(
+            payload.get("stubbed_components")),
+        "negative_control_sha256": str(
+            payload.get("negative_control_sha256") or ""),
+        "replay_verified": payload.get("replay_verified"),
         "proof_event_id": str(payload.get("proof_event_id") or ""),
         "intent_id": payload.get("intent_id"),
         "role": payload.get("role"),
@@ -115,6 +123,11 @@ def _typed_finding(record: dict[str, Any], proof_level: int) -> dict[str, Any]:
         "proof_label": PROOF_LEVELS.get(proof_level, "claim"),
         "evidence_sha256": record["evidence_sha256"],
         "evidence_quote": record["evidence_quote"],
+        "caller_privilege": record["caller_privilege"],
+        "upstream_verified": record["upstream_verified"],
+        "stubbed_components": list(record["stubbed_components"]),
+        "negative_control_sha256": record["negative_control_sha256"],
+        "replay_verified": record["replay_verified"],
         "verification_method": record["verification_method"],
         "description": record["description"],
         "evidence": record["evidence"],

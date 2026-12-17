@@ -97,7 +97,8 @@ header is always sent and the model cannot remove or spoof it. Worker
 tools: `http_request` (any method), `browser`,
 `shell` (per-run workspace, operator-trusted), `read_file` / `write_file`
 (confined to the workspace), `record_finding` (confirmed only with
-`verified=true` plus evidence and verification method, otherwise held),
+`verified=true`, evidence, verification method, hash-bound quote, and the
+active-review controls below, otherwise held),
 `add_note`, and `search_trace`. Findings are deduplicated by fingerprint
 (normalised title, endpoint/parameter, severity) and by deterministic
 semantic similarity on the same endpoint: a second worker recording the
@@ -547,8 +548,23 @@ unbound claims are skipped without spending tokens. Each run writes
 `hunt.reviewer`, `hunt.delivery`, and `hunt.delivery_repair` (when
 attempted) events before the final `hunt.summary`; the summary includes
 `proof_summary`, `reviewer`, `delivery`, and `delivery_completeness`.
-Honest limit: the reviewer is not yet A/B benchmarked on Sec-ACE, so its
-precision gain versus token cost is unmeasured.
+
+Active-review controls are required before `record_finding` confirms a
+finding: `caller_privilege` (anonymous/user/admin; `root` and `cdp` are
+shortcuts and stay held), `upstream_verified=true`, empty
+`stubbed_components`, and `negative_control_sha256` pointing to a stored
+baseline/negative-control evidence blob that differs from the finding's
+evidence. Missing or invalid controls keep the finding held with the
+reasons in `held_reason`. An optional `replay_request` (method, url,
+headers, body) lets the reviewer replay an HTTP proof through the same
+execution gate and compare the new evidence SHA-256 with the finding's
+evidence; a mismatch or replay error downgrades the finding to held
+without spending an LLM call. Deterministic prechecks record
+`finding.reviewed` with `deterministic: true` and replay attempts record
+`finding.replayed`. Honest limit: replay is a clean HTTP request, not a
+full clean-room rebuild of the target, and the reviewer is not yet A/B
+benchmarked on Sec-ACE, so its precision gain versus token cost is
+unmeasured.
 
 ### Output choke point: nonce framing, spill, secret hygiene
 

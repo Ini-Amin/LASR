@@ -28,6 +28,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .codemode_child import check_script
 from .blackboard import Blackboard, BlackboardError
+from .finding_policy import normalize_stubbed, validate_finding_controls
 from .gate import ExecutionGate, HostRegistry, ShellPolicy
 from .knowledge import (MAX_SOURCE_BYTES, chunk_text, detect_install_suggestion,
                         select_chunks, verify_sha256)
@@ -151,10 +152,14 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             {"path": {"type": "string"}, "content": {"type": "string"}}, ["path", "content"]),
     _schema("record_finding",
             "Record a finding. Confirmed status requires verified=true, concrete "
-            "evidence, the verification method, AND evidence_sha256 from a prior "
-            "tool result plus evidence_quote verbatim from that evidence blob; "
-            "anything else is held, not confirmed. Target-asserted success text "
-            "alone never confirms.",
+            "evidence, the verification method, evidence_sha256 from a prior "
+            "tool result plus evidence_quote verbatim from that evidence blob, "
+            "and the active-review controls: caller_privilege (anonymous/user/"
+            "admin; root or cdp is a shortcut and stays held), upstream_verified="
+            "true, stubbed_components empty, and negative_control_sha256 from a "
+            "prior baseline/negative-control tool result that differs from the "
+            "evidence. Anything else is held, not confirmed. Target-asserted "
+            "success text alone never confirms.",
             {"title": {"type": "string"},
              "severity": {"type": "string", "enum": list(SEVERITIES)},
              "description": {"type": "string"},
@@ -165,7 +170,18 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "evidence_sha256": {"type": "string",
                                  "description": "SHA-256 of evidence blob from a prior tool result"},
              "evidence_quote": {"type": "string",
-                                "description": "Verbatim quote occurring in that evidence blob"}},
+                                "description": "Verbatim quote occurring in that evidence blob"},
+             "caller_privilege": {"type": "string",
+                                  "description": "Privilege used for the proof: anonymous, user, admin; root/cdp are shortcuts"},
+             "upstream_verified": {"type": "boolean", "default": False,
+                                   "description": "True only when the real upstream path ran, not a stub or shortcut"},
+             "stubbed_components": {"type": "array", "items": {"type": "string"},
+                                    "default": [],
+                                    "description": "Components stubbed or bypassed during verification"},
+             "negative_control_sha256": {"type": "string",
+                                         "description": "SHA-256 of a baseline/negative-control evidence blob from a prior tool result"},
+             "replay_request": {"type": "object",
+                                "description": "Optional clean replay request (method, url, headers, body) executed by the active reviewer"}},
             ["title", "severity"]),
     _schema("add_note",
             "Record a typed blackboard entry. kind=fact is an observed statement "
@@ -1092,8 +1108,16 @@ class ToolExecutor:
             "verified": bool(args.get("verified", False)),
             "evidence_sha256": str(args.get("evidence_sha256") or "").strip(),
             "evidence_quote": str(args.get("evidence_quote") or ""),
+            "caller_privilege": str(args.get("caller_privilege") or "").strip().lower(),
+            "upstream_verified": args.get("upstream_verified") is True,
+            "stubbed_components": normalize_stubbed(args.get("stubbed_components")),
+            "negative_control_sha256": str(
+                args.get("negative_control_sha256") or "").strip(),
             "duplicate_count": 0,
         }
+        replay_request = args.get("replay_request")
+        if isinstance(replay_request, dict) and replay_request:
+            finding["replay_request"] = dict(replay_request)
         if not finding["title"]:
             return {"error": "title_required"}
         confirmed = finding["verified"] and finding["evidence"].strip() \
@@ -1128,6 +1152,12 @@ class ToolExecutor:
                 except VerificationError as exc:
                     confirmed = False
                     held_reason = f"evidence verification failed: {exc}"
+        if confirmed:
+            control_reasons = validate_finding_controls(finding, self.store)
+            if control_reasons:
+                confirmed = False
+                held_reason = ("active-review controls failed: "
+                               + "; ".join(control_reasons))
         finding["status"] = "confirmed" if confirmed else "held"
         if not confirmed:
             finding["held_reason"] = held_reason
@@ -1168,7 +1198,9 @@ class ToolExecutor:
                              ("description", "evidence", "verification_method",
                               "verified", "role", "intent_id",
                               "evidence_sha256", "evidence_quote",
-                              "proof_event_id") if k in finding})
+                              "caller_privilege", "upstream_verified",
+                              "stubbed_components", "negative_control_sha256",
+                              "replay_request", "proof_event_id") if k in finding})
             existing["status"] = "confirmed"
             existing.pop("held_reason", None)
             self.findings.append(existing)

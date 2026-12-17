@@ -28,6 +28,7 @@ from lasr.team import TeamEngine
 from lasr.tools import HuntScope, ToolExecutor
 
 TARGET = "http://127.0.0.1:9"
+BASELINE = hashlib.sha256(b"baseline").hexdigest()
 
 
 def _tools(tmp_path, run_id="r1"):
@@ -42,10 +43,13 @@ def _tools(tmp_path, run_id="r1"):
 def _confirmed(tools, store, *, title="Confirmed issue", quote="hello",
                body=b"hello world", intent_id="i1"):
     digest = store.put_evidence(body, "text/plain")
+    store.put_evidence(b"baseline", "text/plain")
     result = tools.execute("record_finding", {
         "title": title, "severity": "high", "verified": True,
         "evidence": quote, "verification_method": "replayed request",
-        "evidence_sha256": digest, "evidence_quote": quote},
+        "evidence_sha256": digest, "evidence_quote": quote,
+        "caller_privilege": "user", "upstream_verified": True,
+        "stubbed_components": [], "negative_control_sha256": BASELINE},
         {"role": "worker", "intent_id": intent_id})
     assert result["status"] == "confirmed", result
     return result["id"], digest
@@ -90,7 +94,9 @@ def test_build_delivery_and_completeness_gate_from_ledger(tmp_path):
     dup = tools.execute("record_finding", {
         "title": "Confirmed issue", "severity": "high", "verified": True,
         "evidence": "hello", "verification_method": "replayed request",
-        "evidence_sha256": digest, "evidence_quote": "hello"},
+        "evidence_sha256": digest, "evidence_quote": "hello",
+        "caller_privilege": "user", "upstream_verified": True,
+        "stubbed_components": [], "negative_control_sha256": BASELINE},
         {"role": "worker", "intent_id": "i2"})
     assert dup["status"] == "duplicate"
     note = tools.execute("add_note", {
@@ -393,7 +399,10 @@ def test_hunt_engine_runs_reviewer_and_builds_delivery(tmp_path, target_server):
             "title": "Root issue", "severity": "medium", "verified": True,
             "evidence": "root returned ok", "verification_method": "replay",
             "evidence_sha256": _response_digest("/"),
-            "evidence_quote": '"ok": true'}, call_id="c2"),
+            "evidence_quote": '"ok": true',
+            "caller_privilege": "anonymous", "upstream_verified": True,
+            "stubbed_components": [], "negative_control_sha256": BASELINE},
+            call_id="c2"),
         text_response("done"),
     ], model="worker-model")
     reviewer_provider = ScriptedProvider(responses=[_review_json([
@@ -401,6 +410,7 @@ def test_hunt_engine_runs_reviewer_and_builds_delivery(tmp_path, target_server):
          "reasons": ["evidence holds"], "confidence": 0.9}])],
         model="reviewer-model")
     store = EventStore(tmp_path / "lasr.db")
+    store.put_evidence(b"baseline", "text/plain")
     config = HuntConfig(goal="find root issue", target=base,
                         workspace=tmp_path / "ws", max_steps=10,
                         max_tool_calls=10)
@@ -430,7 +440,10 @@ def test_hunt_engine_runs_reviewer_and_builds_delivery(tmp_path, target_server):
             "title": "Root issue", "severity": "medium", "verified": True,
             "evidence": "root returned ok", "verification_method": "replay",
             "evidence_sha256": _response_digest("/"),
-            "evidence_quote": '"ok": true'}, call_id="c2"),
+            "evidence_quote": '"ok": true',
+            "caller_privilege": "anonymous", "upstream_verified": True,
+            "stubbed_components": [], "negative_control_sha256": BASELINE},
+            call_id="c2"),
         text_response("done"),
     ], model="worker-model")
 
@@ -443,6 +456,7 @@ def test_hunt_engine_runs_reviewer_and_builds_delivery(tmp_path, target_server):
 
     reviewer_provider = ScriptedProvider(responses=[review_call],
                                          model="reviewer-model")
+    store.put_evidence(b"baseline", "text/plain")
     summary = HuntEngine(provider, store, config,
                          reviewer_provider=reviewer_provider).run()
     assert summary.findings[0]["reviewer_verdict"] == "uphold"
@@ -471,7 +485,10 @@ def test_team_engine_reviewer_downgrade_moves_finding_to_held(tmp_path,
             "title": "Root issue", "severity": "medium", "verified": True,
             "evidence": "root returned ok", "verification_method": "replay",
             "evidence_sha256": _response_digest("/"),
-            "evidence_quote": '"ok": true'}, call_id="w2"),
+            "evidence_quote": '"ok": true',
+            "caller_privilege": "anonymous", "upstream_verified": True,
+            "stubbed_components": [], "negative_control_sha256": BASELINE},
+            call_id="w2"),
         text_response("done"),
     ], model="worker-model")
 
@@ -487,6 +504,7 @@ def test_team_engine_reviewer_downgrade_moves_finding_to_held(tmp_path,
     reviewer_provider = ScriptedProvider(responses=[downgrade],
                                          model="reviewer-model")
     store = EventStore(tmp_path / "lasr.db")
+    store.put_evidence(b"baseline", "text/plain")
     config = HuntConfig(goal="find root issue", target=base,
                         workspace=tmp_path / "ws", mode="team", workers=1,
                         max_rounds=3, max_llm_calls=20, max_tool_calls=20)

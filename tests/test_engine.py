@@ -72,12 +72,18 @@ def test_hunt_loop_executes_http_identifies_and_records_finding(tmp_path, target
                             "evidence_sha256": hashlib.sha256(
                                 json.dumps({"ok": True, "path": "/",
                                             "echo": ""}).encode()).hexdigest(),
-                            "evidence_quote": '"ok": true'}, call_id="c3"),
+                            "evidence_quote": '"ok": true',
+                            "caller_privilege": "anonymous",
+                            "upstream_verified": True,
+                            "stubbed_components": [],
+                            "negative_control_sha256": hashlib.sha256(
+                                b"baseline").hexdigest()}, call_id="c3"),
         tool_call_response("record_finding",
                            {"title": "Maybe SQLi", "severity": "high"}, call_id="c4"),
         text_response("Done. One confirmed, one held."),
     ])
     engine, store = _engine(tmp_path, provider, base)
+    store.put_evidence(b"baseline", "text/plain")
     summary = engine.run()
 
     assert summary.status == "finished"
@@ -91,7 +97,7 @@ def test_hunt_loop_executes_http_identifies_and_records_finding(tmp_path, target
     assert all("evil" not in request["path"] for request in seen)
     event_types = [e.event_type for e in store.list_events(limit=100)]
     assert "hunt.scope_denied" in event_types
-    assert event_types[0] == "hunt.started" and event_types[-1] == "hunt.summary"
+    assert "hunt.started" in event_types and event_types[-1] == "hunt.summary"
     assert event_types.count("hunt.tool_call") == 4
     assert event_types.count("hunt.finding") == 2
     assert store.verify_chain() == (True, None)

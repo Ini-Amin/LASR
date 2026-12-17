@@ -216,7 +216,11 @@ def _xss(store, **overrides):
     digest = store.put_evidence(
         b"response body: <script>alert(1)</script> reflected unescaped",
         "text/html")
-    return {**XSS, "evidence_sha256": digest, **overrides}
+    baseline = store.put_evidence(b"baseline response", "text/html")
+    return {**XSS, "evidence_sha256": digest,
+            "caller_privilege": "user", "upstream_verified": True,
+            "stubbed_components": [], "negative_control_sha256": baseline,
+            **overrides}
 
 
 def test_duplicate_finding_across_workers_deduped(tmp_path):
@@ -244,7 +248,10 @@ def test_duplicate_finding_across_workers_deduped(tmp_path):
 def test_same_title_different_endpoint_not_deduped(tmp_path):
     tools, store = _executor(tmp_path)
     digest = store.put_evidence(b"q=x reflected unescaped", "text/html")
-    bound = {"evidence_sha256": digest, "evidence_quote": "q=x reflected"}
+    baseline = store.put_evidence(b"baseline response", "text/html")
+    bound = {"evidence_sha256": digest, "evidence_quote": "q=x reflected",
+             "caller_privilege": "user", "upstream_verified": True,
+             "stubbed_components": [], "negative_control_sha256": baseline}
     tools.execute("record_finding",
                   {"title": "Reflected XSS", "severity": "high", "verified": True,
                    "evidence": "GET /search?q=x reflected",
