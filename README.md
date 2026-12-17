@@ -328,6 +328,11 @@ does not assume the call failed to run. `hunt.tool_call` and
   `tree_sitter_<lang>` grammars. Missing grammars skip the file and record
   the reason in `skipped`. Extraction is lexical (declarations and call
   sites), not a semantic CPG.
+- CodeGraph also emits heuristic taint hints: lexical source/sink matches
+  become `source`/`sink` nodes with `contains_source`/`contains_sink` edges
+  and same-owner `heuristic_taint` edges. Every hint carries
+  `heuristic: true` and `confidence: "low"`; it is a co-occurrence hint, not
+  a data-flow proof. Stale hint nodes are removed when a file changes.
 
 ### Live loopback dashboard and operator steering
 
