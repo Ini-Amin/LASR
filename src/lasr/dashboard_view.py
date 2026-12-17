@@ -128,6 +128,30 @@ def _text(value: Any, limit: int = TEXT_LIMIT) -> str:
     return str(value or "")[:limit]
 
 
+TITLE_LIMIT = 80
+_URL_PATTERN = re.compile(r"\(?\s*https?://[^\s)]+\s*\)?")
+
+
+def session_title(goal: Any, fallback: Any = "") -> str:
+    """Return a short single-line title for a recorded session goal."""
+    text = " ".join(str(goal or "").split())
+    if text:
+        cleaned = _URL_PATTERN.sub(" ", text)
+        cleaned = re.sub(r"\s+([.,;:!?])", r"\1", cleaned)
+        cleaned = " ".join(cleaned.split())
+        if cleaned:
+            text = cleaned
+    if not text:
+        return _text(fallback, TITLE_LIMIT) or "Untitled session"
+    if len(text) <= TITLE_LIMIT:
+        return text
+    sentence = re.split(r"(?<=[.!?])\s+", text, maxsplit=1)[0]
+    if len(sentence) <= TITLE_LIMIT:
+        return sentence.rstrip(" .!?") or sentence
+    cut = text[:TITLE_LIMIT].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    return (cut or text[:TITLE_LIMIT]) + "…"
+
+
 def _profile(key: str, title: str, description: str, kind: str) -> dict[str, Any]:
     name, mascot = IDENTITIES.get(key, (title or key, 15))
     return {
@@ -191,7 +215,10 @@ def list_sessions(events: list[Any]) -> tuple[list[dict[str, Any]], int]:
         session["updated_at"] = event.created_at
         session["last_seq"] = event.seq
         if event.event_type == "hunt.started":
-            session.update(title=_text(p.get("goal") or run_id, 160), status="recorded")
+            session.update(
+                title=session_title(p.get("goal"), p.get("target") or run_id),
+                status="recorded",
+            )
         elif event.event_type == "hunt.summary":
             session["status"] = _text(p.get("status") or "finished", 80)
     ordered = sorted(sessions.values(), key=lambda s: s["last_seq"], reverse=True)
@@ -365,6 +392,7 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
     sessions, total_sessions = list_sessions(events)
     public = {
         "run_id": run_id,
+        "title": session_title(snapshot["goal"], snapshot["target"] or run_id),
         "goal": snapshot["goal"],
         "target": snapshot["target"],
         "status": snapshot["status"],
