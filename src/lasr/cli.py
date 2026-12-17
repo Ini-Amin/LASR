@@ -165,6 +165,11 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--sandbox-limits",
                       help="JSON sandbox limits file (CPU, memory, file size, "
                            "open files, processes, output cap)")
+    hunt.add_argument("--sandbox-backend", choices=["none", "auto", "bwrap"],
+                      default=None,
+                      help="optional OS sandbox for shell (none default; auto "
+                           "uses bubblewrap when available; bwrap requests it; "
+                           "falls back honestly; default LASR_SANDBOX)")
     hunt.add_argument("--record-proxy", action="store_true",
                       help="start a loopback traffic-recording proxy and route "
                            "tool HTTP/shell traffic through it")
@@ -1209,6 +1214,7 @@ def main() -> None:
                 control_dir=args.control_dir,
                 never_list_path=args.never_list,
                 sandbox_limits_path=args.sandbox_limits,
+                sandbox_backend=args.sandbox_backend,
                 record_proxy=args.record_proxy,
                 proxy_port=args.proxy_port,
                 resume_run_id=args.resume)

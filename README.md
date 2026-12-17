@@ -37,7 +37,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Evidence | Append-only event history, SHA-256 blobs, snapshots, inert previews |
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing plus optional Tree-sitter lexical frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
-| Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, loopback traffic-recording proxy |
+| Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, optional bubblewrap OS sandbox, loopback traffic-recording proxy |
 | Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
@@ -245,6 +245,17 @@ confidence, reason, and next steps. The gate enforces:
   output caps; `execute_code` children receive the same resource limits.
   These limit accidents and runaway commands; they are not container or OS
   isolation.
+- Optional OS sandbox: `--sandbox-backend {none,auto,bwrap}` (or
+  `LASR_SANDBOX`; default `none`) wraps shell commands in bubblewrap when
+  available. `auto` probes `bwrap` and falls back to `none` with a reason;
+  `bwrap` requests it explicitly and still falls back honestly when missing
+  or unusable. The bubblewrap profile shares the network, bind-mounts the
+  run workspace read-write, gives a private `/tmp`, and bind-mounts system
+  directories read-only. The resolved backend, availability, and fallback
+  reason are recorded in the run summary `runtime.sandbox`. Honest limit:
+  this is optional defense in depth, not a claim of safe isolation when
+  absent or against kernel escapes; `execute_code` children are not wrapped
+  by bubblewrap (they keep POSIX limits).
 
 ### Loopback traffic-recording proxy
 

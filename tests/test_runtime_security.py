@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import json
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from lasr.engine import HuntConfig, HuntEngine
 from lasr.llm import ScriptedProvider, text_response, tool_call_response
-from lasr.runtime_security import (NeverList, NeverListError, SandboxLimits)
+from lasr.runtime_security import (NeverList, NeverListError, SandboxLimits,
+                                   detect_os_sandbox)
 from lasr.store import EventStore
 from lasr.tools import HuntScope, ToolExecutor
 
@@ -192,6 +194,82 @@ def test_shell_sandbox_bounds_output_and_file_size(tmp_path):
     assert big["exit_code"] != 0
     assert (tmp_path / "ws" / "big.bin").stat().st_size <= 100 * 1024
     store.close()
+
+def test_os_sandbox_detection_is_honest_and_validated(monkeypatch):
+    disabled = detect_os_sandbox("none")
+    assert disabled["backend"] == "none" and disabled["os_sandbox"] is False
+    with pytest.raises(ValueError):
+        detect_os_sandbox("docker")
+    monkeypatch.setattr("lasr.runtime_security.shutil.which", lambda _name: None)
+    missing = detect_os_sandbox("auto")
+    assert missing["backend"] == "none"
+    assert missing["os_sandbox"] is False
+    assert "not found" in missing["reason"]
+    explicit = detect_os_sandbox("bwrap")
+    assert explicit["requested"] == "bwrap"
+    assert explicit["os_sandbox"] is False
+
+
+def test_shell_uses_bwrap_when_available_and_falls_back_honestly(tmp_path, monkeypatch):
+    limits = SandboxLimits(cpu_seconds=10, memory_bytes=256 * 1024 * 1024,
+                           file_size_bytes=1024 * 1024, open_files=64,
+                           max_output_bytes=1000)
+    info = detect_os_sandbox("auto")
+    tools, store = _executor(tmp_path, "http://127.0.0.1:9",
+                             sandbox_limits=limits, sandbox_backend="auto")
+    try:
+        assert tools.sandbox_info == info
+        result = tools.execute("shell", {
+            "command": "python3 -c \"open('inside.txt','w').write('hi')\" && "
+                       "cat inside.txt"})
+        assert result["exit_code"] == 0, result
+        assert "hi" in result["stdout"]
+        assert (tmp_path / "ws" / "inside.txt").read_text().strip() == "hi"
+        if info["os_sandbox"]:
+            assert info["backend"] == "bwrap"
+            # The sandbox has a private /tmp, so writes outside the workspace
+            # do not reach the host filesystem.
+            probe = f"/tmp/lasr-sandbox-probe-{tmp_path.name}"
+            outside = tools.execute("shell", {
+                "command": f"python3 -c \"open('{probe}','w').write('x')\""})
+            assert outside["exit_code"] == 0, outside
+            assert not Path(probe).exists()
+    finally:
+        store.close()
+
+    monkeypatch.setattr("lasr.runtime_security.shutil.which", lambda _name: None)
+    fallback, store2 = _executor(tmp_path / "fallback", "http://127.0.0.1:9",
+                                 sandbox_limits=limits, sandbox_backend="bwrap")
+    try:
+        assert fallback.sandbox_info["backend"] == "none"
+        assert fallback.sandbox_info["requested"] == "bwrap"
+        result = fallback.execute("shell", {"command": "echo fallback-ok"})
+        assert result["exit_code"] == 0
+        assert "fallback-ok" in result["stdout"]
+    finally:
+        store2.close()
+
+
+def test_sandbox_backend_config_and_runtime_summary(tmp_path, lab, monkeypatch):
+    monkeypatch.setenv("LASR_SANDBOX", "auto")
+    config = HuntConfig(goal="sandbox env", target=lab.base)
+    assert config.sandbox_backend == "auto"
+    with pytest.raises(ValueError):
+        HuntConfig(goal="bad sandbox", target=lab.base,
+                   sandbox_backend="firejail")
+    store = EventStore(tmp_path / "lasr.db")
+    provider = ScriptedProvider(responses=[text_response("done")],
+                                model="test-model")
+    engine = HuntEngine(provider, store, HuntConfig(
+        goal="sandbox summary", target=lab.base, workspace=tmp_path / "ws",
+        mode="single", reviewer_enabled=False, settlement_enabled=False))
+    summary = engine.run()
+    assert summary.status == "finished"
+    assert summary.runtime["sandbox"]["requested"] == "auto"
+    assert summary.runtime["sandbox"]["backend"] in {"none", "bwrap"}
+    assert isinstance(summary.runtime["sandbox"]["os_sandbox"], bool)
+    store.close()
+
 
 def test_codemode_accepts_sandbox_limits(tmp_path, lab):
     limits = SandboxLimits(cpu_seconds=10, memory_bytes=256 * 1024 * 1024,
