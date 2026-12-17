@@ -223,11 +223,20 @@ def main() -> None:
     def browser(action, **kwargs):
         return rpc.call("browser", {"action": action, **kwargs})
 
+    def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level:
+            raise ImportError("relative imports are not allowed")
+        if name not in ALLOWED_IMPORTS and not any(
+                module.startswith(name + ".") for module in ALLOWED_IMPORTS):
+            raise ImportError(f"import_not_allowed: {name}")
+        return builtins.__import__(name, globals, locals, fromlist, level)
+
     safe_builtins = {
         name: getattr(builtins, name)
         for name in dir(builtins)
         if name not in BANNED_NAMES and not name.startswith("__")
     }
+    safe_builtins["__import__"] = safe_import
     safe_builtins["print"] = script_print
     namespace: dict = {
         "__builtins__": safe_builtins,

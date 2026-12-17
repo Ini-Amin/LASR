@@ -250,7 +250,7 @@ _SHELL_ALLOWED = {
     "sort", "uniq", "cut", "tr", "python", "python3", "curl", "wget",
     "sleep", "true", "false", "test", "mkdir", "touch", "cp", "mv", "rm",
     "jq", "date", "sha256sum", "base64", "xxd", "strings", "find",
-    "basename", "dirname", "realpath", "stat", "file",
+    "basename", "dirname", "realpath", "stat", "file", "cd",
 }
 _SHELL_NETWORK_INDICATORS = re.compile(
     r"https?://|\b(?:urllib|requests|httpx|socket|http\.client|curl|wget|"
@@ -269,6 +269,53 @@ class ShellPolicyResult:
     error: str = ""
 
 
+def _strip_heredoc_bodies(command: str) -> str:
+    """Remove heredoc bodies before shlex so quotes in data do not break parsing."""
+    lines = command.splitlines(keepends=True)
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        kept.append(line)
+        match = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
+        if not match:
+            index += 1
+            continue
+        delimiter = match.group(2)
+        strip_tabs = "<<-" in match.group(0)
+        index += 1
+        while index < len(lines):
+            candidate = lines[index].rstrip("\r\n")
+            if strip_tabs:
+                candidate = candidate.lstrip("\t")
+            index += 1
+            if candidate == delimiter:
+                break
+    return "".join(kept)
+
+
+def _merge_redirection_tokens(tokens: list[str]) -> list[str]:
+    """Keep shell redirections such as 2>&1 and &> as single tokens."""
+    merged: list[str] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "&" and index + 1 < len(tokens) \
+                and tokens[index + 1] in {">", ">>", ">|", "<", "<<"}:
+            merged.append("&" + tokens[index + 1])
+            index += 2
+            continue
+        if (token in {">", ">>", ">|", "<", "<<"} or token.endswith((">", "<"))) \
+                and index + 2 < len(tokens) and tokens[index + 1] == "&" \
+                and re.fullmatch(r"\d+|-", tokens[index + 2]):
+            merged.append(token + "&" + tokens[index + 2])
+            index += 3
+            continue
+        merged.append(token)
+        index += 1
+    return merged
+
+
 class ShellPolicy:
     """Restrict shell to verifiable commands; enforce scope and header on curl/wget."""
 
@@ -280,10 +327,11 @@ class ShellPolicy:
                 False, reason="shell_command_substitution_not_verifiable",
                 error="shell_command_substitution_not_verifiable")
         try:
-            lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|")
+            lexer = shlex.shlex(_strip_heredoc_bodies(command), posix=True,
+                                punctuation_chars=";&|")
             lexer.whitespace_split = True
             lexer.commenters = ""
-            tokens = list(lexer)
+            tokens = _merge_redirection_tokens(list(lexer))
         except ValueError as exc:
             return ShellPolicyResult(False, reason=f"shell_parse_error: {exc}",
                                      error=f"shell_parse_error: {exc}")
@@ -302,6 +350,7 @@ class ShellPolicy:
             {"signal": "shell_policy_restricted", "weight": 0.4,
              "detail": "shell restricted to verifiable commands"}]
         rewritten_segments: list[list[str]] = []
+        rewritten_network = False
         for segment in segments:
             executable = os.path.basename(segment[0])
             if executable not in _SHELL_ALLOWED:
@@ -326,11 +375,14 @@ class ShellPolicy:
                 if not checked:
                     return ShellPolicyResult(False, reason=reason, error=error)
                 segment = [segment[0], *rewritten]
+                rewritten_network = True
                 signals.append({"signal": "identify_header_injected", "weight": 0.5,
                                 "detail": f"{executable} rewritten with operator header"})
                 signals.append({"signal": "urls_in_scope", "weight": 0.5,
                                 "detail": "all shell URLs passed strict scope check"})
             rewritten_segments.append(segment)
+        if not rewritten_network:
+            return ShellPolicyResult(True, command=command, signals=signals)
         rebuilt: list[str] = []
         for index, segment in enumerate(rewritten_segments):
             rebuilt.append(shlex.join(segment))

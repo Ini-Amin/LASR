@@ -438,7 +438,9 @@ The policy is checked inside the single execution gate, so `http_request`,
 `identity_diff` inner requests, browser navigation, shell, codemode inner
 calls, and every other tool obey it. Denials record `policy_denied` in
 `gate.decision` and return `error: "policy_denied"` with the reason.
-Request caps count allowed HTTP requests only (including retries).
+Request caps count allowed HTTP requests only (including retries);
+`max_requests_per_path` is counted per host and path, so the same path
+on two scoped hosts does not share one budget.
 Honest limit: the policy is a static JSON rule set (methods, path globs,
 tool allow/deny, request caps, identity requirement, program pacing
 guidelines), not a full typed policy engine.
@@ -841,7 +843,9 @@ response bodies, and it is only active with the Camoufox backend.
 Workers can write a short Python script that calls LASR tools as
 functions (`http_request`, `read_file`, `write_file`, `record_finding`,
 `add_note`, `search_trace`, `browser`) and prints only a summary, instead of one tool
-call per LLM turn. The script runs in a child process and every inner
+call per LLM turn. Scripts may import only the allowlisted stdlib modules
+(`math`, `json`, `re`, `collections`, `itertools`, `statistics`,
+`urllib.parse`, `base64`, `hashlib`, `datetime`, `time`). The script runs in a child process and every inner
 call is forwarded back to the parent, which executes it through the
 same `ToolExecutor.execute` path as a normal tool call: scope allowlist,
 identification header, counterdeception scanning, evidence recording,
