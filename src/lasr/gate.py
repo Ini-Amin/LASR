@@ -20,8 +20,10 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
+from .http_semantics import method_semantics
 from .runtime_security import NeverList
 from .secret_hygiene import contains_operator_secret
+from .taint import TaintTracker
 from .url_policy import AmbiguousURLError, parse_strict_url, strict_url_allowed
 
 APPROVAL_MODES = ("auto", "ask", "block", "allow")
@@ -158,18 +160,22 @@ class GateDecision:
     effective_arguments: dict[str, Any] = field(default_factory=dict)
     error: str = ""
     message: str = ""
+    taint_labels: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def allowed(self) -> bool:
         return self.disposition in {"allow", "restrict"}
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "tool": self.tool, "risk_level": self.risk_level,
             "disposition": self.disposition, "signals": self.signals,
             "confidence": round(float(self.confidence), 3),
             "reason": self.reason, "next_steps": list(self.next_steps),
         }
+        if self.taint_labels:
+            payload["taint_labels"] = self.taint_labels
+        return payload
 
 
 class ApprovalGate:
@@ -415,7 +421,8 @@ class ExecutionGate:
                  kill_switch_path: str | Path | None = None,
                  host_registry: HostRegistry | None = None,
                  shell_policy: ShellPolicy | None = None,
-                 never_list: NeverList | None = None):
+                 never_list: NeverList | None = None,
+                 taint: TaintTracker | None = None):
         if approval_mode not in APPROVAL_MODES:
             raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
         self.store = store
@@ -426,6 +433,7 @@ class ExecutionGate:
         self.host_registry = host_registry or HostRegistry(store, run_id)
         self.shell_policy = shell_policy or ShellPolicy()
         self.never_list = never_list or NeverList.default()
+        self.taint = taint or TaintTracker(store, run_id)
         self.kill_switch_path = Path(kill_switch_path) if kill_switch_path else None
         production = scope_is_production(getattr(scope, "allowed_hosts", ()))
         if approval_mode == "allow" and production:
@@ -463,8 +471,8 @@ class ExecutionGate:
         if tool == "write_file":
             return "medium"
         if tool == "http_request":
-            method = str(args.get("method") or "GET").upper()
-            return "low" if method in {"GET", "HEAD", "OPTIONS"} else "medium"
+            # GET is not assumed read-only: real apps give it side effects.
+            return "medium"
         if tool == "browser":
             action = str(args.get("action") or "").lower()
             return "medium" if action in {"click", "fill", "press"} else "low"
@@ -476,6 +484,12 @@ class ExecutionGate:
         risk = self._risk(tool, args)
         signals: list[dict[str, Any]] = []
         effective = dict(args)
+        active_taint = self.taint.active(intent_id=context.get("intent_id"))
+        if active_taint:
+            signals.append({
+                "signal": "taint_active", "weight": 0.3,
+                "detail": f"{len(active_taint)} active taint label(s) for this run/intent",
+                "labels": active_taint})
 
         if self.kill_switch_tripped:
             signals.append({"signal": "kill_switch", "weight": 1.0,
@@ -484,7 +498,8 @@ class ExecutionGate:
                                 "kill_switch_active",
                                 ["clear the kill switch file to resume"],
                                 effective, error="kill_switch",
-                                message="all tool calls are frozen by the kill switch")
+                                message="all tool calls are frozen by the kill switch",
+                                taint_labels=active_taint)
 
         if tool != "execute_code":
             leaked = contains_operator_secret(
@@ -497,7 +512,8 @@ class ExecutionGate:
                                     "operator_secret_blocked",
                                     ["use declared test accounts, not operator env secrets"],
                                     effective, error="operator_secret_blocked",
-                                    message=f"argument contains operator secret {leaked}; blocked")
+                                    message=f"argument contains operator secret {leaked}; blocked",
+                                    taint_labels=active_taint)
 
         violation = None
         if tool == "shell":
@@ -525,7 +541,7 @@ class ExecutionGate:
                 ["avoid never-list paths, commands, and hosts; extend the list "
                  "with --never-list"],
                 effective, error="never_list_violation",
-                message=violation.message)
+                message=violation.message, taint_labels=active_taint)
 
         if tool == "http_request":
             url = str(args.get("url") or "")
@@ -539,11 +555,15 @@ class ExecutionGate:
                     tool, risk, "deny", signals, 1.0, reason,
                     ["use an absolute http(s) URL on an approved host"],
                     effective, error=signal_name if signal_name == "ambiguous_url" else "out_of_scope",
-                    message=reason)
+                    message=reason, taint_labels=active_taint)
             signals.append({"signal": "url_strict_and_in_scope", "weight": 0.6,
                             "detail": f"host {parsed.host} approved"})
             signals.append({"signal": "identify_header_injected", "weight": 0.6,
                             "detail": f"{self.identify[0]} is operator-controlled"})
+            semantics = method_semantics(str(args.get("method") or "GET"))
+            signals.append({"signal": "http_method_semantics", "weight": 0.4,
+                            "detail": "method safety and replay safety are separate",
+                            **semantics})
         elif tool == "browser":
             action = str(args.get("action") or "").lower()
             url = str(args.get("url") or "")
@@ -558,7 +578,7 @@ class ExecutionGate:
                         tool, risk, "deny", signals, 1.0, reason,
                         ["navigate only to approved hosts"],
                         effective, error=signal_name if signal_name == "ambiguous_url" else "out_of_scope",
-                        message=reason)
+                        message=reason, taint_labels=active_taint)
                 signals.append({"signal": "url_strict_and_in_scope", "weight": 0.6,
                                 "detail": f"host {parsed.host} approved"})
             signals.append({"signal": "identify_header_shared", "weight": 0.5,
@@ -573,7 +593,8 @@ class ExecutionGate:
                     tool, risk, "deny", signals, 1.0, result.reason,
                     ["use an allowlisted local command, or curl/wget with an in-scope URL, "
                      "or http_request for network work"],
-                    effective, error="shell_policy_violation", message=result.error)
+                    effective, error="shell_policy_violation", message=result.error,
+                    taint_labels=active_taint)
             effective["command"] = result.command
             signals.extend(result.signals)
         elif tool == "execute_code":
@@ -592,14 +613,15 @@ class ExecutionGate:
                     tool, risk, "deny", signals, 1.0, approval_reason,
                     ["operator can approve with an approver or switch mode to ask/allow "
                      "for non-production targets"],
-                    effective, error="approval_blocked", message=approval_reason)
+                    effective, error="approval_blocked", message=approval_reason,
+                    taint_labels=active_taint)
             signals.append({"signal": "approval_granted", "weight": 0.5,
                             "detail": approval_reason})
             disposition = "allow" if tool != "shell" else "restrict"
             reason = approval_reason
         confidence = min(1.0, 0.5 + 0.1 * len(signals))
         return GateDecision(tool, risk, disposition, signals, confidence, reason,
-                            [], effective)
+                            [], effective, taint_labels=active_taint)
 
     def record(self, decision: GateDecision, context: dict[str, Any] | None = None) -> None:
         context = context or {}

@@ -1,11 +1,24 @@
 """Hermetic tests for SQLite mutation leases and write_file integration."""
 from __future__ import annotations
 
+import multiprocessing
+from pathlib import Path
+
 import pytest
 
 from lasr.leases import LeaseConflict, MutationLeaseManager
 from lasr.store import EventStore
 from lasr.tools import HuntScope, ToolExecutor
+
+
+def _race_acquire(db_path: str, resource: str, owner: str, barrier, queue) -> None:
+    manager = MutationLeaseManager(db_path)
+    barrier.wait()
+    try:
+        lease = manager.acquire(resource, owner, 10.0, now=100.0)
+        queue.put(("ok", lease["token"]))
+    except LeaseConflict as exc:
+        queue.put(("conflict", exc.owner))
 
 
 def test_lease_acquire_conflict_release_and_expiry(tmp_path):
@@ -61,3 +74,44 @@ def test_write_file_honors_mutation_lease(tmp_path):
     events = [e.event_type for e in store.list_events(limit=100)]
     assert "hunt.lease_conflict" in events
     store.close()
+
+
+def test_lease_acquire_is_atomic_across_processes(tmp_path):
+    db_path = str(tmp_path / "leases.db")
+    ctx = multiprocessing.get_context("fork")
+    barrier = ctx.Barrier(4)
+    queue = ctx.Queue()
+    procs = [ctx.Process(target=_race_acquire,
+                         args=(db_path, "shared.txt", f"racer-{index}",
+                               barrier, queue))
+             for index in range(4)]
+    for proc in procs:
+        proc.start()
+    for proc in procs:
+        proc.join(timeout=10)
+        assert proc.exitcode == 0
+    outcomes = [queue.get(timeout=2) for _ in procs]
+    assert sum(1 for kind, _ in outcomes if kind == "ok") == 1
+    assert sum(1 for kind, _ in outcomes if kind == "conflict") == 3
+
+
+def test_lease_advisory_lock_file_survives_release_and_stale_file(tmp_path):
+    manager = MutationLeaseManager(tmp_path / "leases.db")
+    lease = manager.acquire("app.py", "worker-0", 10.0, now=100.0)
+    lock_dir = Path(str(tmp_path / "leases.db") + ".locks")
+    lock_files = list(lock_dir.glob("*.lock"))
+    assert len(lock_files) == 1
+    # A stale lock file left by a dead process must not block a new owner.
+    lock_files[0].write_text("stale", encoding="utf-8")
+    assert manager.release("app.py", lease["token"]) is True
+    assert lock_files[0].exists()
+    taken = manager.acquire("app.py", "worker-1", 10.0, now=101.0)
+    assert taken["owner"] == "worker-1"
+
+
+def test_lease_acquire_purges_expired_rows(tmp_path):
+    manager = MutationLeaseManager(tmp_path / "leases.db")
+    manager.acquire("old.txt", "worker-0", 5.0, now=100.0)
+    manager.acquire("app.py", "worker-1", 10.0, now=106.0)
+    assert manager.get("old.txt") is None
+    assert manager.get("app.py")["owner"] == "worker-1"
