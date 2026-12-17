@@ -53,6 +53,11 @@ The right dock contains recorded tool metadata, an interactive exploration graph
 profiles, and report details. A browser pane explicitly reports that no recording
 integration is connected.
 
+Open **Defense review** to compare saved detection rule checks, filter
+observations by evidence references, or inspect an existing defensive pack
+locally. Ask **Review detection rules** or **Ringkas validasi aturan** in the
+team conversation to jump to the latest recorded result.
+
 Report chat is deterministic local lookup, not LLM inference. Chat history and
 notes persist per session in this browser. The workspace reads the existing
 ledger without dispatching tools, starting agents, or calling a model. The roster

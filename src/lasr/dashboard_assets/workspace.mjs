@@ -1,8 +1,11 @@
 import { answerReport } from "./report-lookup.mjs";
 import { graphSvg } from "./workspace-graph.mjs";
+import { createReview, reviewState } from "./review.mjs";
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const paths = {
+  shield:
+    "M12 2 4 5v6c0 5 3.5 9 8 11 4.5-2 8-6 8-11V5z M8.5 11.5l2.5 2.5 4.5-5",
   chat: "M4 4h16v12H9l-5 4z",
   graph:
     "M4 12h6m4-6h6M14 18h6M10 12l4-6m-4 6 4 6M2 10h4v4H2zM18 4h4v4h-4zM18 16h4v4h-4z",
@@ -56,6 +59,7 @@ const state = {
   agent: "all",
   view: "chat",
   panel: "overview",
+  review: reviewState(),
   graphNode: "",
   graphZoom: 1,
   chatAgent: "reviewer",
@@ -110,6 +114,17 @@ function button(text, fn, className = "btn") {
 function announce(message) {
   $("announcement").textContent = message;
 }
+const review = createReview({
+  el,
+  icon,
+  button,
+  agentFor,
+  mascot,
+  state,
+  renderDetails,
+  openFinding,
+  openRecord,
+});
 function openDialog(id) {
   const dialog = $(id);
   if (!dialog.open) dialog.showModal();
@@ -763,6 +778,7 @@ function buildDetails() {
   return frag;
 }
 function renderDetails() {
+  $("open-review").disabled = !state.data?.run_id;
   const focused = document.activeElement?.dataset.focus;
   const scope = $("detail-dialog").open ? $("mobile-details") : $("details");
   $("details").replaceChildren(buildPanel());
@@ -776,7 +792,9 @@ function renderDetails() {
       ? "Workspace"
       : state.panel === "profile"
         ? `${agentFor(state.agent).name} · Profile`
-        : friendly(state.panel);
+        : state.panel === "review"
+          ? "Defense review"
+          : friendly(state.panel);
 }
 
 function renderView() {
@@ -878,6 +896,7 @@ async function refresh(changingSession = false) {
   $("refresh").disabled = true;
   if (changingSession) {
     // Clear the previous run immediately; a failed switch must not mislabel old data.
+    state.review = reviewState();
     state.data = null;
     state.signature = "";
     render();
@@ -911,6 +930,7 @@ async function refresh(changingSession = false) {
       data.last_seq,
       data.sessions.map((s) => s.last_seq),
     ]);
+    if (data.run_id !== state.data?.run_id) state.review = reviewState();
     state.data = data;
     if (state.agent !== "all" && !agents().some((a) => a.id === state.agent))
       state.agent = "all";
@@ -955,6 +975,7 @@ for (const id of ["sessions-button", "session-switch"])
   });
 $("session-search").addEventListener("input", renderSessions);
 $("help-button").addEventListener("click", () => openDialog("help-dialog"));
+$("open-review").addEventListener("click", () => showPanel("review"));
 $("open-details").addEventListener("click", () => {
   document.querySelector(".workspace").classList.remove("tools-hidden");
   if (matchMedia("(max-width:980px)").matches) openDialog("detail-dialog");
@@ -1024,6 +1045,8 @@ function showPanel(panel) {
   workspace.classList.remove("tools-hidden");
   workspace.classList.toggle("tools-wide", panel === "graph");
   renderDetails();
+  document.querySelector(".inspector").scrollTop = 0;
+  $("detail-dialog").scrollTop = 0;
   if (matchMedia("(max-width:980px)").matches) openDialog("detail-dialog");
 }
 function toolCard(title, name, content, panel, caption = "") {
@@ -1060,6 +1083,15 @@ function terminalPreview() {
 function buildOverview() {
   const graph = state.data?.exploration;
   const frag = document.createDocumentFragment();
+  if (state.data?.review && state.data.run_id)
+    frag.append(
+      toolCard(
+        "Defense review",
+        "shield",
+        review.preview(state.data),
+        "review",
+      ),
+    );
   frag.append(
     toolCard(
       "Terminal",
@@ -1172,6 +1204,10 @@ function buildPanel() {
       "text-button",
     ),
   );
+  if (state.panel === "review" && state.data?.review) {
+    frag.append(review.panel(state.data));
+    return frag;
+  }
   const tabs = el("div", { class: "tool-tabs" });
   for (const [id, name] of [
     ["terminal", "Terminal"],
@@ -1423,14 +1459,16 @@ function readChat() {
           typeof t.answer !== "string" ||
           t.answer.length > 18000 ||
           typeof t.agent !== "string" ||
+          (t.scope !== undefined && typeof t.scope !== "string") ||
           typeof t.at !== "string" ||
           !Array.isArray(t.sources) ||
           t.sources.length > 15 ||
           t.sources.some(
             (s) =>
               !s ||
-              !["finding", "event", "agent"].includes(s.kind) ||
+              !["finding", "event", "agent", "validation"].includes(s.kind) ||
               typeof s.id !== "string" ||
+              (s.kind === "validation" && !/^\d+$/.test(s.id)) ||
               typeof s.label !== "string",
           ),
       )
@@ -1445,6 +1483,25 @@ function readChat() {
     };
   }
 }
+function openRecord(id) {
+  if ($("detail-dialog").open) $("detail-dialog").close();
+  state.view = "activity";
+  state.agent = "all";
+  state.chatAgent = "reviewer";
+  state.search = "";
+  $("search").value = "";
+  renderHeader();
+  renderView();
+  renderComposer();
+  const entry = [...$("view").querySelectorAll("[data-seq]")].find(
+    (e) => e.dataset.seq === id,
+  );
+  if (entry) {
+    entry.scrollIntoView({ block: "center" });
+    entry.setAttribute("tabindex", "-1");
+    entry.focus({ preventScroll: true });
+  } else announce("Source is outside the loaded activity window.");
+}
 function sourceButton(source) {
   const b = el("button", { class: "source-chip" }, icon("file"), source.label);
   b.addEventListener("click", () => {
@@ -1453,23 +1510,15 @@ function sourceButton(source) {
         openFinding(source.id);
       else announce("Source no longer in the loaded session.");
     } else if (source.kind === "agent") chooseAgent(source.id);
-    else {
-      state.view = "activity";
-      state.agent = "all";
-      state.search = "";
-      $("search").value = "";
-      renderHeader();
-      renderView();
-      renderComposer();
-      const entry = [...$("view").querySelectorAll("[data-seq]")].find(
-        (e) => e.dataset.seq === source.id,
-      );
-      if (entry) {
-        entry.scrollIntoView({ block: "center" });
-        entry.setAttribute("tabindex", "-1");
-        entry.focus({ preventScroll: true });
-      } else announce("Source is outside the loaded activity window.");
-    }
+    else if (source.kind === "validation") {
+      Object.assign(state.review, {
+        tab: "rules",
+        selected: source.id,
+        filter: "",
+        page: 0,
+      });
+      showPanel("review");
+    } else openRecord(source.id);
   });
   return b;
 }
@@ -1521,7 +1570,14 @@ function renderChat() {
       rendered.push(group);
     } else if (bySeq.has(item.seq)) rendered.push(bySeq.get(item.seq));
   }
-  const { turns, error } = readChat();
+  const { turns: saved, error } = readChat();
+  const turns = saved.filter(
+    (t) =>
+      (state.agent === "all" || t.scope === state.agent) &&
+      `${t.question} ${t.answer}`
+        .toLowerCase()
+        .includes(state.search.toLowerCase()),
+  );
   if (turns.length)
     rendered.push(
       el("div", {
@@ -1529,11 +1585,7 @@ function renderChat() {
         text: "YOUR REPORT CONVERSATION",
       }),
     );
-  for (const t of turns.filter((t) =>
-    `${t.question} ${t.answer}`
-      .toLowerCase()
-      .includes(state.search.toLowerCase()),
-  )) {
+  for (const t of turns) {
     rendered.push(el("div", { class: "chat-question", text: t.question }));
     rendered.push(
       el(
@@ -1568,7 +1620,7 @@ function renderChat() {
     );
   $("view").replaceChildren(...rendered);
   $("view-caption").textContent =
-    `Recorded conversation · ${turns.length} report questions${state.data.activity_total > state.data.activity_limit ? ` · Latest ${state.data.activity_limit} records` : ""}`;
+    `Recorded conversation · ${turns.length} report question${turns.length === 1 ? "" : "s"}${state.data.activity_total > state.data.activity_limit ? ` · Latest ${state.data.activity_limit} records` : ""}`;
   $("chat-error").hidden = !error;
   $("chat-error").textContent = error;
 }
@@ -1585,17 +1637,22 @@ function renderComposer() {
   $("chat-input").disabled = !id;
   $("chat-send").disabled = !id;
   $("suggestions").replaceChildren(
-    ...["Summarize this report", "Show the evidence", "Who contributed?"].map(
-      (q) =>
-        button(
-          q,
-          () => {
-            state.chatDrafts.set(id, q);
-            $("chat-input").value = q;
-            $("chat-input").focus();
-          },
-          "suggestion",
-        ),
+    ...[
+      "Summarize this report",
+      "Show the evidence",
+      state.agent === "all" && state.data?.review?.validation_total
+        ? "Review detection rules"
+        : "Who contributed?",
+    ].map((q) =>
+      button(
+        q,
+        () => {
+          state.chatDrafts.set(id, q);
+          $("chat-input").value = q;
+          $("chat-input").focus();
+        },
+        "suggestion",
+      ),
     ),
   );
 }
@@ -1633,6 +1690,7 @@ $("chat-form").addEventListener("submit", (event) => {
     answer: answer.text.slice(0, 18000),
     sources: answer.sources.slice(0, 15),
     agent: state.chatAgent,
+    scope: state.agent,
     at: new Date().toISOString(),
   };
   try {
@@ -1644,6 +1702,8 @@ $("chat-form").addEventListener("submit", (event) => {
     return;
   }
   state.chatDrafts.delete(state.data.run_id);
+  state.search = "";
+  $("search").value = "";
   renderChat();
   renderComposer();
   const scroll = $("conversation-scroll");

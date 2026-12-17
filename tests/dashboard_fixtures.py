@@ -149,6 +149,10 @@ def seed_workspace(path):
         "hunt.fact",
         intent_id="review-code",
         role="worker",
+        confidence="observed",
+        evidence_sha256="a" * 64,
+        quote="Private fixture quote",
+        verdict="recorded",
         text="Refresh state and source attribution reviewed.",
     )
     record(
@@ -186,3 +190,84 @@ def seed_workspace(path):
         final_message="Review complete. The team recorded a documentation map and one interface finding. Open a finding to inspect its evidence, or select a teammate to follow their contributions.",
     )
     store.close()
+
+
+def seed_review(path):
+    """Add two historical results and return a synthetic local pack for UI checks."""
+    seed_workspace(path)
+    run_id = "review-current"
+    initial = dict(
+        candidates=6,
+        passed_zero_fp=0,
+        rejected_fp=0,
+        unverifiable=0,
+        no_traffic=6,
+        legitimate_checked=0,
+        rules_emitted=0,
+    )
+    summary = dict(
+        candidates=6,
+        passed_zero_fp=3,
+        rejected_fp=2,
+        unverifiable=1,
+        no_traffic=0,
+        legitimate_checked=128,
+        rules_emitted=3,
+    )
+    store = EventStore(path)
+    try:
+        store.append(
+            "hunt.fact",
+            {
+                "run_id": run_id,
+                "role": "reviewer",
+                "confidence": "inferred",
+                "text": "A persistent notice may help reviewers distinguish saved records from recent updates.",
+            },
+        )
+        for counts in (initial, summary):
+            store.append("defensive.pack_built", {"run_id": run_id, "summary": counts})
+    finally:
+        store.close()
+    pack = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "summary": summary,
+        "candidates": [],
+        "rules": [],
+    }
+    for i, verdict in enumerate(
+        [
+            "reject_fp",
+            "unverifiable",
+            "pass_zero_fp",
+            "reject_fp",
+            "pass_zero_fp",
+            "pass_zero_fp",
+        ]
+    ):
+        key = f"def-{i:012x}"
+        source = "review-finding-1" if i == 0 else f"other-{i}"
+        result = dict(
+            candidate_id=key,
+            source_finding_id=source,
+            verdict=verdict,
+            legitimate_checked=128,
+            false_positives=2 if verdict == "reject_fp" else 0,
+            unverifiable=1 if verdict == "unverifiable" else 0,
+            false_positive_labels=(
+                ["private-file-only"] if verdict == "reject_fp" else []
+            ),
+        )
+        pack["candidates"].append(
+            dict(id=key, source_finding_id=source, validation=result)
+        )
+        if verdict == "pass_zero_fp":
+            pack["rules"].append(
+                dict(
+                    id=key,
+                    source_finding_id=source,
+                    validation=dict(legitimate_checked=128, false_positives=0),
+                )
+            )
+    return pack
