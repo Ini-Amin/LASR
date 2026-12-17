@@ -181,6 +181,7 @@ def test_workspace_routes_assets_csp_and_read_only_selection(tmp_path):
             ("/assets/insights.mjs", "text/javascript"),
             ("/assets/autonomous.css", "text/css"),
             ("/assets/autonomous.mjs", "text/javascript"),
+            ("/assets/mission-workspace.css", "text/css"),
             ("/assets/review.mjs", "text/javascript"),
             ("/assets/review-data.mjs", "text/javascript"),
             ("/assets/mascots.png", "image/png"),

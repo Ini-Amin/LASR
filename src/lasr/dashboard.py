@@ -46,6 +46,10 @@ WORKSPACE_ASSETS = {
     "/assets/insights.mjs": ("insights.mjs", "text/javascript; charset=utf-8"),
     "/assets/autonomous.css": ("autonomous.css", "text/css; charset=utf-8"),
     "/assets/autonomous.mjs": ("autonomous.mjs", "text/javascript; charset=utf-8"),
+    "/assets/mission-workspace.css": (
+        "mission-workspace.css",
+        "text/css; charset=utf-8",
+    ),
     "/assets/review.mjs": ("review.mjs", "text/javascript; charset=utf-8"),
     "/assets/review-data.mjs": ("review-data.mjs", "text/javascript; charset=utf-8"),
     "/assets/report-lookup.mjs": ("report-lookup.mjs", "text/javascript; charset=utf-8"),
