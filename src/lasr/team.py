@@ -33,6 +33,7 @@ from .browser import BrowserTool
 from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt, classify_text
 from .delivery import finalize_delivery
+from .identities import IdentityJar
 from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
 from .knowledge import SourceIndex
 from .leases import MutationLeaseManager
@@ -413,9 +414,14 @@ class TeamEngine:
                                if config.sandbox_limits_path else SandboxLimits())
         self.source_index = (SourceIndex.load(config.source_index_path)
                              if config.source_index_path else None)
+        self.identities = (IdentityJar.load(
+            config.identities_path,
+            jar_path=workspace / "identity_jars.json")
+            if config.identities_path else None)
         self.tools = tool_executor or ToolExecutor(
             store=store, run_id=self.run_id, workspace=workspace,
             scope=self.scope, identify=self.identify, browser=self.browser,
+            identities=self.identities,
             codemode_enabled=bool(config.codemode),
             codemode_max_inner_calls=config.codemode_max_inner_calls,
             approval_mode=config.approval_mode,

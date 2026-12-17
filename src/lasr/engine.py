@@ -21,6 +21,7 @@ from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt
 from .dashboard import ControlPlane, SteeringController
 from .delivery import finalize_delivery
+from .identities import IdentityJar
 from .knowledge import SourceIndex
 from .leases import MutationLeaseManager
 from .llm import LLMError
@@ -173,6 +174,7 @@ class HuntConfig:
     circuit_cooldown_seconds: float = 30.0
     skills_dir: str | Path | None = None
     source_index_path: str | Path | None = None
+    identities_path: str | Path | None = None
     control_dir: str | Path | None = None
     never_list_path: str | Path | None = None
     sandbox_limits_path: str | Path | None = None
@@ -205,6 +207,10 @@ class HuntConfig:
             env_index = os.environ.get("LASR_SOURCE_INDEX", "").strip()
             if env_index:
                 self.source_index_path = env_index
+        if self.identities_path is None:
+            env_identities = os.environ.get("LASR_IDENTITIES", "").strip()
+            if env_identities:
+                self.identities_path = env_identities
         if self.approval_mode not in {"auto", "ask", "block", "allow"}:
             raise ValueError("approval_mode must be auto, ask, block, or allow")
         if self.approval_timeout < 0:
@@ -357,8 +363,13 @@ class HuntEngine:
                                if config.sandbox_limits_path else SandboxLimits())
         self.source_index = (SourceIndex.load(config.source_index_path)
                              if config.source_index_path else None)
+        self.identities = (IdentityJar.load(
+            config.identities_path,
+            jar_path=workspace / "identity_jars.json")
+            if config.identities_path else None)
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
                                   scope=self.scope, identify=self.identify,
+                                  identities=self.identities,
                                   codemode_enabled=bool(config.codemode),
                                   codemode_max_inner_calls=config.codemode_max_inner_calls,
                                   approval_mode=config.approval_mode,

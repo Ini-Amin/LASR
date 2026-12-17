@@ -141,6 +141,10 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--source-index",
                       help="JSON manifest of pinned reference sources for "
                            "fetch_source (default LASR_SOURCE_INDEX)")
+    hunt.add_argument("--identities",
+                      help="operator JSON identity config (headers/cookies per "
+                           "identity, mode 600) for http_request(identity=...) "
+                           "and identity_diff (default LASR_IDENTITIES)")
     hunt.add_argument("--control-dir",
                       help="operator control queue directory for approvals and "
                            "steering (default <db>.control)")
@@ -1142,6 +1146,7 @@ def main() -> None:
                 circuit_cooldown_seconds=args.circuit_cooldown,
                 skills_dir=args.skills_dir,
                 source_index_path=args.source_index,
+                identities_path=args.identities,
                 control_dir=args.control_dir,
                 never_list_path=args.never_list,
                 sandbox_limits_path=args.sandbox_limits,

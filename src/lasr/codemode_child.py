@@ -114,11 +114,26 @@ def main() -> None:
         _send({"notify": "stdout", "text": text})
 
     def http_request(method, url, headers=None, body=None,
-                     follow_redirects=True, timeout=30, max_bytes=65536):
-        return rpc.call("http_request", {
+                     follow_redirects=True, timeout=30, max_bytes=65536,
+                     identity=None):
+        payload = {
             "method": method, "url": url, "headers": headers, "body": body,
             "follow_redirects": follow_redirects, "timeout": timeout,
-            "max_bytes": max_bytes})
+            "max_bytes": max_bytes}
+        if identity is not None:
+            payload["identity"] = identity
+        return rpc.call("http_request", payload)
+
+    def identity_diff(url, identities=None, method="GET", headers=None,
+                      body=None, follow_redirects=True, timeout=30,
+                      max_bytes=65536):
+        payload = {
+            "method": method, "url": url, "headers": headers, "body": body,
+            "follow_redirects": follow_redirects, "timeout": timeout,
+            "max_bytes": max_bytes}
+        if identities is not None:
+            payload["identities"] = list(identities)
+        return rpc.call("identity_diff", payload)
 
     def read_file(path):
         return rpc.call("read_file", {"path": path})
@@ -193,6 +208,7 @@ def main() -> None:
     namespace: dict = {
         "__builtins__": safe_builtins,
         "http_request": http_request,
+        "identity_diff": identity_diff,
         "read_file": read_file,
         "write_file": write_file,
         "record_finding": record_finding,
