@@ -2,9 +2,14 @@ import { answerReport } from "./report-lookup.mjs";
 import { graphSvg } from "./workspace-graph.mjs";
 import { createReview, reviewState } from "./review.mjs";
 import { createInsights } from "./insights.mjs";
+import { createAutonomous } from "./autonomous.mjs";
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const paths = {
+  route:
+    "M4 5h10M14 5l3-3m-3 3 3 3M20 19H10M10 19l-3-3m3 3-3 3M4 5v7a7 7 0 0 0 7 7h9",
+  queue: "M5 6h14M5 12h14M5 18h14M2 6h.1M2 12h.1M2 18h.1",
+  checkpoints: "M12 3v18m-6-6 6 6 6-6M6 9l6-6 6 6",
   insights: "M4 20V10m6 10V4m6 16v-7m5 7H2",
   coins:
     "M3 6a9 3 0 1 0 18 0a9 3 0 1 0-18 0M3 6v12c0 4 18 4 18 0V6M3 12c0 4 18 4 18 0",
@@ -146,8 +151,23 @@ const insights = createInsights({
   openDialog,
   showPanel,
 });
+const autonomous = createAutonomous({
+  el,
+  icon,
+  button,
+  mascot,
+  agentFor,
+  openDialog,
+  openRecord: (id) => {
+    if ($("autonomous-dialog").open) $("autonomous-dialog").close();
+    openRecord(id);
+  },
+  openFinding,
+});
 for (const id of ["insights-button", "open-insights"])
   $(id).addEventListener("click", () => insights.open(state.data));
+for (const id of ["autonomous-button", "open-autonomous"])
+  $(id).addEventListener("click", () => autonomous.open(state.data));
 document
   .querySelectorAll("[data-close]")
   .forEach((node) =>
@@ -880,6 +900,7 @@ function renderSessions() {
 }
 function render() {
   insights.sync(state.data);
+  autonomous.sync(state.data);
   const active = document.activeElement;
   const focused = active?.dataset.focus;
   const inputId = active?.matches("input, textarea") ? active.id : "";
@@ -1490,9 +1511,14 @@ function readChat() {
           t.sources.some(
             (s) =>
               !s ||
-              !["finding", "event", "agent", "validation", "insights"].includes(
-                s.kind,
-              ) ||
+              ![
+                "finding",
+                "event",
+                "agent",
+                "validation",
+                "insights",
+                "autonomous",
+              ].includes(s.kind) ||
               typeof s.id !== "string" ||
               (s.kind === "validation" && !/^\d+$/.test(s.id)) ||
               typeof s.label !== "string",
@@ -1537,6 +1563,8 @@ function sourceButton(source) {
       else announce("Source no longer in the loaded session.");
     } else if (source.kind === "agent") chooseAgent(source.id);
     else if (source.kind === "insights") insights.open(state.data, source.id);
+    else if (source.kind === "autonomous")
+      autonomous.open(state.data, source.id);
     else if (source.kind === "validation") {
       Object.assign(state.review, {
         tab: "rules",

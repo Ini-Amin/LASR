@@ -9,6 +9,7 @@
     <link rel="stylesheet" href="/assets/workspace.css" />
     <link rel="stylesheet" href="/assets/review.css" />
     <link rel="stylesheet" href="/assets/insights.css" />
+    <link rel="stylesheet" href="/assets/autonomous.css" />
     <script type="module" src="/assets/workspace.mjs"></script>
   </head>
   <body>
@@ -65,6 +66,16 @@
         >
           <span data-icon="insights"></span>
         </button>
+        <button
+          id="autonomous-button"
+          class="rail-button"
+          aria-label="Autonomous flow"
+          title="Autonomous flow"
+          aria-haspopup="dialog"
+          disabled
+        >
+          <span data-icon="route"></span>
+        </button>
         <div class="rail-bottom">
           <button
             class="rail-button"
@@ -88,6 +99,9 @@
             ><span data-icon="chevron"></span>
           </button>
           <div class="top-actions">
+            <button id="open-autonomous" aria-haspopup="dialog" disabled>
+              <span data-icon="route"></span> Autonomous
+            </button>
             <button id="open-insights" aria-haspopup="dialog" disabled>
               <span data-icon="insights"></span> Insights
             </button>
@@ -331,6 +345,28 @@
         </button>
       </div>
       <div id="mobile-details"></div>
+    </dialog>
+    <dialog id="autonomous-dialog" aria-labelledby="autonomous-title">
+      <header class="auto-head">
+        <span data-icon="route"></span>
+        <h2 id="autonomous-title">Autonomous flow</h2>
+        <span id="autonomous-session"></span>
+        <button
+          class="icon-button"
+          aria-label="Close autonomous flow"
+          data-close
+        >
+          ×
+        </button>
+      </header>
+      <div class="auto-layout">
+        <nav id="autonomous-nav" aria-label="Autonomous workspace pages"></nav>
+        <section
+          id="autonomous-content"
+          tabindex="-1"
+          aria-labelledby="autonomous-heading"
+        ></section>
+      </div>
     </dialog>
     <dialog id="insights-dialog" aria-labelledby="insights-title">
       <header class="insight-header">
