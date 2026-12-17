@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="/assets/review.css" />
     <link rel="stylesheet" href="/assets/insights.css" />
     <link rel="stylesheet" href="/assets/autonomous.css" />
+    <link rel="stylesheet" href="/assets/mission-workspace.css" />
     <script type="module" src="/assets/workspace.mjs"></script>
   </head>
   <body>
@@ -98,6 +99,21 @@
             ><span id="session-name">Research workspace</span
             ><span data-icon="chevron"></span>
           </button>
+          <div
+            class="experience-switch"
+            role="group"
+            aria-label="Workspace mode"
+          >
+            <button data-experience-mode="plan" aria-pressed="false">
+              Plan
+            </button>
+            <button data-experience-mode="pentest" aria-pressed="true">
+              Pentest
+            </button>
+            <button data-experience-mode="defense" aria-pressed="false">
+              Defense
+            </button>
+          </div>
           <div class="top-actions">
             <button id="open-autonomous" aria-haspopup="dialog" disabled>
               <span data-icon="route"></span> Autonomous
@@ -207,7 +223,8 @@
             <div class="conversation-scroll" id="conversation-scroll">
               <section class="session-heading">
                 <div class="eyebrow">
-                  <span class="tiny-dot"></span> RESEARCH WORKSPACE
+                  <span class="tiny-dot"></span>
+                  <span id="experience-label">PENTEST WORKSPACE</span>
                   <span id="run-status" class="tag">NO SESSION</span>
                 </div>
                 <h1 id="heading">
@@ -217,6 +234,21 @@
                   Bring the evidence together. Explore it with your team.
                 </p>
                 <div id="session-meta" class="session-meta"></div>
+              </section>
+              <section class="agent-presence" aria-live="polite">
+                <div
+                  id="presence-mascot"
+                  class="presence-mascot"
+                  aria-hidden="true"
+                ></div>
+                <div>
+                  <strong id="presence-title"
+                    >LASR is reviewing the session</strong
+                  >
+                  <span id="presence-detail"
+                    >Saved records are ready to explore</span
+                  >
+                </div>
               </section>
               <div class="feed-meta">
                 <span id="view-caption">Session conversation</span
@@ -285,6 +317,23 @@
               </button>
             </div>
             <div id="details"></div>
+            <nav class="tool-dock" aria-label="Workspace tools">
+              <button data-panel-target="opplan">
+                <span data-icon="route"></span><span>Plan</span>
+              </button>
+              <button data-panel-target="browser">
+                <span data-icon="browser"></span><span>Browser</span>
+              </button>
+              <button data-panel-target="terminal">
+                <span data-icon="terminal"></span><span>Terminal</span>
+              </button>
+              <button data-panel-target="graph">
+                <span data-icon="graph"></span><span>Graph</span>
+              </button>
+              <button data-panel-target="files">
+                <span data-icon="folder"></span><span>Files</span>
+              </button>
+            </nav>
           </aside>
         </div>
       </div>
