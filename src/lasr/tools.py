@@ -46,6 +46,7 @@ from .verifier import IndependentEvidenceVerifier, VerificationError
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 MAX_HTTP_BYTES = 1_000_000
+MAX_BURST_REQUESTS = 50
 MAX_SHELL_CHARS = 32_768
 MAX_FILE_BYTES = 1_000_000
 
@@ -151,6 +152,26 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "follow_redirects": {"type": "boolean", "default": True},
              "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
              "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536}},
+            ["url"]),
+    _schema("http_burst",
+            "Send a bounded burst of identical HTTP requests (default 5, max "
+            "50) to one in-scope URL for rate-limit or race testing. Each "
+            "request passes the same gate, scope, policy, identification "
+            "header, evidence, and tool budget as http_request; requests are "
+            "sequential with an optional delay_ms between them.",
+            {"method": {"type": "string", "description": "HTTP method, default GET"},
+             "url": {"type": "string", "description": "Absolute http(s) URL on an in-scope host"},
+             "count": {"type": "integer", "default": 5,
+                       "description": "Number of requests (1-50)"},
+             "delay_ms": {"type": "number", "default": 0,
+                          "description": "Delay between requests in milliseconds, max 5000"},
+             "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+             "body": {"type": "string", "description": "Request body (text)"},
+             "identity": {"type": "string",
+                          "description": "Operator-configured identity name"},
+             "follow_redirects": {"type": "boolean", "default": True},
+             "timeout": {"type": "number", "description": "Per-request timeout seconds, max 120", "default": 30},
+             "max_bytes": {"type": "integer", "description": "Per-response body cap", "default": 65536}},
             ["url"]),
     _schema("oob_issue",
             "Issue a unique out-of-band callback token and URL for a payload "
@@ -305,6 +326,7 @@ CODEMODE_SCHEMA = _schema(
     "Run a short Python script that calls LASR tools as functions: "
     "http_request(method, url, headers=None, body=None, identity=None), "
     "identity_diff(url, identities=None, method='GET', headers=None, body=None), "
+    "http_burst(url, count=5, method='GET', headers=None, body=None, identity=None, delay_ms=0), "
     "oob_issue(label=''), oob_poll(url, headers=None, timeout=30, max_bytes=65536), "
     "read_file(path), write_file(path, content), "
     "record_finding(title, severity, ...), add_note(text, category='note', kind=None, ...), "
@@ -572,7 +594,7 @@ class ToolExecutor:
             "message": decision.message or decision.reason,
             "signals": decision.signals, "next_steps": decision.next_steps,
         }
-        if name in {"http_request", "identity_diff"} \
+        if name in {"http_request", "identity_diff", "http_burst", "oob_poll"} \
                 and decision.error in {"out_of_scope", "ambiguous_url"}:
             url = str(arguments.get("url") or "")
             host = ""
@@ -634,6 +656,7 @@ class ToolExecutor:
         handler = {
             "http_request": self._http_request,
             "identity_diff": self._identity_diff,
+            "http_burst": self._http_burst,
             "oob_issue": self._oob_issue,
             "oob_poll": self._oob_poll,
             "shell": self._shell,
@@ -904,10 +927,10 @@ class ToolExecutor:
                     break
                 tool = str(message.get("tool") or "")
                 inner_args = message.get("args") or {}
-                if tool not in {"http_request", "identity_diff", "oob_issue",
-                                "oob_poll", "read_file", "write_file",
-                                "record_finding", "add_note", "search_trace",
-                                "fetch_source", "browser"}:
+                if tool not in {"http_request", "identity_diff", "http_burst",
+                                "oob_issue", "oob_poll", "read_file",
+                                "write_file", "record_finding", "add_note",
+                                "search_trace", "fetch_source", "browser"}:
                     inner_result: dict[str, Any] = {
                         "error": "tool_not_exposed_in_codemode", "tool": tool}
                 elif inner_calls >= self.codemode_max_inner_calls:
@@ -925,7 +948,6 @@ class ToolExecutor:
                         inner_calls += 1
                         inner_context = {**context, "via": "codemode",
                                          "script_id": script_id}
-                        inner_context.pop("_reserve_inner_tool", None)
                         inner_result = self.execute(tool, inner_args,
                                                     inner_context)
                 try:
@@ -1140,6 +1162,75 @@ class ToolExecutor:
         }
         self.store.append("identity.diff", payload)
         return payload
+
+    def _http_burst(self, args: dict[str, Any],
+                    context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        try:
+            count = int(args.get("count") if args.get("count") is not None else 5)
+        except (TypeError, ValueError):
+            return {"error": "invalid_count", "message": "count must be an integer"}
+        if count < 1:
+            return {"error": "invalid_count", "message": "count must be >= 1"}
+        count = min(count, MAX_BURST_REQUESTS)
+        try:
+            delay_ms = float(args.get("delay_ms") or 0)
+        except (TypeError, ValueError):
+            delay_ms = 0.0
+        delay_ms = max(0.0, min(delay_ms, 5000.0))
+        method = str(args.get("method") or "GET").upper()
+        results: list[dict[str, Any]] = []
+        budget_stopped = False
+        for index in range(count):
+            budget_error = self._reserve_inner(context, "http_request")
+            if budget_error is not None:
+                if not results:
+                    return budget_error
+                budget_stopped = True
+                break
+            request_args: dict[str, Any] = {"method": method, "url": url}
+            for key in ("headers", "body", "identity", "follow_redirects",
+                        "timeout", "max_bytes"):
+                if key in args:
+                    request_args[key] = args[key]
+            inner_context = {**context}
+            inner_context.pop("_reserve_inner_tool", None)
+            result = self.execute("http_request", request_args, inner_context)
+            results.append({
+                "index": index, "status": result.get("status"),
+                "evidence_sha256": result.get("evidence_sha256", ""),
+                "byte_length": result.get("byte_length", 0),
+                "elapsed_seconds": result.get("elapsed_seconds"),
+                "identity": result.get("identity"),
+                "error": result.get("error")})
+            if result.get("error"):
+                break
+            if delay_ms and index < count - 1:
+                time.sleep(delay_ms / 1000.0)
+        statuses = [item["status"] for item in results
+                    if item.get("status") is not None]
+        digests = [item["evidence_sha256"] for item in results
+                   if item.get("evidence_sha256")]
+        payload = {
+            "run_id": self.run_id, "method": method, "url": url,
+            "requested": count, "sent": len(results),
+            "budget_stopped": budget_stopped,
+            "statuses": statuses,
+            "unique_statuses": sorted(set(statuses)),
+            "evidence_hashes": digests, "results": results,
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id")}
+        self.store.append("http.burst", payload)
+        return {"method": method, "url": url, "requested": count,
+                "sent": len(results), "budget_stopped": budget_stopped,
+                "statuses": statuses,
+                "unique_statuses": sorted(set(statuses)),
+                "results": results}
 
     def _reserve_inner(self, context: dict[str, Any],
                        tool: str) -> dict[str, Any] | None:

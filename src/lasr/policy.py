@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-HTTP_TOOLS = {"http_request", "identity_diff", "oob_poll"}
+HTTP_TOOLS = {"http_request", "identity_diff", "http_burst", "oob_poll"}
 
 
 class PolicyGate:
@@ -85,9 +85,9 @@ class PolicyGate:
                 reasons.append(f"path {path!r} is denied by policy")
             if self.allow_paths and not self._path_matches(path, self.allow_paths):
                 reasons.append(f"path {path!r} is not in the policy allow list")
-            if self.require_identity and tool == "http_request" \
+            if self.require_identity and tool in {"http_request", "http_burst"} \
                     and not str(args.get("identity") or "").strip():
-                reasons.append("policy requires an identity on http_request")
+                reasons.append(f"policy requires an identity on {tool}")
             if tool == "http_request":
                 host = parsed.hostname or ""
                 with self._lock:
@@ -111,7 +111,7 @@ class PolicyGate:
 
     def record(self, tool: str, args: dict[str, Any]) -> None:
         target = self._http_target(tool, args)
-        if target is None or tool in {"identity_diff", "oob_poll"}:
+        if target is None or tool in {"identity_diff", "http_burst", "oob_poll"}:
             return  # inner http_request calls are counted individually
         _method, url = target
         parsed = urlsplit(url)
