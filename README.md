@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing plus optional Tree-sitter lexical frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, loopback traffic-recording proxy |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, CLI steering (`lasr steer`), and standalone offline finalized-report reader |
@@ -459,6 +459,39 @@ text that suggests installing or fetching a tool is ignored for routing
 and recorded as an `install_suggestion` deception signal. Honest limit:
 `fetch_source` retrieves reference text only; it does not execute
 install scripts or bundle third-party tools.
+
+### Operator identities, session jars, and cross-identity diff
+
+`--identities PATH` (or `LASR_IDENTITIES`) loads an operator-defined JSON
+identity config, never model output. The file is forced to mode 600 on
+load and each identity carries request headers and optional initial
+cookies:
+
+```json
+{"identities": {
+  "alice": {"headers": {"Authorization": "Bearer <token>"},
+            "cookies": {"pref": "compact"}},
+  "bob": {"headers": {"Authorization": "Bearer <token>"}}
+}}
+```
+
+`http_request(identity="alice")` (also in codemode) applies that
+identity's headers and cookies, keeps the operator identification header
+authoritative, and still passes the same execution gate, scope check,
+never-list, evidence storage, and tool budget as any other request.
+Session cookies from `Set-Cookie` are stored per identity in a mode-600
+jar under the run workspace (`identity_jars.json`) and reused on later
+requests and after restart. Unknown identity names are denied by the
+gate. Secret header and cookie values are redacted from returned headers
+and event payloads; `identity.request` records the identity name, status,
+and evidence hash only.
+
+`identity_diff(url, identities=[...])` (also in codemode) sends the same
+request as two or more configured identities through the gate and returns
+per-identity status, body SHA-256, and byte length plus `same_status`,
+`same_body`, and `different`, and records `identity.diff`. Honest limit:
+the diff compares status and body hashes, not semantic content; it is a
+clean HTTP comparison, not a browser session or a full clean-room rebuild.
 
 `search_trace` (also exposed in codemode) searches the current run's
 event trace (tool calls/results, findings, facts, hints, reasons, notes,

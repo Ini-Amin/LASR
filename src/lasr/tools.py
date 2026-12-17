@@ -132,8 +132,24 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "body": {"type": "string", "description": "Request body (text)"},
              "follow_redirects": {"type": "boolean", "default": True},
              "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
-             "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536}},
+             "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536},
+             "identity": {"type": "string",
+                          "description": "Operator-configured identity name (headers and session cookies applied)"}},
             ["method", "url"]),
+    _schema("identity_diff",
+            "Send the same request as two or more operator-configured identities "
+            "and compare status and body hashes (cross-identity diff). Every "
+            "request passes the same gate, scope, and evidence checks.",
+            {"method": {"type": "string", "description": "HTTP method, default GET"},
+             "url": {"type": "string", "description": "Absolute http(s) URL on an in-scope host"},
+             "identities": {"type": "array", "items": {"type": "string"},
+                            "description": "Identity names to compare (default: all configured)"},
+             "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+             "body": {"type": "string", "description": "Request body (text)"},
+             "follow_redirects": {"type": "boolean", "default": True},
+             "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
+             "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536}},
+            ["url"]),
     _schema("shell",
             "Run a shell command in the per-run workspace (operator-trusted). "
             "Use for recon tools, curl, scripting, and verification. Hard "
@@ -263,7 +279,8 @@ BROWSER_SCHEMA = _schema(
 CODEMODE_SCHEMA = _schema(
     "execute_code",
     "Run a short Python script that calls LASR tools as functions: "
-    "http_request(method, url, headers=None, body=None), "
+    "http_request(method, url, headers=None, body=None, identity=None), "
+    "identity_diff(url, identities=None, method='GET', headers=None, body=None), "
     "read_file(path), write_file(path, content), "
     "record_finding(title, severity, ...), add_note(text, category='note', kind=None, ...), "
     "search_trace(query='', tool='', intent_id='', kind='', limit=10, max_snippet=400), "
@@ -421,6 +438,7 @@ class ToolExecutor:
     gate: Any = None
     taint: Any = None
     source_index: Any = None
+    identities: Any = None
     approval_mode: str = "auto"
     approval_timeout: float = 30.0
     approver: Any = None
@@ -458,11 +476,16 @@ class ToolExecutor:
                 kill_switch_path=self.kill_switch_path,
                 host_registry=self.host_registry,
                 never_list=self.never_list,
-                source_index=self.source_index)
+                source_index=self.source_index,
+                identities=self.identities)
         if self.source_index is None:
             self.source_index = getattr(self.gate, "source_index", None)
         elif getattr(self.gate, "source_index", None) is None:
             self.gate.source_index = self.source_index
+        if self.identities is None:
+            self.identities = getattr(self.gate, "identities", None)
+        elif getattr(self.gate, "identities", None) is None:
+            self.gate.identities = self.identities
         if self.taint is None:
             self.taint = getattr(self.gate, "taint", None)
         if self.browser is not None and getattr(self.browser, "host_registry", None) is None:
@@ -513,7 +536,8 @@ class ToolExecutor:
             "message": decision.message or decision.reason,
             "signals": decision.signals, "next_steps": decision.next_steps,
         }
-        if name == "http_request" and decision.error in {"out_of_scope", "ambiguous_url"}:
+        if name in {"http_request", "identity_diff"} \
+                and decision.error in {"out_of_scope", "ambiguous_url"}:
             url = str(arguments.get("url") or "")
             host = ""
             try:
@@ -573,6 +597,7 @@ class ToolExecutor:
         arguments = decision.effective_arguments
         handler = {
             "http_request": self._http_request,
+            "identity_diff": self._identity_diff,
             "shell": self._shell,
             "read_file": self._read_file,
             "write_file": self._write_file,
@@ -841,9 +866,9 @@ class ToolExecutor:
                     break
                 tool = str(message.get("tool") or "")
                 inner_args = message.get("args") or {}
-                if tool not in {"http_request", "read_file", "write_file",
-                                "record_finding", "add_note", "search_trace",
-                                "fetch_source", "browser"}:
+                if tool not in {"http_request", "identity_diff", "read_file",
+                                "write_file", "record_finding", "add_note",
+                                "search_trace", "fetch_source", "browser"}:
                     inner_result: dict[str, Any] = {
                         "error": "tool_not_exposed_in_codemode", "tool": tool}
                 elif inner_calls >= self.codemode_max_inner_calls:
@@ -925,6 +950,18 @@ class ToolExecutor:
                     continue  # identification header is operator-controlled
                 headers[str(key)] = str(value)
         headers[self.identify[0]] = self.identify[1]
+        identity_name = str(args.get("identity") or "").strip()
+        identity = None
+        if identity_name:
+            if self.identities is None or not self.identities.has(identity_name):
+                return {"error": "unknown_identity", "identity": identity_name,
+                        "message": "identity is not configured by the operator"}
+            identity = self.identities.get(identity_name)
+            for key, value in identity.headers.items():
+                if str(key).lower() == self.identify[0].lower():
+                    continue
+                headers[str(key)] = str(value)
+            headers[self.identify[0]] = self.identify[1]
         headers.setdefault("User-Agent", "LASR-hunt/0.6 (autonomous security research)")
         body = args.get("body")
         data = body.encode() if isinstance(body, str) and body else None
@@ -953,6 +990,10 @@ class ToolExecutor:
         if self.proxy_url:
             handlers.append(ForcedProxyHandler(self.proxy_url))
         handlers.append(_RedirectHandler())
+        if identity is not None:
+            self.identities.seed_cookies(identity_name, url)
+            handlers.append(urllib.request.HTTPCookieProcessor(
+                self.identities.jar_for(identity_name)))
         opener = urllib.request.build_opener(*handlers)
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         started = time.monotonic()
@@ -978,10 +1019,75 @@ class ToolExecutor:
                 discovered.append(host)
         if discovered:
             registry.record_discovered(discovered, source="http_response")
-        return {"status": status, "url": final_url, "headers": resp_headers,
-                "body": raw.decode("utf-8", "replace"), "truncated": truncated,
-                "byte_length": len(raw), "evidence_sha256": digest,
-                "elapsed_seconds": round(time.monotonic() - started, 3)}
+        result_headers = resp_headers
+        if identity is not None:
+            try:
+                self.identities.save()
+            except OSError:
+                pass
+            result_headers = self.identities.redact_headers(resp_headers)
+            self.store.append("identity.request", {
+                "run_id": self.run_id, "identity": identity_name,
+                "url": final_url, "status": status,
+                "evidence_sha256": digest,
+                "cookie_count": len(list(
+                    self.identities.jar_for(identity_name)))})
+        result = {"status": status, "url": final_url, "headers": result_headers,
+                  "body": raw.decode("utf-8", "replace"), "truncated": truncated,
+                  "byte_length": len(raw), "evidence_sha256": digest,
+                  "elapsed_seconds": round(time.monotonic() - started, 3)}
+        if identity is not None:
+            result["identity"] = identity_name
+        return result
+
+    def _identity_diff(self, args: dict[str, Any],
+                       context: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self.identities is None or not self.identities.names():
+            return {"error": "no_identities",
+                    "message": "no operator identity config is loaded"}
+        raw = args.get("identities")
+        if raw is None:
+            names = self.identities.names()
+        elif isinstance(raw, str):
+            names = [part.strip() for part in raw.split(",") if part.strip()]
+        else:
+            names = [str(item).strip() for item in raw if str(item).strip()]
+        if len(names) < 2:
+            return {"error": "need_two_identities",
+                    "message": "identity_diff needs at least two identities"}
+        method = str(args.get("method") or "GET").upper()
+        url = str(args.get("url") or "")
+        responses: list[dict[str, Any]] = []
+        for name in names:
+            request_args: dict[str, Any] = {
+                "method": method, "url": url, "identity": name}
+            for key in ("headers", "body", "follow_redirects", "timeout",
+                        "max_bytes"):
+                if key in args:
+                    request_args[key] = args[key]
+            result = self.execute("http_request", request_args, context)
+            responses.append({
+                "identity": name,
+                "status": result.get("status"),
+                "evidence_sha256": result.get("evidence_sha256", ""),
+                "byte_length": result.get("byte_length", 0),
+                "error": result.get("error"),
+            })
+        statuses = {item["status"] for item in responses}
+        digests = {item["evidence_sha256"] for item in responses}
+        errors = [item for item in responses if item.get("error")]
+        same_status = len(statuses) == 1 and not errors
+        same_body = (len(digests) == 1 and not errors
+                     and bool(next(iter(digests))))
+        different = not (same_status and same_body)
+        payload = {
+            "run_id": self.run_id, "method": method, "url": url,
+            "identities": names, "same_status": same_status,
+            "same_body": same_body, "different": different,
+            "responses": responses,
+        }
+        self.store.append("identity.diff", payload)
+        return payload
 
     # -- shell ------------------------------------------------------------
     def _shell(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:

@@ -424,7 +424,8 @@ class ExecutionGate:
                  shell_policy: ShellPolicy | None = None,
                  never_list: NeverList | None = None,
                  taint: TaintTracker | None = None,
-                 source_index: SourceIndex | None = None):
+                 source_index: SourceIndex | None = None,
+                 identities: Any = None):
         if approval_mode not in APPROVAL_MODES:
             raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
         self.store = store
@@ -437,6 +438,7 @@ class ExecutionGate:
         self.never_list = never_list or NeverList.default()
         self.taint = taint or TaintTracker(store, run_id)
         self.source_index = source_index
+        self.identities = identities
         self.kill_switch_path = Path(kill_switch_path) if kill_switch_path else None
         production = scope_is_production(getattr(scope, "allowed_hosts", ()))
         if approval_mode == "allow" and production:
@@ -473,7 +475,7 @@ class ExecutionGate:
             return "medium"
         if tool == "write_file":
             return "medium"
-        if tool in {"http_request", "fetch_source"}:
+        if tool in {"http_request", "fetch_source", "identity_diff"}:
             # GET is not assumed read-only: real apps give it side effects.
             return "medium"
         if tool == "browser":
@@ -584,6 +586,49 @@ class ExecutionGate:
                     message="source_url must be absolute http(s)",
                     taint_labels=active_taint)
 
+        if tool == "http_request":
+            identity_name = str(args.get("identity") or "").strip()
+            if identity_name:
+                if self.identities is None or not self.identities.has(identity_name):
+                    signals.append({"signal": "unknown_identity", "weight": 1.0,
+                                    "detail": f"identity {identity_name!r} is not configured"})
+                    return GateDecision(
+                        tool, risk, "deny", signals, 1.0, "unknown_identity",
+                        ["use an identity name from the operator config"],
+                        effective, error="unknown_identity",
+                        message=f"identity {identity_name!r} is not configured by the operator",
+                        taint_labels=active_taint)
+                signals.append({"signal": "identity_configured", "weight": 0.5,
+                                "detail": f"operator identity {identity_name!r}"})
+        elif tool == "identity_diff":
+            if self.identities is None or not self.identities.names():
+                signals.append({"signal": "no_identities", "weight": 1.0,
+                                "detail": "no identity config is loaded"})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, "no_identities",
+                    ["pass --identities with an operator identity config"],
+                    effective, error="no_identities",
+                    message="identity_diff needs an operator identity config",
+                    taint_labels=active_taint)
+            raw = args.get("identities")
+            if raw is None:
+                names = self.identities.names()
+            elif isinstance(raw, str):
+                names = [part.strip() for part in raw.split(",") if part.strip()]
+            else:
+                names = [str(item).strip() for item in raw if str(item).strip()]
+            unknown = [name for name in names if not self.identities.has(name)]
+            if unknown:
+                signals.append({"signal": "unknown_identity", "weight": 1.0,
+                                "detail": f"unknown identities: {', '.join(unknown)}"})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, "unknown_identity",
+                    ["use identity names from the operator config"],
+                    effective, error="unknown_identity",
+                    message=f"unknown identities: {', '.join(unknown)}",
+                    taint_labels=active_taint)
+            effective["identities"] = names
+
         violation = None
         if tool == "shell":
             violation = self.never_list.check_shell(
@@ -591,7 +636,7 @@ class ExecutionGate:
         elif tool in {"read_file", "write_file"}:
             violation = self.never_list.check_path(
                 str(args.get("path") or ""), cwd=self.workspace)
-        elif tool in {"http_request", "browser", "fetch_source"}:
+        elif tool in {"http_request", "browser", "fetch_source", "identity_diff"}:
             url = (source_entry.source_url if tool == "fetch_source"
                    and source_entry is not None else str(args.get("url") or ""))
             if url:
@@ -613,7 +658,7 @@ class ExecutionGate:
                 effective, error="never_list_violation",
                 message=violation.message, taint_labels=active_taint)
 
-        if tool == "http_request":
+        if tool in {"http_request", "identity_diff"}:
             url = str(args.get("url") or "")
             ok, reason, parsed = strict_url_allowed(self.scope, url)
             if not ok and parsed is not None and self.host_registry.is_approved(parsed.host):
