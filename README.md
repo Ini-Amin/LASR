@@ -58,6 +58,12 @@ observations by evidence references, or inspect an existing defensive pack
 locally. Ask **Review detection rules** or **Ringkas validasi aturan** in the
 team conversation to jump to the latest recorded result.
 
+Open **Insights** from the header or the chart icon in the navigation rail.
+Review recorded usage and costs by model or role, system health, report
+checks, evidence availability, and the audit log. The
+[workspace feature map](docs/agent-workspace.md#workspace-feature-map)
+lists current views and remaining gaps.
+
 Report chat is deterministic local lookup, not LLM inference. Chat history and
 notes persist per session in this browser. The workspace reads the existing
 ledger without dispatching tools, starting agents, or calling a model. The roster
