@@ -9,15 +9,85 @@ from pathlib import Path
 import tempfile
 
 from playwright.sync_api import sync_playwright, expect
-from dashboard_fixtures import seed_workspace
+from dashboard_fixtures import seed_review
 from lasr.dashboard import DashboardServer
 from lasr.store import EventStore
+
+
+def check_review(page, pack):
+    panel = page.locator("#details")
+    page.get_by_label("Ask about this report").fill("Ringkas validasi aturan")
+    page.locator("#chat-send").click()
+    expect(page.locator(".chat-answer").last).to_contain_text("3 of 6 candidate rules")
+    page.reload()
+    page.locator(".chat-answer .source-chip").last.click()
+    expect(panel).to_contain_text("zero false positives in this sample")
+    history = panel.get_by_label("Validation record")
+    pinned = history.input_value()
+    assert pinned.isdigit()
+    history.select_option(index=2)
+    expect(panel).to_contain_text("remain untested")
+
+    def load_pack(data):
+        panel.locator("input[type=file]").set_input_files(
+            {
+                "name": "fixture.json",
+                "mimeType": "application/json",
+                "buffer": json.dumps(data).encode(),
+            }
+        )
+
+    load_pack(pack)
+    expect(panel.locator(".review-item")).to_have_count(6)
+    panel.get_by_label("Filter candidates").select_option("reject_fp")
+    expect(panel.locator(".review-item")).to_have_count(2)
+    expect(panel).to_contain_text("Matched 2 of 128")
+    panel.locator(".review-breakdown").click()
+    expect(panel.locator(".review-overview")).to_be_visible()
+    load_pack({**pack, "run_id": "review-previous"})
+    expect(panel.get_by_role("alert")).to_contain_text("different session")
+    expect(panel.locator(".review-item")).to_have_count(2)
+    assert "private-file-only" not in page.locator("body").text_content()
+    assert "def-000000000000" not in page.evaluate("JSON.stringify(localStorage)")
+    panel.get_by_role("button", name="Refresh failures need a visible state").click()
+    expect(panel).to_contain_text("EVIDENCE")
+    page.locator("#open-review").click()
+    expect(history).to_have_value("local")
+    page.locator(".chat-answer .source-chip").last.click()
+    expect(history).to_have_value(pinned)
+    panel.get_by_role("button", name="Observations", exact=True).click()
+    panel.get_by_label("Filter observations").select_option("reference")
+    expect(panel.locator(".review-item")).to_have_count(1)
+    expect(panel).to_contain_text("SHA-256 reference")
+    panel.locator(".review-item .review-link").click()
+    expect(page.locator("#tab-activity")).to_have_attribute("aria-selected", "true")
+    expect(page.locator(".activity-entry:focus")).to_contain_text("Refresh state")
+
+    # The import is ephemeral, even when switching back to the original session.
+    for name in ["Earlier documentation review", "A clearer picture of the codebase."]:
+        page.locator("#session-switch").click()
+        page.locator(".session-row").filter(has_text=name).click()
+        expect(page.locator("#session-name")).to_have_text(name)
+        page.locator("#open-review").click()
+        expect(panel).not_to_contain_text("Local file loaded")
+        if name.startswith("Earlier"):
+            expect(panel).to_contain_text("No detection rule review")
+    for width in [320, 390, 768, 981, 1440]:
+        page.set_viewport_size({"width": width, "height": 844})
+        page.locator("#open-review").click()
+        container = "#detail-dialog" if width <= 980 else ".inspector"
+        expect(page.locator(container)).to_be_visible()
+        assert page.locator(container).evaluate(
+            "(el)=>el.scrollWidth<=el.clientWidth"
+        ), width
+        if width <= 980:
+            page.keyboard.press("Escape")
 
 
 def check():
     with tempfile.TemporaryDirectory(prefix="lasr-ui-") as tmp:
         db = Path(tmp) / "review.db"
-        seed_workspace(db)
+        pack = seed_review(db)
         server = DashboardServer(db, port=0).start()
         try:
             with sync_playwright() as p:
@@ -106,6 +176,7 @@ def check():
                     "button", name="Scout, Recon specialist", exact=True
                 ).click()
                 expect(page.locator("#heading")).to_have_text("Scout's workspace")
+                expect(page.locator(".chat-question")).to_have_count(0)
                 page.get_by_label("Ask about this report").fill("findings")
                 page.get_by_role(
                     "button", name="Send report question", exact=True
@@ -190,6 +261,10 @@ def check():
                 page.reload()
                 expect(page.locator("#connection")).to_have_text("Connected")
 
+                check_review(page, pack)
+                page.reload()
+                expect(page.locator("#connection")).to_have_text("Connected")
+
                 # Mobile and tablet keep panels in a dialog with no horizontal overflow.
                 for width in [390, 768, 1440]:
                     page.set_viewport_size({"width": width, "height": 900})
@@ -247,7 +322,7 @@ def check():
                         {
                             "result": "passed",
                             "profiles": 13,
-                            "viewports": [390, 768, 1440],
+                            "viewports": [320, 390, 768, 981, 1440],
                             "page_errors": errors,
                             "writes": writes,
                             "remote_requests": remote,
