@@ -7,6 +7,8 @@ not an assertion that an independent process is currently alive.
 
 from __future__ import annotations
 
+from collections import deque
+import re
 from typing import Any
 
 from .redaction import finalize_report_draft
@@ -17,6 +19,61 @@ SESSION_LIMIT = 100
 TEXT_LIMIT = 6000
 TOOL_LIMIT = 120
 GRAPH_LIMIT = 80
+VALIDATION_LIMIT = 20
+OUTCOMES = ("passed_zero_fp", "rejected_fp", "unverifiable", "no_traffic")
+
+
+def _validation_record(event: Any) -> dict[str, Any]:
+    """Accept only internally consistent, browser-safe counts from either source."""
+    pack = event.event_type == "defensive.pack_built"
+    data = event.payload if pack else event.payload.get("defensive")
+    row = {
+        "seq": event.seq,
+        "created_at": event.created_at,
+        "source": "pack" if pack else "summary",
+        "state": "invalid",
+        "summary": None,
+    }
+    if not isinstance(data, dict):
+        return row
+    if "error" in data:
+        return {**row, "state": "error"}
+    raw = data.get("summary")
+    if not isinstance(raw, dict):
+        return row
+    keys = (*OUTCOMES, "candidates", "rules_emitted", "legitimate_checked")
+    counts = {key: raw.get(key) for key in keys}
+    if any(type(n) is not int or not 0 <= n < 2**53 for n in counts.values()):
+        return row
+    if (
+        sum(counts[key] for key in OUTCOMES) != counts["candidates"]
+        or counts["passed_zero_fp"] != counts["rules_emitted"]
+        or counts["no_traffic"]
+        != (0 if counts["legitimate_checked"] else counts["candidates"])
+    ):
+        return row
+    return {**row, "state": "ok", "summary": counts}
+
+
+def _observation(p: dict[str, Any]) -> dict[str, Any]:
+    """Indicate provenance without exporting qualifiers, quotes or evidence."""
+    confidence = p.get("confidence")
+    return {
+        "confidence": (
+            confidence if confidence in ("observed", "inferred") else "unknown"
+        ),
+        "qualified": bool(
+            p.get("identity")
+            or p.get("method")
+            or p.get("endpoint")
+            or p.get("status") not in ("", None)
+            or p.get("verdict")
+        ),
+        "has_reference": bool(
+            re.fullmatch(r"[A-Fa-f0-9]{64}", str(p.get("evidence_sha256", "")))
+        ),
+        "has_quote": isinstance(p.get("quote"), str) and bool(p["quote"].strip()),
+    }
 
 
 def _graph_view(graph: dict[str, Any]) -> dict[str, Any]:
@@ -191,9 +248,16 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
     finding_agents: dict[str, str] = {}
     activity = []
     tool_activity = []
+    validations: deque[dict[str, Any]] = deque(maxlen=VALIDATION_LIMIT)
+    validation_total = observation_total = 0
     finished = any(e.event_type == "hunt.summary" for e in selected)
     for event in selected:
         p, etype = event.payload, event.event_type
+        if etype == "defensive.pack_built" or (
+            etype == "hunt.summary" and "defensive" in p
+        ):
+            validations.append(_validation_record(event))
+            validation_total += 1
         intent_id = _text(
             p.get("intent_id")
             or (p.get("id") if etype == "hunt.intent_created" else ""),
@@ -265,6 +329,9 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
                 "status": _text(p.get("status"), 80),
             }
         )
+        if etype == "hunt.fact":
+            activity[-1]["observation"] = _observation(p)
+            observation_total += 1
     for task in snapshot["intents"]:
         key = assignments.get(task["id"], str(task.get("specialist") or ""))
         if key in profiles:
@@ -309,6 +376,11 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
         "activity": activity[-ACTIVITY_LIMIT:],
         "activity_total": len(activity),
         "activity_limit": ACTIVITY_LIMIT,
+        "review": {
+            "validations": list(reversed(validations)),
+            "validation_total": validation_total,
+            "observation_total": observation_total,
+        },
         "sessions": sessions,
         "sessions_total": total_sessions,
         "findings": findings,

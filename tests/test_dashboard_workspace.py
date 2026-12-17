@@ -8,7 +8,7 @@ from lasr.dashboard import DashboardServer, build_snapshot
 from lasr.dashboard_view import ACTIVITY_LIMIT, agent_catalog, project_workspace
 from lasr.skills import SpecialistRegistry
 from lasr.store import EventStore
-from dashboard_fixtures import seed_workspace
+from dashboard_fixtures import seed_review, seed_workspace
 
 
 def project(store, run_id):
@@ -176,6 +176,9 @@ def test_workspace_routes_assets_csp_and_read_only_selection(tmp_path):
             ("/", "text/html"),
             ("/assets/workspace.css", "text/css"),
             ("/assets/workspace.mjs", "text/javascript"),
+            ("/assets/review.css", "text/css"),
+            ("/assets/review.mjs", "text/javascript"),
+            ("/assets/review-data.mjs", "text/javascript"),
             ("/assets/mascots.png", "image/png"),
             ("/assets/favicon.svg", "image/svg+xml"),
         ]:
@@ -307,5 +310,83 @@ def test_metadata_attribution_and_redaction(tmp_path):
         assert data["tool_activity"][0]["phase"] == "result"
         assert "hidden-fixture" not in json.dumps(data)
         assert "raw-result-not-for-ui" not in json.dumps(data)
+    finally:
+        store.close()
+
+
+def test_review_scopes_history_and_only_exports_provenance_flags(tmp_path):
+    path = tmp_path / "review.db"
+    pack = seed_review(path)
+    store = EventStore(path)
+    try:
+        store.append(
+            "hunt.summary",
+            {
+                "run_id": "review-current",
+                "status": "finished",
+                "defensive": {
+                    "summary": {**pack["summary"], "raw": "private-count-note"},
+                    "raw": "private-details",
+                },
+            },
+        )
+        data = project(store, "review-current")
+        review = data["review"]
+        assert review["validation_total"] == 3
+        assert review["observation_total"] == 3
+        newest, previous, initial = review["validations"]
+        assert newest["source"] == "summary" and previous["source"] == "pack"
+        assert newest["summary"] == previous["summary"] == pack["summary"]
+        assert initial["summary"]["no_traffic"] == 6
+        assert not project(store, "review-previous")["review"]["validations"]
+        facts = [a["observation"] for a in data["activity"] if "observation" in a]
+        assert facts[0]["confidence"] == "unknown"
+        assert facts[1] == dict(
+            confidence="observed", qualified=True, has_reference=True, has_quote=True
+        )
+        assert facts[2]["confidence"] == "inferred" and not facts[2]["has_reference"]
+        assert "private" not in json.dumps(data).lower()
+    finally:
+        store.close()
+
+
+def test_validation_history_is_bounded_and_errors_are_not_success(tmp_path):
+    from lasr.dashboard_view import VALIDATION_LIMIT
+
+    path = tmp_path / "review.db"
+    summary = seed_review(path)["summary"]
+    store = EventStore(path)
+    try:
+        for i in range(VALIDATION_LIMIT):
+            store.append(
+                "defensive.pack_built", {"run_id": "review-current", "summary": summary}
+            )
+        for update in (
+            {"candidates": -1},
+            {"rules_emitted": 2},
+            {"legitimate_checked": False},
+            {"unverifiable": 3},
+            {"legitimate_checked": 0},
+            {"legitimate_checked": 2**53},
+        ):
+            store.append(
+                "defensive.pack_built",
+                {"run_id": "review-current", "summary": {**summary, **update}},
+            )
+        store.append(
+            "hunt.summary",
+            {
+                "run_id": "review-current",
+                "status": "finished",
+                "defensive": {"error": "private error"},
+            },
+        )
+        data = project(store, "review-current")
+        rows = data["review"]["validations"]
+        assert data["review"]["validation_total"] == VALIDATION_LIMIT + 9
+        assert len(rows) == VALIDATION_LIMIT
+        assert rows[0]["state"] == "error" and "private error" not in json.dumps(data)
+        assert all(r["state"] == "invalid" and r["summary"] is None for r in rows[1:7])
+        assert rows[7]["state"] == "ok"
     finally:
         store.close()

@@ -60,10 +60,41 @@ a question, Shift+Enter adds a line, and IME composition is respected.
 | Exploration graph | Select nodes, inspect relationships, zoom/fit, or use a keyboard-accessible node list. | Uses the existing exploration projection; it does not infer new paths or causal links. |
 | Specialists | View original mascots, specialties, tasks and contributions. | Status refers to session records, not process health. |
 | Reports | Read the session summary and inspect finding evidence and status beside the conversation. | Displayed claims are not independent verification. |
+| Defense review | Compare recorded validation results, open a local defensive pack, or review observation provenance. | Session counts and optional local file details remain separate. |
 
 The graph widens the right pane while keeping the conversation and composer
 visible. Graph edges retain source relationship labels. Node attributes such as
 instructions are excluded; only IDs, types, labels and status are projected.
+
+## Defense review
+
+The shield in the header opens the review beside the conversation. The
+**Detection rules** selector follows the latest record by default. Select a
+specific record to keep it in view as the ledger changes. The workspace lists
+the last 20 validation records from session summaries and saved defensive packs.
+Missing data, malformed counts, failed builds and empty samples have distinct
+states. Rejections count candidate rules that matched legitimate traffic.
+A pass means zero false positives in the supplied sample only.
+
+**Open JSON** reads an existing LASR v1 defensive pack up to 4 MiB in this
+tab. The reader checks the run ID, candidate and rule IDs, outcome counts
+and summary consistency. It does not verify authenticity or rerun validation.
+Use the outcome filter to inspect candidates and follow matching finding links.
+The view retains counts and IDs only. The original file stays on your device.
+Choose **Remove**, switch sessions or reload the page to clear the import.
+
+**Observations** filters facts in the loaded activity by reported confidence,
+context and presence of an evidence reference. Open a record to see it in
+Activity. Older facts without confidence show **Unspecified**. A reference
+indicates that a SHA-256 value was recorded. This view does not read evidence
+blobs, raw observation qualifiers or quoted contents.
+
+Ask **Ringkas validasi aturan** or **Review detection rules** in the team chat
+for the latest ledger result. Its source opens that specific record while it
+is still in the history window. Imported files never feed the chat. Ask
+**Tunjukkan observasi** for up to five recent facts in the selected scope.
+Specialist views show questions saved under that profile. All agents includes
+the entire saved conversation, including older questions without a profile tag.
 
 ## State, privacy and limits
 

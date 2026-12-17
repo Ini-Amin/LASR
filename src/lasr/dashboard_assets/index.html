@@ -7,6 +7,7 @@
     <title>LASR · Research workspace</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/workspace.css" />
+    <link rel="stylesheet" href="/assets/review.css" />
     <script type="module" src="/assets/workspace.mjs"></script>
   </head>
   <body>
@@ -76,6 +77,14 @@
             ><span data-icon="chevron"></span>
           </button>
           <div class="top-actions">
+            <button
+              id="open-review"
+              aria-label="Defense review"
+              title="Defense review"
+              disabled
+            >
+              <span data-icon="shield"></span><span>Defense review</span>
+            </button>
             <span id="connection" class="connection" role="status"
               >Connecting…</span
             ><button
