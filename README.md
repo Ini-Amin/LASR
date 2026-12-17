@@ -46,7 +46,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 ## 03 / Planned and not yet shipped
 
 - Full target-trust/deception assessment, operator-credential protection, and correlation-aware honeypot detection/quarantine (no evasion or bypass).
-- HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits; its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
+- HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits, optionally wrapped in bubblewrap (`--sandbox-backend`); its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
 - Semantic multi-language CodeGraph analysis (imports, cross-file symbols, conservative call resolution) beyond the shipped lexical frontends.
 - A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.

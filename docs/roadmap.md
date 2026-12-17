@@ -131,11 +131,12 @@ See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
 ## Supporting local utilities (not phase releases)
 
 - Operator protection: inert previews, private finalized-report export and local digest inspection.
-- Runtime security: never-list patterns, POSIX sandbox limits for shell and codemode children, and a loopback traffic-recording proxy for HTTP and shell traffic (HTTPS CONNECT metadata only; browser not proxied). These are defense in depth, not OS isolation.
+- Runtime security: never-list patterns, POSIX sandbox limits for shell and codemode children, optional bubblewrap OS sandbox for shell (`--sandbox-backend`, honest fallback when absent; codemode children not wrapped), and a loopback traffic-recording proxy for HTTP and shell traffic (HTTPS CONNECT metadata only; browser not proxied). These are defense in depth, not a claim of safe isolation.
 - Interface: standalone offline report reader, loopback live hunt dashboard (`lasr dashboard`) and CLI steering; not a full operational web UI or agent runtime.
 - Beginner path and safety lab: loopback `lasr safety-lab` fixtures, offline scripted `lasr safety-demo`, and `lasr quickstart`; practice target, not a vulnerability benchmark.
 - Session resume: `lasr sessions list|show` and `lasr hunt --resume RUN_ID` reconstruct single and team state from the event store; in-flight tool calls are not replayed.
-- Local records and coordination: hash-chained `lasr benchmark --record` ledger with `lasr benchmark-records verify|list`, read-only `lasr diff-identity`, and cooperative SQLite mutation leases for `write_file`.
+- Local records and coordination: hash-chained `lasr benchmark --record` ledger with `lasr benchmark-records verify|list`, read-only `lasr diff-identity`, bounded state graph (`lasr state-graph`), and cooperative SQLite mutation leases for `write_file`.
+- Authorized hunt utilities: operator policy gate (`--policy`), auth/WAF canary, operator identity jars and cross-identity diff (`--identities`), bounded HTTP burst (`http_burst`), out-of-band interaction correlator (`--oob-base`, `oob_issue`/`oob_poll`), pinned source index with hash-verified `fetch_source`, active reviewer controls with negative control and clean replay, Camoufox page-event network recorder, and rabbit-hole cap. These are supporting utilities, not phase releases.
 - CodeGraph frontends: optional Tree-sitter lexical parsers for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby alongside Python; missing grammars are skipped and reported. Not a semantic CPG.
 - Defensive evaluation: imported-result accounting with separate denominators for missing input, output and cached token measurements. No official Sec-ACE run is claimed.
 
