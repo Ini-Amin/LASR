@@ -69,7 +69,7 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 - [x] Define the threat model, trust states, event/data contracts, scoring boundaries and policy model.
 - [x] Complete design-only Discriminator Review; see docs/reviews/p5-ttda-design-discriminator-review.md.
 - [x] Specify a local synthetic deception benchmark and pre-registered acceptance targets; see docs/benchmarks/ttda-synthetic.md.
-- [ ] Add typed observation, signal, assessment and policy-decision models with engagement isolation.
+- [~] Add typed observation, signal, assessment and policy-decision models with engagement isolation. (Qualified blackboard observations shipped: identity/method/endpoint/status/conditions/untested_identities with conclusive verdicts requiring identity plus hash-bound evidence; full TTDA assessment and policy-decision models remain open.)
 - [ ] Add idempotent, replayable trust events and evidence-linked projections.
 - [ ] Add versioned offline fingerprint pack with provenance and digest verification.
 - [~] Add passive, evidence-backed deception and consistency detectors over existing authorized observations. (Deterministic slice shipped 16 Dec 2026; correlation-aware scoring still open.)
@@ -104,7 +104,7 @@ Goal: turn the runtime and intelligence layers into a bounded, evidence-first re
 - [ ] Add typed capability/tool interfaces; all consequential operations pass through authorization and policy enforcement outside the LLM.
 - [ ] Keep source analysis read-only by default; isolate any permitted writes or patch validation in disposable, explicitly authorized workspaces.
 - [ ] Enforce per-task, per-provider and per-engagement request, token, time and monetary budgets.
-- [ ] Connect planning, context retrieval, CodeGraph, SurfaceGraph, EvidenceGraph and CoverageGraph.
+- [~] Connect planning, context retrieval, CodeGraph, SurfaceGraph, EvidenceGraph and CoverageGraph. (Planner/worker snapshots now carry scoped/delta blackboard views and the deterministic blind-spot frontier as priority input and a conclude gate for the identity-isolation case; full frontier-saturated stopping for purely untested surfaces remains planner judgment.)
 - [ ] Require immutable evidence references and independent verification before a candidate finding can become verified.
 - [ ] Add human approval gates for actions outside the default read-only policy.
 - [ ] Generate report drafts from verified findings and apply redaction only at explicit finalization.
@@ -136,7 +136,7 @@ See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
 - Beginner path and safety lab: loopback `lasr safety-lab` fixtures, offline scripted `lasr safety-demo`, and `lasr quickstart`; practice target, not a vulnerability benchmark.
 - Session resume: `lasr sessions list|show` and `lasr hunt --resume RUN_ID` reconstruct single and team state from the event store; in-flight tool calls are not replayed.
 - Local records and coordination: hash-chained `lasr benchmark --record` ledger with `lasr benchmark-records verify|list`, read-only `lasr diff-identity`, bounded state graph (`lasr state-graph`), and cooperative SQLite mutation leases for `write_file`.
-- Authorized hunt utilities: operator policy gate (`--policy`), auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker (`--max-rps`, `--max-retries`, `--pause-on-block`, `--program-guidelines`), operator identity jars and cross-identity diff (`--identities`), bounded HTTP burst (`http_burst`), out-of-band interaction correlator (`--oob-base`, `oob_issue`/`oob_poll`), pinned source index with hash-verified `fetch_source`, active reviewer controls with negative control and clean replay, Camoufox page-event network recorder, and rabbit-hole cap. These are supporting utilities, not phase releases.
+- Authorized hunt utilities: operator policy gate (`--policy`), auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker (`--max-rps`, `--max-retries`, `--pause-on-block`, `--program-guidelines`), operator identity jars and cross-identity diff (`--identities`), bounded HTTP burst (`http_burst`), out-of-band interaction correlator (`--oob-base`, `oob_issue`/`oob_poll`), pinned source index with hash-verified `fetch_source`, active reviewer controls with negative control and clean replay, Camoufox page-event network recorder, rabbit-hole cap, qualified blackboard observations, blind-spot frontier with planner snapshot priority and conclude gate (`--frontier-limit`, `--frontier-gate-conclude`), scoped/delta planner-worker snapshots, and the Layer-2 defensive pack (`lasr defensive-pack`, candidate rules from confirmed findings validated offline at zero false positives against operator-supplied legitimate traffic). These are supporting utilities, not phase releases.
 - CodeGraph frontends: optional Tree-sitter lexical parsers for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby alongside Python; missing grammars are skipped and reported. Not a semantic CPG.
 - Defensive evaluation: imported-result accounting with separate denominators for missing input, output and cached token measurements. No official Sec-ACE run is claimed.
 

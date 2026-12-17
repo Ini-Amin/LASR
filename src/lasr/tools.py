@@ -246,9 +246,11 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                                 "description": "Optional clean replay request (method, url, headers, body) executed by the active reviewer"}},
             ["title", "severity"]),
     _schema("add_note",
-            "Record a typed blackboard entry. kind=fact is an observed statement "
-            "(optionally hash-bound with evidence_sha256 and a verbatim quote); "
-            "kind=hint is an unverified lead; kind=reason explains a decision; "
+            "Record a typed blackboard entry. kind=fact is a qualified "
+            "observation (identity/method/endpoint/status/conditions plus "
+            "untested_identities); conclusive blocked/safe verdicts require "
+            "an explicit identity and evidence_sha256. kind=hint is an "
+            "unverified lead; kind=reason explains a decision; "
             "kind=note is a generic note. category is kept for compatibility.",
             {"text": {"type": "string"},
              "category": {"type": "string", "default": "note"},
@@ -260,7 +262,20 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "evidence_sha256": {"type": "string",
                                  "description": "SHA-256 of an evidence blob from a prior tool result"},
              "evidence_quote": {"type": "string",
-                                "description": "Verbatim quote occurring in that blob"}},
+                                "description": "Verbatim quote occurring in that blob"},
+             "identity": {"type": "string",
+                          "description": "Identity the observation was made as ('anonymous' if unauthenticated)"},
+             "method": {"type": "string", "description": "HTTP method observed, e.g. GET"},
+             "endpoint": {"type": "string",
+                          "description": "Endpoint observed, e.g. GET https://host/path"},
+             "status": {"type": ["integer", "string"],
+                        "description": "HTTP status or verdict status observed"},
+             "conditions": {"type": "object",
+                            "description": "Extra observation conditions (key/value)"},
+             "untested_identities": {"type": "array", "items": {"type": "string"},
+                                     "description": "Identities this observation does not cover"},
+             "verdict": {"type": "string",
+                         "description": "Optional verdict: blocked, safe, denied, allowed, vulnerable, tested"}},
             ["text"]),
     _schema("search_trace",
             "Search this run's event trace (tool calls/results, findings, notes, "
@@ -1787,7 +1802,15 @@ class ToolExecutor:
                 evidence_sha256=str(args.get("evidence_sha256") or ""),
                 quote=str(args.get("evidence_quote") or ""),
                 intent_id=context.get("intent_id"),
-                role=context.get("role"))
+                role=context.get("role"),
+                identity=str(args.get("identity") or ""),
+                method=str(args.get("method") or ""),
+                endpoint=str(args.get("endpoint") or ""),
+                status=args.get("status"),
+                conditions=args.get("conditions") if isinstance(
+                    args.get("conditions"), dict) else None,
+                untested_identities=args.get("untested_identities"),
+                verdict=str(args.get("verdict") or ""))
         except BlackboardError as exc:
             return {"error": exc.code, "message": exc.message}
         return {"recorded": True, "kind": entry["kind"],

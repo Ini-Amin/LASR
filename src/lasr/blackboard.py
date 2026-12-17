@@ -1,10 +1,15 @@
 """Typed blackboard primitives, intent admission, and loop guards.
 
-Facts are observed statements (optionally hash-bound to an evidence blob with
-a verbatim quote). Hints are unverified leads from the planner, operator, or
+Facts are qualified observations: an observed statement may carry the
+identity, method, endpoint, HTTP status, and conditions it was actually made
+under, plus the identities it does NOT cover. A conclusive blocked/safe
+verdict is only accepted with an explicit identity and hash-bound evidence,
+so a 403 seen as identity A can never be recorded as "endpoint inaccessible"
+for identity B. Hints are unverified leads from the planner, operator, or
 target text. Reasons explain why an intent exists or why a conclusion was
 drawn. All three are append-only entries on the shared blackboard and are
-projected into bounded snapshots for planner and worker context.
+projected into bounded, optionally scoped snapshots for planner and worker
+context.
 
 Intent admission rejects intents without a reason, duplicates of existing
 intents, and intents beyond the configured caps. Loop guards detect repeated
@@ -26,6 +31,61 @@ KINDS = ("fact", "hint", "reason", "note")
 CONFIDENCES = ("observed", "inferred")
 FACT_SOURCES = ("tool_output", "target_response", "operator_input", "inference",
                 "planner", "worker", "agent")
+CONCLUSIVE_VERDICTS = {"blocked", "safe", "secure", "denied", "inaccessible",
+                       "allowed", "vulnerable", "not_vulnerable",
+                       "not vulnerable"}
+_CONCLUSION_RE = re.compile(
+    r"\b(blocked|inaccessible|cannot be accessed|can't be accessed|"
+    r"tidak bisa diakses|tidak dapat diakses|safe|secure|not vulnerable|"
+    r"endpoint (?:is )?(?:blocked|denied|inaccessible))\b", re.I)
+
+
+def _normalize_status(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    text = str(value).strip()
+    if text.isdigit():
+        return int(text)
+    return text
+
+
+def _normalize_conditions(value: Any) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise BlackboardError(
+            "invalid_observation", "conditions must be an object")
+    return {str(k): v for k, v in value.items()}
+
+
+def _normalize_str_list(value: Any, field_name: str) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        raise BlackboardError(
+            "invalid_observation", f"{field_name} must be a list of strings")
+    out: list[str] = []
+    for item in value:
+        text = str(item or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def is_conclusive_observation(text: str, verdict: str = "") -> bool:
+    """True when a fact claims a blocked/safe style verdict for an endpoint."""
+    normalized = str(verdict or "").strip().lower()
+    if normalized in CONCLUSIVE_VERDICTS:
+        return True
+    return bool(_CONCLUSION_RE.search(str(text or "")))
 
 
 class BlackboardError(ValueError):
@@ -86,13 +146,25 @@ class Fact:
     role: str | None = None
     created_at: str = ""
     kind: str = "fact"
+    identity: str = ""
+    method: str = ""
+    endpoint: str = ""
+    status: Any = ""
+    conditions: dict[str, Any] = field(default_factory=dict)
+    untested_identities: list[str] = field(default_factory=list)
+    verdict: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "kind": self.kind, "text": self.text,
                 "source": self.source, "confidence": self.confidence,
                 "evidence_sha256": self.evidence_sha256, "quote": self.quote,
                 "category": self.category, "intent_id": self.intent_id,
-                "role": self.role, "created_at": self.created_at}
+                "role": self.role, "created_at": self.created_at,
+                "identity": self.identity, "method": self.method,
+                "endpoint": self.endpoint, "status": self.status,
+                "conditions": dict(self.conditions),
+                "untested_identities": list(self.untested_identities),
+                "verdict": self.verdict}
 
 
 @dataclass
@@ -175,7 +247,11 @@ class Blackboard:
                  confidence: str = "observed", evidence_sha256: str = "",
                  quote: str = "", category: str = "fact",
                  intent_id: str | None = None,
-                 role: str | None = None) -> dict[str, Any]:
+                 role: str | None = None, identity: str = "",
+                 method: str = "", endpoint: str = "", status: Any = None,
+                 conditions: dict[str, Any] | None = None,
+                 untested_identities: Any = None,
+                 verdict: str = "") -> dict[str, Any]:
         text = str(text or "").strip()
         if not text:
             raise BlackboardError("text_required", "fact text is required")
@@ -192,12 +268,45 @@ class Blackboard:
                 f"confidence must be one of {', '.join(CONFIDENCES)}; got {confidence!r}")
         evidence_sha256 = str(evidence_sha256 or "").strip()
         quote = str(quote or "")
+        identity = str(identity or "").strip()
+        method = str(method or "").strip().upper()
+        endpoint = str(endpoint or "").strip()
+        status_value = _normalize_status(status)
+        conditions = _normalize_conditions(conditions)
+        untested = _normalize_str_list(untested_identities,
+                                       "untested_identities")
+        verdict = str(verdict or "").strip().lower()
+        if identity and identity in untested:
+            raise BlackboardError(
+                "invalid_observation",
+                "identity cannot also be listed in untested_identities")
+        qualified = bool(identity or method or endpoint
+                         or status_value != "" or verdict)
+        if is_conclusive_observation(text, verdict):
+            if not identity:
+                raise BlackboardError(
+                    "unqualified_conclusion",
+                    "blocked/safe conclusions require an explicit identity "
+                    "(use 'anonymous' for unauthenticated observations); "
+                    "record the unqualified version as a hint instead")
+            if not evidence_sha256:
+                raise BlackboardError(
+                    "unqualified_conclusion",
+                    "conclusive blocked/safe observations require "
+                    "evidence_sha256 bound to the proving tool result")
+        if qualified and confidence == "observed" and not evidence_sha256:
+            raise BlackboardError(
+                "evidence_required",
+                "qualified observed facts require evidence_sha256")
         self._validate_evidence(evidence_sha256, quote)
         entry = Fact(id=_new_id(), text=text, source=source,
                      confidence=confidence, evidence_sha256=evidence_sha256,
                      quote=quote, category=category or "fact",
                      intent_id=intent_id, role=role,
-                     created_at=_now()).to_dict()
+                     created_at=_now(), identity=identity, method=method,
+                     endpoint=endpoint, status=status_value,
+                     conditions=conditions, untested_identities=untested,
+                     verdict=verdict).to_dict()
         return self._append(entry, "hunt.fact")
 
     def add_hint(self, text: str, *, origin: str = "planner",
@@ -228,7 +337,11 @@ class Blackboard:
                  kind: str | None = None, source: str = "",
                  confidence: str = "", evidence_sha256: str = "",
                  quote: str = "", intent_id: str | None = None,
-                 role: str | None = None) -> dict[str, Any]:
+                 role: str | None = None, identity: str = "",
+                 method: str = "", endpoint: str = "", status: Any = None,
+                 conditions: dict[str, Any] | None = None,
+                 untested_identities: Any = None,
+                 verdict: str = "") -> dict[str, Any]:
         resolved = classify_kind(category, kind)
         if resolved == "fact":
             return self.add_fact(
@@ -236,7 +349,10 @@ class Blackboard:
                                         else "tool_output"),
                 confidence=confidence, evidence_sha256=evidence_sha256,
                 quote=quote, category=category or "fact",
-                intent_id=intent_id, role=role)
+                intent_id=intent_id, role=role, identity=identity,
+                method=method, endpoint=endpoint, status=status,
+                conditions=conditions,
+                untested_identities=untested_identities, verdict=verdict)
         if resolved == "hint":
             return self.add_hint(text, origin=role or "planner",
                                  category=category or "hint",
@@ -269,13 +385,39 @@ class Blackboard:
         counts["total"] = len(entries)
         return counts
 
-    def snapshot(self, limit: int = 20) -> dict[str, list[dict[str, Any]]]:
+    def snapshot(self, limit: int = 20, *, intent_id: str | None = None,
+                 identity: str | None = None, endpoint: str | None = None,
+                 host: str | None = None,
+                 method: str | None = None) -> dict[str, list[dict[str, Any]]]:
+        """Bounded view, optionally scoped to one intent/identity/endpoint.
+
+        With ``intent_id`` set, entries for that intent plus global entries
+        (no intent) are kept. Identity/host/endpoint/method filters match the
+        qualified observation fields, falling back to the entry text.
+        """
         with self._lock:
             entries = list(self._entries)
-        facts = [e for e in entries
+
+        def matches(entry: dict[str, Any]) -> bool:
+            if intent_id and entry.get("intent_id") not in (intent_id, None, ""):
+                return False
+            if identity and str(entry.get("identity") or "") != identity:
+                return False
+            if method and str(entry.get("method") or "").upper() != method.upper():
+                return False
+            haystack = " ".join(str(entry.get(k) or "") for k in
+                                ("endpoint", "text"))
+            if endpoint and endpoint not in haystack:
+                return False
+            if host and host not in haystack:
+                return False
+            return True
+
+        filtered = [e for e in entries if matches(e)]
+        facts = [e for e in filtered
                  if (e.get("kind") or "note") in {"fact", "note"}][-limit:]
-        hints = [e for e in entries if e.get("kind") == "hint"][-limit:]
-        reasons = [e for e in entries if e.get("kind") == "reason"][-limit:]
+        hints = [e for e in filtered if e.get("kind") == "hint"][-limit:]
+        reasons = [e for e in filtered if e.get("kind") == "reason"][-limit:]
         return {"facts": facts, "hints": hints, "reasons": reasons}
 
 

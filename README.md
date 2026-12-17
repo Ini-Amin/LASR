@@ -420,6 +420,25 @@ fields. Entries are append-only events (`hunt.fact`, `hunt.hint`,
 `hunt.reason`, `hunt.note`) and can be listed with
 `lasr blackboard --db lasr.db [--run-id ID] [--kind fact|hint|reason|note] [--json]`.
 
+Facts are qualified observations. A fact may carry `identity` (use
+`anonymous` for unauthenticated observations), `method`, `endpoint`,
+`status`, `conditions`, `verdict`, and `untested_identities` (identities
+the observation does not cover). A conclusive blocked/safe verdict, whether
+stated in `verdict` or in the text, is rejected unless it names an explicit
+identity and is hash-bound with `evidence_sha256`: a 403 seen as identity A
+can never be recorded as "endpoint inaccessible" in general, and identity B
+stays untested. Qualified `observed` facts likewise require evidence.
+Plain unqualified observed statements remain accepted for compatibility.
+
+Planner and worker snapshots are scoped instead of dumping the whole
+blackboard. The planner sees a recent window plus a `delta` of entries new
+since its last snapshot, `blackboard_counts`, and the blind-spot frontier
+(below); each worker sees only entries for its own intent plus globals
+(`scope_mode: "worker_intent"`). Both remain bounded by
+`--snapshot` caps in `HuntConfig` (`snapshot_char_cap`). Honest limit:
+scoping is by intent id and recent-window/delta caps, not semantic
+retrieval; `search_trace` remains the recall path for older entries.
+
 Intent admission (`--max-intents`, default 64;
 `--max-intents-per-round`, default 8; `--require-intent-reason`, default
 on) rejects missing reasons, duplicate titles/instructions, and intents
@@ -722,6 +741,21 @@ snapshot shows the current ratio and uncovered cells, and each run
 writes one `hunt.coverage` event with the summary and matrix. Codemode
 inner calls are attributed to their intent and appear in both graphs.
 
+The blind-spot frontier (`src/lasr/frontier.py`) refines the matrix to
+endpoint x identity x method x vuln_class verdicts projected from the same
+ledger. Unqualified facts close no cell; a blocked verdict for one identity
+leaves the same endpoint untested for other identities. The planner
+snapshot lists the top frontier cells (`--frontier-limit`, default 10) in
+priority order as the next-intent input, the run summary records a
+`frontier` block with counts and `saturated`, and with
+`--frontier-gate-conclude` (default on) the runtime vetoes the planner's
+first `conclude` while blocked and untested cells coexist (the
+identity-isolation case), recording `hunt.frontier_open` and showing the
+frontier again; a purely untested frontier remains planner judgment.
+Honest limit: identity verdicts come from qualified facts, tool-call
+identity arguments, and findings; class-level coverage marks only close
+cells when the identity universe is exactly `anonymous`.
+
 ### Bounded state graph
 
 `lasr state-graph --db lasr.db [--run-id ID] [--json] [--max-nodes N]
@@ -793,6 +827,24 @@ without spending an LLM call. Deterministic prechecks record
 full clean-room rebuild of the target, and the reviewer is not yet A/B
 benchmarked on Sec-ACE, so its precision gain versus token cost is
 unmeasured.
+
+### Layer-2 defensive pack (`lasr defensive-pack`)
+
+Confirmed findings with a `replay_request` become candidate detection
+patterns (method, path, distinctive query/body tokens).
+`lasr defensive-pack --db lasr.db [--run-id ID] --traffic-file legit.json
+[--out pack.json]` replays each candidate offline against
+operator-supplied legitimate traffic (`[{method, url, headers, body,
+label}]`) and emits a rule only when validation is `pass_zero_fp`: zero
+matches on legitimate traffic. Candidates with a false positive
+(`reject_fp`), unverifiable recorded bodies (`unverifiable`), or no
+validation traffic (`no_traffic`) are reported in the pack summary but
+emit no rule. Each build appends a `defensive.pack_built` event. The team
+run summary carries a `defensive` block with candidate counts (hunts
+capture no legitimate traffic by default, so candidates report
+`no_traffic` until validated offline). Honest limit: matching is exact
+method/path/token matching, not a WAF engine; rules are operator-reviewed
+candidates, and LASR does not deploy them.
 
 ### Output choke point: nonce framing, spill, secret hygiene
 

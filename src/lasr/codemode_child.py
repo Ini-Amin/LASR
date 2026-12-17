@@ -185,7 +185,9 @@ def main() -> None:
         return rpc.call("record_finding", payload)
 
     def add_note(text, category="note", kind=None, source="",
-                 confidence="", evidence_sha256="", evidence_quote=""):
+                 confidence="", evidence_sha256="", evidence_quote="",
+                 identity="", method="", endpoint="", status=None,
+                 conditions=None, untested_identities=None, verdict=""):
         payload = {"text": text, "category": category}
         if kind is not None:
             payload["kind"] = kind
@@ -197,6 +199,20 @@ def main() -> None:
             payload["evidence_sha256"] = evidence_sha256
         if evidence_quote:
             payload["evidence_quote"] = evidence_quote
+        if identity:
+            payload["identity"] = identity
+        if method:
+            payload["method"] = method
+        if endpoint:
+            payload["endpoint"] = endpoint
+        if status is not None:
+            payload["status"] = status
+        if conditions:
+            payload["conditions"] = conditions
+        if untested_identities:
+            payload["untested_identities"] = list(untested_identities)
+        if verdict:
+            payload["verdict"] = verdict
         return rpc.call("add_note", payload)
 
     def search_trace(query="", tool="", intent_id="", kind="", limit=10,
