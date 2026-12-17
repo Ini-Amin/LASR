@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from contextlib import nullcontext
 import select
 import signal
 import sys
@@ -30,6 +31,8 @@ from .codemode_child import check_script
 from .blackboard import Blackboard, BlackboardError
 from .canary import detect_canary
 from .oob import OobCorrelator
+from .pacing import (HostPacer, ProgramGuidelines, parse_retry_after,
+                     request_fingerprint, resolve_guidelines)
 from .finding_policy import normalize_stubbed, validate_finding_controls
 from .gate import ExecutionGate, HostRegistry, ShellPolicy
 from .knowledge import (MAX_SOURCE_BYTES, chunk_text, detect_install_suggestion,
@@ -489,6 +492,8 @@ class ToolExecutor:
     source_index: Any = None
     identities: Any = None
     policy: Any = None
+    pacing_guidelines: Any = None
+    pacer: Any = None
     oob_base: str = ""
     oob: Any = None
     approval_mode: str = "auto"
@@ -522,6 +527,15 @@ class ToolExecutor:
             self.sandbox_limits = SandboxLimits()
         if not self.sandbox_info:
             self.sandbox_info = detect_os_sandbox(self.sandbox_backend)
+        if self.pacing_guidelines is None:
+            self.pacing_guidelines = resolve_guidelines(None, self.policy)
+        elif not isinstance(self.pacing_guidelines, ProgramGuidelines):
+            self.pacing_guidelines = resolve_guidelines(None, self.policy)
+        else:
+            self.pacing_guidelines = self.pacing_guidelines.effective()
+        if self.pacer is None:
+            self.pacer = HostPacer(self.pacing_guidelines, store=self.store,
+                                   run_id=self.run_id)
         if self.gate is None:
             self.gate = ExecutionGate(
                 store=self.store, run_id=self.run_id, scope=self.scope,
@@ -534,7 +548,15 @@ class ToolExecutor:
                 never_list=self.never_list,
                 source_index=self.source_index,
                 identities=self.identities,
-                policy=self.policy)
+                policy=self.policy,
+                pacer=self.pacer)
+        elif getattr(self.gate, "pacer", None) is None:
+            self.gate.pacer = self.pacer
+        else:
+            self.pacer = self.gate.pacer
+            self.pacing_guidelines = self.pacer.guidelines
+        if self.pacer is not None:
+            self.pacing_guidelines = self.pacer.guidelines
         if self.source_index is None:
             self.source_index = getattr(self.gate, "source_index", None)
         elif getattr(self.gate, "source_index", None) is None:
@@ -553,6 +575,8 @@ class ToolExecutor:
             self.taint = getattr(self.gate, "taint", None)
         if self.browser is not None and getattr(self.browser, "host_registry", None) is None:
             self.browser.host_registry = self.gate.host_registry
+        if self.browser is not None and getattr(self.browser, "pacer", None) is None:
+            self.browser.pacer = self.pacer
 
     def quarantine_intent_findings(self, intent_id: str, reason: str) -> int:
         """Move an intent's confirmed findings to held/suspected_decoy."""
@@ -996,18 +1020,30 @@ class ToolExecutor:
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             return {"error": "invalid_url", "url": url,
                     "message": "only absolute http(s) URLs are accepted"}
+        ctx = context or {}
         if not (self.scope.allows(parsed.hostname)
                 or self.gate.host_registry.is_approved(parsed.hostname or "")):
             denial = {"error": "out_of_scope", "denied": True, "url": url,
                       "host": parsed.hostname, "allowed_hosts": list(self.scope.allowed_hosts),
                       "message": "host is outside the hunt scope allowlist"}
-            ctx = context or {}
             self.store.append("hunt.scope_denied", {
                 "run_id": self.run_id, **denial,
                 "role": ctx.get("role"), "intent_id": ctx.get("intent_id"),
                 **({"via": ctx["via"], "script_id": ctx.get("script_id")}
                    if ctx.get("via") else {})})
             return denial
+        host = (parsed.hostname or "").lower().rstrip(".")
+        pacer = self.pacer or getattr(self.gate, "pacer", None)
+        if pacer is not None:
+            paused = pacer.paused(host)
+            if paused is not None:
+                return {
+                    "error": "host_paused", "host": host, "url": url,
+                    "retry_after_seconds": paused["retry_after_seconds"],
+                    "paused_until": paused["paused_until"],
+                    "consecutive_blocks": paused["consecutive_blocks"],
+                    "message": (f"host {host} is paused after repeated blocks; "
+                                f"retry in {paused['retry_after_seconds']}s")}
         headers: dict[str, str] = {}
         raw_headers = args.get("headers") or {}
         if isinstance(raw_headers, dict):
@@ -1037,6 +1073,23 @@ class ToolExecutor:
         scope, run_id, store = self.scope, self.run_id, self.store
         registry = self.gate.host_registry
 
+        dedupe_key = None
+        if (pacer is not None and not ctx.get("_no_dedupe")
+                and method in {"GET", "HEAD"}
+                and pacer.guidelines.dedupe_window_seconds > 0):
+            dedupe_key = request_fingerprint(method, url, body, identity_name,
+                                             headers)
+            cached = pacer.dedupe_lookup(host, dedupe_key)
+            if cached is not None:
+                self.store.append("http.deduped", {
+                    "run_id": run_id, "host": host, "url": url,
+                    "method": method,
+                    "evidence_sha256": cached.get("evidence_sha256", ""),
+                    "role": ctx.get("role"), "intent_id": ctx.get("intent_id")})
+                return {**cached, "_deduped": True,
+                        "deduped_from_evidence_sha256": cached.get(
+                            "evidence_sha256", "")}
+
         class _RedirectHandler(urllib.request.HTTPRedirectHandler):
             max_redirections = 5
 
@@ -1061,41 +1114,87 @@ class ToolExecutor:
             handlers.append(urllib.request.HTTPCookieProcessor(
                 self.identities.jar_for(identity_name)))
         opener = urllib.request.build_opener(*handlers)
-        request = urllib.request.Request(url, data=data, headers=headers, method=method)
         started = time.monotonic()
-        try:
-            with opener.open(request, timeout=timeout) as response:
-                status, resp_headers, final_url = response.status, dict(response.headers.items()), response.geturl()
-                raw = response.read(max_bytes + 1)
-        except urllib.error.HTTPError as exc:
-            status = exc.code
-            resp_headers = dict(exc.headers.items()) if exc.headers else {}
-            final_url = exc.geturl() or url
-            raw = exc.read(max_bytes + 1) if exc.fp else b""
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            return {"error": "request_failed", "url": url, "message": str(exc)}
-        truncated = len(raw) > max_bytes
-        raw = raw[:max_bytes]
-        digest = self.store.put_evidence(raw, resp_headers.get("Content-Type", "application/octet-stream"))
-        discovered = []
-        for candidate in (final_url, *(v for k, v in resp_headers.items()
-                                        if k.lower() == "location")):
-            host = urlsplit(candidate).hostname if candidate else None
-            if host and not self.scope.allows(host):
-                discovered.append(host)
-        if discovered:
-            registry.record_discovered(discovered, source="http_response")
-        canary_config = getattr(getattr(self.gate, "policy", None), "canary", None)
-        canary_signals = detect_canary(
-            status=status, headers=resp_headers,
-            body=raw.decode("utf-8", "replace"), url=final_url,
-            config=canary_config)
+        max_retries = (max(0, int(pacer.guidelines.max_retries))
+                       if pacer is not None else 0)
+        retries = 0
+        retry_history: list[dict[str, Any]] = []
+        while True:
+            slot = pacer.slot(host) if pacer is not None else nullcontext()
+            with slot:
+                request = urllib.request.Request(url, data=data, headers=headers,
+                                                 method=method)
+                try:
+                    with opener.open(request, timeout=timeout) as response:
+                        status, resp_headers, final_url = response.status, dict(response.headers.items()), response.geturl()
+                        raw = response.read(max_bytes + 1)
+                except urllib.error.HTTPError as exc:
+                    status = exc.code
+                    resp_headers = dict(exc.headers.items()) if exc.headers else {}
+                    final_url = exc.geturl() or url
+                    raw = exc.read(max_bytes + 1) if exc.fp else b""
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    return {"error": "request_failed", "url": url, "message": str(exc)}
+            truncated = len(raw) > max_bytes
+            raw = raw[:max_bytes]
+            digest = self.store.put_evidence(raw, resp_headers.get("Content-Type", "application/octet-stream"))
+            canary_config = getattr(getattr(self.gate, "policy", None), "canary", None)
+            canary_signals = detect_canary(
+                status=status, headers=resp_headers,
+                body=raw.decode("utf-8", "replace"), url=final_url,
+                config=canary_config)
+            will_retry = (status in (429, 503) and retries < max_retries
+                          and pacer is not None)
+            policy_args: dict[str, Any] = {"method": method, "url": url}
+            if identity_name:
+                policy_args["identity"] = identity_name
+            if will_retry and self.policy is not None:
+                try:
+                    allowed, _reason, _reasons = self.policy.check(
+                        "http_request", policy_args)
+                except Exception:
+                    allowed = True
+                if not allowed:
+                    will_retry = False
+            pacing_info = (pacer.observe(host, status, resp_headers,
+                                         canary_signals,
+                                         retry=retries > 0,
+                                         defer_retry_after=will_retry)
+                           if pacer is not None else {})
+            if will_retry and not pacing_info.get("paused_by_block"):
+                lower_headers = {str(k).lower(): str(v)
+                                 for k, v in resp_headers.items()}
+                retry_after = parse_retry_after(lower_headers.get("retry-after"))
+                delay = pacer.retry_delay(host, retries + 1, retry_after)
+                pacer.record_retry(host, retries + 1, status, delay, retry_after)
+                retry_history.append({
+                    "attempt": retries + 1, "status": status,
+                    "delay_seconds": round(float(delay), 3),
+                    "retry_after_seconds": retry_after,
+                    "evidence_sha256": digest})
+                retries += 1
+                if self.policy is not None:
+                    try:
+                        self.policy.record("http_request", policy_args)
+                    except Exception:
+                        pass
+                pacer.sleep(delay)
+                continue
+            break
         if canary_signals:
             self.store.append("canary.detected", {
                 "run_id": self.run_id, "source": "http_request",
                 "url": final_url, "status": status,
                 "identity": identity_name or None,
                 "evidence_sha256": digest, "signals": canary_signals})
+        discovered = []
+        for candidate in (final_url, *(v for k, v in resp_headers.items()
+                                        if k.lower() == "location")):
+            host_candidate = urlsplit(candidate).hostname if candidate else None
+            if host_candidate and not self.scope.allows(host_candidate):
+                discovered.append(host_candidate)
+        if discovered:
+            registry.record_discovered(discovered, source="http_response")
         result_headers = resp_headers
         if identity is not None:
             try:
@@ -1112,11 +1211,18 @@ class ToolExecutor:
         result = {"status": status, "url": final_url, "headers": result_headers,
                   "body": raw.decode("utf-8", "replace"), "truncated": truncated,
                   "byte_length": len(raw), "evidence_sha256": digest,
-                  "elapsed_seconds": round(time.monotonic() - started, 3)}
+                  "elapsed_seconds": round(time.monotonic() - started, 3),
+                  "retries": retries, "pacing": pacing_info}
+        if retry_history:
+            result["retry_history"] = retry_history
         if identity is not None:
             result["identity"] = identity_name
         if canary_signals:
             result["_canary"] = canary_signals
+        if (dedupe_key is not None and pacer is not None
+                and status not in pacer.guidelines.block_statuses
+                and not canary_signals):
+            pacer.dedupe_remember(host, dedupe_key, result)
         return result
 
     def _identity_diff(self, args: dict[str, Any],
@@ -1206,6 +1312,7 @@ class ToolExecutor:
                     request_args[key] = args[key]
             inner_context = {**context}
             inner_context.pop("_reserve_inner_tool", None)
+            inner_context["_no_dedupe"] = True
             result = self.execute("http_request", request_args, inner_context)
             if result.get("error"):
                 if not results:
@@ -1272,6 +1379,7 @@ class ToolExecutor:
                 request_args[key] = args[key]
         inner_context = {**context}
         inner_context.pop("_reserve_inner_tool", None)
+        inner_context["_no_dedupe"] = True
         result = self.execute("http_request", request_args, inner_context)
         if result.get("error"):
             return result
@@ -1575,19 +1683,39 @@ class ToolExecutor:
                    "User-Agent": "LASR-hunt/0.6 (autonomous security research)"}
         request = urllib.request.Request(entry.source_url, headers=headers,
                                          method="GET")
+        pacer = self.pacer or getattr(self.gate, "pacer", None)
+        source_host = (urlsplit(entry.source_url).hostname or "").lower().rstrip(".")
+        if pacer is not None:
+            paused = pacer.paused(source_host)
+            if paused is not None:
+                return {"error": "host_paused", "tool": "fetch_source",
+                        "name": entry.name, "source_url": entry.source_url,
+                        "host": source_host,
+                        "retry_after_seconds": paused["retry_after_seconds"],
+                        "message": (f"host {source_host} is paused after "
+                                    "repeated blocks; retry later")}
         started = time.monotonic()
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                raw = response.read(max_bytes + 1)
-                content_type = response.headers.get("Content-Type", "text/plain")
-        except urllib.error.HTTPError as exc:
-            return {"error": "fetch_failed", "tool": "fetch_source",
-                    "name": entry.name, "source_url": entry.source_url,
-                    "status": exc.code, "message": str(exc)}
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            return {"error": "fetch_failed", "tool": "fetch_source",
-                    "name": entry.name, "source_url": entry.source_url,
-                    "message": str(exc)}
+        slot = pacer.slot(source_host) if pacer is not None else nullcontext()
+        with slot:
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    raw = response.read(max_bytes + 1)
+                    content_type = response.headers.get("Content-Type", "text/plain")
+                    status = response.status
+                    resp_headers = dict(response.headers.items())
+            except urllib.error.HTTPError as exc:
+                if pacer is not None:
+                    pacer.observe(source_host, exc.code,
+                                  dict(exc.headers.items()) if exc.headers else {})
+                return {"error": "fetch_failed", "tool": "fetch_source",
+                        "name": entry.name, "source_url": entry.source_url,
+                        "status": exc.code, "message": str(exc)}
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                return {"error": "fetch_failed", "tool": "fetch_source",
+                        "name": entry.name, "source_url": entry.source_url,
+                        "message": str(exc)}
+        if pacer is not None:
+            pacer.observe(source_host, status, resp_headers)
         if len(raw) > max_bytes:
             return {"error": "source_too_large", "tool": "fetch_source",
                     "name": entry.name, "source_url": entry.source_url,

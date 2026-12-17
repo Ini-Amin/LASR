@@ -58,7 +58,6 @@ P5 design is documented in docs/ttda/spec.md and reviewed in docs/reviews/p5-ttd
 - Enforce restrictive policy outside the LLM; TTDA may pause or reduce capabilities but never expand authorization.
 - Represent insufficient evidence, stale evidence and assessment errors explicitly.
 - Use versioned fingerprint packs and held-out local synthetic fixtures.
-- Do not implement stealth, anti-detection, honeypot bypass, deception evasion or new external network collection in P5.
 
 ## Deployment requirements
 

@@ -115,8 +115,47 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                            "blocked (0 disables)")
     hunt.add_argument("--policy",
                       help="operator JSON policy file (mode 600) for HTTP/tool "
-                           "rules, request caps, and canary overrides "
-                           "(default LASR_POLICY)")
+                           "rules, request caps, canary overrides, and program "
+                           "pacing guidelines (default LASR_POLICY)")
+    hunt.add_argument("--program-name", default="",
+                      help="program name shown in role prompts and runtime summary")
+    hunt.add_argument("--scanner-allowed", action=argparse.BooleanOptionalAction,
+                      default=None,
+                      help="program allows scanners; false forces low-and-slow pacing")
+    hunt.add_argument("--automation-allowed", action=argparse.BooleanOptionalAction,
+                      default=None,
+                      help="program allows automation; false forces low-and-slow pacing")
+    hunt.add_argument("--max-rps", type=float, default=None,
+                      help="per-host request rate cap (0 disables the fixed cap; "
+                           "default dynamic 10 req/s)")
+    hunt.add_argument("--burst", type=int, default=None,
+                      help="per-host token bucket burst size (default 5)")
+    hunt.add_argument("--max-concurrency", type=int, default=None,
+                      help="max concurrent requests per host (default 1)")
+    hunt.add_argument("--min-delay-ms", type=float, default=None,
+                      help="minimum delay between request starts per host in ms")
+    hunt.add_argument("--max-retries", type=int, default=None,
+                      help="retries on HTTP 429/503 (default 3)")
+    hunt.add_argument("--backoff-base", type=float, default=None,
+                      help="exponential backoff base seconds for 429/503 (default 1)")
+    hunt.add_argument("--backoff-max", type=float, default=None,
+                      help="exponential backoff cap seconds (default 30)")
+    hunt.add_argument("--block-threshold", type=int, default=None,
+                      help="consecutive 403/429/503/WAF responses before pausing "
+                           "a host (default 3; 0 disables)")
+    hunt.add_argument("--pause-on-block", action=argparse.BooleanOptionalAction,
+                      default=None,
+                      help="pause a host after block_threshold blocks and notify "
+                           "the operator (default on)")
+    hunt.add_argument("--pause-seconds", type=float, default=None,
+                      help="seconds to pause a blocked host (default 30)")
+    hunt.add_argument("--dedupe-window", type=float, default=None,
+                      help="dedupe identical GET/HEAD requests within this many "
+                           "seconds (default 0 = off)")
+    hunt.add_argument("--program-guidelines", default="",
+                      help="free-text program rules included in every role prompt")
+    hunt.add_argument("--program-notes", default="",
+                      help="free-text operator notes included in every role prompt")
     hunt.add_argument("--oob-base",
                       help="operator-controlled out-of-band callback base URL "
                            "for oob_issue/oob_poll (default LASR_OOB_BASE)")
@@ -1210,6 +1249,22 @@ def main() -> None:
                 source_index_path=args.source_index,
                 identities_path=args.identities,
                 policy_path=args.policy,
+                program_name=args.program_name,
+                scanner_allowed=args.scanner_allowed,
+                automation_allowed=args.automation_allowed,
+                max_rps=args.max_rps,
+                burst=args.burst,
+                max_concurrency=args.max_concurrency,
+                min_delay_ms=args.min_delay_ms,
+                max_retries=args.max_retries,
+                backoff_base_seconds=args.backoff_base,
+                backoff_max_seconds=args.backoff_max,
+                block_threshold=args.block_threshold,
+                pause_on_block=args.pause_on_block,
+                pause_seconds=args.pause_seconds,
+                dedupe_window_seconds=args.dedupe_window,
+                program_guidelines=args.program_guidelines,
+                program_notes=args.program_notes,
                 oob_base=args.oob_base or "",
                 control_dir=args.control_dir,
                 never_list_path=args.never_list,

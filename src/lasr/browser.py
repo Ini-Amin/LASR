@@ -299,6 +299,7 @@ class BrowserTool:
         self.host_registry: Any = None
         self.identify = identify
         self.canary_config = canary_config
+        self.pacer: Any = None
         self._backend = backend
         self._factory = backend_factory or (lambda: CamoufoxBackend())
         self._started = False
@@ -636,6 +637,12 @@ class BrowserTool:
                     "action": action,
                     "url": record.get("url"), "status": record.get("status"),
                     "evidence_sha256": digest, "signals": signals})
+            if self.pacer is not None:
+                host = (urlsplit(str(record.get("url") or "")).hostname
+                        or "").lower().rstrip(".")
+                if host:
+                    self.pacer.observe(host, record.get("status"),
+                                       record.get("headers"), signals)
         return {"count": len(records), "evidence_sha256": digest}
 
     def _network(self, args: dict[str, Any],
@@ -656,7 +663,19 @@ class BrowserTool:
                     "message": "only absolute http(s) URLs are accepted"}
         if not self._host_allowed(parsed.hostname):
             return self._scope_denied(url, parsed.hostname)
-        result = self._call("goto", context, args, url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if self.pacer is not None:
+            paused = self.pacer.paused(host)
+            if paused is not None:
+                return {"error": "host_paused", "host": host, "url": url,
+                        "retry_after_seconds": paused["retry_after_seconds"],
+                        "paused_until": paused["paused_until"],
+                        "message": (f"host {host} is paused after repeated "
+                                    f"blocks; retry in {paused['retry_after_seconds']}s")}
+            with self.pacer.slot(host):
+                result = self._call("goto", context, args, url)
+        else:
+            result = self._call("goto", context, args, url)
         final_url = str(result.get("url") or url) if isinstance(result, dict) else url
         final_host = urlsplit(final_url).hostname
         if final_host and not self._host_allowed(final_host):
