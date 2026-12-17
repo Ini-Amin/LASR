@@ -248,7 +248,7 @@ def test_dashboard_server_loopback_http_sse_and_controls(tmp_path):
             html = response.read().decode("utf-8")
             csp = response.headers.get("Content-Security-Policy", "")
             assert response.status == 200
-        assert "LASR live dashboard" in html
+        assert "LASR · Research workspace" in html
         assert "http://" not in html and "https://" not in html
         assert "default-src 'self'" in csp
         assert "connect-src 'self'" in csp
@@ -530,3 +530,4 @@ def test_cli_dashboard_help_and_steer_commands(tmp_path):
         capture_output=True, text=True, env=env)
     assert missing.returncode == 2
     assert control_dir_for(db) == Path(str(db) + ".control")
+

@@ -1,0 +1,115 @@
+# Conversation-centered review workspace
+
+Open an existing database with `lasr dashboard --db ./lasr.db` and follow the
+printed local URL. The root page is a glass workspace with an icon rail,
+conversation, and contextual tools dock. On screens below 980px, the dock opens
+as a dialog. The agent directory is a dialog at every viewport.
+
+The public Decepticon workspace screenshots informed the composition: quiet
+translucent surfaces, inline specialist activity, a persistent composer, and
+details beside the conversation. Source code, styling, and mascot artwork here
+are original. No Decepticon code or artwork is bundled.
+
+## Team identities
+
+| Mascot name | Existing runtime key | Represents |
+| --- | --- | --- |
+| Atlas | `planner` | Coordinator |
+| Sage | `reviewer` | Evidence reviewer |
+| Orbit | `generalist` | Generalist worker profile |
+| Scout | `recon` | Recon specialist |
+| Key | `auth` | Authentication specialist |
+| Ward | `access_control` | Access control specialist |
+| Flux | `injection` | Injection specialist |
+| Pixel | `xss` | XSS specialist |
+| Relay | `ssrf` | SSRF specialist |
+| Bolt | `misconfig` | Misconfiguration specialist |
+| Loop | `business_logic` | Business logic specialist |
+| Veil | `info_disclosure` | Disclosure specialist |
+| Trace | `codeaudit` | Code audit specialist |
+
+## Conversation and agent identity
+
+The default Conversation tab combines saved agent messages with expandable task
+cards and a separate report-question history. Activity exposes the chronological
+record with source sequence numbers. Specialist selection filters the current
+records; Everyone restores the complete session. Profiles show recorded models,
+worker slots and tasks from LASR's registry. Reused worker slots do not relabel
+older contributions. Custom profiles receive a fallback mascot.
+
+The composer is an actual local question/answer interface, explicitly labeled
+**Local report lookup** and **No AI model connected**. It retrieves summaries,
+findings, evidence, tasks, contributors, or matching keywords from the loaded
+session. Replies identify their source findings, events or profiles. It cannot
+reason beyond those records, run a task, send instructions to an agent, or invoke
+a provider. A mascot on a lookup reply identifies the selected review persona;
+it is not evidence of a new model response. English and Indonesian category
+keywords are supported; other text is searched literally.
+
+Questions and answers persist per session in this browser, separately from the
+original ledger. Notes remain personal annotations in a separate tab. Input
+drafts survive data refreshes and session switches within the page. Enter sends
+a question, Shift+Enter adds a line, and IME composition is respected.
+
+## Right-hand workspace
+
+| Panel | Available behavior | Data boundary |
+| --- | --- | --- |
+| Terminal | Inspect recorded tool-call/result metadata, specialist identity and timestamps. | No shell input, raw arguments or result bodies. It is not a live terminal. |
+| Browser | Displays an explicit unavailable state. | No browser stream or saved screenshot adapter is implemented. |
+| Exploration graph | Select nodes, inspect relationships, zoom/fit, or use a keyboard-accessible node list. | Uses the existing exploration projection; it does not infer new paths or causal links. |
+| Specialists | View original mascots, specialties, tasks and contributions. | Status refers to session records, not process health. |
+| Reports | Read the session summary and inspect finding evidence and status beside the conversation. | Displayed claims are not independent verification. |
+
+The graph widens the right pane while keeping the conversation and composer
+visible. Graph edges retain source relationship labels. Node attributes such as
+instructions are excluded; only IDs, types, labels and status are projected.
+
+## State, privacy and limits
+
+The UI uses GET requests to the local dashboard only. It polls every five seconds
+while visible, allows one in-flight request, cancels superseded requests, and
+retains the last successful snapshot with an explicit stale label after errors.
+A failed session switch clears old session content instead of relabeling it.
+`Connected` refers to the API connection, not a live agent or browser process.
+
+All remote text uses DOM text APIs. Static modules and assets are packaged locally
+under a fixed allowlist and strict CSP. The server redacts a browser-facing copy
+without changing ledger records. Redaction remains best effort.
+
+- Activity: latest 300 displayable records; individual text fields up to 6,000 characters.
+- Tools: latest 120 metadata events, with the full count shown.
+- Graph: first 80 nodes in the existing projection order and up to 200 edges whose endpoints remain present; displayed/total counts are shown. Full labels are available in node details and the node list.
+- Session history: latest 100 sessions. The existing reader retains its one-million-event bound; this UI does not add server-side pagination.
+- Chat: 50 questions per session, up to 2,000 characters each; responses up to 18,000 characters and 15 references.
+- Notes: 50 per session, up to 6,000 characters each.
+
+Malformed browser history is not overwritten. Failed storage writes preserve the
+draft and show an error without fabricating a saved reply. Local storage is tied
+to the browser origin and run ID, is not backed up, and is not a transactional
+multi-user collaboration store. Changing the dashboard port changes its origin.
+
+An empty ledger produces an empty state. Synthetic example data exists only in
+`tests/dashboard_fixtures.py` and is never inserted into a user's database.
+
+## Validation
+
+```sh
+PYTHONPATH=src pytest tests/test_dashboard.py tests/test_dashboard_workspace.py tests/test_coverage.py tests/test_redaction.py
+node --test tests/dashboard_lookup.test.mjs
+PYTHONPATH=src LASR_TEST_CHROMIUM=/path/to/chromium python tests/dashboard_browser.py
+```
+
+The browser check uses a temporary synthetic ledger, blocks non-loopback
+requests, and verifies zero writes or agent dispatches. It covers local report
+answers and source inspection, persistent history, scoped specialist responses,
+drafts, session switching, graph keyboard selection, notes, stale refresh
+recovery, storage failures, corrupt history, and desktop/tablet/mobile layouts.
+
+## Mascot asset provenance
+
+`src/lasr/dashboard_assets/mascots.png` is an original transparent 4×4 atlas created
+with the built-in image-generation tool. It is copied into the repository
+unchanged. CSS selects the corresponding cell for each profile; there is no
+runtime image-generation request. The generation prompt is recorded in
+`docs/reviews/mascot-art-prompt.txt`.
