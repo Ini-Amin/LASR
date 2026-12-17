@@ -138,6 +138,9 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--skills-dir",
                       help="custom skill playbooks and specialists directory "
                            "(default LASR_SKILLS_DIR or ~/.config/lasr/skills)")
+    hunt.add_argument("--source-index",
+                      help="JSON manifest of pinned reference sources for "
+                           "fetch_source (default LASR_SOURCE_INDEX)")
     hunt.add_argument("--control-dir",
                       help="operator control queue directory for approvals and "
                            "steering (default <db>.control)")
@@ -1138,6 +1141,7 @@ def main() -> None:
                 circuit_failure_threshold=args.circuit_failure_threshold,
                 circuit_cooldown_seconds=args.circuit_cooldown,
                 skills_dir=args.skills_dir,
+                source_index_path=args.source_index,
                 control_dir=args.control_dir,
                 never_list_path=args.never_list,
                 sandbox_limits_path=args.sandbox_limits,
