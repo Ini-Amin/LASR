@@ -764,7 +764,16 @@ body {
   .topbar {
     height: 58px;
     min-height: 58px;
-    padding: 0 14px;
+    padding: 0 10px;
+    gap: 6px;
+  }
+
+  .session-switch {
+    gap: 6px;
+  }
+
+  .session-switch .wordmark {
+    display: none;
   }
 
   .top-actions > button:not(.icon-button),

@@ -52,6 +52,46 @@ def test_projection_keeps_sessions_separate_and_does_not_mutate_ledger(tmp_path)
         with_store.close()
 
 
+def test_long_goal_gets_short_title_and_keeps_full_objective(tmp_path):
+    store = EventStore(tmp_path / "long.db")
+    goal = (
+        "Hunt the EZVIZ Bug Bounty program on YesWeHack "
+        "(https://yeswehack.com/programs/ezviz-bug-bounty-program). "
+        "Focus on public web/API surfaces in scope: api.ezvizlife.com, "
+        "open.ys7.com, www.ezviz.com. Only test your own accounts/devices; "
+        "no scanners or high-traffic tools; keep request rate low."
+    )
+    try:
+        store.append(
+            "hunt.started",
+            {"run_id": "long-run", "goal": goal, "target": "https://www.ezviz.com"},
+        )
+        store.append("hunt.summary", {"run_id": "long-run", "status": "finished"})
+        data = project(store, "long-run")
+        assert data["goal"] == goal
+        assert data["title"] == "Hunt the EZVIZ Bug Bounty program on YesWeHack"
+        assert len(data["title"]) <= 80
+        assert "https://" not in data["title"]
+        assert data["sessions"][0]["title"] == data["title"]
+    finally:
+        store.close()
+
+def test_short_goal_title_is_preserved_and_missing_goal_falls_back(tmp_path):
+    store = EventStore(tmp_path / "titles.db")
+    try:
+        store.append(
+            "hunt.started",
+            {"run_id": "short-run", "goal": "A clearer picture of the codebase."},
+        )
+        store.append("hunt.started", {"run_id": "no-goal", "target": "local fixture"})
+        short = project(store, "short-run")
+        fallback = project(store, "no-goal")
+        assert short["title"] == "A clearer picture of the codebase."
+        assert fallback["title"] == "local fixture"
+        assert fallback["goal"] == ""
+    finally:
+        store.close()
+
 def test_attribution_survives_worker_reuse_and_role_priority(tmp_path):
     store = EventStore(tmp_path / "events.db")
     try:

@@ -174,7 +174,9 @@ export function createAutonomous({
             data?.finished ? "Recorded outcome" : "Recorded session",
             data?.finished ? "complete" : "active",
           ),
-          el("h3", { text: data?.goal || "A saved autonomous run" }),
+          el("h3", {
+            text: data?.title || data?.goal || "A saved autonomous run",
+          }),
           note(
             data?.finished
               ? "The flow below is reconstructed from saved records."
@@ -471,7 +473,7 @@ export function createAutonomous({
     page = Object.hasOwn(pages, next) ? next : "map";
     selected = "";
     document.getElementById("autonomous-session").textContent =
-      session.goal || session.run_id;
+      session.title || session.goal || session.run_id;
     render();
     openDialog("autonomous-dialog");
   }

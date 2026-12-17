@@ -209,6 +209,52 @@ def check_mission_workspace(page):
     expect(page.locator("#experience-label")).to_have_text("PENTEST WORKSPACE")
 
 
+def check_long_goal(tmp):
+    db = Path(tmp) / "long-goal.db"
+    store = EventStore(db)
+    try:
+        store.append(
+            "hunt.started",
+            {
+                "run_id": "long-run",
+                "goal": (
+                    "Hunt the EZVIZ Bug Bounty program on YesWeHack "
+                    "(https://yeswehack.com/programs/ezviz-bug-bounty-program). "
+                    "Focus on public web/API surfaces in scope: api.ezvizlife.com, "
+                    "open.ys7.com, www.ezviz.com. Only test your own accounts/devices; "
+                    "no scanners or high-traffic tools; keep request rate low."
+                ),
+                "target": "https://www.ezviz.com",
+            },
+        )
+        store.append("hunt.summary", {"run_id": "long-run", "status": "finished"})
+    finally:
+        store.close()
+    server = DashboardServer(db, port=0).start()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                executable_path=os.environ.get("LASR_TEST_CHROMIUM") or None,
+                args=["--no-sandbox"],
+            )
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(server.base_url)
+            title = "Hunt the EZVIZ Bug Bounty program on YesWeHack"
+            expect(page.locator("#heading")).to_have_text(title)
+            expect(page.locator("#session-name")).to_have_text(title)
+            for width in [320, 1440]:
+                page.set_viewport_size({"width": width, "height": 900})
+                assert page.locator("#heading").bounding_box()["height"] <= 100, width
+                assert (
+                    page.locator("#session-name").bounding_box()["width"] >= 60
+                ), width
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                ), width
+            browser.close()
+    finally:
+        server.close()
+
 def check():
     with tempfile.TemporaryDirectory(prefix="lasr-ui-") as tmp:
         db = Path(tmp) / "review.db"
@@ -461,6 +507,7 @@ def check():
                 browser.close()
         finally:
             server.close()
+        check_long_goal(tmp)
 
 
 if __name__ == "__main__":

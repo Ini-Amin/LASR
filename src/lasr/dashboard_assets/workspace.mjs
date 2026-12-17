@@ -248,7 +248,7 @@ function renderTeam() {
 
 function renderHeader() {
   const data = state.data;
-  $("session-name").textContent = data?.goal || "Your workspace";
+  $("session-name").textContent = data?.title || data?.goal || "Your workspace";
 
   $("run-status").textContent = data?.run_id
     ? data.finished
@@ -258,7 +258,7 @@ function renderHeader() {
   const selected = state.agent === "all" ? null : agentFor(state.agent);
   $("heading").textContent = selected
     ? `${selected.name}'s workspace`
-    : data?.goal || "A home for your research team.";
+    : data?.title || data?.goal || "A home for your research team.";
   $("description").textContent = selected
     ? selected.description
     : data?.run_id
@@ -419,7 +419,10 @@ function renderActivity() {
                   : item.text,
             }),
             el("small", {
-              text: task?.title || item.intent_id || "Recorded in this session",
+              text:
+                task?.title && task.title !== item.text
+                  ? task.title
+                  : item.intent_id || "Recorded in this session",
             }),
           ),
           item.status
@@ -468,7 +471,7 @@ function renderFindings() {
   if (!findings.length) {
     $("view").replaceChildren(
       empty(
-        "No matching findings.",
+        state.search ? "No matching findings." : "No findings recorded.",
         "Findings appear here when they have been recorded in the selected session.",
       ),
     );
@@ -1577,7 +1580,9 @@ function buildPanel() {
       }),
       section(
         "SESSION SUMMARY",
-        el("h2", { text: state.data?.goal || "No session selected" }),
+        el("h2", {
+          text: state.data?.title || state.data?.goal || "No session selected",
+        }),
         el("p", {
           class: "detail-note",
           text:

@@ -617,7 +617,7 @@ export function createInsights({
     data = session;
     info = data.insights;
     document.getElementById("insights-session").textContent =
-      data.goal || data.run_id;
+      data.title || data.goal || data.run_id;
     navigate(Object.hasOwn(pages, key) ? key : "overview");
     openDialog("insights-dialog");
   }
