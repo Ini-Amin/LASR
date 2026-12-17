@@ -76,6 +76,44 @@ test("session insight answers route to the right view in both languages", () => 
   }
 });
 
+test("autonomous flow lookup reports saved task status without inventing work", () => {
+  const session = {
+    ...data,
+    finished: true,
+    agents: [
+      ...data.agents,
+      {
+        id: "recon",
+        name: "Scout",
+        title: "Recon",
+        events: 0,
+        messages: 0,
+        tasks: [{ id: "waiting", title: "Read docs", status: "pending" }],
+      },
+    ],
+  };
+  for (const question of [
+    "Show autonomous flow",
+    "Alur agent",
+    "Antrian kerja",
+  ]) {
+    const answer = answerReport(session, question);
+    assert.match(answer.text, /2 recorded tasks · 1 complete · 0 in progress/);
+    assert.deepEqual(answer.sources, [
+      {
+        kind: "autonomous",
+        id: "map",
+        label: "Autonomous flow · Run map",
+      },
+    ]);
+  }
+  assert.deepEqual(answerReport(session, "autonomous", "recon").sources, []);
+  assert.equal(
+    answerReport(data, "autonomous flow").sources[0].kind,
+    "autonomous",
+  );
+});
+
 test("evidence answers retain recorded text and finding source", () => {
   const a = answerReport(data, "Tunjukkan bukti");
   assert.match(a.text, /Last successful snapshot/);

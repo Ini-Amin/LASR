@@ -61,10 +61,53 @@ function lookupInsights(info, q, agentId) {
   };
 }
 
+function lookupAutonomous(data, q, agentId) {
+  if (
+    !/\b(autonomous|autopilot|run map|work queue|agent flow|alur agent|mode otonom|antrian kerja|rencana agent)\b/.test(
+      q,
+    )
+  )
+    return null;
+  if (agentId !== "all")
+    return {
+      text: "Choose all agents to review the session-wide autonomous flow.",
+      sources: [],
+    };
+  const profiles = data.agents || [];
+  const tasks = profiles.flatMap((profile) => profile.tasks || []);
+  const completed = tasks.filter((task) =>
+    ["done", "complete", "completed", "finished"].includes(
+      String(task.status).toLowerCase(),
+    ),
+  ).length;
+  const current = tasks.filter((task) =>
+    ["working", "running", "claimed", "in_progress", "active"].includes(
+      String(task.status).toLowerCase(),
+    ),
+  ).length;
+  return {
+    text:
+      `${tasks.length} recorded ${tasks.length === 1 ? "task" : "tasks"} · ` +
+      `${completed} complete · ${current} in progress.\n\n` +
+      (data.finished
+        ? "The session has a saved outcome. Open the run map to trace the recorded plan, work, review and report stages."
+        : "The session has no saved outcome yet. Open the run map to follow recorded stages."),
+    sources: [
+      {
+        kind: "autonomous",
+        id: "map",
+        label: "Autonomous flow · Run map",
+      },
+    ],
+  };
+}
+
 export function answerReport(data, question, agentId = "all") {
   if (!data?.run_id)
     return { text: "Choose a saved session first.", sources: [] };
   const q = question.toLowerCase();
+  const autonomous = lookupAutonomous(data, q, agentId);
+  if (autonomous) return autonomous;
   const insight = data.insights && lookupInsights(data.insights, q, agentId);
   if (insight) return insight;
   const findings = data.findings.filter(

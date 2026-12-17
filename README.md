@@ -64,6 +64,10 @@ checks, evidence availability, and the audit log. The
 [workspace feature map](docs/agent-workspace.md#workspace-feature-map)
 lists current views and remaining gaps.
 
+Open **Autonomous** to read the saved run map, agent work queue and checkpoints
+beside the conversation. It is a read-only interface over one session. It does
+not dispatch an agent, schedule a task, or change a run.
+
 Report chat is deterministic local lookup, not LLM inference. Chat history and
 notes persist per session in this browser. The workspace reads the existing
 ledger without dispatching tools, starting agents, or calling a model. The roster

@@ -111,6 +111,7 @@ the entire saved conversation, including older questions without a profile tag.
 | Saved evidence references | Insights → Evidence index | Filter by availability at delivery, inspect digests and open linked findings |
 | Policy and approval decisions | Insights → Audit log | Historical metadata alongside review and health events |
 | Session history and personal notes | Session history, Notes | Reopen one session, keep browser-local annotations |
+| Autonomous run narrative | Autonomous → Run map, Work queue, Checkpoints | Reconstruct saved planning, task ownership, progress and outcomes |
 
 The chart icon opens **Session insights** on all screen sizes. Each page
 uses the snapshot visible when opened. Close it to resume periodic refresh.
@@ -131,6 +132,33 @@ The workspace API exposes these bounded values under `insights`. Its `summary`
 contains only the status, final message, round and call counts, cost and
 degradation flag. Nested settlement text, alert contents, raw reviewer data
 and validation messages are excluded from this summary.
+
+## Autonomous workspace
+
+The route icon and the **Autonomous** header button open a read-only narrative
+for the selected session.
+
+| Page | Uses saved records to show | Does not do |
+| --- | --- | --- |
+| Run map | Plan, work, review and report stages, with links to their latest record | Predict the next stage or run an agent |
+| Work queue | Task cards, assigned specialist, saved status, facts written and activity count | Reassign, create, pause or schedule a task |
+| Checkpoints | Task updates, findings and the session outcome | Alter a finding or replay evidence |
+
+The session goal, mode, tasks, activity, findings and tool-event total already
+exist in the workspace response. This UI groups those fields into an
+autonomous run narrative. A missing row means no matching saved record is in
+the loaded session. Status remains historical, even for a running session.
+
+Ask **Tampilkan alur agent**, **Show autonomous flow**, **Antrian kerja** or
+**Run map** in report chat. The response gives only saved task totals and
+links to the run map. Selecting one specialist scopes chat questions, so
+choose all agents for the session-wide autonomous view.
+
+### UI boundary
+
+Autonomous is a presentation of the existing engine. It exposes no start,
+pause, resume, stop, steering, approval or provider controls. Those controls
+remain in the classic dashboard and this increment does not alter them.
 
 ### Remaining gaps
 
