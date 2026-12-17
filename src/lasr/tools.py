@@ -382,6 +382,7 @@ class ToolExecutor:
     codemode_stats: dict[str, Any] = field(default_factory=lambda: {
         "scripts": 0, "inner_calls": 0, "timeouts": 0, "by_intent": {}})
     gate: Any = None
+    taint: Any = None
     approval_mode: str = "auto"
     approval_timeout: float = 30.0
     approver: Any = None
@@ -419,6 +420,8 @@ class ToolExecutor:
                 kill_switch_path=self.kill_switch_path,
                 host_registry=self.host_registry,
                 never_list=self.never_list)
+        if self.taint is None:
+            self.taint = getattr(self.gate, "taint", None)
         if self.browser is not None and getattr(self.browser, "host_registry", None) is None:
             self.browser.host_registry = self.gate.host_registry
 
@@ -482,10 +485,23 @@ class ToolExecutor:
             result.update(denial)
         return result
 
+    @staticmethod
+    def _result_status(result: dict[str, Any], *, denied: bool = False) -> str:
+        if denied:
+            return "denied"
+        if result.get("error") or result.get("status") in {"timeout", "error"}:
+            return "failed"
+        exit_code = result.get("exit_code")
+        if isinstance(exit_code, int) and exit_code != 0:
+            return "failed"
+        return "completed"
+
     def execute(self, name: str, arguments: dict[str, Any],
                 context: dict[str, Any] | None = None) -> dict[str, Any]:
         context = context or {}
         attribution = {"role": context.get("role"), "intent_id": context.get("intent_id")}
+        if context.get("call_id"):
+            attribution["call_id"] = context["call_id"]
         if context.get("via"):
             attribution["via"] = context["via"]
             attribution["script_id"] = context.get("script_id")
@@ -508,6 +524,7 @@ class ToolExecutor:
                 self._gate_denial(decision, name, arguments, attribution), tool=name)
             self.store.append("hunt.tool_result", {
                 "run_id": self.run_id, "tool": name,
+                "status": "denied",
                 "result": _bounded_for_store(result), **attribution})
             return result
         arguments = decision.effective_arguments
@@ -534,6 +551,7 @@ class ToolExecutor:
             blob = " ".join(str(v) for v in result.values()
                             if isinstance(v, str))
             signals = detect_deception_signals(blob)
+            taint_labels: list[dict[str, Any]] = []
             if signals:
                 result = {**result, "_deception_signals": signals,
                           "_warning": "untrusted target content matched "
@@ -543,6 +561,14 @@ class ToolExecutor:
                     self.store.append("deception.signal", {
                         "run_id": self.run_id, "tool": name, **signal,
                         **attribution})
+                if self.taint is not None:
+                    taint_labels.append(self.taint.mark(
+                        origin=name, reason="deception_signal", confidence=0.9,
+                        source_sha256=str(result.get("evidence_sha256") or ""),
+                        intent_id=context.get("intent_id"),
+                        role=context.get("role"),
+                        detail=", ".join(str(s.get("signal") or "")
+                                         for s in signals)))
             honeypot = detect_honeypot_signals(blob)
             if honeypot["signals"]:
                 result = {**result, "_honeypot": honeypot}
@@ -554,11 +580,22 @@ class ToolExecutor:
                         "run_id": self.run_id, "tool": name,
                         "score": honeypot["score"],
                         "signals": honeypot["signals"], **attribution})
+                    if self.taint is not None:
+                        taint_labels.append(self.taint.mark(
+                            origin=name, reason="honeypot_suspected",
+                            confidence=0.8,
+                            source_sha256=str(result.get("evidence_sha256") or ""),
+                            intent_id=context.get("intent_id"),
+                            role=context.get("role"),
+                            detail=f"score={honeypot['score']}"))
+            if taint_labels:
+                result = {**result, "_taint": taint_labels}
             result = {**result, "_untrusted": True}
         result = self.output.process_result(result, tool=name)
-        self.store.append("hunt.tool_result", {"run_id": self.run_id, "tool": name,
-                                               "result": _bounded_for_store(result),
-                                               **attribution})
+        self.store.append("hunt.tool_result", {
+            "run_id": self.run_id, "tool": name,
+            "status": self._result_status(result),
+            "result": _bounded_for_store(result), **attribution})
         return result
 
     # -- codemode -----------------------------------------------------------
@@ -579,6 +616,8 @@ class ToolExecutor:
         script_id = uuid.uuid4().hex[:12]
         attribution = {"role": context.get("role"),
                        "intent_id": context.get("intent_id")}
+        if context.get("call_id"):
+            attribution["call_id"] = context["call_id"]
         code_digest = self.store.put_evidence(code.encode(), "text/x-python")
         self.store.append("codemode.script_start", {
             "run_id": self.run_id, "script_id": script_id, **attribution,
@@ -629,6 +668,7 @@ class ToolExecutor:
             # Script stdout can relay target text: untrusted, scanned here.
             blob = stdout + " " + (json.dumps(result) if result is not None else "")
             signals = detect_deception_signals(blob)
+            taint_labels: list[dict[str, Any]] = []
             if signals:
                 out["_deception_signals"] = signals
                 out["_warning"] = ("untrusted target content matched "
@@ -639,6 +679,14 @@ class ToolExecutor:
                         "run_id": self.run_id, "tool": "execute_code",
                         **signal, **attribution, "via": "codemode",
                         "script_id": script_id})
+                if self.taint is not None:
+                    taint_labels.append(self.taint.mark(
+                        origin="execute_code", reason="deception_signal",
+                        confidence=0.9, source_sha256=digest,
+                        intent_id=context.get("intent_id"),
+                        role=context.get("role"),
+                        detail=", ".join(str(s.get("signal") or "")
+                                         for s in signals)))
             honeypot = detect_honeypot_signals(blob)
             if honeypot["signals"]:
                 out["_honeypot"] = honeypot
@@ -652,6 +700,15 @@ class ToolExecutor:
                         "score": honeypot["score"],
                         "signals": honeypot["signals"], **attribution,
                         "via": "codemode", "script_id": script_id})
+                    if self.taint is not None:
+                        taint_labels.append(self.taint.mark(
+                            origin="execute_code", reason="honeypot_suspected",
+                            confidence=0.8, source_sha256=digest,
+                            intent_id=context.get("intent_id"),
+                            role=context.get("role"),
+                            detail=f"score={honeypot['score']}"))
+            if taint_labels:
+                out["_taint"] = taint_labels
             out["_untrusted"] = True
             return out
 
@@ -1009,11 +1066,21 @@ class ToolExecutor:
             and finding["verification_method"].strip()
         held_reason = ("needs verified=true with concrete evidence and "
                        "verification_method to be confirmed")
+        taint_labels: list[dict[str, Any]] = []
+        if self.taint is not None and finding["evidence_sha256"]:
+            taint_labels = self.taint.for_evidence(finding["evidence_sha256"])
+            if taint_labels:
+                finding["taint_labels"] = taint_labels
         if confirmed:
             # Hash-bound gate: confirmed requires the independent verifier to
             # find the quote verbatim in an immutable evidence blob. A claim
-            # sourced only from target-asserted text stays held.
-            if not finding["evidence_sha256"] or not finding["evidence_quote"].strip():
+            # sourced only from target-asserted text stays held. Tainted-only
+            # evidence stays held until an untainted observation corroborates.
+            if taint_labels:
+                confirmed = False
+                held_reason = ("tainted evidence requires independent "
+                               "untainted corroboration; stays held")
+            elif not finding["evidence_sha256"] or not finding["evidence_quote"].strip():
                 confirmed = False
                 held_reason = ("needs evidence_sha256 from a prior tool result plus "
                                "evidence_quote verbatim from that blob; "

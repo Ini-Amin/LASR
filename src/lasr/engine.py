@@ -710,7 +710,8 @@ class HuntEngine:
                         return None
                     result = self.tools.execute(
                         call.name, call.arguments,
-                        {"role": "single", "_reserve_inner_tool": reserve_inner})
+                        {"role": "single", "call_id": call.id,
+                         "_reserve_inner_tool": reserve_inner})
                     summary.tool_calls += 1
                     content = tool_result_for_context(
                         result, config.tool_result_char_cap, tool=call.name)

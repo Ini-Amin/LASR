@@ -284,7 +284,13 @@ findings, counters, and per-role usage. Goal, target, scope, workspace,
 mode, and identification default to the prior run; budgets come from the
 new flags. Resume appends `hunt.resumed` and never rewrites earlier events.
 Honest limit: resume reconstructs from the event log, not a live process
-snapshot; in-flight tool calls are not replayed.
+snapshot; in-flight tool calls are not replayed. If a crash leaves an
+assistant `tool_calls` message without matching tool results, resume
+synthesizes an `interrupted_unknown_outcome` tool result (`status: unknown`)
+for each dangling call so the provider transcript stays valid and the model
+does not assume the call failed to run. `hunt.tool_call` and
+`hunt.tool_result` events carry `call_id` and a result `status`
+(`completed`, `failed`, or `denied`).
 
 ### Benchmark records, diff identity, mutation leases, and multi-language CodeGraph
 
@@ -301,8 +307,21 @@ snapshot; in-flight tool calls are not replayed.
 - Mutation leases (`MutationLeaseManager`) are cooperative SQLite leases with
   TTL and fencing tokens. `write_file` acquires a short lease for the target
   path and returns `lease_conflict` (recording `hunt.lease_conflict`) when
-  another owner holds it. Leases are cooperative concurrency control, not an
-  OS lock or security boundary.
+  another owner holds it. Acquire/renew/release use a per-resource POSIX
+  advisory `flock` (released by the kernel when a process dies, so a stale
+  lock file never blocks) plus a SQLite `BEGIN IMMEDIATE` transaction;
+  expired rows are purged on acquire. Leases remain cooperative concurrency
+  control, not a security boundary.
+- HTTP method semantics are recorded separately from gate risk: `safe` and
+  `idempotent` follow the HTTP method contract, while `replay_safe` defaults
+  to false because real applications give GET side effects. The gate treats
+  all `http_request` methods as medium risk and records an
+  `http_method_semantics` signal.
+- Taint-lite labels (`taint.marked`) are monotonic and evidence-scoped:
+  untrusted target results that trigger deception or honeypot signals are
+  marked with origin, reason, confidence, and evidence SHA-256. The gate
+  carries active taint labels on later calls, and a finding whose evidence is
+  tainted stays `held` until untainted corroboration exists.
 - CodeGraph indexes Python by default and dispatches other extensions
   (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.go`, `.rs`, `.java`,
   `.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hpp`, `.rb`) to optional

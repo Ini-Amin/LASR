@@ -157,6 +157,34 @@ def test_team_mode_resume_restores_intents_and_blackboard(tmp_path, target_serve
     reopened.close()
 
 
+def test_resume_synthesizes_interrupted_unknown_outcome_for_dangling_tool_call(tmp_path):
+    store = EventStore(tmp_path / "dangling.db")
+    store.append("hunt.started", {
+        "run_id": "run-dangling", "mode": "single", "goal": "resume dangling",
+        "target": "http://127.0.0.1:9", "scope": ["127.0.0.1"],
+        "workspace": str(tmp_path / "ws")})
+    store.append("hunt.message", {"run_id": "run-dangling", "message": {
+        "role": "assistant", "content": "",
+        "tool_calls": [{"id": "c1", "type": "function", "function": {
+            "name": "http_request",
+            "arguments": json.dumps({"method": "GET",
+                                     "url": "http://127.0.0.1:9/maybe-ran"})}}]}})
+    store.append("hunt.summary", {
+        "run_id": "run-dangling", "status": "interrupted",
+        "goal": "resume dangling", "target": "http://127.0.0.1:9",
+        "scope": ["127.0.0.1"], "workspace": str(tmp_path / "ws")})
+    state = load_run_state(store, "run-dangling")
+    assert state["dangling_tool_calls"] == ["c1"]
+    tool_messages = [m for m in state["messages"] if m.get("role") == "tool"]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["tool_call_id"] == "c1"
+    payload = json.loads(tool_messages[0]["content"])
+    assert payload["error"] == "interrupted_unknown_outcome"
+    assert payload["status"] == "unknown"
+    assert "do not assume it did not run" in payload["message"]
+    store.close()
+
+
 def test_sessions_cli_list_and_show(tmp_path, target_server):
     base, _ = target_server
     db = tmp_path / "cli.db"

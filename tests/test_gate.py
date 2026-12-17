@@ -77,7 +77,7 @@ def test_gate_records_explainable_decision_for_every_tool(tmp_path, lab):
     decision = decisions[0]
     assert decision["tool"] == "http_request"
     assert decision["disposition"] == "allow"
-    assert decision["risk_level"] == "low"
+    assert decision["risk_level"] == "medium"
     assert decision["reason"] == "gate_allow"
     assert 0.0 < decision["confidence"] <= 1.0
     assert decision["role"] == "worker" and decision["intent_id"] == "i1"

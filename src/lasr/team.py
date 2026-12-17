@@ -879,7 +879,8 @@ class TeamEngine:
                     outcome["summary"] = response.content.strip()
                 break
             for call in response.tool_calls:
-                result = self._planner_tool(call.name, call.arguments, budget)
+                result = self._planner_tool(call.name, call.arguments, budget,
+                                            call_id=call.id)
                 if call.name == "add_intent":
                     if result.get("recorded"):
                         outcome["added"] += 1
@@ -917,7 +918,7 @@ class TeamEngine:
         return result
 
     def _planner_tool(self, name: str, args: dict[str, Any],
-                      budget: _SharedBudget) -> dict[str, Any]:
+                      budget: _SharedBudget, call_id: str = "") -> dict[str, Any]:
         if name == "add_intent":
             title = str(args.get("title") or "").strip()
             instruction = str(args.get("instruction") or "").strip()
@@ -993,16 +994,23 @@ class TeamEngine:
             if not text:
                 return {"error": "text_required"}
             context = {"role": "planner"}
+            if call_id:
+                context["call_id"] = call_id
             if args.get("intent_id"):
                 context["intent_id"] = str(args.get("intent_id"))
             return self._execute_tool(
                 "add_note", {"text": text, "kind": "hint", "category": "hint"},
                 budget, context)
         if name == "add_note":
-            return self._execute_tool("add_note", args, budget, {"role": "planner"})
+            context = {"role": "planner"}
+            if call_id:
+                context["call_id"] = call_id
+            return self._execute_tool("add_note", args, budget, context)
         if name == "search_trace":
-            return self._execute_tool("search_trace", args, budget,
-                                      {"role": "planner"})
+            context = {"role": "planner"}
+            if call_id:
+                context["call_id"] = call_id
+            return self._execute_tool("search_trace", args, budget, context)
         if name == "conclude":
             reason = str(args.get("reason") or "").strip()
             if reason:
@@ -1211,7 +1219,8 @@ class TeamEngine:
                     else:
                         result = self._execute_tool(
                             call.name, call.arguments, budget,
-                            {**context, "_reserve_inner_tool": reserve_inner})
+                            {**context, "call_id": call.id,
+                             "_reserve_inner_tool": reserve_inner})
                         tool_calls_used_box[0] += 1
                     content = tool_result_for_context(
                         result, config.tool_result_char_cap, tool=call.name)

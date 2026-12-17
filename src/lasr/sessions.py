@@ -6,6 +6,7 @@ not trust any side file and never rewrites earlier events.
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from .store import EventStore
@@ -25,6 +26,47 @@ def _all_events(store: EventStore) -> list[Any]:
 
 def _strip_run_id(payload: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in payload.items() if key != "run_id"}
+
+def _synthesize_dangling_tool_results(
+        messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Close assistant tool_calls that have no matching tool result.
+
+    A crash can leave the last assistant message with tool_calls but no tool
+    message. Providers reject that split exchange, and replaying the call is
+    unsafe because the request may already have run. Synthesize an explicit
+    unknown-outcome result instead.
+    """
+    rebuilt: list[dict[str, Any]] = []
+    dangling: list[str] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        rebuilt.append(message)
+        if message.get("role") != "assistant" or not message.get("tool_calls"):
+            index += 1
+            continue
+        seen: set[str] = set()
+        cursor = index + 1
+        while cursor < len(messages) and messages[cursor].get("role") == "tool":
+            seen.add(str(messages[cursor].get("tool_call_id") or ""))
+            rebuilt.append(messages[cursor])
+            cursor += 1
+        for call in message.get("tool_calls") or []:
+            call_id = str(call.get("id") or "")
+            if not call_id or call_id in seen:
+                continue
+            name = str(((call.get("function") or {}).get("name")) or "")
+            rebuilt.append({
+                "role": "tool", "tool_call_id": call_id,
+                "content": json.dumps({
+                    "error": "interrupted_unknown_outcome",
+                    "status": "unknown", "tool": name,
+                    "message": ("tool call was interrupted before a result "
+                                "was recorded; do not assume it did not run"),
+                })})
+            dangling.append(call_id)
+        index = cursor
+    return rebuilt, dangling
 
 
 def list_runs(store: EventStore) -> list[dict[str, Any]]:
@@ -193,6 +235,7 @@ def load_run_state(store: EventStore, run_id: str | None = None) -> dict[str, An
     mode = str(started.get("mode") or "team")
     if "mode" not in started:
         mode = "single" if "planner_model" not in started else "team"
+    messages, dangling_tool_calls = _synthesize_dangling_tool_results(messages)
     return {
         "run_id": run_id,
         "mode": mode,
@@ -209,6 +252,7 @@ def load_run_state(store: EventStore, run_id: str | None = None) -> dict[str, An
         "held_findings": held,
         "duplicate_findings": duplicates,
         "messages": messages,
+        "dangling_tool_calls": dangling_tool_calls,
         "counters": counters,
         "per_role": dict(summary.get("per_role") or {}),
         "summary": summary,
