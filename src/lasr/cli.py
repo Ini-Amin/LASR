@@ -117,6 +117,9 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="operator JSON policy file (mode 600) for HTTP/tool "
                            "rules, request caps, and canary overrides "
                            "(default LASR_POLICY)")
+    hunt.add_argument("--oob-base",
+                      help="operator-controlled out-of-band callback base URL "
+                           "for oob_issue/oob_poll (default LASR_OOB_BASE)")
     hunt.add_argument("--max-cost-usd", type=float,
                       help="objective USD budget for LLM usage, reserved before each call")
     hunt.add_argument("--prices-file",
@@ -1157,6 +1160,7 @@ def main() -> None:
                 source_index_path=args.source_index,
                 identities_path=args.identities,
                 policy_path=args.policy,
+                oob_base=args.oob_base or "",
                 control_dir=args.control_dir,
                 never_list_path=args.never_list,
                 sandbox_limits_path=args.sandbox_limits,

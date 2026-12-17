@@ -135,6 +135,15 @@ def main() -> None:
             payload["identities"] = list(identities)
         return rpc.call("identity_diff", payload)
 
+    def oob_issue(label=""):
+        return rpc.call("oob_issue", {"label": label})
+
+    def oob_poll(url, headers=None, timeout=30, max_bytes=65536):
+        payload = {"url": url, "timeout": timeout, "max_bytes": max_bytes}
+        if headers is not None:
+            payload["headers"] = headers
+        return rpc.call("oob_poll", payload)
+
     def read_file(path):
         return rpc.call("read_file", {"path": path})
 
@@ -209,6 +218,8 @@ def main() -> None:
         "__builtins__": safe_builtins,
         "http_request": http_request,
         "identity_diff": identity_diff,
+        "oob_issue": oob_issue,
+        "oob_poll": oob_poll,
         "read_file": read_file,
         "write_file": write_file,
         "record_finding": record_finding,

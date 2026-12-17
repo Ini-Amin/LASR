@@ -178,6 +178,7 @@ class HuntConfig:
     source_index_path: str | Path | None = None
     identities_path: str | Path | None = None
     policy_path: str | Path | None = None
+    oob_base: str = ""
     control_dir: str | Path | None = None
     never_list_path: str | Path | None = None
     sandbox_limits_path: str | Path | None = None
@@ -218,6 +219,8 @@ class HuntConfig:
             env_policy = os.environ.get("LASR_POLICY", "").strip()
             if env_policy:
                 self.policy_path = env_policy
+        if not self.oob_base:
+            self.oob_base = os.environ.get("LASR_OOB_BASE", "").strip()
         if self.approval_mode not in {"auto", "ask", "block", "allow"}:
             raise ValueError("approval_mode must be auto, ask, block, or allow")
         if self.approval_timeout < 0:
@@ -382,6 +385,7 @@ class HuntEngine:
                                   scope=self.scope, identify=self.identify,
                                   identities=self.identities,
                                   policy=self.policy,
+                                  oob_base=config.oob_base,
                                   codemode_enabled=bool(config.codemode),
                                   codemode_max_inner_calls=config.codemode_max_inner_calls,
                                   approval_mode=config.approval_mode,
