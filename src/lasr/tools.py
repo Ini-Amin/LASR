@@ -1191,6 +1191,7 @@ class ToolExecutor:
         method = str(args.get("method") or "GET").upper()
         results: list[dict[str, Any]] = []
         budget_stopped = False
+        first_error: str | None = None
         for index in range(count):
             budget_error = self._reserve_inner(context, "http_request")
             if budget_error is not None:
@@ -1206,15 +1207,17 @@ class ToolExecutor:
             inner_context = {**context}
             inner_context.pop("_reserve_inner_tool", None)
             result = self.execute("http_request", request_args, inner_context)
+            if result.get("error"):
+                if not results:
+                    return result
+                first_error = str(result.get("error"))
+                break
             results.append({
                 "index": index, "status": result.get("status"),
                 "evidence_sha256": result.get("evidence_sha256", ""),
                 "byte_length": result.get("byte_length", 0),
                 "elapsed_seconds": result.get("elapsed_seconds"),
-                "identity": result.get("identity"),
-                "error": result.get("error")})
-            if result.get("error"):
-                break
+                "identity": result.get("identity")})
             if delay_ms and index < count - 1:
                 time.sleep(delay_ms / 1000.0)
         statuses = [item["status"] for item in results
@@ -1228,14 +1231,18 @@ class ToolExecutor:
             "statuses": statuses,
             "unique_statuses": sorted(set(statuses)),
             "evidence_hashes": digests, "results": results,
+            "error": first_error,
             "role": context.get("role"),
             "intent_id": context.get("intent_id")}
         self.store.append("http.burst", payload)
-        return {"method": method, "url": url, "requested": count,
-                "sent": len(results), "budget_stopped": budget_stopped,
-                "statuses": statuses,
-                "unique_statuses": sorted(set(statuses)),
-                "results": results}
+        summary = {"method": method, "url": url, "requested": count,
+                   "sent": len(results), "budget_stopped": budget_stopped,
+                   "statuses": statuses,
+                   "unique_statuses": sorted(set(statuses)),
+                   "results": results}
+        if first_error:
+            summary["error"] = first_error
+        return summary
 
     def _reserve_inner(self, context: dict[str, Any],
                        tool: str) -> dict[str, Any] | None:

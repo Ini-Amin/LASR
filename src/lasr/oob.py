@@ -37,30 +37,34 @@ class OobCorrelator:
         self._lock = threading.Lock()
         self._tokens: dict[str, dict[str, Any]] = {}
         self._seen: set[tuple[str, str]] = set()
-        self._load_existing()
+        self._loaded = False
 
-    def _load_existing(self) -> None:
-        try:
-            events = self.store.list_events(limit=1_000_000)
-        except Exception:
-            return
-        for event in events:
-            payload = event.payload or {}
-            if payload.get("run_id") != self.run_id:
-                continue
-            if event.event_type == "oob.token":
-                token = str(payload.get("token") or "")
-                if token and len(self._tokens) < MAX_TOKENS:
-                    self._tokens[token] = {
-                        "token": token,
-                        "callback_url": str(payload.get("callback_url") or ""),
-                        "label": str(payload.get("label") or ""),
-                    }
-            elif event.event_type == "oob.interaction":
-                token = str(payload.get("token") or "")
-                digest = str(payload.get("evidence_sha256") or "")
-                if token:
-                    self._seen.add((token, digest))
+    def _ensure_loaded(self) -> None:
+        with self._lock:
+            if self._loaded:
+                return
+            self._loaded = True
+            try:
+                events = self.store.list_events(limit=1_000_000)
+            except Exception:
+                return
+            for event in events:
+                payload = event.payload or {}
+                if payload.get("run_id") != self.run_id:
+                    continue
+                if event.event_type == "oob.token":
+                    token = str(payload.get("token") or "")
+                    if token and len(self._tokens) < MAX_TOKENS:
+                        self._tokens[token] = {
+                            "token": token,
+                            "callback_url": str(payload.get("callback_url") or ""),
+                            "label": str(payload.get("label") or ""),
+                        }
+                elif event.event_type == "oob.interaction":
+                    token = str(payload.get("token") or "")
+                    digest = str(payload.get("evidence_sha256") or "")
+                    if token:
+                        self._seen.add((token, digest))
 
     def issue(self, label: str = "",
               context: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -69,6 +73,7 @@ class OobCorrelator:
                     "message": "set --oob-base or LASR_OOB_BASE to an "
                                "operator-controlled callback base URL"}
         context = context or {}
+        self._ensure_loaded()
         with self._lock:
             if len(self._tokens) >= MAX_TOKENS:
                 return {"error": "oob_token_cap",
@@ -116,6 +121,7 @@ class OobCorrelator:
                   url: str = "", context: dict[str, Any] | None = None
                   ) -> dict[str, Any]:
         context = context or {}
+        self._ensure_loaded()
         text = self._feed_text(body)
         matches: list[dict[str, Any]] = []
         new_count = 0
@@ -152,5 +158,6 @@ class OobCorrelator:
         return {"matches": matches, "count": len(matches), "new": new_count}
 
     def tokens(self) -> list[dict[str, Any]]:
+        self._ensure_loaded()
         with self._lock:
             return [dict(entry) for entry in self._tokens.values()]

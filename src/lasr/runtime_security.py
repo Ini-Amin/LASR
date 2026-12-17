@@ -9,7 +9,9 @@ construct paths dynamically.
 Sandbox limits are POSIX resource limits (CPU, address space, file size,
 open files, optional process count) plus a bounded shell output cap. They
 limit accidents and runaway commands; they are not container or OS
-isolation.
+isolation. An optional bubblewrap backend (``--sandbox-backend``) can wrap
+shell commands with a read-only system bind, a read-write workspace, and a
+private ``/tmp``; it falls back honestly to ``none`` when unavailable.
 """
 from __future__ import annotations
 

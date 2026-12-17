@@ -167,6 +167,24 @@ def test_http_burst_is_safe_with_shared_sqlite_store(tmp_path):
         lab.close()
 
 
+def test_http_burst_stops_at_policy_request_cap(tmp_path):
+    lab = _Lab()
+    try:
+        policy = PolicyGate({"http": {"max_requests_total": 2}})
+        tools, store = _tools(tmp_path, lab.base, policy=policy)
+        out = tools.execute("http_burst", {
+            "method": "GET", "url": lab.base + "/burst", "count": 5},
+            {"role": "worker"})
+        assert out["sent"] == 2, out
+        assert out["statuses"] == [200, 200]
+        assert out["error"] == "policy_denied"
+        assert len(lab.seen) == 2
+        assert policy.stats()["total"] == 2
+        store.close()
+    finally:
+        lab.close()
+
+
 def test_http_burst_exposed_in_codemode(tmp_path):
     lab = _Lab()
     try:

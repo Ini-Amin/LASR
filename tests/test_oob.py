@@ -104,6 +104,30 @@ def test_oob_issue_and_poll_correlate_tokens(tmp_path, monkeypatch):
         lab.close()
 
 
+def test_oob_tokens_reload_lazily_from_event_store(tmp_path):
+    lab = _Lab()
+    try:
+        tools, store = _tools(tmp_path, lab.base, oob_base=lab.base)
+        issued = tools.execute("oob_issue", {"label": "reload"},
+                               {"role": "worker"})
+        store.close()
+        # A fresh executor for the same run must recover issued tokens from
+        # the ledger before correlating a feed.
+        store2 = EventStore(tmp_path / "lasr.db")
+        tools2 = ToolExecutor(store=store2, run_id="oobrun01",
+                              workspace=tmp_path / "ws",
+                              scope=HuntScope.build(lab.base),
+                              oob_base=lab.base)
+        lab.feed = [{"token": issued["token"], "source": "127.0.0.1"}]
+        polled = tools2.execute("oob_poll", {"url": lab.base + "/poll"},
+                                {"role": "worker"})
+        assert polled["count"] == 1 and polled["new"] == 1, polled
+        assert polled["matches"][0]["label"] == "reload"
+        store2.close()
+    finally:
+        lab.close()
+
+
 def test_oob_issue_requires_operator_base(tmp_path):
     lab = _Lab()
     try:
