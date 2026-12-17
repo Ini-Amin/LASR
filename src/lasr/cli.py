@@ -568,6 +568,48 @@ def _cmd_coverage(args: argparse.Namespace) -> None:
         return
     print(format_matrix(analysis, max_rows=max(1, args.max_rows)))
 
+def _add_state_graph(sub: argparse._SubParsersAction) -> None:
+    state = sub.add_parser(
+        "state-graph",
+        help="project a bounded state graph (runs, intents, calls, evidence, "
+             "findings, identities, canaries, OOB) from the event ledger")
+    state.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    state.add_argument("--run-id", help="run id (default: latest hunt run in the database)")
+    state.add_argument("--json", action="store_true",
+                       help="emit the full bounded graph as JSON")
+    state.add_argument("--max-nodes", type=int, default=2000,
+                       help="maximum nodes in the projection")
+    state.add_argument("--max-edges", type=int, default=4000,
+                       help="maximum edges in the projection")
+    state.add_argument("--max-rows", type=int, default=40,
+                       help="maximum nodes/edges to print in text mode")
+
+def _cmd_state_graph(args: argparse.Namespace) -> None:
+    from .state_graph import build_state_graph
+
+    store = EventStore(args.db)
+    try:
+        graph = build_state_graph(store, run_id=args.run_id,
+                                  max_nodes=args.max_nodes,
+                                  max_edges=args.max_edges)
+    finally:
+        store.close()
+    data = graph.to_dict()
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return
+    print(f"Run: {graph.run_id or '(none)'}")
+    print(f"Nodes: {len(graph.nodes)}  Edges: {len(graph.edges)}  "
+          f"Truncated: {str(graph.truncated).lower()}")
+    if data["counts"]:
+        print("Node types: " + ", ".join(
+            f"{kind}={count}" for kind, count in data["counts"].items()))
+    limit = max(1, args.max_rows)
+    for node in data["nodes"][:limit]:
+        print(f"  node {node['id']} [{node['type']}] {node['label']}")
+    for edge in data["edges"][:limit]:
+        print(f"  edge {edge['source']} -[{edge['relation']}]-> {edge['target']}")
+
 def _add_delivery(sub: argparse._SubParsersAction) -> None:
     delivery = sub.add_parser(
         "delivery",
@@ -968,6 +1010,7 @@ def main() -> None:
     _add_scope(sub)
     _add_blackboard(sub)
     _add_coverage(sub)
+    _add_state_graph(sub)
     _add_delivery(sub)
     _add_usage(sub)
     _add_cleanup(sub)
@@ -1083,6 +1126,8 @@ def main() -> None:
         _cmd_blackboard(args)
     elif args.command == "coverage":
         _cmd_coverage(args)
+    elif args.command == "state-graph":
+        _cmd_state_graph(args)
     elif args.command == "delivery":
         _cmd_delivery(args)
     elif args.command == "usage":
