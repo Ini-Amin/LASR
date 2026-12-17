@@ -645,12 +645,23 @@ guard are shared across every tab, so an authenticated session carries
 across workers. Humanize is on by default (`LASR_BROWSER_HUMANIZE=0`
 disables), headless by default (`LASR_BROWSER_HEADLESS=0` shows the
 window). Actions: `goto`, `click`, `fill`, `press`, `text`, `links`,
-`forms`, `eval`, `screenshot`, `new_tab`, `close_tab`, `list_tabs`
-(screenshots land in the workspace and the evidence store). Navigation
-out of scope is blocked on every tab, and a crashed tab is recreated
-transparently on the next action. If Camoufox or its browser binary is missing, the tool
-returns a structured `browser_unavailable` error with install steps and
-the run continues without it.
+`forms`, `eval`, `screenshot`, `new_tab`, `close_tab`, `list_tabs`,
+`network` (screenshots land in the workspace and the evidence store).
+Navigation out of scope is blocked on every tab, and a crashed tab is
+recreated transparently on the next action. If Camoufox or its browser
+binary is missing, the tool returns a structured `browser_unavailable`
+error with install steps and the run continues without it.
+
+Request/response metadata is recorded through Camoufox page events
+(`page.on("request")` / `page.on("response")`), with no TLS MITM. After
+each action the drained records are bounded (200 per drain, 500 kept in
+memory, caps on URL, header count/value, and post data), secret headers
+and operator env secrets are redacted, the records are stored as a JSON
+evidence blob, and `browser.network` is appended; the action result
+carries `network: {count, evidence_sha256}`. `network(limit=...)` returns
+recent bounded records. Honest limit: the recorder captures request and
+response metadata plus headers and post data as exposed by the page, not
+response bodies, and it is only active with the Camoufox backend.
 
 ### Codemode (`execute_code`, default on)
 

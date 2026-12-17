@@ -258,22 +258,25 @@ BROWSER_SCHEMA = _schema(
     "Drive a real Camoufox browser (optional extra) inside the scope allowlist. "
     "Actions: goto(url), click(selector), fill(selector, value), press(key), "
     "text(), links(), forms(), eval(js), screenshot(), new_tab(url?), "
-    "close_tab(tab_id?), list_tabs(). One shared browser for all workers; "
-    "you reuse your current tab by default, pass tab_id to act on another "
-    "tab. Navigation out of scope "
-    "is blocked; the identification header is set on the browser context. If the "
-    "browser is unavailable the tool returns browser_unavailable and you should "
-    "continue with http_request.",
+    "close_tab(tab_id?), list_tabs(), network(limit?). One shared browser "
+    "for all workers; you reuse your current tab by default, pass tab_id to "
+    "act on another tab. Navigation out of scope is blocked; the "
+    "identification header is set on the browser context. Request/response "
+    "metadata is recorded via page events (no TLS MITM), bounded and "
+    "redacted, and stored as evidence. If the browser is unavailable the "
+    "tool returns browser_unavailable and you should continue with "
+    "http_request.",
     {"action": {"type": "string",
                 "enum": ["goto", "click", "fill", "press", "text", "links",
                          "forms", "eval", "screenshot", "new_tab",
-                         "close_tab", "list_tabs"]},
+                         "close_tab", "list_tabs", "network"]},
      "tab_id": {"type": "string", "description": "Tab to act on (default: your current tab)"},
      "url": {"type": "string"},
      "selector": {"type": "string"},
      "value": {"type": "string"},
      "key": {"type": "string"},
-     "js": {"type": "string"}},
+     "js": {"type": "string"},
+     "limit": {"type": "integer", "description": "Max network records to return (network action)", "default": 50}},
     ["action"])
 
 CODEMODE_SCHEMA = _schema(
