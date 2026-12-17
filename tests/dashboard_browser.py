@@ -136,6 +136,54 @@ def check_insights(page):
     )
 
 
+def check_autonomous(page):
+    dialog = page.locator("#autonomous-dialog")
+    nav = dialog.locator("#autonomous-nav")
+    content = dialog.locator("#autonomous-content")
+    page.get_by_label("Ask about this report").fill("Tampilkan alur agent")
+    page.locator("#chat-send").click()
+    expect(page.locator(".chat-answer").last).to_contain_text("2 recorded tasks")
+    page.reload()
+    page.locator(".chat-answer .source-chip").last.click()
+    expect(dialog).to_be_visible()
+    expect(content).to_contain_text("Recorded flow")
+    expect(content).to_contain_text("Evidence saved")
+    assert not content.locator("button").evaluate_all(
+        "buttons => buttons.some((button) => /start|pause|resume|assign/i.test(button.textContent))"
+    )
+    nav.get_by_text("Work queue").click()
+    expect(content).to_contain_text("Complete")
+    content.get_by_role("button", name="Details", exact=True).first.click()
+    expect(content).to_contain_text("Open latest activity")
+    nav.get_by_text("Checkpoints").click()
+    expect(content.locator(".auto-checkpoint")).to_have_count(6)
+    content.get_by_label("Filter checkpoints").select_option("finding")
+    expect(content.locator(".auto-checkpoint:not([hidden])")).to_have_count(1)
+    content.get_by_text("Open finding").click()
+    expect(dialog).not_to_be_visible()
+    expect(page.locator("#details")).to_contain_text("EVIDENCE")
+    for width in [320, 390, 768, 900, 981, 1440]:
+        page.set_viewport_size({"width": width, "height": 844})
+        page.locator("#autonomous-button").click()
+        for item in nav.locator("button").all():
+            item.click()
+            assert content.evaluate("(el)=>el.scrollWidth<=el.clientWidth"), width
+        page.keyboard.press("Escape")
+    page.locator("#session-switch").click()
+    page.locator(".session-row").filter(has_text="Earlier documentation review").click()
+    expect(page.locator("#session-name")).to_have_text("Earlier documentation review")
+    page.locator("#open-autonomous").click()
+    nav.get_by_text("Work queue").click()
+    expect(content).to_contain_text("No work queue recorded")
+    expect(content).not_to_contain_text("Review dashboard presentation code")
+    page.keyboard.press("Escape")
+    page.locator("#session-switch").click()
+    page.locator(".session-row").filter(has_text="A clearer picture").click()
+    expect(page.locator("#session-name")).to_have_text(
+        "A clearer picture of the codebase."
+    )
+
+
 def check():
     with tempfile.TemporaryDirectory(prefix="lasr-ui-") as tmp:
         db = Path(tmp) / "review.db"
@@ -315,6 +363,7 @@ def check():
 
                 check_review(page, pack)
                 check_insights(page)
+                check_autonomous(page)
                 page.reload()
                 expect(page.locator("#connection")).to_have_text("Connected")
 
