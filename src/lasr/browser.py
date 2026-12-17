@@ -56,6 +56,32 @@ INSTALL_HINT = ("browser tool unavailable: install the optional extra with "
 class BrowserUnavailable(RuntimeError):
     pass
 
+def _ensure_b85_compat() -> None:
+    """Python 3.15 rejects base85 groups with one trailing character.
+
+    fpgen (used by Camoufox) encodes some lookup indices as a single ``!``
+    and expects the older decoder's empty-bytes result. Keep the fallback
+    local to the browser backend so core LASR stays stdlib-only.
+    """
+    import base64
+    import binascii
+    original = base64.b85decode
+    if getattr(original, "_lasr_compat", False):
+        return
+
+    def b85decode(data, *args, **kwargs):
+        try:
+            return original(data, *args, **kwargs)
+        except binascii.Error:
+            text = (data.decode("ascii") if isinstance(data, (bytes, bytearray))
+                    else data)
+            if isinstance(text, str) and len(text) % 5 == 1:
+                return original(text[:-1], *args, **kwargs)
+            raise
+
+    b85decode._lasr_compat = True  # type: ignore[attr-defined]
+    base64.b85decode = b85decode
+
 
 class BrowserPageLimit(RuntimeError):
     pass
@@ -88,6 +114,7 @@ class CamoufoxBackend:
 
     def start(self, scope: Any, identify: tuple[str, str],
               workspace: Path | None = None) -> None:
+        _ensure_b85_compat()
         try:
             from camoufox.sync_api import Camoufox
         except ImportError as exc:

@@ -349,6 +349,28 @@ def test_scope_cli_lists_and_approves_discovered_host(tmp_path):
         "operator confirmed in scope"
 
 
+def test_shell_policy_allows_redirections_heredoc_and_cd():
+    policy = ShellPolicy()
+    scope = HuntScope.build("http://127.0.0.1:9999")
+    identify = ("X-Bug-Bounty", "Ini-Amin")
+    heredoc = (
+        "python3 - <<'EOF'\n"
+        "import re\n"
+        "x = re.findall(r'[\"\\']', 'x')\n"
+        "print(x)\n"
+        "EOF"
+    )
+    for command in (
+        "python3 parse_root.py spill/x.json 2>&1 | head -180",
+        "cd /workspace 2>/dev/null || cd .; ls",
+        "echo hi > out.txt 2>&1",
+        "echo hi &> out.txt",
+        heredoc,
+    ):
+        result = policy.validate(command, scope, identify)
+        assert result.ok, (command, result)
+        assert result.command == command
+
 def test_shell_policy_unit_rewrite_keeps_other_headers():
     policy = ShellPolicy()
     scope = HuntScope.build("http://127.0.0.1:9999")

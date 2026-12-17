@@ -153,6 +153,15 @@ def test_policy_gate_operator_rules_and_counters(tmp_path):
         lab.close()
 
 
+def test_policy_per_path_counter_is_per_host():
+    policy = PolicyGate({"http": {"max_requests_per_path": 1}})
+    first = {"method": "GET", "url": "https://a.test/x"}
+    assert policy.check("http_request", first)[0]
+    policy.record("http_request", first)
+    assert not policy.check("http_request", first)[0]
+    other_host = {"method": "GET", "url": "https://b.test/x"}
+    assert policy.check("http_request", other_host)[0]
+
 def test_policy_gate_defaults_allow_everything_and_total_cap(tmp_path):
     lab = _Lab()
     try:

@@ -91,10 +91,11 @@ class PolicyGate:
                 reasons.append(f"policy requires an identity on {tool}")
             if tool == "http_request":
                 host = parsed.hostname or ""
+                path_key = f"{host}{path}"
                 with self._lock:
                     total = self._total
                     host_count = self._by_host.get(host, 0)
-                    path_count = self._by_path.get(path, 0)
+                    path_count = self._by_path.get(path_key, 0)
                 if self.max_requests_total and total >= self.max_requests_total:
                     reasons.append(
                         f"policy max_requests_total {self.max_requests_total} reached")
@@ -107,7 +108,7 @@ class PolicyGate:
                         and path_count >= self.max_requests_per_path:
                     reasons.append(
                         f"policy max_requests_per_path {self.max_requests_per_path} "
-                        f"reached for {path}")
+                        f"reached for {path_key}")
         return (not reasons), "; ".join(reasons), reasons
 
     def record(self, tool: str, args: dict[str, Any]) -> None:
@@ -118,10 +119,11 @@ class PolicyGate:
         parsed = urlsplit(url)
         host = parsed.hostname or ""
         path = parsed.path or "/"
+        path_key = f"{host}{path}"
         with self._lock:
             self._total += 1
             self._by_host[host] = self._by_host.get(host, 0) + 1
-            self._by_path[path] = self._by_path.get(path, 0) + 1
+            self._by_path[path_key] = self._by_path.get(path_key, 0) + 1
 
     def stats(self) -> dict[str, Any]:
         with self._lock:

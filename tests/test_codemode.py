@@ -209,6 +209,22 @@ def test_output_cap(tmp_path, lab):
     assert blob is not None and len(blob) == 65_536
 
 
+def test_allowed_imports_work_inside_script(tmp_path, lab):
+    executor, _ = make_executor(tmp_path, lab)
+    code = """
+import re
+import json
+from urllib.parse import urlparse
+print(re.findall(r'\\d+', 'a1b2'))
+print(json.dumps({'ok': True}))
+print(urlparse('https://example.test/a').path)
+"""
+    out = executor.execute("execute_code", {"code": code}, CTX)
+    assert out["status"] == "ok", out
+    assert "['1', '2']" in out["stdout"]
+    assert '"ok": true' in out["stdout"]
+    assert "/a" in out["stdout"]
+
 def test_ast_and_secret_guards(tmp_path, lab, monkeypatch):
     executor, store = make_executor(tmp_path, lab)
     out = executor.execute("execute_code", {"code": "import os\nprint(os)"}, CTX)
