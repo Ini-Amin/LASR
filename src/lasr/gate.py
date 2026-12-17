@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from .http_semantics import method_semantics
 from .knowledge import SourceIndex
+from .pacing import HostPacer, ProgramGuidelines
 from .runtime_security import NeverList
 from .secret_hygiene import contains_operator_secret
 from .taint import TaintTracker
@@ -426,7 +427,9 @@ class ExecutionGate:
                  taint: TaintTracker | None = None,
                  source_index: SourceIndex | None = None,
                  identities: Any = None,
-                 policy: Any = None):
+                 policy: Any = None,
+                 pacer: HostPacer | None = None,
+                 guidelines: ProgramGuidelines | None = None):
         if approval_mode not in APPROVAL_MODES:
             raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
         self.store = store
@@ -441,6 +444,9 @@ class ExecutionGate:
         self.source_index = source_index
         self.identities = identities
         self.policy = policy
+        self.pacer = pacer or HostPacer(
+            guidelines or ProgramGuidelines.default(),
+            store=store, run_id=run_id)
         self.kill_switch_path = Path(kill_switch_path) if kill_switch_path else None
         production = scope_is_production(getattr(scope, "allowed_hosts", ()))
         if approval_mode == "allow" and production:
@@ -469,6 +475,25 @@ class ExecutionGate:
             "run_id": self.run_id, "path": str(self.kill_switch_path),
             "tripped": True})
         return self.kill_switch_path
+
+    def _paused_denial(self, tool: str, risk: str, signals: list[dict[str, Any]],
+                       effective: dict[str, Any], host: str,
+                       active_taint: list[dict[str, Any]]) -> GateDecision | None:
+        info = self.pacer.paused(host)
+        if info is None:
+            return None
+        signals.append({
+            "signal": "host_paused", "weight": 0.9,
+            "detail": f"host {host} paused after repeated blocks",
+            "retry_after_seconds": info["retry_after_seconds"],
+            "consecutive_blocks": info["consecutive_blocks"]})
+        return GateDecision(
+            tool, risk, "deny", signals, 1.0, "host_paused",
+            ["wait for the pause to expire or work on another host"],
+            effective, error="host_paused",
+            message=(f"host {host} is paused after repeated blocks; "
+                     f"retry in {info['retry_after_seconds']}s"),
+            taint_labels=active_taint)
 
     def _risk(self, tool: str, args: dict[str, Any]) -> str:
         if tool == "shell":
@@ -677,6 +702,10 @@ class ExecutionGate:
                     message=reason, taint_labels=active_taint)
             signals.append({"signal": "url_strict_and_in_scope", "weight": 0.6,
                             "detail": f"host {parsed.host} approved"})
+            paused = self._paused_denial(tool, risk, signals, effective,
+                                         parsed.host, active_taint)
+            if paused is not None:
+                return paused
             signals.append({"signal": "identify_header_injected", "weight": 0.6,
                             "detail": f"{self.identify[0]} is operator-controlled"})
             semantics = method_semantics(str(args.get("method") or "GET"))
@@ -700,6 +729,10 @@ class ExecutionGate:
                         message=reason, taint_labels=active_taint)
                 signals.append({"signal": "url_strict_and_in_scope", "weight": 0.6,
                                 "detail": f"host {parsed.host} approved"})
+                paused = self._paused_denial(tool, risk, signals, effective,
+                                             parsed.host, active_taint)
+                if paused is not None:
+                    return paused
             signals.append({"signal": "identify_header_shared", "weight": 0.5,
                             "detail": "browser context carries operator header"})
         elif tool == "shell":
@@ -723,6 +756,10 @@ class ExecutionGate:
                             "name": source_entry.name,
                             "source_url": source_entry.source_url,
                             "sha256": source_entry.sha256})
+            paused = self._paused_denial(tool, risk, signals, effective,
+                                         parsed_source.host, active_taint)
+            if paused is not None:
+                return paused
             signals.append({"signal": "identify_header_injected", "weight": 0.6,
                             "detail": f"{self.identify[0]} is operator-controlled"})
         elif tool == "execute_code":

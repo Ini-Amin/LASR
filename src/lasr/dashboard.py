@@ -348,6 +348,11 @@ def _event_summary(event: Any) -> str:
                         ("tool", "disposition", "reason", "approved", "request_id"))[:300]
     if etype == "hunt.steer_applied":
         return f"{payload.get('command', '')} {payload.get('text', '')}"[:300]
+    if etype == "traffic.paused":
+        return (f"host {payload.get('host', '')} paused after "
+                f"{payload.get('consecutive_blocks', '')} blocks "
+                f"(status {payload.get('status', '')}) for "
+                f"{payload.get('pause_seconds', '')}s")[:300]
     return json.dumps(payload, default=str)[:300]
 
 
@@ -419,6 +424,15 @@ def _decision_entry(event: Any) -> dict[str, Any] | None:
             "url": payload.get("url", ""),
             "error": payload.get("error", ""),
         })
+    elif etype == "traffic.paused":
+        entry.update({
+            "host": payload.get("host", ""),
+            "status": payload.get("status"),
+            "consecutive_blocks": payload.get("consecutive_blocks"),
+            "threshold": payload.get("threshold"),
+            "pause_seconds": payload.get("pause_seconds"),
+            "reason": payload.get("reason", ""),
+        })
     else:
         return None
     return entry
@@ -428,6 +442,7 @@ _DECISION_TYPES = {
     "gate.decision", "gate.approval_requested", "gate.approval_decision",
     "gate.kill_switch", "hunt.steer_applied", "hunt.steer_state",
     "hunt.intent_rejected", "hunt.loop_guard", "hunt.scope_denied",
+    "traffic.paused",
 }
 
 
@@ -792,6 +807,7 @@ function renderDecisions(data) {
       d.event_type === 'gate.approval_decision' ? [d.tool, d.approved ? 'approved' : 'denied', d.approver, d.reason].filter(Boolean).join(' ') :
       d.event_type === 'hunt.steer_applied' ? [d.command, d.text, d.by].filter(Boolean).join(' ') :
       d.event_type === 'hunt.scope_denied' ? [d.host, d.url, d.error].filter(Boolean).join(' ') :
+      d.event_type === 'traffic.paused' ? ['host ' + (d.host || ''), 'status ' + (d.status || ''), 'blocks ' + (d.consecutive_blocks || ''), 'paused ' + (d.pause_seconds || '') + 's'].join(' ') :
       [d.title, d.reason_code, d.message, d.tool, d.message].filter(Boolean).join(' ');
     return [d.seq, d.event_type, detail];
   })));

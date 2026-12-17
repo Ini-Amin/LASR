@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing plus optional Tree-sitter lexical frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, optional bubblewrap OS sandbox, loopback traffic-recording proxy |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), and standalone offline finalized-report reader |
@@ -438,9 +438,10 @@ The policy is checked inside the single execution gate, so `http_request`,
 `identity_diff` inner requests, browser navigation, shell, codemode inner
 calls, and every other tool obey it. Denials record `policy_denied` in
 `gate.decision` and return `error: "policy_denied"` with the reason.
-Request caps count allowed HTTP requests only. Honest limit: the policy
-is a static JSON rule set (methods, path globs, tool allow/deny, request
-caps, identity requirement), not a full typed policy engine.
+Request caps count allowed HTTP requests only (including retries).
+Honest limit: the policy is a static JSON rule set (methods, path globs,
+tool allow/deny, request caps, identity requirement, program pacing
+guidelines), not a full typed policy engine.
 
 The canary is deterministic and advisory: `http_request` and browser
 network responses are checked for auth challenges (401/407,
@@ -455,6 +456,73 @@ probing tool calls in a worker intent without a write-back. When the cap
 is reached, further non-write-back calls are blocked with
 `error: "rabbit_hole_cap"` and a `hunt.rabbit_hole` event until the
 worker records a fact or finding with `add_note` or `record_finding`.
+
+### Program-aware pacing, retry/backoff, and block pause
+
+Every HTTP request passes through one per-host pacer inside the single
+execution path (`http_request`, `http_burst`, `identity_diff`, `oob_poll`,
+`fetch_source`, browser `goto`/`new_tab`, and codemode inner calls).
+Defaults are dynamic and polite: a per-host token bucket at 10 req/s
+(burst 5), one concurrent request per host, up to 3 retries on HTTP
+429/503 from `http_request` (including `http_burst`, `identity_diff`,
+and `oob_poll` inner calls) with exponential backoff (1s base, 30s cap),
+`Retry-After` honored (seconds or HTTP-date, capped at 300s), and a
+block circuit breaker that pauses a host for 30s after 3 consecutive
+403/429/503 or WAF canary signals. `fetch_source` and browser navigation
+also pass through the pacer and observe blocks, but do not retry. When a
+host is paused the gate denies new requests with `error: "host_paused"`
+and the operator is notified through the run summary `alerts`, the
+dashboard decision feed (`traffic.paused`), and the planner snapshot.
+
+Operator program guidelines are configured by CLI flags, environment
+variables, or the policy JSON `program` and `http` sections (policy
+values override CLI/config):
+
+```json
+{"program": {"name": "Acme",
+             "scanner_allowed": false,
+             "automation_allowed": false,
+             "guidelines": "Only GET; no fuzzing.",
+             "notes": "Coordinate via #bugbounty before bursts."},
+ "http": {"max_rps": 2, "burst": 2, "max_concurrency": 1,
+          "min_delay_ms": 250, "max_retries": 3,
+          "backoff_base_seconds": 1, "backoff_max_seconds": 30,
+          "respect_retry_after": true, "block_statuses": [403, 429, 503],
+          "block_threshold": 3, "pause_on_block": true,
+          "pause_seconds": 30, "dedupe_window_seconds": 60}}
+```
+
+CLI flags: `--program-name`, `--scanner-allowed/--no-scanner-allowed`,
+`--automation-allowed/--no-automation-allowed`, `--max-rps`, `--burst`,
+`--max-concurrency`, `--min-delay-ms`, `--max-retries`, `--backoff-base`,
+`--backoff-max`, `--block-threshold`, `--pause-on-block/--no-pause-on-block`,
+`--pause-seconds`, `--dedupe-window`, `--program-guidelines`, and
+`--program-notes`. Environment variables: `LASR_MAX_RPS`,
+`LASR_MAX_RETRIES`, `LASR_DEDUPE_WINDOW`, `LASR_PAUSE_ON_BLOCK`,
+`LASR_SCANNER_ALLOWED`, and `LASR_AUTOMATION_ALLOWED`.
+
+When a program disallows scanners or automation, the effective settings
+adapt automatically: `max_rps` is capped at 1, burst and concurrency are
+1, retries are at least 2, and block pausing stays on. Every role prompt
+(single system prompt, planner, and worker) includes the program
+guidelines and tells the agent to stay polite, dedupe endpoints/params,
+prefer a few high-value hypothesis-driven requests, honor `Retry-After`,
+back off on 429/503, and not hammer a host that returned `host_paused`.
+The planner snapshot also lists paused hosts and recent traffic alerts.
+
+Optional GET/HEAD dedupe (`--dedupe-window`, default 0 = off) reuses the
+cached response and evidence hash for identical requests within the
+window and records `http.deduped`; `http_burst` inner requests bypass
+dedupe so a burst is not collapsed. Pacing events are `traffic.block`,
+`traffic.rate_adjusted`, `traffic.paused`, `http.retry`, and
+`http.deduped`; the run summary records `runtime.pacing` and `alerts`.
+
+Honest limits: the pacer is in-process per host, not a distributed rate
+limiter shared across separate runs or processes; pause state is in
+memory and resets on restart; retries cover 429/503 only; the adaptive
+rate halves on blocks and recovers after 5 consecutive successes; the
+identification header is still sent on every request. This is honest
+traffic management, not stealth or fingerprint spoofing.
 
 ### Bounded HTTP burst
 

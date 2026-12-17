@@ -32,6 +32,7 @@ from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           wrap_provider)
 from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
+from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
 from .policy import PolicyGate
 from .proxy import RecordingProxy
 from .runtime_security import NeverList, SandboxLimits
@@ -178,6 +179,24 @@ class HuntConfig:
     source_index_path: str | Path | None = None
     identities_path: str | Path | None = None
     policy_path: str | Path | None = None
+    program_name: str = ""
+    scanner_allowed: bool | None = None
+    automation_allowed: bool | None = None
+    max_rps: float | None = None
+    burst: int | None = None
+    max_concurrency: int | None = None
+    min_delay_ms: float | None = None
+    max_retries: int | None = None
+    backoff_base_seconds: float | None = None
+    backoff_max_seconds: float | None = None
+    respect_retry_after: bool | None = None
+    block_statuses: Any = None
+    block_threshold: int | None = None
+    pause_on_block: bool | None = None
+    pause_seconds: float | None = None
+    dedupe_window_seconds: float | None = None
+    program_guidelines: str = ""
+    program_notes: str = ""
     oob_base: str = ""
     control_dir: str | Path | None = None
     never_list_path: str | Path | None = None
@@ -220,6 +239,37 @@ class HuntConfig:
             env_policy = os.environ.get("LASR_POLICY", "").strip()
             if env_policy:
                 self.policy_path = env_policy
+
+        def _env_opt(name: str) -> str | None:
+            raw = os.environ.get(name, "").strip()
+            return raw or None
+
+        def _env_bool(name: str) -> bool | None:
+            raw = (os.environ.get(name, "") or "").strip().lower()
+            if raw in {"1", "true", "yes", "on"}:
+                return True
+            if raw in {"0", "false", "no", "off"}:
+                return False
+            return None
+
+        if self.max_rps is None:
+            raw = _env_opt("LASR_MAX_RPS")
+            if raw is not None:
+                self.max_rps = float(raw)
+        if self.max_retries is None:
+            raw = _env_opt("LASR_MAX_RETRIES")
+            if raw is not None:
+                self.max_retries = int(raw)
+        if self.dedupe_window_seconds is None:
+            raw = _env_opt("LASR_DEDUPE_WINDOW")
+            if raw is not None:
+                self.dedupe_window_seconds = float(raw)
+        if self.pause_on_block is None:
+            self.pause_on_block = _env_bool("LASR_PAUSE_ON_BLOCK")
+        if self.scanner_allowed is None:
+            self.scanner_allowed = _env_bool("LASR_SCANNER_ALLOWED")
+        if self.automation_allowed is None:
+            self.automation_allowed = _env_bool("LASR_AUTOMATION_ALLOWED")
         if not self.oob_base:
             self.oob_base = os.environ.get("LASR_OOB_BASE", "").strip()
         if self.sandbox_backend is None:
@@ -257,6 +307,20 @@ class HuntConfig:
             raise ValueError("circuit_failure_threshold must be >= 1")
         if self.circuit_cooldown_seconds < 0:
             raise ValueError("circuit_cooldown_seconds must be >= 0")
+        for name in ("max_rps", "min_delay_ms", "backoff_base_seconds",
+                     "backoff_max_seconds", "pause_seconds",
+                     "dedupe_window_seconds"):
+            value = getattr(self, name)
+            if value is not None and value < 0:
+                raise ValueError(f"{name} must be >= 0")
+        for name in ("burst", "max_concurrency"):
+            value = getattr(self, name)
+            if value is not None and value < 1:
+                raise ValueError(f"{name} must be >= 1")
+        for name in ("max_retries", "block_threshold"):
+            value = getattr(self, name)
+            if value is not None and value < 0:
+                raise ValueError(f"{name} must be >= 0")
         if isinstance(self.proxy_port, bool) or not isinstance(self.proxy_port, int) \
                 or not 0 <= self.proxy_port <= 65535:
             raise ValueError("proxy_port must be between 0 and 65535")
@@ -296,6 +360,7 @@ class HuntSummary:
     settlement: dict[str, Any] = field(default_factory=dict)
     provider_health: dict[str, Any] = field(default_factory=dict)
     runtime: dict[str, Any] = field(default_factory=dict)
+    alerts: list[str] = field(default_factory=list)
     resumed_from: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -308,6 +373,7 @@ class HuntSummary:
             "usage_estimated": self.usage_estimated,
             "findings": self.findings, "held_findings": self.held_findings,
             "notes": self.notes, "final_message": self.final_message,
+            "alerts": self.alerts,
             "error": self.error, "elapsed_seconds": round(self.elapsed_seconds, 3),
             "coverage": self.coverage,
             "proof_summary": self.proof_summary,
@@ -387,10 +453,17 @@ class HuntEngine:
             if config.identities_path else None)
         self.policy = (PolicyGate.load(config.policy_path)
                        if config.policy_path else None)
+        self.guidelines = resolve_guidelines(config, self.policy)
+        self.alerts: list[str] = []
+        self.pacer = HostPacer(self.guidelines, store=store,
+                               run_id=self.run_id,
+                               notify=self._on_traffic_alert)
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
                                   scope=self.scope, identify=self.identify,
                                   identities=self.identities,
                                   policy=self.policy,
+                                  pacing_guidelines=self.guidelines,
+                                  pacer=self.pacer,
                                   oob_base=config.oob_base,
                                   codemode_enabled=bool(config.codemode),
                                   codemode_max_inner_calls=config.codemode_max_inner_calls,
@@ -419,11 +492,20 @@ class HuntEngine:
                 never_list=self.never_list, port=config.proxy_port).start()
             self.tools.proxy_url = self.proxy.url
 
+    def _on_traffic_alert(self, alert: dict[str, Any]) -> None:
+        message = (
+            f"OPERATOR ALERT: traffic paused on {alert.get('host')} after "
+            f"{alert.get('consecutive_blocks')} consecutive "
+            f"{alert.get('status')} responses; paused for "
+            f"{alert.get('pause_seconds')}s")
+        self.alerts.append(message)
+
     def _runtime_summary(self) -> dict[str, Any]:
         runtime: dict[str, Any] = {
             "never_list": self.never_list.summary(),
             "sandbox_limits": self.sandbox_limits.to_dict(),
             "sandbox": dict(self.tools.sandbox_info),
+            "pacing": self.pacer.stats(),
             "proxy": None,
         }
         if self.proxy is not None:
@@ -683,6 +765,7 @@ class HuntEngine:
             identify=f"{self.identify[0]}: {self.identify[1]}",
             max_steps=config.max_steps, max_tool_calls=config.max_tool_calls,
             timeout_seconds=int(config.timeout_seconds))
+            + "\n\n" + self.guidelines.prompt_block()
             + source_line
             + (CODEMODE_GUIDANCE if config.codemode else "")}
         restored_messages = (self.resume_state or {}).get("messages") or []
@@ -872,6 +955,7 @@ class HuntEngine:
         summary.degradations = list(self.degrade.events)
         summary.provider_health = provider_health(self.provider)
         summary.runtime = self._runtime_summary()
+        summary.alerts = list(self.alerts)
         summary.elapsed_seconds = time.monotonic() - started
         self._safe_append("hunt.summary", summary.to_dict())
         return summary

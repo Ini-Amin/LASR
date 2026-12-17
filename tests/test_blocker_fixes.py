@@ -56,8 +56,9 @@ def test_bounded_context_cuts_input_chars_vs_old_caps(tmp_path):
     new_summary, new_chars, new_calls = _scripted_hunt(tmp_path / "new")
     assert old_summary.status == new_summary.status == "finished"
     assert old_calls == new_calls == 21  # same turns, fairness unchanged
-    # Report numbers in failure message for the record.
-    assert new_chars < old_chars * 0.45, (
+    # Report numbers in failure message for the record. The fixed program
+    # guideline block adds a small constant to every call, so allow 0.46.
+    assert new_chars < old_chars * 0.46, (
         f"old={old_chars} chars (~{old_chars // 4} tok) "
         f"new={new_chars} chars (~{new_chars // 4} tok)")
 

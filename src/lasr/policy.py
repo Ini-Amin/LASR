@@ -20,6 +20,7 @@ HTTP_TOOLS = {"http_request", "identity_diff", "http_burst", "oob_poll"}
 class PolicyGate:
     def __init__(self, config: dict[str, Any] | None = None):
         cfg = dict(config or {})
+        self.config = cfg
         http = dict(cfg.get("http") or {})
         self.allow_methods = {str(m).upper()
                               for m in (http.get("allow_methods") or [])}

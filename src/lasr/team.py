@@ -37,6 +37,7 @@ from .identities import IdentityJar
 from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
 from .knowledge import SourceIndex
 from .leases import MutationLeaseManager
+from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
 from .policy import PolicyGate
 from .llm import LLMError
 from .dashboard import ControlPlane, SteeringController
@@ -110,6 +111,8 @@ Target: {target}
 In-scope hosts (allowlist, enforced by the runtime): {scope}
 Rounds: at most {max_rounds}. Workers per round run in parallel.
 
+{program_block}
+
 Available skill playbooks (name one in the skill field when it applies):
 {skill_catalog}
 
@@ -138,6 +141,9 @@ In-scope hosts (allowlist, enforced by the runtime): {scope}
 Identification header sent on every HTTP and browser request: {identify}
 Intent: {title}
 Instruction: {instruction}
+
+{program_block}
+
 Specialist role:
 {specialist_block}
 {skill_line}
@@ -409,6 +415,11 @@ class TeamEngine:
             "repair")
         self.policy = (PolicyGate.load(config.policy_path)
                        if config.policy_path else None)
+        self.alerts: list[str] = []
+        self.guidelines = resolve_guidelines(config, self.policy)
+        self.pacer = HostPacer(self.guidelines, store=store,
+                               run_id=self.run_id,
+                               notify=self._on_traffic_alert)
         self.browser = BrowserTool(store=store, run_id=self.run_id, workspace=workspace,
                                    scope=self.scope, identify=self.identify,
                                    backend=browser_backend, backend_factory=browser_factory,
@@ -429,6 +440,7 @@ class TeamEngine:
             store=store, run_id=self.run_id, workspace=workspace,
             scope=self.scope, identify=self.identify, browser=self.browser,
             identities=self.identities, policy=self.policy,
+            pacing_guidelines=self.guidelines, pacer=self.pacer,
             oob_base=config.oob_base,
             codemode_enabled=bool(config.codemode),
             codemode_max_inner_calls=config.codemode_max_inner_calls,
@@ -443,6 +455,17 @@ class TeamEngine:
             source_index=self.source_index,
             lease_manager=MutationLeaseManager(store.path),
             lease_owner="worker")
+        if tool_executor is not None:
+            if getattr(self.tools, "pacer", None) is None:
+                self.tools.pacer = self.pacer
+                if getattr(self.tools, "gate", None) is not None:
+                    self.tools.gate.pacer = self.pacer
+            else:
+                self.pacer = self.tools.pacer
+                self.guidelines = self.pacer.guidelines
+                self.pacer.notify = self._on_traffic_alert
+        if getattr(self.browser, "pacer", None) is None:
+            self.browser.pacer = self.pacer
         if self.resume_state:
             self.tools.findings = [dict(f) for f in self.resume_state["findings"]]
             self.tools.held_findings = [dict(f) for f in self.resume_state["held_findings"]]
@@ -497,7 +520,6 @@ class TeamEngine:
         self.status_path = (Path(config.status_path) if config.status_path
                             else workspace / "lasr-status.json")
         self._budget_ref: _SharedBudget | None = None
-        self.alerts: list[str] = []
         self.admission = IntentAdmission(
             max_intents=config.max_intents,
             max_intents_per_round=config.max_intents_per_round,
@@ -507,11 +529,20 @@ class TeamEngine:
         self.rabbit_holes: list[dict[str, Any]] = []
         self._round_added = 0
 
+    def _on_traffic_alert(self, alert: dict[str, Any]) -> None:
+        message = (
+            f"OPERATOR ALERT: traffic paused on {alert.get('host')} after "
+            f"{alert.get('consecutive_blocks')} consecutive "
+            f"{alert.get('status')} responses; paused for "
+            f"{alert.get('pause_seconds')}s")
+        self.alerts.append(message)
+
     def _runtime_summary(self) -> dict[str, Any]:
         runtime: dict[str, Any] = {
             "never_list": self.never_list.summary(),
             "sandbox_limits": self.sandbox_limits.to_dict(),
             "sandbox": dict(self.tools.sandbox_info),
+            "pacing": self.pacer.stats(),
             "proxy": None,
         }
         if self.proxy is not None:
@@ -861,9 +892,13 @@ class TeamEngine:
             "cells": coverage.get("cells", 0),
             "uncovered": coverage.get("uncovered", [])[:10],
         }
+        traffic = {
+            "paused_hosts": self.pacer.paused_hosts()[:5],
+            "alerts": [dict(alert) for alert in self.pacer.alerts[-5:]],
+        }
         return json.dumps({"intents": intents, "facts": facts, "hints": hints,
                            "reasons": reasons, "findings": findings,
-                           "coverage": coverage_view},
+                           "coverage": coverage_view, "traffic": traffic},
                           indent=1)[:self.config.snapshot_char_cap]
 
     def _planner_round(self, budget: _SharedBudget, round_number: int) -> dict[str, Any]:
@@ -880,6 +915,7 @@ class TeamEngine:
             {"role": "system", "content": self.planner_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
                 scope=", ".join(self.scope.allowed_hosts), max_rounds=config.max_rounds,
+                program_block=self.guidelines.prompt_block(),
                 skill_catalog=self.skills.prompt_catalog(),
                 specialist_catalog=self.specialists.prompt_catalog())},
             {"role": "user", "content":
@@ -1197,6 +1233,7 @@ class TeamEngine:
                 scope=", ".join(self.scope.allowed_hosts),
                 identify=f"{self.identify[0]}: {self.identify[1]}",
                 title=intent.title, instruction=intent.instruction,
+                program_block=self.guidelines.prompt_block(),
                 skill_line=skill_line, skill_block=skill_block,
                 specialist_block=specialist_block, max_steps=config.max_steps,
                 max_tool_calls=config.max_tool_calls_per_intent)
