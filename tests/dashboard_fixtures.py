@@ -1,0 +1,147 @@
+"""Synthetic review data only; no engine, provider, network target or tool run."""
+
+from lasr.store import EventStore
+
+
+def seed_workspace(path):
+    store = EventStore(path)
+
+    def record(kind, **payload):
+        return store.append(kind, {"run_id": "review-current", **payload})
+
+    store.append(
+        "hunt.started",
+        {
+            "run_id": "review-previous",
+            "goal": "Earlier documentation review",
+            "mode": "team",
+        },
+    )
+    store.append(
+        "hunt.note",
+        {
+            "run_id": "review-previous",
+            "role": "planner",
+            "text": "Previous session only.",
+        },
+    )
+    store.append(
+        "hunt.summary",
+        {
+            "run_id": "review-previous",
+            "status": "finished",
+            "final_message": "Earlier review complete.",
+        },
+    )
+    record(
+        "hunt.started",
+        goal="A clearer picture of the codebase.",
+        mode="team",
+        target="local review fixture",
+        planner_model="review-planner",
+        worker_model="review-worker",
+    )
+    record(
+        "hunt.llm_call",
+        role="planner",
+        model="review-planner",
+        content="Let’s bring the review together. Scout has mapped the supplied documentation, Trace is reviewing source structure, and Sage will check the evidence behind the report. Everything below is a synthetic UI fixture.",
+    )
+    record(
+        "hunt.intent_created",
+        id="review-docs",
+        role="planner",
+        title="Map the supplied documentation",
+        specialist="recon",
+        status="pending",
+    )
+    record(
+        "hunt.intent_claimed", intent_id="review-docs", worker_id="worker-1", attempt=1
+    )
+    record(
+        "hunt.specialist_used",
+        intent_id="review-docs",
+        worker_id="worker-1",
+        specialist="recon",
+        title="Recon specialist",
+    )
+    record(
+        "hunt.note",
+        intent_id="review-docs",
+        role="worker",
+        text="The documentation separates architecture, evaluation records, and the review workspace. I’ve recorded those boundaries so the report has a clear structure.",
+    )
+    record(
+        "hunt.intent_completed",
+        intent_id="review-docs",
+        title="Map the supplied documentation",
+        status="done",
+        facts_written=3,
+        result_summary="Documentation map recorded with three supporting references.",
+    )
+    record(
+        "hunt.intent_created",
+        id="review-code",
+        role="planner",
+        title="Review dashboard presentation code",
+        specialist="codeaudit",
+        status="pending",
+    )
+    record(
+        "hunt.intent_claimed", intent_id="review-code", worker_id="worker-1", attempt=1
+    )
+    record(
+        "hunt.specialist_used",
+        intent_id="review-code",
+        worker_id="worker-1",
+        specialist="codeaudit",
+        title="Code audit specialist",
+    )
+    record(
+        "hunt.llm_call",
+        intent_id="review-code",
+        role="worker",
+        model="review-worker",
+        content="The workspace should preserve the reviewer’s context when fresh data arrives. I’m checking empty states, errors, and whether session-specific notes remain attached to the right session.",
+    )
+    record(
+        "hunt.note",
+        intent_id="review-code",
+        role="worker",
+        text="A failed refresh should keep the last successful snapshot and label it stale. The interface should never present old data as a new session.",
+    )
+    record(
+        "hunt.finding",
+        id="review-finding-1",
+        intent_id="review-code",
+        role="worker",
+        title="Refresh failures need a visible state",
+        severity="low",
+        status="confirmed",
+        description="The previous interface kept its old snapshot without telling the reviewer when refreshing failed. This is synthetic review data, not a security finding.",
+        evidence="UI fixture: retained snapshot with an explicit stale-data message.",
+        evidence_sha256="a" * 64,
+        evidence_quote="Showing the last successful snapshot.",
+        verified=True,
+        verification_method="Synthetic UI review",
+    )
+    record(
+        "hunt.intent_completed",
+        intent_id="review-code",
+        title="Review dashboard presentation code",
+        status="done",
+        facts_written=2,
+        result_summary="Presentation review complete; one usability finding recorded.",
+    )
+    record(
+        "hunt.llm_call",
+        role="reviewer",
+        model="review-checker",
+        content="The recorded observation supports the usability finding. Keep the evidence visible beside the conversation, and distinguish a saved session from a currently running process.",
+    )
+    record(
+        "hunt.summary",
+        status="finished",
+        final_message="Review complete. The team recorded a documentation map and one interface finding. Open a finding to inspect its evidence, or select a teammate to follow their contributions.",
+    )
+    store.close()
