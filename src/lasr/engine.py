@@ -145,6 +145,8 @@ class HuntConfig:
     context_char_budget: int = 48_000
     tool_result_char_cap: int = 4_000
     snapshot_char_cap: int = 12_000
+    frontier_limit: int = 10  # top blind-spot cells shown to planner/workers
+    frontier_gate_conclude: bool = True  # veto first planner conclude while frontier open
     status_path: str | Path | None = None  # team mode live status JSON
     mode: str = "team"  # team (planner/worker) | single (v1 loop)
     workers: int = 2
@@ -287,6 +289,8 @@ class HuntConfig:
             raise ValueError("loop_guard_repeats must be at least 2")
         if self.max_no_progress_rounds < 1:
             raise ValueError("max_no_progress_rounds must be positive")
+        if self.frontier_limit < 0:
+            raise ValueError("frontier_limit must be >= 0")
         if self.max_rabbit_hole_calls < 0:
             raise ValueError("max_rabbit_hole_calls must be >= 0")
         if self.reviewer_max_calls < 0:

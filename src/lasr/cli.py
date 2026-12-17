@@ -13,6 +13,8 @@ from .benchmark import benchmark_json
 from .budget import BudgetLedger
 from .context import ContextCompiler
 from .dashboard import ControlPlane, serve_dashboard
+from .defensive import (build_defensive_pack, load_traffic_file,
+                        write_defensive_pack)
 from .delivery import (CompletenessGate, build_delivery, render_markdown,
                        repair_delivery)
 from .demo import run_demo
@@ -109,6 +111,11 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="team mode: identical tool call/error repeats before a loop guard fires")
     hunt.add_argument("--max-no-progress-rounds", type=int, default=2,
                       help="team mode: consecutive rounds with no new facts/findings before stopping")
+    hunt.add_argument("--frontier-limit", type=int, default=10,
+                      help="team mode: top blind-spot frontier cells shown in snapshots")
+    hunt.add_argument("--frontier-gate-conclude", action=argparse.BooleanOptionalAction,
+                      default=True,
+                      help="team mode: veto first planner conclude while frontier open (default on)")
     hunt.add_argument("--max-rabbit-hole-calls", type=int, default=0,
                       help="team mode: probing tool calls without a write-back "
                            "(add_note/record_finding) before further probing is "
@@ -1048,6 +1055,18 @@ def main() -> None:
     replay = sub.add_parser("replay", help="replay a saved context selection record")
     replay.add_argument("record", help="path to a context replay JSON record")
 
+    defensive = sub.add_parser(
+        "defensive-pack",
+        help="build Layer-2 candidate rules from confirmed findings and "
+             "validate them (0 false positives) against legitimate traffic")
+    defensive.add_argument("--db", default="lasr.db", help="SQLite event/evidence database path")
+    defensive.add_argument("--run-id", help="hunt run id (default: latest in the database)")
+    defensive.add_argument("--traffic-file",
+                           help="JSON list of legitimate traffic objects "
+                                "(method, url, headers, body) for 0-FP validation")
+    defensive.add_argument("--out", help="write the defensive pack JSON to this path "
+                                         "(default: print to stdout)")
+
     _add_hunt(sub)
     _add_provider(sub)
     _add_init(sub)
@@ -1153,6 +1172,24 @@ def main() -> None:
     elif args.command == "replay":
         plan = replay_context(args.record, ContextCompiler())
         print(f"Replay matched: {len(plan.selected)} selected, {len(plan.omitted_ids)} omitted, {plan.estimated_tokens} estimated tokens")
+    elif args.command == "defensive-pack":
+        traffic = load_traffic_file(args.traffic_file) if args.traffic_file else []
+        store = EventStore(args.db)
+        try:
+            pack = build_defensive_pack(store, args.run_id,
+                                        legitimate_traffic=traffic)
+            store.append("defensive.pack_built", {
+                "run_id": pack.get("run_id") or args.run_id or "",
+                "summary": pack["summary"],
+                "traffic_file": bool(args.traffic_file)})
+        finally:
+            store.close()
+        if args.out:
+            write_defensive_pack(pack, args.out)
+            print(f"Defensive pack: {pack['summary']['candidates']} candidates, "
+                  f"{pack['summary']['rules_emitted']} rules emitted -> {args.out}")
+        else:
+            print(json.dumps(pack, indent=2, sort_keys=True))
     elif args.command == "status":
         try:
             with open(args.path, encoding="utf-8") as handle:
@@ -1231,6 +1268,8 @@ def main() -> None:
                 require_intent_reason=args.require_intent_reason,
                 loop_guard_repeats=args.loop_guard_repeats,
                 max_no_progress_rounds=args.max_no_progress_rounds,
+                frontier_limit=args.frontier_limit,
+                frontier_gate_conclude=args.frontier_gate_conclude,
                 max_rabbit_hole_calls=args.max_rabbit_hole_calls,
                 reviewer_enabled=not args.no_reviewer,
                 reviewer_max_calls=args.reviewer_max_calls,
