@@ -1,0 +1,1065 @@
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const paths = {
+  workspace: "M3 3h18v18H3zM3 8h18M9 8v13",
+  history: "M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2",
+  team: "M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20v-3c0-3 12-3 12 0v3M16 5a3 3 0 0 1 0 6M17 14c4 0 5 1 5 3v3",
+  help: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9a3 3 0 0 1 6 0c0 2-3 2-3 5M12 17v.1",
+  folder: "M3 7h7l2 2h9v11H3zM3 7V4h7l2 3",
+  chevron: "m9 5 7 7-7 7",
+  refresh:
+    "M20 10A8 8 0 0 0 6 5L3 8M3 3v5h5M4 14a8 8 0 0 0 14 5l3-3M21 21v-5h-5",
+  panel: "M3 3h18v18H3zM15 3v18",
+  search: "M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM15 15l6 6",
+  clock: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2",
+  file: "M5 2h9l5 5v15H5zM14 2v6h5M9 12h6M9 16h6",
+  check: "m5 12 4 4L19 6",
+};
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "text") node.textContent = String(value ?? "");
+    else if (key === "class") node.className = value;
+    else node.setAttribute(key, String(value));
+  }
+  for (const child of children.flat()) if (child != null) node.append(child);
+  return node;
+}
+
+function icon(name) {
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "icon");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", paths[name] || paths.file);
+  svg.append(path);
+  return svg;
+}
+document
+  .querySelectorAll("[data-icon]")
+  .forEach((n) => n.replaceChildren(icon(n.dataset.icon)));
+
+const state = {
+  data: null,
+  runId: new URLSearchParams(location.search).get("run_id") || "",
+  agent: "all",
+  view: "activity",
+  search: "",
+  finding: "",
+  request: null,
+  revision: 0,
+  signature: "",
+  expanded: new Set(),
+  drafts: new Map(),
+};
+const extraAgents = {
+  system: { id: "system", name: "LASR", title: "Session record", mascot: 14 },
+  operator: { id: "operator", name: "You", title: "Operator", mascot: 13 },
+};
+const friendly = (value) => String(value || "").replaceAll("_", " ");
+const statusText = (value) =>
+  ({
+    complete: "Session complete",
+    recorded: "Recorded activity",
+    not_used: "No recorded activity",
+  })[value] || friendly(value);
+const agents = () => state.data?.agents || [];
+const agentFor = (id) =>
+  agents().find((a) => a.id === id) ||
+  extraAgents[id] || { ...extraAgents.system, name: id || "LASR" };
+const mascot = (agent, large = false) =>
+  el("span", {
+    class: `mascot mascot-${Number.isInteger(agent.mascot) && agent.mascot >= 0 && agent.mascot < 16 ? agent.mascot : 15}${large ? " large" : ""}`,
+    "aria-hidden": "true",
+  });
+const tag = (text, tone = "") =>
+  el("span", {
+    class: `tag ${["confirmed", "held", "complete", "high", "critical"].includes(tone) ? tone : ""}`,
+    text,
+  });
+function stamp(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.valueOf())) return el("time", { text: "—" });
+  return el("time", {
+    datetime: date.toISOString(),
+    title: date.toLocaleString(),
+    text: date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+  });
+}
+function button(text, fn, className = "btn") {
+  const node = el("button", { class: className, text });
+  node.addEventListener("click", fn);
+  return node;
+}
+function announce(message) {
+  $("announcement").textContent = message;
+}
+function openDialog(id) {
+  const dialog = $(id);
+  if (!dialog.open) dialog.showModal();
+}
+document
+  .querySelectorAll("[data-close]")
+  .forEach((node) =>
+    node.addEventListener("click", () => node.closest("dialog").close()),
+  );
+document.querySelectorAll("dialog").forEach((dialog) =>
+  dialog.addEventListener("click", (event) => {
+    const r = dialog.getBoundingClientRect();
+    if (
+      event.target === dialog &&
+      (event.clientX < r.left ||
+        event.clientX > r.right ||
+        event.clientY < r.top ||
+        event.clientY > r.bottom)
+    )
+      dialog.close();
+  }),
+);
+
+function empty(title, description, face = agentFor("system")) {
+  return el(
+    "div",
+    { class: "empty-state" },
+    mascot(face),
+    el("h2", { text: title }),
+    el("p", { text: description }),
+  );
+}
+
+function chooseAgent(id) {
+  state.agent = id;
+  state.finding = "";
+  state.view = "activity";
+  state.search = "";
+  $("search").value = "";
+  if ($("team-dialog").open) $("team-dialog").close();
+  render();
+  announce(
+    id === "all"
+      ? "Showing all team activity."
+      : `Showing ${agentFor(id).name}'s recorded activity.`,
+  );
+}
+
+function renderTeam() {
+  $("team-count").textContent = `${agents().length || 13} profiles`;
+  $("activity-count").textContent = state.data?.activity_total || 0;
+  $("all-agents").classList.toggle("active", state.agent === "all");
+  $("all-agents").setAttribute(
+    "aria-current",
+    state.agent === "all" ? "true" : "false",
+  );
+  const rows = [],
+    cards = [];
+  for (const agent of agents()) {
+    const row = el(
+      "button",
+      {
+        class: `agent-row${agent.id === state.agent ? " active" : ""}${!agent.events ? " unused" : ""}`,
+        "aria-label": `${agent.name}, ${agent.title}. ${statusText(agent.status)}`,
+        "aria-current": agent.id === state.agent ? "true" : "false",
+        "data-focus": `agent-${agent.id}`,
+      },
+      mascot(agent),
+      el(
+        "span",
+        { class: "agent-copy" },
+        el("strong", { text: agent.name }),
+        el("small", { text: agent.title }),
+      ),
+      el("span", {
+        class: `status-dot ${agent.status}`,
+        "aria-hidden": "true",
+      }),
+    );
+    row.addEventListener("click", () => chooseAgent(agent.id));
+    rows.push(row);
+    const card = el(
+      "button",
+      {
+        class: "directory-card",
+        "aria-label": `${agent.name}, ${agent.title}`,
+        "data-focus": `directory-${agent.id}`,
+      },
+      mascot(agent),
+      el("strong", { text: agent.name }),
+      el("small", { text: agent.title }),
+      el("small", { text: statusText(agent.status) }),
+      el("span", { class: `status-dot ${agent.status}` }),
+    );
+    card.addEventListener("click", () => chooseAgent(agent.id));
+    cards.push(card);
+  }
+  $("agent-list").replaceChildren(...rows);
+  $("directory").replaceChildren(...cards);
+}
+
+function renderHeader() {
+  const data = state.data;
+  $("session-name").textContent = data?.goal || "Your workspace";
+  $("breadcrumb-session").textContent = data?.run_id || "Session overview";
+  $("run-status").textContent = data?.run_id
+    ? data.finished
+      ? friendly(data.status).toUpperCase()
+      : "RECORDED SESSION"
+    : "NO SESSION";
+  const selected = state.agent === "all" ? null : agentFor(state.agent);
+  $("heading").textContent = selected
+    ? `${selected.name}'s workspace`
+    : data?.goal || "A home for your research team.";
+  $("description").textContent = selected
+    ? selected.description
+    : data?.run_id
+      ? "Follow the team’s recorded work. Keep the evidence in view."
+      : "Your agents, their specialties, and the evidence behind their work.";
+  const meta = [];
+  if (data?.target) meta.push(el("span", {}, icon("folder"), data.target));
+  if (data?.last_event_at)
+    meta.push(
+      el("span", {}, icon("clock"), "Last record ", stamp(data.last_event_at)),
+    );
+  $("session-meta").replaceChildren(...meta);
+  $("findings-count").textContent = data?.findings.length || 0;
+  $("clear-agent").hidden = !selected;
+  $("footer-label").textContent =
+    `Read-only session view${data?.run_id ? " · Original ledger preserved" : ""}`;
+  document.querySelectorAll("[data-view]").forEach((node) => {
+    const active = node.dataset.view === state.view;
+    node.setAttribute("aria-selected", String(active));
+    node.tabIndex = active ? 0 : -1;
+  });
+  $("view").setAttribute("aria-labelledby", `tab-${state.view}`);
+}
+
+function renderActivity() {
+  const data = state.data;
+  if (!data?.run_id) {
+    const intro = empty(
+      "Meet your research team.",
+      "Open an existing session to see real contributions from Atlas, Sage, and LASR’s specialists.",
+    );
+    intro.prepend(
+      el(
+        "div",
+        { class: "empty-team" },
+        ...["planner", "recon", "reviewer"].map((id) => mascot(agentFor(id))),
+      ),
+    );
+    intro.append(button("Explore the team", () => openDialog("team-dialog")));
+    $("view").replaceChildren(intro);
+    return;
+  }
+  const items = data.activity.filter(
+    (item) =>
+      (state.agent === "all" || item.agent_id === state.agent) &&
+      `${item.text} ${item.event_type} ${agentFor(item.agent_id).name}`
+        .toLowerCase()
+        .includes(state.search.toLowerCase()),
+  );
+  $("view-caption").textContent =
+    `${items.length} entries${data.activity_total > data.activity_limit ? ` · Latest ${data.activity_limit} of ${data.activity_total}` : ""} · Recorded activity`;
+  if (!items.length) {
+    $("view").replaceChildren(
+      empty(
+        state.search
+          ? "No matching activity."
+          : "No activity recorded here yet.",
+        state.search
+          ? "Try another search or show all agents."
+          : "This profile is available, but has no matching activity in this session.",
+        agentFor(state.agent),
+      ),
+    );
+    return;
+  }
+  $("view").replaceChildren(
+    ...items.map((item) => {
+      const agent = agentFor(item.agent_id);
+      const body = el(
+        "div",
+        { class: "entry-body" },
+        el(
+          "div",
+          { class: "entry-meta" },
+          el("strong", { text: agent.name }),
+          el("span", { class: "role", text: agent.title }),
+          stamp(item.created_at),
+        ),
+      );
+      if (["message", "note", "summary", "error"].includes(item.kind)) {
+        const expanded = state.expanded.has(item.seq);
+        const long = item.text.length > 850;
+        body.append(
+          el("p", {
+            class: "message-text",
+            text: long && !expanded ? `${item.text.slice(0, 850)}…` : item.text,
+          }),
+        );
+        if (long)
+          body.append(
+            button(
+              expanded ? "Show less" : "Read full entry",
+              () => {
+                if (expanded) state.expanded.delete(item.seq);
+                else state.expanded.add(item.seq);
+                renderView();
+              },
+              "text-button",
+            ),
+          );
+      } else {
+        const finding = data.findings.find((f) => f.id === item.finding_id);
+        const task = agents()
+          .flatMap((a) => a.tasks)
+          .find((t) => t.id === item.intent_id);
+        const card = el(
+          finding ? "button" : "div",
+          { class: `event-card${finding ? "" : " no-click"}` },
+          icon(item.kind === "finding" ? "file" : "check"),
+          el(
+            "div",
+            {},
+            el("span", { class: "event-kind", text: item.kind }),
+            el("strong", {
+              text:
+                item.kind === "assignment"
+                  ? `${agent.title} assigned`
+                  : item.text,
+            }),
+            el("small", {
+              text: task?.title || item.intent_id || "Recorded in this session",
+            }),
+          ),
+          item.status
+            ? tag(
+                friendly(item.status),
+                item.status === "confirmed" ? "confirmed" : "",
+              )
+            : null,
+          finding ? icon("chevron") : null,
+        );
+        if (finding)
+          card.addEventListener("click", () => openFinding(finding.id));
+        body.append(card);
+      }
+      body.append(
+        el("div", {
+          class: "entry-source",
+          text: `#${item.seq} · ${item.event_type}`,
+        }),
+      );
+      return el("article", { class: "activity-entry" }, mascot(agent), body);
+    }),
+  );
+}
+
+function openFinding(id) {
+  state.finding = id;
+  renderDetails();
+  if (matchMedia("(max-width:1100px)").matches) openDialog("detail-dialog");
+  if (state.view === "findings") renderFindings();
+}
+function renderFindings() {
+  const findings = (state.data?.findings || []).filter(
+    (f) =>
+      (state.agent === "all" || f.agent_id === state.agent) &&
+      `${f.title} ${f.description} ${f.status} ${f.severity}`
+        .toLowerCase()
+        .includes(state.search.toLowerCase()),
+  );
+  $("view-caption").textContent =
+    `${findings.length} findings · Status from the session ledger`;
+  if (!findings.length) {
+    $("view").replaceChildren(
+      empty(
+        "No matching findings.",
+        "Findings appear here when they have been recorded in the selected session.",
+      ),
+    );
+    return;
+  }
+  $("view").replaceChildren(
+    ...findings.map((finding) => {
+      const row = el(
+        "button",
+        {
+          class: `finding-row${state.finding === finding.id ? " active" : ""}`,
+          "data-focus": `finding-${finding.id}`,
+          "aria-label": `Inspect ${finding.title}`,
+        },
+        el(
+          "div",
+          { class: "finding-meta" },
+          tag(
+            friendly(finding.status),
+            finding.status === "confirmed" ? "confirmed" : "held",
+          ),
+          tag(finding.severity, finding.severity),
+          el("small", { text: agentFor(finding.agent_id).name }),
+        ),
+        el("h3", { text: finding.title }),
+        el("p", {
+          text:
+            finding.description.slice(0, 170) ||
+            "Open to inspect the recorded evidence.",
+        }),
+      );
+      row.addEventListener("click", () => openFinding(finding.id));
+      return row;
+    }),
+  );
+}
+
+function renderCoverage() {
+  const matrix = state.data?.coverage || {};
+  const rows = (matrix.rows || []).filter((r) =>
+    r.toLowerCase().includes(state.search.toLowerCase()),
+  );
+  $("view-caption").textContent =
+    `${rows.length} assets · Coverage for the entire session`;
+  if (!rows.length) {
+    $("view").replaceChildren(
+      empty(
+        "No matching coverage records.",
+        "Coverage is derived from recorded observations. Empty cells do not indicate a successful test.",
+      ),
+    );
+    return;
+  }
+  const columns = matrix.columns || [];
+  const table = el(
+    "table",
+    {},
+    el("caption", { class: "sr-only", text: "Recorded asset coverage" }),
+    el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        el("th", { scope: "col", text: "Asset" }),
+        ...columns.map((c) => el("th", { scope: "col", text: friendly(c) })),
+      ),
+    ),
+    el(
+      "tbody",
+      {},
+      ...rows.map((row) =>
+        el(
+          "tr",
+          {},
+          el("td", { text: row }),
+          ...columns.map((column) => {
+            const status = matrix.cells?.[row]?.[column]?.status || "untested";
+            return el("td", {
+              class: `cell-${["tested", "finding", "blocked"].includes(status) ? status : "untested"}`,
+              text: status,
+            });
+          }),
+        ),
+      ),
+    ),
+  );
+  $("view").replaceChildren(
+    el(
+      "div",
+      {
+        class: "table-scroll",
+        tabindex: "0",
+        "aria-label": "Scrollable coverage table",
+      },
+      table,
+    ),
+    el("p", {
+      class: "coverage-key",
+      text: "Tested = an observation was recorded. Finding = a finding was linked. Blocked = work was blocked. Untested = no test record. These labels are not independent verification.",
+    }),
+  );
+}
+
+const noteKey = () => `lasr:review-notes:v1:${state.data?.run_id || ""}`;
+function readNotes() {
+  try {
+    const raw = localStorage.getItem(noteKey());
+    if (raw === null) return { notes: [], error: "" };
+    const parsed = JSON.parse(raw);
+    if (
+      !Array.isArray(parsed) ||
+      parsed.length > 50 ||
+      parsed.some(
+        (n) =>
+          !n ||
+          typeof n.id !== "string" ||
+          typeof n.text !== "string" ||
+          n.text.length > 6000 ||
+          typeof n.at !== "string",
+      )
+    )
+      throw new Error("Invalid note data");
+    return { notes: parsed, error: "" };
+  } catch {
+    return {
+      notes: [],
+      error:
+        "Saved notes could not be read. Check browser storage access; existing data has not been replaced.",
+    };
+  }
+}
+function writeNotes(notes) {
+  try {
+    localStorage.setItem(noteKey(), JSON.stringify(notes));
+    return true;
+  } catch {
+    return false;
+  }
+}
+function renderNotes() {
+  $("view-caption").textContent =
+    "Your private review notes · Stored in this browser";
+  if (!state.data?.run_id) {
+    $("view").replaceChildren(
+      empty(
+        "Choose a session first.",
+        "Notes are saved separately for each recorded session.",
+      ),
+    );
+    return;
+  }
+  const runId = state.data.run_id;
+  const { notes, error } = readNotes();
+  const form = el("form", { class: "note-form" });
+  const textarea = el("textarea", {
+    id: "review-note",
+    maxlength: "6000",
+    placeholder: "Keep a question, observation, or follow-up for this report…",
+  });
+  textarea.value = state.drafts.get(runId) || "";
+  textarea.addEventListener("input", () =>
+    state.drafts.set(runId, textarea.value),
+  );
+  const notice = el("p", { class: "inline-error", role: "alert", text: error });
+  notice.hidden = !error;
+  const submit = el("button", {
+    type: "submit",
+    class: "btn primary",
+    text: "Save note",
+  });
+  submit.disabled = Boolean(error) || notes.length >= 50;
+  form.append(
+    el("label", { for: "review-note", text: "Leave a note for yourself" }),
+    textarea,
+    notice,
+    el(
+      "div",
+      { class: "form-foot" },
+      el("small", {
+        text: `${notes.length}/50 notes · Not sent to agents or models`,
+      }),
+      submit,
+    ),
+  );
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = textarea.value.trim();
+    if (!text) {
+      textarea.focus();
+      return;
+    }
+    // Re-read just before writing instead of saving a stale render-time copy.
+    const current = readNotes();
+    if (current.error || current.notes.length >= 50) {
+      notice.hidden = false;
+      notice.textContent =
+        current.error || "This session has reached its 50-note limit.";
+      return;
+    }
+    const note = {
+      id: crypto.randomUUID(),
+      text,
+      at: new Date().toISOString(),
+    };
+    if (!writeNotes([...current.notes, note])) {
+      notice.hidden = false;
+      notice.textContent =
+        "The note could not be saved. Your draft is still here; check available browser storage.";
+      return;
+    }
+    state.drafts.delete(runId);
+    renderNotes();
+    announce("Review note saved in this browser.");
+    $("review-note").focus();
+  });
+  const rendered = notes
+    .filter((n) => n.text.toLowerCase().includes(state.search.toLowerCase()))
+    .slice()
+    .reverse()
+    .map((note) => {
+      const remove = button(
+        "Delete",
+        () => {
+          if (!confirm("Delete this saved review note?")) return;
+          const current = readNotes();
+          if (
+            current.error ||
+            !writeNotes(current.notes.filter((n) => n.id !== note.id))
+          ) {
+            notice.hidden = false;
+            notice.textContent =
+              current.error || "The note could not be deleted.";
+            return;
+          }
+          renderNotes();
+          announce("Review note deleted.");
+        },
+        "text-button",
+      );
+      return el(
+        "article",
+        { class: "saved-note" },
+        el("p", { text: note.text }),
+        el("footer", {}, stamp(note.at), remove),
+      );
+    });
+  $("view").replaceChildren(form, ...rendered);
+}
+
+function section(title, ...children) {
+  return el(
+    "section",
+    { class: "detail-section" },
+    el("h3", { class: "section-label", text: title }),
+    ...children,
+  );
+}
+function stats(left, right) {
+  return el(
+    "div",
+    { class: "stats-grid" },
+    ...[left, right].map(([value, label]) =>
+      el(
+        "div",
+        { class: "stat" },
+        el("strong", { text: value }),
+        el("small", { text: label }),
+      ),
+    ),
+  );
+}
+function detailsList(rows) {
+  return el(
+    "dl",
+    { class: "detail-list" },
+    ...rows.map(([label, value]) =>
+      el(
+        "div",
+        {},
+        el("dt", { text: label }),
+        el("dd", { text: value || "Not recorded" }),
+      ),
+    ),
+  );
+}
+
+function buildDetails() {
+  const finding = state.data?.findings.find((f) => f.id === state.finding);
+  const frag = document.createDocumentFragment();
+  if (finding) {
+    frag.append(
+      button(
+        "← Back to profile",
+        () => {
+          state.finding = "";
+          renderDetails();
+        },
+        "text-button",
+      ),
+      section(
+        "FINDING DETAILS",
+        el("h2", { text: finding.title }),
+        el("p", { class: "detail-note", text: finding.description }),
+      ),
+      section(
+        "RECORDED STATUS",
+        detailsList([
+          ["Status", friendly(finding.status)],
+          ["Severity", finding.severity],
+          ["Attributed to", agentFor(finding.agent_id).name],
+          ["Verification method", finding.verification_method],
+          ["Duplicate count", String(finding.duplicate_count || 0)],
+        ]),
+      ),
+      section(
+        "EVIDENCE",
+        el("pre", {
+          class: "evidence-text",
+          text:
+            finding.evidence_quote ||
+            finding.evidence ||
+            "No evidence text was recorded.",
+        }),
+        el("p", { class: "detail-note", text: "Evidence digest" }),
+        el("pre", {
+          class: "evidence-text",
+          text: finding.evidence_sha256 || "No digest recorded.",
+        }),
+      ),
+      el("p", {
+        class: "detail-note",
+        text: "A displayed status is a recorded claim, not a new verification. This review view does not replay requests.",
+      }),
+    );
+    return frag;
+  }
+  const selected = state.agent === "all" ? null : agentFor(state.agent);
+  if (selected) {
+    frag.append(
+      el(
+        "section",
+        { class: "profile-card" },
+        mascot(selected),
+        el("h2", { text: selected.name }),
+        el("p", { class: "specialty", text: selected.title }),
+        tag(
+          statusText(selected.status),
+          selected.status === "complete" ? "complete" : "",
+        ),
+        el("p", { text: selected.description }),
+      ),
+      section(
+        "SESSION CONTRIBUTIONS",
+        stats(
+          [selected.messages || 0, "Activity entries"],
+          [selected.tasks?.length || 0, "Recorded tasks"],
+        ),
+      ),
+      section(
+        "PROFILE",
+        detailsList([
+          ["Runtime key", selected.id],
+          [
+            "Type",
+            selected.kind === "specialist"
+              ? "Worker specialist profile"
+              : "Runtime role",
+          ],
+          ["Model", selected.model],
+          ["Worker slots", selected.workers?.join(", ")],
+        ]),
+      ),
+      el("p", {
+        class: "detail-note",
+        text: "A mascot represents a role or specialist profile. Worker slots may be shared; this is not a process-health indicator.",
+      }),
+    );
+    if (selected.tasks?.length)
+      frag.append(
+        section(
+          "RECORDED TASKS",
+          ...selected.tasks.map((task) =>
+            el(
+              "div",
+              { class: "detail-task" },
+              el("p", { text: task.title }),
+              el("small", {
+                text: `${friendly(task.status)} · ${task.facts_written} facts`,
+              }),
+            ),
+          ),
+        ),
+      );
+  } else {
+    const count = state.data?.counts || {};
+    frag.append(
+      el(
+        "section",
+        { class: "profile-card overview-card" },
+        mascot(agentFor("planner")),
+        el("h2", { text: "Meet your team." }),
+        el("p", {
+          class: "specialty",
+          text: "Specialists, with a little personality.",
+        }),
+        el(
+          "div",
+          { class: "overview-avatars" },
+          ...["recon", "reviewer", "codeaudit"].map((id) =>
+            mascot(agentFor(id)),
+          ),
+        ),
+        el("p", {
+          text: "Select a teammate to explore their specialty, recorded tasks, and contributions.",
+        }),
+      ),
+      section(
+        "SESSION AT A GLANCE",
+        stats(
+          [count.findings_confirmed || 0, "Confirmed in ledger"],
+          [count.findings_held || 0, "Awaiting evidence"],
+        ),
+      ),
+      section(
+        "WORKSPACE",
+        detailsList([
+          ["Mode", state.data?.mode || "No session"],
+          [
+            "Profiles with activity",
+            `${agents().filter((a) => a.events).length} / ${agents().length}`,
+          ],
+          ["Recorded events", String(count.events || 0)],
+          ["Activity shown", String(state.data?.activity.length || 0)],
+        ]),
+      ),
+      el("p", {
+        class: "detail-note",
+        text: "Everything here comes from the session ledger. Select a finding to inspect its evidence alongside the team’s activity.",
+      }),
+    );
+  }
+  return frag;
+}
+function renderDetails() {
+  $("details").replaceChildren(buildDetails());
+  $("mobile-details").replaceChildren(buildDetails());
+  $("detail-title").textContent = state.finding
+    ? "Finding details"
+    : state.agent === "all"
+      ? "Session details"
+      : `${agentFor(state.agent).name} · Profile`;
+}
+
+function renderView() {
+  if (state.view === "findings") renderFindings();
+  else if (state.view === "coverage") renderCoverage();
+  else if (state.view === "notes") renderNotes();
+  else renderActivity();
+}
+function renderSessions() {
+  const query = $("session-search").value.toLowerCase();
+  const sessions = (state.data?.sessions || []).filter((s) =>
+    `${s.title} ${s.id}`.toLowerCase().includes(query),
+  );
+  $("sessions-list").replaceChildren(
+    ...sessions.map((session) => {
+      const row = el(
+        "button",
+        { class: "session-row" },
+        icon("folder"),
+        el(
+          "div",
+          {},
+          el("strong", { text: session.title }),
+          el("small", { text: `${session.id} · ${session.events} events` }),
+        ),
+        tag(friendly(session.status)),
+      );
+      row.addEventListener("click", () => {
+        $("sessions-dialog").close();
+        state.runId = session.id;
+        state.agent = "all";
+        state.finding = "";
+        state.search = "";
+        state.view = "activity";
+        $("search").value = "";
+        state.expanded.clear();
+        const url = new URL(location.href);
+        url.searchParams.set("run_id", session.id);
+        history.replaceState(null, "", url);
+        refresh(true);
+      });
+      return row;
+    }),
+  );
+  if (!sessions.length)
+    $("sessions-list").append(
+      el("p", {
+        class: "dialog-intro",
+        text: "No matching sessions in this ledger.",
+      }),
+    );
+  if (state.data?.sessions_total > 100)
+    $("sessions-list").append(
+      el("p", {
+        class: "detail-note",
+        text: `Showing the latest 100 of ${state.data.sessions_total} sessions.`,
+      }),
+    );
+}
+function render() {
+  const active = document.activeElement;
+  const focused = active?.dataset.focus;
+  const inputId = active?.matches("input, textarea") ? active.id : "";
+  const selection =
+    inputId && active.selectionStart != null
+      ? [active.selectionStart, active.selectionEnd]
+      : null;
+  renderTeam();
+  renderHeader();
+  renderView();
+  renderDetails();
+  if ($("sessions-dialog").open) renderSessions();
+  if (focused)
+    [...document.querySelectorAll("[data-focus]")]
+      .find((n) => n.dataset.focus === focused)
+      ?.focus({ preventScroll: true });
+  if (inputId && $(inputId)) {
+    $(inputId).focus({ preventScroll: true });
+    if (selection) $(inputId).setSelectionRange(...selection);
+  }
+}
+
+function connection(text, status) {
+  $("connection").textContent = text;
+  $("connection").dataset.state = status;
+}
+async function refresh(changingSession = false) {
+  const revision = ++state.revision;
+  state.request?.abort();
+  const controller = new AbortController();
+  state.request = controller;
+  const timeout = setTimeout(() => controller.abort("timeout"), 10000);
+  $("refresh").disabled = true;
+  if (changingSession) {
+    // Clear the previous run immediately; a failed switch must not mislabel old data.
+    state.data = null;
+    state.signature = "";
+    render();
+    $("view").replaceChildren(
+      el("div", {
+        class: "loading-state",
+        text: "Reading the selected session…",
+      }),
+    );
+    connection("Loading session…", "loading");
+  }
+  try {
+    const query = state.runId
+      ? `?run_id=${encodeURIComponent(state.runId)}`
+      : "";
+    const response = await fetch(`/api/workspace${query}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (revision !== state.revision) return;
+    if (
+      !Array.isArray(data.agents) ||
+      !Array.isArray(data.activity) ||
+      !Array.isArray(data.findings)
+    )
+      throw new Error("Invalid workspace response");
+    const signature = JSON.stringify([
+      data.run_id,
+      data.last_seq,
+      data.sessions.map((s) => s.last_seq),
+    ]);
+    state.data = data;
+    if (state.agent !== "all" && !agents().some((a) => a.id === state.agent))
+      state.agent = "all";
+    $("error-banner").hidden = true;
+    connection("Connected", "connected");
+    if (signature !== state.signature) {
+      state.signature = signature;
+      render();
+    }
+  } catch (error) {
+    if (revision !== state.revision) return;
+    connection(state.data ? "Stale data" : "Disconnected", "error");
+    $("error-banner").hidden = false;
+    $("error-text").textContent = state.data
+      ? "Could not refresh. Showing the last successful snapshot."
+      : "Could not read the session. Check that the local dashboard is available.";
+    if (!state.data)
+      $("view").replaceChildren(
+        empty(
+          "The session is unavailable.",
+          "Reconnect to the local dashboard, then try again.",
+        ),
+      );
+  } finally {
+    clearTimeout(timeout);
+    if (revision === state.revision) {
+      state.request = null;
+      $("refresh").disabled = false;
+    }
+  }
+}
+
+$("all-agents").addEventListener("click", () => chooseAgent("all"));
+$("clear-agent").addEventListener("click", () => chooseAgent("all"));
+$("home").addEventListener("click", () => chooseAgent("all"));
+for (const id of ["directory-button", "mobile-team"])
+  $(id).addEventListener("click", () => openDialog("team-dialog"));
+for (const id of ["sessions-button", "session-switch"])
+  $(id).addEventListener("click", () => {
+    renderSessions();
+    openDialog("sessions-dialog");
+  });
+$("session-search").addEventListener("input", renderSessions);
+$("help-button").addEventListener("click", () => openDialog("help-dialog"));
+$("open-details").addEventListener("click", () => openDialog("detail-dialog"));
+$("search").addEventListener("input", () => {
+  state.search = $("search").value;
+  renderView();
+});
+for (const id of ["refresh", "retry"])
+  $(id).addEventListener("click", () => refresh());
+document.querySelectorAll("[data-view]").forEach((tab) =>
+  tab.addEventListener("click", () => {
+    state.view = tab.dataset.view;
+    state.search = "";
+    $("search").value = "";
+    renderHeader();
+    renderView();
+  }),
+);
+document
+  .querySelector("[role=tablist]")
+  .addEventListener("keydown", (event) => {
+    const tabs = [...document.querySelectorAll("[data-view]")];
+    const index = tabs.indexOf(document.activeElement);
+    if (
+      index < 0 ||
+      !["ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)
+    )
+      return;
+    event.preventDefault();
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? tabs.length - 1
+          : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) %
+            tabs.length;
+    tabs[next].click();
+    tabs[next].focus();
+  });
+document.addEventListener("keydown", (event) => {
+  if (
+    event.key === "/" &&
+    !document.querySelector("dialog[open]") &&
+    !event.target.closest("input, textarea, [contenteditable=true]")
+  ) {
+    event.preventDefault();
+    $("search").focus();
+  }
+});
+window.addEventListener("storage", (event) => {
+  if (event.key === noteKey() && state.view === "notes") renderNotes();
+});
+window.addEventListener("pagehide", () => state.request?.abort());
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !state.request) refresh();
+});
+await refresh();
+setInterval(() => {
+  if (
+    !document.hidden &&
+    !state.request &&
+    !document.querySelector("dialog[open]")
+  )
+    refresh();
+}, 5000);

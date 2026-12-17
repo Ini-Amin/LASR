@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>LASR · Agent workspace</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/assets/workspace.css" />
+    <script type="module" src="/assets/workspace.mjs"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#content">Skip to workspace</a>
+    <div class="app-shell">
+      <nav class="rail" aria-label="Main navigation">
+        <a href="/" class="brand" aria-label="LASR home"
+          ><svg viewBox="0 0 32 32" aria-hidden="true">
+            <path
+              d="M5 5h8v16h14v6H5zM18 5h9v10h-9z"
+              fill="currentColor"
+            /></svg
+        ></a>
+        <button
+          class="rail-button selected"
+          id="home"
+          aria-label="Workspace"
+          title="Workspace"
+        >
+          <span data-icon="workspace"></span>
+        </button>
+        <button
+          class="rail-button"
+          id="sessions-button"
+          aria-label="Session history"
+          title="Session history"
+        >
+          <span data-icon="history"></span>
+        </button>
+        <button
+          class="rail-button"
+          id="directory-button"
+          aria-label="Agent directory"
+          title="Agent directory"
+        >
+          <span data-icon="team"></span>
+        </button>
+        <div class="rail-bottom">
+          <button
+            class="rail-button"
+            id="help-button"
+            aria-label="Workspace help"
+            title="Workspace help"
+          >
+            <span data-icon="help"></span></button
+          ><span class="operator" title="Local workspace">L</span>
+        </div>
+      </nav>
+      <aside class="team-sidebar" aria-label="Team">
+        <div class="sidebar-brand">
+          LASR<span class="version">WORKSPACE</span>
+        </div>
+        <button class="session-switch" id="session-switch">
+          <span data-icon="folder"></span
+          ><span
+            ><strong id="session-name">Your workspace</strong
+            ><small>Browse session history</small></span
+          ><span data-icon="chevron"></span>
+        </button>
+        <div class="section-label">
+          YOUR TEAM <span id="team-count">13 profiles</span>
+        </div>
+        <button id="all-agents" class="all-agents active">
+          <span class="team-symbol" data-icon="team"></span
+          ><span>Team activity</span
+          ><span id="activity-count" class="count">0</span>
+        </button>
+        <div id="agent-list" class="agent-list"></div>
+        <div class="sidebar-foot">
+          <span class="tiny-dot"></span>
+          <div>
+            <strong>One team. Distinct specialties.</strong>
+            <p>Profiles follow LASR's recorded roles.</p>
+          </div>
+        </div>
+      </aside>
+      <div class="workspace">
+        <header class="topbar">
+          <div class="breadcrumb">
+            <button
+              id="mobile-team"
+              class="icon-button mobile-only"
+              aria-label="Choose an agent"
+            >
+              <span data-icon="team"></span></button
+            ><span>Workspace</span><span class="divider">/</span
+            ><strong id="breadcrumb-session">Session overview</strong>
+          </div>
+          <div class="top-actions">
+            <span id="connection" class="connection" role="status"
+              >Connecting…</span
+            ><button
+              id="refresh"
+              class="icon-button"
+              aria-label="Refresh session"
+              title="Refresh"
+            >
+              <span data-icon="refresh"></span></button
+            ><button
+              id="open-details"
+              class="icon-button details-toggle"
+              aria-label="Open details"
+              title="Details"
+            >
+              <span data-icon="panel"></span>
+            </button>
+          </div>
+        </header>
+        <div id="error-banner" class="error-banner" role="alert" hidden>
+          <span id="error-text"></span><button id="retry">Try again</button>
+        </div>
+        <div class="workspace-body">
+          <main id="content" tabindex="-1" aria-label="LASR live dashboard">
+            <section class="session-heading">
+              <div class="eyebrow">
+                <span class="accent-line"></span> AGENT WORKSPACE
+                <span id="run-status" class="tag">NO SESSION</span>
+              </div>
+              <h1 id="heading">A home for your research team.</h1>
+              <p id="description">
+                Your agents, their specialties, and the evidence behind their
+                work.
+              </p>
+              <div id="session-meta" class="session-meta"></div>
+            </section>
+            <div class="workspace-toolbar">
+              <div class="tabs" role="tablist" aria-label="Session views">
+                <button
+                  role="tab"
+                  id="tab-activity"
+                  aria-selected="true"
+                  aria-controls="view"
+                  data-view="activity"
+                >
+                  Activity
+                </button>
+                <button
+                  role="tab"
+                  id="tab-findings"
+                  aria-selected="false"
+                  tabindex="-1"
+                  aria-controls="view"
+                  data-view="findings"
+                >
+                  Findings <span id="findings-count">0</span>
+                </button>
+                <button
+                  role="tab"
+                  id="tab-coverage"
+                  aria-selected="false"
+                  tabindex="-1"
+                  aria-controls="view"
+                  data-view="coverage"
+                >
+                  Coverage
+                </button>
+                <button
+                  role="tab"
+                  id="tab-notes"
+                  aria-selected="false"
+                  tabindex="-1"
+                  aria-controls="view"
+                  data-view="notes"
+                >
+                  Notes
+                </button>
+              </div>
+              <label class="search"
+                ><span data-icon="search"></span
+                ><input
+                  id="search"
+                  type="search"
+                  placeholder="Search this view"
+                  aria-label="Search this view"
+                  maxlength="200"
+                /><kbd>/</kbd></label
+              >
+            </div>
+            <div class="feed-meta">
+              <span id="view-caption">Recorded session activity</span
+              ><button id="clear-agent" class="text-button" hidden>
+                Show all agents <span aria-hidden="true">×</span>
+              </button>
+            </div>
+            <section
+              id="view"
+              role="tabpanel"
+              aria-labelledby="tab-activity"
+              tabindex="0"
+            >
+              <div class="loading-state">
+                <span class="loading-dot"></span> Reading the session ledger…
+              </div>
+            </section>
+            <div class="workspace-footer">
+              <span class="tiny-dot"></span
+              ><span id="footer-label">Read-only session view</span
+              ><span class="footer-key">/ to search · Esc to close</span>
+            </div>
+          </main>
+          <aside class="inspector" aria-label="Selected details">
+            <div class="inspector-label">
+              WORKSPACE DETAILS <span data-icon="panel"></span>
+            </div>
+            <div id="details"></div>
+          </aside>
+        </div>
+      </div>
+    </div>
+    <dialog id="sessions-dialog" aria-labelledby="sessions-title">
+      <div class="dialog-head">
+        <div>
+          <span class="eyebrow">YOUR WORKSPACE</span>
+          <h2 id="sessions-title">Session history</h2>
+        </div>
+        <button
+          class="icon-button"
+          data-close
+          aria-label="Close session history"
+        >
+          ×
+        </button>
+      </div>
+      <label class="search dialog-search"
+        ><span data-icon="search"></span
+        ><input
+          id="session-search"
+          type="search"
+          placeholder="Find a session…"
+          aria-label="Search session history"
+      /></label>
+      <div id="sessions-list"></div>
+    </dialog>
+    <dialog id="team-dialog" aria-labelledby="team-title">
+      <div class="dialog-head">
+        <div>
+          <span class="eyebrow">MEET THE TEAM</span>
+          <h2 id="team-title">Every specialty has a face.</h2>
+        </div>
+        <button
+          class="icon-button"
+          data-close
+          aria-label="Close agent directory"
+        >
+          ×
+        </button>
+      </div>
+      <p class="dialog-intro">
+        Atlas coordinates, Sage reviews, and specialist profiles are used by
+        LASR's worker pool. Select a profile to explore its recorded
+        contributions.
+      </p>
+      <div id="directory" class="directory-grid"></div>
+    </dialog>
+    <dialog id="detail-dialog" aria-labelledby="detail-title">
+      <div class="dialog-head">
+        <h2 id="detail-title">Session details</h2>
+        <button class="icon-button" data-close aria-label="Close details">
+          ×
+        </button>
+      </div>
+      <div id="mobile-details"></div>
+    </dialog>
+    <dialog id="help-dialog" aria-labelledby="help-title">
+      <div class="dialog-head">
+        <h2 id="help-title">Make the workspace yours.</h2>
+        <button class="icon-button" data-close aria-label="Close help">
+          ×
+        </button>
+      </div>
+      <div class="help-copy">
+        <p>
+          Select a mascot to see its profile and contributions. Open a finding
+          to inspect the recorded evidence, or use session history to revisit
+          earlier work.
+        </p>
+        <p>
+          <strong>Status reflects the ledger.</strong> A connected dashboard
+          does not mean an agent is currently running. Specialist profiles can
+          share worker slots.
+        </p>
+        <p>
+          <strong>Notes stay in this browser.</strong> They are your review
+          notes, not messages to an agent. They are never sent to a model or
+          used as instructions.
+        </p>
+        <p>
+          Activity shows the latest 300 recorded entries. Text is rendered as
+          plain text, and the review copy is redacted without changing the
+          original ledger.
+        </p>
+        <p>
+          Keyboard: <kbd>/</kbd> search, arrow keys change tabs,
+          <kbd>Esc</kbd> closes dialogs.
+        </p>
+        <a class="classic-link" href="/classic"
+          >Open the existing control dashboard
+          <span aria-hidden="true">↗</span></a
+        >
+      </div>
+    </dialog>
+    <div
+      id="announcement"
+      class="sr-only"
+      role="status"
+      aria-live="polite"
+    ></div>
+  </body>
+</html>
