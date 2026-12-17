@@ -29,6 +29,7 @@ from urllib.parse import parse_qsl, urlsplit
 from .codemode_child import check_script
 from .blackboard import Blackboard, BlackboardError
 from .canary import detect_canary
+from .oob import OobCorrelator
 from .finding_policy import normalize_stubbed, validate_finding_controls
 from .gate import ExecutionGate, HostRegistry, ShellPolicy
 from .knowledge import (MAX_SOURCE_BYTES, chunk_text, detect_install_suggestion,
@@ -150,6 +151,25 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "follow_redirects": {"type": "boolean", "default": True},
              "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
              "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536}},
+            ["url"]),
+    _schema("oob_issue",
+            "Issue a unique out-of-band callback token and URL for a payload "
+            "(requires operator --oob-base / LASR_OOB_BASE). The token is "
+            "recorded as oob.token evidence; the target cannot trigger polling.",
+            {"label": {"type": "string",
+                       "description": "Optional label tying the token to a payload or finding"}},
+            []),
+    _schema("oob_poll",
+            "Fetch an operator-supplied OOB interaction feed with GET through "
+            "the same gate, scope, policy, identification header, and evidence "
+            "path as http_request, then correlate known OOB tokens found in "
+            "the feed. Records oob.poll and oob.interaction events. Correlation "
+            "is substring matching, not a verdict.",
+            {"url": {"type": "string",
+                     "description": "Absolute http(s) URL of the OOB interaction feed"},
+             "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+             "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
+             "max_bytes": {"type": "integer", "description": "Feed body cap", "default": 65536}},
             ["url"]),
     _schema("shell",
             "Run a shell command in the per-run workspace (operator-trusted). "
@@ -285,6 +305,7 @@ CODEMODE_SCHEMA = _schema(
     "Run a short Python script that calls LASR tools as functions: "
     "http_request(method, url, headers=None, body=None, identity=None), "
     "identity_diff(url, identities=None, method='GET', headers=None, body=None), "
+    "oob_issue(label=''), oob_poll(url, headers=None, timeout=30, max_bytes=65536), "
     "read_file(path), write_file(path, content), "
     "record_finding(title, severity, ...), add_note(text, category='note', kind=None, ...), "
     "search_trace(query='', tool='', intent_id='', kind='', limit=10, max_snippet=400), "
@@ -355,7 +376,8 @@ def finding_fingerprint(finding: dict[str, Any]) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
-UNTRUSTED_TOOLS = {"http_request", "shell", "read_file", "browser", "fetch_source"}
+UNTRUSTED_TOOLS = {"http_request", "shell", "read_file", "browser", "fetch_source",
+                   "oob_poll"}
 """Tools whose results carry target-controlled content: data, not instructions."""
 
 _DECEPTION_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
@@ -444,6 +466,8 @@ class ToolExecutor:
     source_index: Any = None
     identities: Any = None
     policy: Any = None
+    oob_base: str = ""
+    oob: Any = None
     approval_mode: str = "auto"
     approval_timeout: float = 30.0
     approver: Any = None
@@ -496,6 +520,8 @@ class ToolExecutor:
             self.policy = getattr(self.gate, "policy", None)
         elif getattr(self.gate, "policy", None) is None:
             self.gate.policy = self.policy
+        if self.oob is None:
+            self.oob = OobCorrelator(self.store, self.run_id, self.oob_base)
         if self.taint is None:
             self.taint = getattr(self.gate, "taint", None)
         if self.browser is not None and getattr(self.browser, "host_registry", None) is None:
@@ -608,6 +634,8 @@ class ToolExecutor:
         handler = {
             "http_request": self._http_request,
             "identity_diff": self._identity_diff,
+            "oob_issue": self._oob_issue,
+            "oob_poll": self._oob_poll,
             "shell": self._shell,
             "read_file": self._read_file,
             "write_file": self._write_file,
@@ -876,9 +904,10 @@ class ToolExecutor:
                     break
                 tool = str(message.get("tool") or "")
                 inner_args = message.get("args") or {}
-                if tool not in {"http_request", "identity_diff", "read_file",
-                                "write_file", "record_finding", "add_note",
-                                "search_trace", "fetch_source", "browser"}:
+                if tool not in {"http_request", "identity_diff", "oob_issue",
+                                "oob_poll", "read_file", "write_file",
+                                "record_finding", "add_note", "search_trace",
+                                "fetch_source", "browser"}:
                     inner_result: dict[str, Any] = {
                         "error": "tool_not_exposed_in_codemode", "tool": tool}
                 elif inner_calls >= self.codemode_max_inner_calls:
@@ -1111,6 +1140,57 @@ class ToolExecutor:
         }
         self.store.append("identity.diff", payload)
         return payload
+
+    def _reserve_inner(self, context: dict[str, Any],
+                       tool: str) -> dict[str, Any] | None:
+        reserve = context.get("_reserve_inner_tool")
+        if callable(reserve):
+            return reserve(tool)
+        return None
+
+    def _oob_issue(self, args: dict[str, Any],
+                   context: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self.oob.issue(str(args.get("label") or ""), context or {})
+
+    def _oob_poll(self, args: dict[str, Any],
+                  context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        budget_error = self._reserve_inner(context, "http_request")
+        if budget_error is not None:
+            return budget_error
+        request_args: dict[str, Any] = {"method": "GET", "url": url}
+        for key in ("headers", "timeout", "max_bytes"):
+            if key in args:
+                request_args[key] = args[key]
+        inner_context = {**context}
+        inner_context.pop("_reserve_inner_tool", None)
+        result = self.execute("http_request", request_args, inner_context)
+        if result.get("error"):
+            return result
+        digest = str(result.get("evidence_sha256") or "")
+        blob = self.store.get_evidence(digest) if digest else None
+        if blob is None:
+            return {"error": "oob_feed_evidence_missing", "url": url,
+                    "evidence_sha256": digest}
+        correlation = self.oob.correlate(
+            blob, evidence_sha256=digest, url=url, context=context)
+        self.store.append("oob.poll", {
+            "run_id": self.run_id, "url": url,
+            "status": result.get("status"), "evidence_sha256": digest,
+            "count": correlation["count"], "new": correlation["new"],
+            "matches": correlation["matches"],
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id")})
+        return {"url": url, "status": result.get("status"),
+                "evidence_sha256": digest,
+                "matches": correlation["matches"],
+                "count": correlation["count"],
+                "new": correlation["new"]}
 
     # -- shell ------------------------------------------------------------
     def _shell(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:

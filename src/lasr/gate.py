@@ -477,7 +477,7 @@ class ExecutionGate:
             return "medium"
         if tool == "write_file":
             return "medium"
-        if tool in {"http_request", "fetch_source", "identity_diff"}:
+        if tool in {"http_request", "fetch_source", "identity_diff", "oob_poll"}:
             # GET is not assumed read-only: real apps give it side effects.
             return "medium"
         if tool == "browser":
@@ -638,7 +638,8 @@ class ExecutionGate:
         elif tool in {"read_file", "write_file"}:
             violation = self.never_list.check_path(
                 str(args.get("path") or ""), cwd=self.workspace)
-        elif tool in {"http_request", "browser", "fetch_source", "identity_diff"}:
+        elif tool in {"http_request", "browser", "fetch_source", "identity_diff",
+                      "oob_poll"}:
             url = (source_entry.source_url if tool == "fetch_source"
                    and source_entry is not None else str(args.get("url") or ""))
             if url:
@@ -660,7 +661,7 @@ class ExecutionGate:
                 effective, error="never_list_violation",
                 message=violation.message, taint_labels=active_taint)
 
-        if tool in {"http_request", "identity_diff"}:
+        if tool in {"http_request", "identity_diff", "oob_poll"}:
             url = str(args.get("url") or "")
             ok, reason, parsed = strict_url_allowed(self.scope, url)
             if not ok and parsed is not None and self.host_registry.is_approved(parsed.host):

@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing plus optional Tree-sitter lexical frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, loopback traffic-recording proxy |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, rabbit-hole cap, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, rabbit-hole cap, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, CLI steering (`lasr steer`), and standalone offline finalized-report reader |
@@ -444,6 +444,24 @@ probing tool calls in a worker intent without a write-back. When the cap
 is reached, further non-write-back calls are blocked with
 `error: "rabbit_hole_cap"` and a `hunt.rabbit_hole` event until the
 worker records a fact or finding with `add_note` or `record_finding`.
+
+### Out-of-band interaction correlator
+
+`--oob-base URL` (or `LASR_OOB_BASE`) sets an operator-controlled
+callback base URL. `oob_issue(label=...)` mints a unique token and
+callback URL (`<base>/<token>`) and records an `oob.token` event; the
+model embeds the URL in a payload. `oob_poll(url=...)` fetches an
+operator-supplied interaction feed with GET through the same execution
+gate, scope allowlist, policy, identification header, and evidence path
+as `http_request`, then correlates known tokens found in the feed. It
+records `oob.poll` and `oob.interaction` events, returns bounded
+secret-redacted snippets, and deduplicates repeated polls of the same
+evidence. Both tools are exposed in codemode. Honest limits: correlation
+is substring matching over bounded, secret-redacted text, not a verdict
+(an interaction is evidence a callback happened, not proof of
+exploitability); no OOB service is bundled, and the feed host must be in
+scope or approved. The target cannot trigger a poll; only a tool call
+does.
 
 ### Skill playbooks, specialists, trace search, and semantic dedup
 
