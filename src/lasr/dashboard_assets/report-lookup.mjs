@@ -1,0 +1,125 @@
+/** Deterministic report lookup. No model, tool execution, or external requests. */
+export function answerReport(data, question, agentId = "all") {
+  if (!data?.run_id)
+    return { text: "Choose a saved session first.", sources: [] };
+  const q = question.toLowerCase();
+  const findings = data.findings.filter(
+    (f) => agentId === "all" || f.agent_id === agentId,
+  );
+  const activity = data.activity.filter(
+    (a) => agentId === "all" || a.agent_id === agentId,
+  );
+  const profiles = data.agents.filter(
+    (a) => agentId === "all" || a.id === agentId,
+  );
+  const findingSource = (f) => ({ kind: "finding", id: f.id, label: f.title });
+  const eventSource = (a) => ({
+    kind: "event",
+    id: String(a.seq),
+    label: `Record #${a.seq}`,
+  });
+  if (/\b(evidence|bukti|proof)\b/.test(q)) {
+    if (!findings.length)
+      return {
+        text: "No finding evidence is recorded for this selection.",
+        sources: [],
+      };
+    return {
+      text: findings
+        .slice(0, 5)
+        .map(
+          (f) =>
+            `${f.title}\n${f.evidence_quote || f.evidence || "No evidence text recorded."}\nRecorded method: ${f.verification_method || "Not provided"}`,
+        )
+        .join("\n\n"),
+      sources: findings.slice(0, 5).map(findingSource),
+    };
+  }
+  if (/\b(finding|findings|temuan)\b/.test(q)) {
+    return {
+      text: findings.length
+        ? `${findings.length} findings in this selection:\n\n${findings
+            .slice(0, 8)
+            .map(
+              (f) =>
+                `• ${f.title} — ${f.severity || "severity not recorded"}, ${f.status || "status not recorded"}.\n${f.description || "No description recorded."}`,
+            )
+            .join("\n\n")}`
+        : "No findings are recorded for this selection.",
+      sources: findings.slice(0, 8).map(findingSource),
+    };
+  }
+  if (/\b(who|siapa|agent|agents|team|tim)\b/.test(q)) {
+    const active = profiles.filter((a) => a.events);
+    return {
+      text: active.length
+        ? active
+            .map(
+              (a) =>
+                `${a.name} · ${a.title}\n${a.messages} activity entries · ${a.tasks.length} tasks${a.model ? ` · ${a.model}` : ""}`,
+            )
+            .join("\n\n")
+        : "This specialist has no recorded contributions in this session.",
+      sources: active.map((a) => ({ kind: "agent", id: a.id, label: a.name })),
+    };
+  }
+  if (/\b(task|tasks|tugas|progress|progres|status)\b/.test(q)) {
+    const tasks = profiles.flatMap((a) =>
+      a.tasks.map((t) => ({ ...t, agent: a })),
+    );
+    return {
+      text: tasks.length
+        ? tasks
+            .slice(0, 12)
+            .map(
+              (t) =>
+                `${t.title}\n${t.agent.name} · ${t.status} · ${t.facts_written} facts recorded`,
+            )
+            .join("\n\n")
+        : "No tasks are recorded for this selection.",
+      sources: tasks.slice(0, 12).map((t) => ({
+        kind: "agent",
+        id: t.agent.id,
+        label: `${t.agent.name} · task`,
+      })),
+    };
+  }
+  if (
+    /\b(summary|summarize|summarise|ringkas|ringkasan|rangkum|laporan|report)\b/.test(
+      q,
+    )
+  ) {
+    const summary =
+      activity.findLast((a) => a.kind === "summary") ||
+      activity.findLast((a) => a.kind === "message");
+    return {
+      text: summary
+        ? `${summary.text}\n\n${findings.length} findings · ${profiles.filter((a) => a.events).length} contributing profiles. This is a lookup of saved records, not a new assessment.`
+        : "No summary is recorded for this selection. Try findings, evidence, or a term from the report.",
+      sources: summary
+        ? [eventSource(summary), ...findings.slice(0, 3).map(findingSource)]
+        : [],
+    };
+  }
+  const words = [...new Set(q.match(/[\p{L}\p{N}_-]{3,}/gu) || [])].slice(
+    0,
+    24,
+  );
+  const ranked = activity
+    .map((a) => ({
+      a,
+      score: words.filter((w) => a.text.toLowerCase().includes(w)).length,
+    }))
+    .filter((x) => x.score)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4);
+  return ranked.length
+    ? {
+        text: `Matching saved records:\n\n${ranked.map(({ a }) => `#${a.seq} — ${a.text.slice(0, 900)}`).join("\n\n")}`,
+        sources: ranked.map(({ a }) => eventSource(a)),
+      }
+    : {
+        text: "I couldn’t find a matching record in the loaded session. Try a report keyword, or ask for a summary, findings, evidence, or team contributions. Local lookup cannot answer beyond these saved records.",
+        sources: [],
+      };
+}

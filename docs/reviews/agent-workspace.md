@@ -16,6 +16,19 @@ not a whole-repository audit or an evaluation of the autonomous research engine.
 | Inline UI code makes a strict script policy difficult. | New HTML, CSS and JavaScript are separate packaged resources. The new root page has no inline script/style permission and uses a fixed asset allowlist. Untrusted text is inserted with DOM text APIs. |
 | Persistent review notes need explicit failure handling. | Browser-local notes are separated by session, validated before display, bounded, and saved only on user action. Failed saves preserve the draft; malformed storage is not silently replaced. |
 
+## Conversation redesign
+
+The previous roster-heavy layout is replaced by a conversation and contextual
+dock. Pure report lookup and graph layout live in separate JavaScript modules,
+with no frontend dependencies. The new graph projection allowlists label fields
+and omits instructions and raw tool data. Tool-call and result metadata retain
+chronological specialist attribution and the selected run boundary.
+
+The composer performs deterministic local record lookup and links every retrieved
+result to its source. Browser history is validated and bounded before use. Failed
+saves preserve the question instead of displaying an unsaved answer. Source events
+and notes remain distinct from the browser-local conversation.
+
 ## Validation
 
 Python tests cover registry identity, chronological attribution, run isolation,
@@ -26,13 +39,12 @@ empty stores, and compatibility with the existing dashboard/control tests.
 The optional browser test covers profile filtering, finding inspection, session
 switching, plain-text notes, note persistence, draft retention when fresh records
 arrive, keyboard tabs/search/dialogs, storage failures, stale refresh recovery,
-and overflow at 390, 768 and 1440 pixels. It asserts zero page errors, zero
+graph node selection, report question persistence and source inspection, corrupt chat history, and overflow at 390, 768 and 1440 pixels. It asserts zero page errors, zero
 non-loopback requests, and zero write requests from the new workspace.
 
 ## Remaining limitations
 
-- This is a review UI, not new chat inference or agent orchestration. Notes are
-  personal annotations and are deliberately labeled that way.
+- Report chat uses deterministic local lookup, not model inference or agent orchestration. Terminal shows metadata, and browser recording is unavailable. These limitations are visible in the product.
 - Activity and evidence text are bounded; full records remain in the ledger.
 - The projection still uses the existing bounded full-ledger snapshot read.
   Large-ledger pagination and incremental server-side projections are future work.

@@ -1,6 +1,15 @@
+import { answerReport } from "./report-lookup.mjs";
+import { graphSvg } from "./workspace-graph.mjs";
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const paths = {
+  chat: "M4 4h16v12H9l-5 4z",
+  graph:
+    "M4 12h6m4-6h6M14 18h6M10 12l4-6m-4 6 4 6M2 10h4v4H2zM18 4h4v4h-4zM18 16h4v4h-4z",
+  terminal: "m5 7 4 4-4 4m6 1h7M3 3h18v18H3z",
+  browser: "M3 4h18v16H3zM3 9h18M6 6.5h.1M9 6.5h.1",
+  arrow: "M12 19V5m-6 6 6-6 6 6",
+  expand: "M9 3H3v6m12-6h6v6M3 15v6h6m6 0h6v-6",
   workspace: "M3 3h18v18H3zM3 8h18M9 8v13",
   history: "M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2",
   team: "M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20v-3c0-3 12-3 12 0v3M16 5a3 3 0 0 1 0 6M17 14c4 0 5 1 5 3v3",
@@ -45,7 +54,12 @@ const state = {
   data: null,
   runId: new URLSearchParams(location.search).get("run_id") || "",
   agent: "all",
-  view: "activity",
+  view: "chat",
+  panel: "overview",
+  graphNode: "",
+  graphZoom: 1,
+  chatAgent: "reviewer",
+  chatDrafts: new Map(),
   search: "",
   finding: "",
   request: null,
@@ -132,10 +146,13 @@ function empty(title, description, face = agentFor("system")) {
 function chooseAgent(id) {
   state.agent = id;
   state.finding = "";
-  state.view = "activity";
+  state.view = "chat";
   state.search = "";
   $("search").value = "";
   if ($("team-dialog").open) $("team-dialog").close();
+  state.panel = id === "all" ? "overview" : "profile";
+  document.querySelector(".workspace").classList.remove("tools-wide");
+  state.chatAgent = id === "all" ? "reviewer" : id;
   render();
   announce(
     id === "all"
@@ -152,31 +169,8 @@ function renderTeam() {
     "aria-current",
     state.agent === "all" ? "true" : "false",
   );
-  const rows = [],
-    cards = [];
+  const cards = [];
   for (const agent of agents()) {
-    const row = el(
-      "button",
-      {
-        class: `agent-row${agent.id === state.agent ? " active" : ""}${!agent.events ? " unused" : ""}`,
-        "aria-label": `${agent.name}, ${agent.title}. ${statusText(agent.status)}`,
-        "aria-current": agent.id === state.agent ? "true" : "false",
-        "data-focus": `agent-${agent.id}`,
-      },
-      mascot(agent),
-      el(
-        "span",
-        { class: "agent-copy" },
-        el("strong", { text: agent.name }),
-        el("small", { text: agent.title }),
-      ),
-      el("span", {
-        class: `status-dot ${agent.status}`,
-        "aria-hidden": "true",
-      }),
-    );
-    row.addEventListener("click", () => chooseAgent(agent.id));
-    rows.push(row);
     const card = el(
       "button",
       {
@@ -193,14 +187,14 @@ function renderTeam() {
     card.addEventListener("click", () => chooseAgent(agent.id));
     cards.push(card);
   }
-  $("agent-list").replaceChildren(...rows);
+
   $("directory").replaceChildren(...cards);
 }
 
 function renderHeader() {
   const data = state.data;
   $("session-name").textContent = data?.goal || "Your workspace";
-  $("breadcrumb-session").textContent = data?.run_id || "Session overview";
+
   $("run-status").textContent = data?.run_id
     ? data.finished
       ? friendly(data.status).toUpperCase()
@@ -213,7 +207,7 @@ function renderHeader() {
   $("description").textContent = selected
     ? selected.description
     : data?.run_id
-      ? "Follow the team’s recorded work. Keep the evidence in view."
+      ? "Your team’s work, the evidence, and the conversation. All in one place."
       : "Your agents, their specialties, and the evidence behind their work.";
   const meta = [];
   if (data?.target) meta.push(el("span", {}, icon("folder"), data.target));
@@ -224,8 +218,7 @@ function renderHeader() {
   $("session-meta").replaceChildren(...meta);
   $("findings-count").textContent = data?.findings.length || 0;
   $("clear-agent").hidden = !selected;
-  $("footer-label").textContent =
-    `Read-only session view${data?.run_id ? " · Original ledger preserved" : ""}`;
+  $("composer-wrap").hidden = state.view !== "chat";
   document.querySelectorAll("[data-view]").forEach((node) => {
     const active = node.dataset.view === state.view;
     node.setAttribute("aria-selected", String(active));
@@ -351,15 +344,19 @@ function renderActivity() {
           text: `#${item.seq} · ${item.event_type}`,
         }),
       );
-      return el("article", { class: "activity-entry" }, mascot(agent), body);
+      return el(
+        "article",
+        { class: "activity-entry", "data-seq": item.seq },
+        mascot(agent),
+        body,
+      );
     }),
   );
 }
 
 function openFinding(id) {
   state.finding = id;
-  renderDetails();
-  if (matchMedia("(max-width:1100px)").matches) openDialog("detail-dialog");
+  showPanel("finding");
   if (state.view === "findings") renderFindings();
 }
 function renderFindings() {
@@ -668,14 +665,6 @@ function buildDetails() {
   const frag = document.createDocumentFragment();
   if (finding) {
     frag.append(
-      button(
-        "← Back to profile",
-        () => {
-          state.finding = "";
-          renderDetails();
-        },
-        "text-button",
-      ),
       section(
         "FINDING DETAILS",
         el("h2", { text: finding.title }),
@@ -770,68 +759,29 @@ function buildDetails() {
           ),
         ),
       );
-  } else {
-    const count = state.data?.counts || {};
-    frag.append(
-      el(
-        "section",
-        { class: "profile-card overview-card" },
-        mascot(agentFor("planner")),
-        el("h2", { text: "Meet your team." }),
-        el("p", {
-          class: "specialty",
-          text: "Specialists, with a little personality.",
-        }),
-        el(
-          "div",
-          { class: "overview-avatars" },
-          ...["recon", "reviewer", "codeaudit"].map((id) =>
-            mascot(agentFor(id)),
-          ),
-        ),
-        el("p", {
-          text: "Select a teammate to explore their specialty, recorded tasks, and contributions.",
-        }),
-      ),
-      section(
-        "SESSION AT A GLANCE",
-        stats(
-          [count.findings_confirmed || 0, "Confirmed in ledger"],
-          [count.findings_held || 0, "Awaiting evidence"],
-        ),
-      ),
-      section(
-        "WORKSPACE",
-        detailsList([
-          ["Mode", state.data?.mode || "No session"],
-          [
-            "Profiles with activity",
-            `${agents().filter((a) => a.events).length} / ${agents().length}`,
-          ],
-          ["Recorded events", String(count.events || 0)],
-          ["Activity shown", String(state.data?.activity.length || 0)],
-        ]),
-      ),
-      el("p", {
-        class: "detail-note",
-        text: "Everything here comes from the session ledger. Select a finding to inspect its evidence alongside the team’s activity.",
-      }),
-    );
   }
   return frag;
 }
 function renderDetails() {
-  $("details").replaceChildren(buildDetails());
-  $("mobile-details").replaceChildren(buildDetails());
-  $("detail-title").textContent = state.finding
-    ? "Finding details"
-    : state.agent === "all"
-      ? "Session details"
-      : `${agentFor(state.agent).name} · Profile`;
+  const focused = document.activeElement?.dataset.focus;
+  const scope = $("detail-dialog").open ? $("mobile-details") : $("details");
+  $("details").replaceChildren(buildPanel());
+  $("mobile-details").replaceChildren(buildPanel());
+  if (focused)
+    [...scope.querySelectorAll("[data-focus]")]
+      .find((node) => node.dataset.focus === focused)
+      ?.focus({ preventScroll: true });
+  $("detail-title").textContent =
+    state.panel === "overview"
+      ? "Workspace"
+      : state.panel === "profile"
+        ? `${agentFor(state.agent).name} · Profile`
+        : friendly(state.panel);
 }
 
 function renderView() {
-  if (state.view === "findings") renderFindings();
+  if (state.view === "chat") renderChat();
+  else if (state.view === "findings") renderFindings();
   else if (state.view === "coverage") renderCoverage();
   else if (state.view === "notes") renderNotes();
   else renderActivity();
@@ -861,9 +811,13 @@ function renderSessions() {
         state.agent = "all";
         state.finding = "";
         state.search = "";
-        state.view = "activity";
+        state.view = "chat";
         $("search").value = "";
         state.expanded.clear();
+        state.panel = "overview";
+        state.graphNode = "";
+        state.chatAgent = "reviewer";
+        document.querySelector(".workspace").classList.remove("tools-wide");
         const url = new URL(location.href);
         url.searchParams.set("run_id", session.id);
         history.replaceState(null, "", url);
@@ -899,6 +853,7 @@ function render() {
   renderHeader();
   renderView();
   renderDetails();
+  renderComposer();
   if ($("sessions-dialog").open) renderSessions();
   if (focused)
     [...document.querySelectorAll("[data-focus]")]
@@ -991,7 +946,7 @@ async function refresh(changingSession = false) {
 $("all-agents").addEventListener("click", () => chooseAgent("all"));
 $("clear-agent").addEventListener("click", () => chooseAgent("all"));
 $("home").addEventListener("click", () => chooseAgent("all"));
-for (const id of ["directory-button", "mobile-team"])
+for (const id of ["directory-button", "chat-agent"])
   $(id).addEventListener("click", () => openDialog("team-dialog"));
 for (const id of ["sessions-button", "session-switch"])
   $(id).addEventListener("click", () => {
@@ -1000,7 +955,14 @@ for (const id of ["sessions-button", "session-switch"])
   });
 $("session-search").addEventListener("input", renderSessions);
 $("help-button").addEventListener("click", () => openDialog("help-dialog"));
-$("open-details").addEventListener("click", () => openDialog("detail-dialog"));
+$("open-details").addEventListener("click", () => {
+  document.querySelector(".workspace").classList.remove("tools-hidden");
+  if (matchMedia("(max-width:980px)").matches) openDialog("detail-dialog");
+});
+$("collapse-tools").addEventListener("click", () =>
+  document.querySelector(".workspace").classList.add("tools-hidden"),
+);
+$("graph-button").addEventListener("click", () => showPanel("graph"));
 $("search").addEventListener("input", () => {
   state.search = $("search").value;
   renderView();
@@ -1014,6 +976,7 @@ document.querySelectorAll("[data-view]").forEach((tab) =>
     $("search").value = "";
     renderHeader();
     renderView();
+    renderComposer();
   }),
 );
 document
@@ -1049,11 +1012,646 @@ document.addEventListener("keydown", (event) => {
 });
 window.addEventListener("storage", (event) => {
   if (event.key === noteKey() && state.view === "notes") renderNotes();
+  if (event.key === chatKey() && state.view === "chat") renderChat();
 });
 window.addEventListener("pagehide", () => state.request?.abort());
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !state.request) refresh();
 });
+function showPanel(panel) {
+  state.panel = panel;
+  const workspace = document.querySelector(".workspace");
+  workspace.classList.remove("tools-hidden");
+  workspace.classList.toggle("tools-wide", panel === "graph");
+  renderDetails();
+  if (matchMedia("(max-width:980px)").matches) openDialog("detail-dialog");
+}
+function toolCard(title, name, content, panel, caption = "") {
+  const card = el(
+    "button",
+    { class: "tool-card", "aria-label": `Open ${title}` },
+    el("div", { class: "tool-card-label" }, icon(name), title, icon("expand")),
+    content,
+    caption ? el("div", { class: "tool-caption", text: caption }) : null,
+  );
+  card.addEventListener("click", () => showPanel(panel));
+  return card;
+}
+function terminalPreview() {
+  const records = state.data?.tool_activity || [];
+  const box = el("div", { class: "terminal-preview" });
+  box.append(
+    el("div", {
+      class: "terminal-line line-good",
+      text: "lasr / session activity",
+    }),
+  );
+  if (!records.length)
+    box.append(el("div", { text: "No tool events recorded." }));
+  for (const r of records.slice(-3))
+    box.append(
+      el("div", {
+        class: `terminal-line${r.phase === "result" ? " line-good" : ""}`,
+        text: `${r.phase === "result" ? "↳" : "›"} ${r.tool} · ${r.phase === "result" ? "result recorded" : "call recorded"}`,
+      }),
+    );
+  return box;
+}
+function buildOverview() {
+  const graph = state.data?.exploration;
+  const frag = document.createDocumentFragment();
+  frag.append(
+    toolCard(
+      "Terminal",
+      "terminal",
+      terminalPreview(),
+      "terminal",
+      "Tool event metadata · Read-only",
+    ),
+  );
+  frag.append(
+    toolCard(
+      "Browser",
+      "browser",
+      el(
+        "div",
+        { class: "browser-preview" },
+        icon("browser"),
+        "No recording connected",
+      ),
+      "browser",
+    ),
+  );
+  frag.append(
+    el(
+      "h3",
+      { class: "section-label" },
+      "EXPLORATION",
+      el("span", { text: `${graph?.nodes_total || 0} nodes` }),
+    ),
+  );
+  frag.append(
+    toolCard(
+      "Exploration graph",
+      "graph",
+      graph?.nodes.length
+        ? graphSvg(graph, { mini: true })
+        : el("div", { class: "browser-preview", text: "No graph records yet" }),
+      "graph",
+      "Recorded tasks, tools & observations",
+    ),
+  );
+  const active = agents().filter((a) => a.events);
+  frag.append(
+    el(
+      "h3",
+      { class: "section-label" },
+      "SPECIALISTS",
+      el("span", { text: agents().length }),
+    ),
+  );
+  const strip = el(
+    "button",
+    { class: "team-strip", "aria-label": "Explore specialist profiles" },
+    ...active.slice(0, 4).map((a) => mascot(a)),
+    el("span", { text: `${active.length} contributed` }),
+    icon("chevron"),
+  );
+  strip.addEventListener("click", () => openDialog("team-dialog"));
+  frag.append(strip);
+  frag.append(
+    el(
+      "h3",
+      { class: "section-label" },
+      "REPORTS",
+      el("span", { text: state.data?.findings.length || 0 }),
+    ),
+  );
+  const summary = el(
+    "button",
+    { class: "report-link" },
+    icon("file"),
+    el(
+      "div",
+      {},
+      el("strong", { text: "Session summary" }),
+      el("small", { text: "Outcomes and recorded contributions" }),
+    ),
+    icon("chevron"),
+  );
+  summary.addEventListener("click", () => showPanel("summary"));
+  frag.append(summary);
+  for (const f of (state.data?.findings || []).slice(0, 3)) {
+    const b = el(
+      "button",
+      { class: "report-link" },
+      icon("file"),
+      el(
+        "div",
+        {},
+        el("strong", { text: f.title }),
+        el("small", { text: `${friendly(f.status)} · ${f.severity}` }),
+      ),
+      icon("chevron"),
+    );
+    b.addEventListener("click", () => openFinding(f.id));
+    frag.append(b);
+  }
+  return frag;
+}
+function buildPanel() {
+  if (state.panel === "overview") return buildOverview();
+  const frag = document.createDocumentFragment();
+  frag.append(
+    button(
+      "← Workspace overview",
+      () => {
+        state.finding = "";
+        showPanel("overview");
+      },
+      "text-button",
+    ),
+  );
+  const tabs = el("div", { class: "tool-tabs" });
+  for (const [id, name] of [
+    ["terminal", "Terminal"],
+    ["browser", "Browser"],
+    ["graph", "Graph"],
+  ]) {
+    const b = el(
+      "button",
+      {
+        class: `tool-tab${state.panel === id ? " active" : ""}`,
+        "aria-pressed": String(state.panel === id),
+      },
+      icon(id),
+      name,
+    );
+    b.addEventListener("click", () => showPanel(id));
+    tabs.append(b);
+  }
+  frag.append(tabs);
+  if (["profile", "finding"].includes(state.panel)) {
+    frag.append(buildDetails());
+    return frag;
+  }
+  if (state.panel === "browser") {
+    frag.append(
+      empty(
+        "No browser recording connected.",
+        "This session does not provide a saved browser view. Tool events and report evidence are available in the other panels.",
+        agentFor("recon"),
+      ),
+    );
+    return frag;
+  }
+  if (state.panel === "terminal") {
+    frag.append(
+      el(
+        "div",
+        { class: "panel-title" },
+        el("h2", { text: "Tool activity" }),
+        tag("Recorded"),
+      ),
+      el("p", {
+        class: "detail-note",
+        text: "Read-only event metadata. Shell input, raw output, and browser control are not available in this panel.",
+      }),
+    );
+    const items = state.data?.tool_activity || [];
+    frag.append(
+      el("p", {
+        class: "detail-note",
+        text: `${items.length} of ${state.data?.tool_activity_total || 0} tool events shown`,
+      }),
+    );
+    if (!items.length)
+      frag.append(
+        empty(
+          "No tool events yet.",
+          "Recorded calls and results will appear here when present in the selected session.",
+        ),
+      );
+    for (const r of items.slice().reverse())
+      frag.append(
+        el(
+          "article",
+          { class: "tool-log-entry" },
+          el(
+            "header",
+            {},
+            mascot(agentFor(r.agent_id)),
+            el("strong", { text: r.tool }),
+          ),
+          el(
+            "div",
+            { class: "meta" },
+            `${agentFor(r.agent_id).name} · ${r.phase} recorded`,
+            stamp(r.created_at),
+          ),
+          el("code", { text: `#${r.seq} · ${r.intent_id || "Session event"}` }),
+        ),
+      );
+    return frag;
+  }
+  if (state.panel === "summary") {
+    frag.append(
+      section(
+        "SESSION SUMMARY",
+        el("h2", { text: state.data?.goal || "No session selected" }),
+        el("p", {
+          class: "detail-note",
+          text:
+            state.data?.summary?.final_message || "No summary was recorded.",
+        }),
+      ),
+      section(
+        "RECORDED OUTCOMES",
+        stats(
+          [state.data?.counts.findings_confirmed || 0, "Confirmed in ledger"],
+          [state.data?.counts.findings_held || 0, "Awaiting evidence"],
+        ),
+      ),
+    );
+    return frag;
+  }
+  if (state.panel === "graph") {
+    const graph = state.data?.exploration || {
+      nodes: [],
+      edges: [],
+      nodes_total: 0,
+      edges_total: 0,
+    };
+    frag.append(
+      el(
+        "div",
+        { class: "panel-title" },
+        el("h2", { text: "Exploration graph" }),
+        tag("Recorded"),
+      ),
+    );
+    frag.append(
+      el("p", {
+        class: "detail-note",
+        text: "Explore the relationships between recorded tasks, tools, and observations. Select a node to inspect its connections.",
+      }),
+    );
+    if (!graph.nodes.length) {
+      frag.append(
+        empty(
+          "No exploration records yet.",
+          "The graph will appear when the session contains tasks or observations.",
+        ),
+      );
+      return frag;
+    }
+    const select = (id) => {
+      state.graphNode = id;
+      renderDetails();
+      announce("Graph node selected.");
+    };
+    frag.append(
+      graphSvg(graph, {
+        selected: state.graphNode,
+        zoom: state.graphZoom,
+        onSelect: select,
+      }),
+    );
+    const toolbar = el(
+      "div",
+      { class: "graph-toolbar" },
+      el("span", {
+        text: `${graph.nodes.length}/${graph.nodes_total} nodes · ${graph.edges.length}/${graph.edges_total} edges`,
+      }),
+    );
+    toolbar.append(
+      button(
+        "−",
+        () => {
+          state.graphZoom = Math.max(0.6, state.graphZoom - 0.2);
+          renderDetails();
+        },
+        "icon-button",
+      ),
+      button(
+        "Fit",
+        () => {
+          state.graphZoom = 1;
+          renderDetails();
+        },
+        "text-button",
+      ),
+      button(
+        "+",
+        () => {
+          state.graphZoom = Math.min(1.8, state.graphZoom + 0.2);
+          renderDetails();
+        },
+        "icon-button",
+      ),
+    );
+    frag.append(toolbar);
+    frag.append(
+      el(
+        "div",
+        { class: "graph-legend" },
+        ...["Task", "Tool", "Observation"].map((t) =>
+          el("span", {}, el("i"), t),
+        ),
+      ),
+    );
+    const node = graph.nodes.find((n) => n.id === state.graphNode);
+    if (node) {
+      const related = graph.edges.filter(
+        (e) => e.source === node.id || e.target === node.id,
+      );
+      frag.append(
+        el(
+          "section",
+          { class: "graph-node-detail" },
+          el("h3", { text: node.label }),
+          el("p", {
+            text: `${node.type}${node.status ? ` · ${node.status}` : ""}`,
+          }),
+          el("p", { text: node.id }),
+          ...related.map((e) =>
+            el("p", {
+              text: `${graph.nodes.find((n) => n.id === e.source)?.label || e.source} → ${e.relation} → ${graph.nodes.find((n) => n.id === e.target)?.label || e.target}`,
+            }),
+          ),
+        ),
+      );
+    }
+    const list = el("div", {
+      class: "graph-node-list",
+      "aria-label": "Graph nodes",
+    });
+    for (const n of graph.nodes) {
+      const b = button(
+        `${n.type} · ${n.label}`,
+        () => select(n.id),
+        n.id === state.graphNode ? "active" : "",
+      );
+      b.setAttribute("aria-pressed", String(n.id === state.graphNode));
+      list.append(b);
+    }
+    frag.append(list);
+    frag.append(
+      el("p", {
+        class: "detail-note",
+        text: "Edges retain LASR’s recorded relationship labels. They are not inferred attack paths or proof of causality.",
+      }),
+    );
+    return frag;
+  }
+  return frag;
+}
+const chatKey = () => `lasr:report-chat:v1:${state.data?.run_id || ""}`;
+function readChat() {
+  try {
+    const raw = localStorage.getItem(chatKey());
+    if (raw === null) return { turns: [], error: "" };
+    const turns = JSON.parse(raw);
+    if (
+      !Array.isArray(turns) ||
+      turns.length > 50 ||
+      turns.some(
+        (t) =>
+          !t ||
+          typeof t.question !== "string" ||
+          t.question.length > 2000 ||
+          typeof t.answer !== "string" ||
+          t.answer.length > 18000 ||
+          typeof t.agent !== "string" ||
+          typeof t.at !== "string" ||
+          !Array.isArray(t.sources) ||
+          t.sources.length > 15 ||
+          t.sources.some(
+            (s) =>
+              !s ||
+              !["finding", "event", "agent"].includes(s.kind) ||
+              typeof s.id !== "string" ||
+              typeof s.label !== "string",
+          ),
+      )
+    )
+      throw Error("Invalid history");
+    return { turns, error: "" };
+  } catch {
+    return {
+      turns: [],
+      error:
+        "Saved report chat could not be read. Existing history has not been replaced.",
+    };
+  }
+}
+function sourceButton(source) {
+  const b = el("button", { class: "source-chip" }, icon("file"), source.label);
+  b.addEventListener("click", () => {
+    if (source.kind === "finding") {
+      if (state.data.findings.some((f) => f.id === source.id))
+        openFinding(source.id);
+      else announce("Source no longer in the loaded session.");
+    } else if (source.kind === "agent") chooseAgent(source.id);
+    else {
+      state.view = "activity";
+      state.agent = "all";
+      state.search = "";
+      $("search").value = "";
+      renderHeader();
+      renderView();
+      renderComposer();
+      const entry = [...$("view").querySelectorAll("[data-seq]")].find(
+        (e) => e.dataset.seq === source.id,
+      );
+      if (entry) {
+        entry.scrollIntoView({ block: "center" });
+        entry.setAttribute("tabindex", "-1");
+        entry.focus({ preventScroll: true });
+      } else announce("Source is outside the loaded activity window.");
+    }
+  });
+  return b;
+}
+function renderChat() {
+  renderActivity();
+  if (!state.data?.run_id) return;
+  const entries = [...$("view").children];
+  const items = state.data.activity.filter(
+    (a) =>
+      (state.agent === "all" || a.agent_id === state.agent) &&
+      `${a.text} ${a.event_type} ${agentFor(a.agent_id).name}`
+        .toLowerCase()
+        .includes(state.search.toLowerCase()),
+  );
+  const bySeq = new Map(entries.map((n) => [Number(n.dataset.seq), n]));
+  const rendered = [],
+    seen = new Set();
+  for (const item of items) {
+    if (item.intent_id) {
+      if (seen.has(item.intent_id)) continue;
+      seen.add(item.intent_id);
+      const related = items.filter((a) => a.intent_id === item.intent_id);
+      const specialist = agents().find((a) =>
+        a.tasks.some((t) => t.id === item.intent_id),
+      );
+      const task = specialist?.tasks.find((t) => t.id === item.intent_id);
+      const group = el("details", { class: "task-group" });
+      group.open = state.expanded.has(`task:${item.intent_id}`);
+      group.addEventListener("toggle", () => {
+        if (group.open) state.expanded.add(`task:${item.intent_id}`);
+        else state.expanded.delete(`task:${item.intent_id}`);
+      });
+      group.append(
+        el(
+          "summary",
+          {},
+          mascot(specialist || agentFor(item.agent_id)),
+          el("span", { text: task?.title || "Specialist activity" }),
+          tag(friendly(task?.status || "recorded")),
+        ),
+      );
+      group.append(
+        el(
+          "div",
+          { class: "task-group-body" },
+          ...related.map((a) => bySeq.get(a.seq)).filter(Boolean),
+        ),
+      );
+      rendered.push(group);
+    } else if (bySeq.has(item.seq)) rendered.push(bySeq.get(item.seq));
+  }
+  const { turns, error } = readChat();
+  if (turns.length)
+    rendered.push(
+      el("div", {
+        class: "conversation-break",
+        text: "YOUR REPORT CONVERSATION",
+      }),
+    );
+  for (const t of turns.filter((t) =>
+    `${t.question} ${t.answer}`
+      .toLowerCase()
+      .includes(state.search.toLowerCase()),
+  )) {
+    rendered.push(el("div", { class: "chat-question", text: t.question }));
+    rendered.push(
+      el(
+        "article",
+        { class: "activity-entry chat-answer" },
+        mascot(agentFor(t.agent)),
+        el(
+          "div",
+          { class: "entry-body" },
+          el(
+            "div",
+            { class: "entry-meta" },
+            el("strong", { text: agentFor(t.agent).name }),
+            el("span", {
+              class: "recorded-marker",
+              text: "Local report lookup",
+            }),
+            stamp(t.at),
+          ),
+          el("p", { class: "message-text", text: t.answer }),
+          el("div", { class: "source-chips" }, ...t.sources.map(sourceButton)),
+        ),
+      ),
+    );
+  }
+  if (!rendered.length)
+    rendered.push(
+      empty(
+        "No matching conversation.",
+        "Try another search, or choose a different specialist.",
+      ),
+    );
+  $("view").replaceChildren(...rendered);
+  $("view-caption").textContent =
+    `Recorded conversation · ${turns.length} report questions${state.data.activity_total > state.data.activity_limit ? ` · Latest ${state.data.activity_limit} records` : ""}`;
+  $("chat-error").hidden = !error;
+  $("chat-error").textContent = error;
+}
+function renderComposer() {
+  $("composer-wrap").hidden = state.view !== "chat";
+  const id = state.data?.run_id || "";
+  const value = state.chatDrafts.get(id) || "";
+  if ($("chat-input").value !== value) $("chat-input").value = value;
+  $("chat-agent").replaceChildren(
+    mascot(agentFor(state.chatAgent)),
+    agentFor(state.chatAgent).name,
+    icon("chevron"),
+  );
+  $("chat-input").disabled = !id;
+  $("chat-send").disabled = !id;
+  $("suggestions").replaceChildren(
+    ...["Summarize this report", "Show the evidence", "Who contributed?"].map(
+      (q) =>
+        button(
+          q,
+          () => {
+            state.chatDrafts.set(id, q);
+            $("chat-input").value = q;
+            $("chat-input").focus();
+          },
+          "suggestion",
+        ),
+    ),
+  );
+}
+$("chat-input").addEventListener("input", () =>
+  state.chatDrafts.set(state.data?.run_id || "", $("chat-input").value),
+);
+$("chat-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    $("chat-form").requestSubmit();
+  }
+});
+$("chat-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const q = $("chat-input").value.trim();
+  if (!q || !state.data?.run_id) return;
+  const history = readChat();
+  const fail = (text) => {
+    $("chat-error").textContent = text;
+    $("chat-error").hidden = false;
+  };
+  if (history.error) {
+    fail(history.error);
+    return;
+  }
+  if (history.turns.length >= 50) {
+    fail(
+      "This session has reached its 50-question limit. Your draft is preserved.",
+    );
+    return;
+  }
+  const answer = answerReport(state.data, q, state.agent);
+  const turn = {
+    question: q,
+    answer: answer.text.slice(0, 18000),
+    sources: answer.sources.slice(0, 15),
+    agent: state.chatAgent,
+    at: new Date().toISOString(),
+  };
+  try {
+    localStorage.setItem(chatKey(), JSON.stringify([...history.turns, turn]));
+  } catch {
+    fail(
+      "The conversation could not be saved. Your draft is still here; check browser storage.",
+    );
+    return;
+  }
+  state.chatDrafts.delete(state.data.run_id);
+  renderChat();
+  renderComposer();
+  const scroll = $("conversation-scroll");
+  scroll.scrollTop = scroll.scrollHeight;
+  $("chat-input").focus();
+  announce("Report answer ready. Sources are linked below the reply.");
+});
+
 await refresh();
 setInterval(() => {
   if (

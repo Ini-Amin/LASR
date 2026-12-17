@@ -228,3 +228,84 @@ def test_unknown_session_is_not_presented_as_a_recorded_session(tmp_path):
         assert json.load(exc.value) == {"error": "Unknown session"}
     finally:
         server.close()
+
+
+def test_graph_and_tool_metadata_are_scoped_bounded_and_read_only(tmp_path):
+    from lasr.dashboard_view import GRAPH_LIMIT, TOOL_LIMIT
+
+    store = EventStore(tmp_path / "graph.db")
+    try:
+        for i in range(GRAPH_LIMIT + 7):
+            store.append(
+                "hunt.intent_created",
+                {
+                    "run_id": "r",
+                    "id": f"t-{i}",
+                    "title": f"Review {i}",
+                    "instruction": "private-instruction-not-for-ui",
+                    "depends_on": [f"t-{i-1}"] if i else [],
+                },
+            )
+        for i in range(TOOL_LIMIT + 3):
+            store.append(
+                "hunt.tool_call",
+                {
+                    "run_id": "r",
+                    "intent_id": "t-0",
+                    "tool": "read_file",
+                    "arguments": {"path": "private-argument-not-for-ui"},
+                },
+            )
+        store.append(
+            "hunt.tool_result",
+            {
+                "run_id": "other",
+                "tool": "other-session-tool",
+                "result": {"text": "another-session-result"},
+            },
+        )
+        before = store.list_events(limit=1000)
+        data = project(store, "r")
+        graph = data["exploration"]
+        assert len(graph["nodes"]) == GRAPH_LIMIT
+        assert graph["nodes_total"] > GRAPH_LIMIT
+        ids = {n["id"] for n in graph["nodes"]}
+        assert all(e["source"] in ids and e["target"] in ids for e in graph["edges"])
+        assert all(set(n) == {"id", "type", "label", "status"} for n in graph["nodes"])
+        assert len(data["tool_activity"]) == TOOL_LIMIT
+        assert data["tool_activity_total"] == TOOL_LIMIT + 3
+        assert "private-instruction-not-for-ui" not in json.dumps(data)
+        assert "private-argument-not-for-ui" not in json.dumps(data)
+        assert "other-session-tool" not in json.dumps(data)
+        assert data["capabilities"]["browser"] == "unavailable"
+        assert data["capabilities"]["report_chat"] == "local_lookup"
+        assert [(e.seq, e.payload) for e in before] == [
+            (e.seq, e.payload) for e in store.list_events(limit=1000)
+        ]
+    finally:
+        store.close()
+
+
+def test_metadata_attribution_and_redaction(tmp_path):
+    store = EventStore(tmp_path / "metadata.db")
+    try:
+        store.append(
+            "hunt.specialist_used",
+            {"run_id": "r", "intent_id": "i", "specialist": "codeaudit"},
+        )
+        store.append(
+            "hunt.tool_result",
+            {
+                "run_id": "r",
+                "intent_id": "i",
+                "tool": "read_file password=hidden-fixture",
+                "result": {"text": "raw-result-not-for-ui"},
+            },
+        )
+        data = project(store, "r")
+        assert data["tool_activity"][0]["agent_id"] == "codeaudit"
+        assert data["tool_activity"][0]["phase"] == "result"
+        assert "hidden-fixture" not in json.dumps(data)
+        assert "raw-result-not-for-ui" not in json.dumps(data)
+    finally:
+        store.close()
