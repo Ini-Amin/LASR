@@ -2,8 +2,9 @@
 
 The dashboard is a stdlib-only HTTP server bound to loopback. It reads the
 append-only event ledger (and the small file-based control queues) and never
-contacts the target or any remote asset. The HTML page is self-contained with
-inline CSS/JS and no CDN references.
+contacts the target or any remote asset. The default review workspace uses
+packaged local assets with no CDN references. The legacy control page at
+``/classic`` retains its self-contained inline CSS/JS.
 
 Operator control is file-based so the dashboard, CLI, and a running hunt in a
 different process can share it without a broker:
@@ -25,15 +26,25 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.resources import files
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from .coverage import analyze_hunt
+from .dashboard_view import project_workspace
 from .store import EventStore
 
 STEER_COMMANDS = ("message", "pause", "resume", "stop")
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+WORKSPACE_ASSETS = {
+    "/assets/favicon.svg": ("favicon.svg", "image/svg+xml"),
+    "/assets/workspace.css": ("workspace.css", "text/css; charset=utf-8"),
+    "/assets/workspace.mjs": ("workspace.mjs", "text/javascript; charset=utf-8"),
+    "/assets/report-lookup.mjs": ("report-lookup.mjs", "text/javascript; charset=utf-8"),
+    "/assets/workspace-graph.mjs": ("workspace-graph.mjs", "text/javascript; charset=utf-8"),
+    "/assets/mascots.png": ("mascots.png", "image/png"),
+}
 
 
 def control_dir_for(db_path: str | Path, control_dir: str | Path | None = None) -> Path:
@@ -923,6 +934,20 @@ class DashboardServer:
         finally:
             store.close()
 
+    def workspace_snapshot(self, run_id: str | None = None) -> dict[str, Any]:
+        """Read a session without modifying the running dashboard's selection."""
+        store = EventStore(self.db_path)
+        try:
+            events = store.list_events(limit=1_000_000)
+            selected = select_run_id(events, run_id or self.run_id)
+            scoped = [event for event in events if event.payload.get("run_id") == selected]
+            if selected and not scoped:
+                raise KeyError("Unknown session")
+            snapshot = build_snapshot(store, selected, events=scoped)
+            return project_workspace(events, snapshot)
+        finally:
+            store.close()
+
 
 def _is_loopback_hostname(hostname: str | None) -> bool:
     host = (hostname or "").strip().lower().rstrip(".")
@@ -1009,7 +1034,28 @@ class _Handler(BaseHTTPRequestHandler):
             return
         path = urlsplit(self.path).path
         if path == "/":
+            csp = (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "connect-src 'self'; img-src 'self'; object-src 'none'; "
+                "base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+            )
+            body = files("lasr").joinpath("dashboard_assets/index.html").read_bytes()
+            self._send_bytes(200, body, "text/html; charset=utf-8",
+                             {"Content-Security-Policy": csp})
+        elif path == "/classic":
             self._send_html()
+        elif path in WORKSPACE_ASSETS:
+            filename, content_type = WORKSPACE_ASSETS[path]
+            body = files("lasr").joinpath("dashboard_assets", filename).read_bytes()
+            self._send_bytes(200, body, content_type)
+        elif path == "/api/workspace":
+            requested = parse_qs(urlsplit(self.path).query).get("run_id", [""])[0]
+            try:
+                snapshot = self.dashboard.workspace_snapshot(requested[:200] or None)
+            except KeyError:
+                self._send_json(404, {"error": "Unknown session"})
+                return
+            self._send_json(200, snapshot)
         elif path == "/api/state":
             self._send_json(200, self.dashboard.snapshot())
         elif path == "/api/coverage":
@@ -1129,3 +1175,4 @@ def serve_dashboard(db_path: str | Path, *, host: str = "127.0.0.1",
         pass
     finally:
         server.close()
+

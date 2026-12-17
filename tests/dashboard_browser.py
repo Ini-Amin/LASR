@@ -1,0 +1,263 @@
+"""Offline UI checks using a synthetic ledger. No agents, targets or providers.
+
+PYTHONPATH=src LASR_TEST_CHROMIUM=/path/to/chromium python tests/dashboard_browser.py
+"""
+
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from playwright.sync_api import sync_playwright, expect
+from dashboard_fixtures import seed_workspace
+from lasr.dashboard import DashboardServer
+from lasr.store import EventStore
+
+
+def check():
+    with tempfile.TemporaryDirectory(prefix="lasr-ui-") as tmp:
+        db = Path(tmp) / "review.db"
+        seed_workspace(db)
+        server = DashboardServer(db, port=0).start()
+        try:
+            with sync_playwright() as p:
+                browser = p.chromium.launch(
+                    executable_path=os.environ.get("LASR_TEST_CHROMIUM") or None,
+                    args=["--no-sandbox"],
+                )
+                context = browser.new_context(
+                    viewport={"width": 1440, "height": 1000}, reduced_motion="reduce"
+                )
+                page = context.new_page()
+                errors, writes, remote = [], [], []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.on(
+                    "request",
+                    lambda req: writes.append(req.url) if req.method != "GET" else None,
+                )
+                context.route(
+                    "**/*",
+                    lambda route: (
+                        route.continue_()
+                        if route.request.url.startswith(server.base_url + "/")
+                        else (remote.append(route.request.url), route.abort())[-1]
+                    ),
+                )
+                page.goto(server.base_url)
+                expect(page.locator("#connection")).to_have_text("Connected")
+                expect(page.locator("#tab-chat")).to_have_attribute(
+                    "aria-selected", "true"
+                )
+                assert page.locator(".directory-card").count() == 13
+                assert page.locator(".task-group").count() == 2
+                page.locator(".task-group summary").filter(
+                    has_text="Map the supplied documentation"
+                ).click()
+                assert (
+                    "documentation separates"
+                    in page.locator(".task-group[open]").inner_text()
+                )
+
+                # A real local question/answer, source inspection and durable history.
+                page.get_by_label("Ask about this report").fill("Show the evidence")
+                page.get_by_role(
+                    "button", name="Send report question", exact=True
+                ).click()
+                expect(page.locator(".chat-answer")).to_contain_text(
+                    "Showing the last successful snapshot."
+                )
+                page.locator(".chat-answer .source-chip").click()
+                expect(page.locator("#details")).to_contain_text("EVIDENCE")
+                page.reload()
+                expect(page.locator(".chat-question")).to_have_text("Show the evidence")
+                expect(page.locator("#connection")).to_have_text("Connected")
+
+                # Graph uses actual relationships and has keyboard-selectable nodes.
+                page.get_by_role(
+                    "button", name="Open Exploration graph", exact=True
+                ).click()
+                graph_node = page.locator("#details").get_by_role(
+                    "button",
+                    name="intent: Review dashboard presentation code",
+                    exact=True,
+                )
+                graph_node.focus()
+                graph_node.press("Enter")
+                expect(graph_node).to_be_focused()
+                expect(page.locator("#details .graph-node-detail")).to_contain_text(
+                    "depends_on"
+                )
+                page.locator("#details").get_by_role(
+                    "button", name="Terminal", exact=True
+                ).click()
+                expect(page.locator("#details")).to_contain_text(
+                    "4 of 4 tool events shown"
+                )
+                page.locator("#details").get_by_role(
+                    "button", name="Browser", exact=True
+                ).click()
+                expect(page.locator("#details")).to_contain_text(
+                    "No browser recording connected."
+                )
+
+                # Specialist selection scopes records and answers, then restores the team.
+                page.get_by_role("button", name="Agent directory", exact=True).click()
+                page.locator("#directory").get_by_role(
+                    "button", name="Scout, Recon specialist", exact=True
+                ).click()
+                expect(page.locator("#heading")).to_have_text("Scout's workspace")
+                page.get_by_label("Ask about this report").fill("findings")
+                page.get_by_role(
+                    "button", name="Send report question", exact=True
+                ).click()
+                expect(page.locator(".chat-answer").last).to_contain_text(
+                    "No findings are recorded"
+                )
+                page.get_by_role("button", name="Show all agents", exact=False).click()
+
+                # Draft and cursor survive a changed snapshot without losing chat history.
+                page.get_by_label("Ask about this report").fill(
+                    "Draft survives refresh"
+                )
+                updates = EventStore(db)
+                try:
+                    updates.append(
+                        "hunt.note",
+                        {
+                            "run_id": "review-current",
+                            "role": "reviewer",
+                            "text": "Fresh recorded observation.",
+                        },
+                    )
+                finally:
+                    updates.close()
+                page.get_by_role("button", name="Refresh session", exact=True).click()
+                expect(page.locator("#view")).to_contain_text(
+                    "Fresh recorded observation."
+                )
+                expect(page.get_by_label("Ask about this report")).to_have_value(
+                    "Draft survives refresh"
+                )
+                page.get_by_role("button", name="Session history", exact=True).click()
+                page.get_by_role(
+                    "button", name="Earlier documentation review", exact=False
+                ).click()
+                expect(page.locator("#view")).to_contain_text("Previous session only.")
+                assert page.locator(".chat-question").count() == 0
+                expect(page.get_by_label("Ask about this report")).to_have_value("")
+                page.get_by_role("button", name="Session history", exact=True).click()
+                page.get_by_role(
+                    "button", name="A clearer picture of the codebase.", exact=False
+                ).click()
+                expect(page.get_by_label("Ask about this report")).to_have_value(
+                    "Draft survives refresh"
+                )
+                assert page.locator(".chat-question").count() == 2
+
+                # Previous note feature still works and notes are separate from chat.
+                page.get_by_role("tab", name="Notes", exact=True).click()
+                page.get_by_label("Leave a note for yourself").fill("Saved review note")
+                page.get_by_role("button", name="Save note", exact=True).click()
+                expect(page.locator(".saved-note")).to_contain_text("Saved review note")
+                page.get_by_role("tab", name="Conversation", exact=True).click()
+
+                # A failed refresh marks retained data, and recovery restores connection.
+                page.route(
+                    "**/api/workspace*",
+                    lambda route: route.fulfill(status=503, body="unavailable"),
+                )
+                page.get_by_role("button", name="Refresh session", exact=True).click()
+                expect(page.locator("#connection")).to_have_text("Stale data")
+                expect(page.locator("#error-banner")).to_be_visible()
+                page.unroute("**/api/workspace*")
+                page.get_by_role("button", name="Try again", exact=True).click()
+                expect(page.locator("#connection")).to_have_text("Connected")
+
+                # Storage failure keeps the draft and doesn't add a fake answer.
+                page.evaluate(
+                    "() => { Storage.prototype.setItem = () => { throw new DOMException('Full','QuotaExceededError'); }; }"
+                )
+                page.get_by_role(
+                    "button", name="Send report question", exact=True
+                ).click()
+                expect(page.locator("#chat-error")).to_contain_text(
+                    "could not be saved"
+                )
+                expect(page.get_by_label("Ask about this report")).to_have_value(
+                    "Draft survives refresh"
+                )
+                assert page.locator(".chat-question").count() == 2
+                page.reload()
+                expect(page.locator("#connection")).to_have_text("Connected")
+
+                # Mobile and tablet keep panels in a dialog with no horizontal overflow.
+                for width in [390, 768, 1440]:
+                    page.set_viewport_size({"width": width, "height": 900})
+                    assert page.evaluate(
+                        "document.documentElement.scrollWidth <= innerWidth"
+                    ), width
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.get_by_role(
+                    "button", name="Open workspace tools", exact=True
+                ).click()
+                expect(page.locator("#detail-dialog")).to_be_visible()
+                page.locator("#mobile-details").get_by_role(
+                    "button", name="Open Exploration graph", exact=True
+                ).click()
+                assert page.locator("#mobile-details .graph-canvas").count() == 1
+                page.keyboard.press("Escape")
+                page.get_by_role("button", name="Agent directory", exact=True).click()
+                page.locator("#directory").get_by_role(
+                    "button", name="Trace, Code audit specialist", exact=True
+                ).click()
+                expect(page.locator("#heading")).to_have_text("Trace's workspace")
+                assert page.evaluate(
+                    "document.documentElement.scrollWidth <= innerWidth"
+                )
+                page.get_by_role("tab", name="Conversation", exact=True).focus()
+                page.keyboard.press("ArrowRight")
+                expect(page.locator("#tab-activity")).to_have_attribute(
+                    "aria-selected", "true"
+                )
+
+                # Corrupt history must not be silently overwritten.
+                page.evaluate(
+                    "localStorage.setItem('lasr:report-chat:v1:review-current','invalid-json')"
+                )
+                page.get_by_role("tab", name="Conversation", exact=True).click()
+                page.get_by_label("Ask about this report").fill(
+                    "Keep corrupted history intact"
+                )
+                page.get_by_role(
+                    "button", name="Send report question", exact=True
+                ).click()
+                expect(page.locator("#chat-error")).to_contain_text("could not be read")
+                assert (
+                    page.evaluate(
+                        "localStorage.getItem('lasr:report-chat:v1:review-current')"
+                    )
+                    == "invalid-json"
+                )
+                assert not errors, errors
+                assert not writes, writes
+                assert not remote, remote
+                assert server.control.steering.pending() == []
+                print(
+                    json.dumps(
+                        {
+                            "result": "passed",
+                            "profiles": 13,
+                            "viewports": [390, 768, 1440],
+                            "page_errors": errors,
+                            "writes": writes,
+                            "remote_requests": remote,
+                        }
+                    )
+                )
+                browser.close()
+        finally:
+            server.close()
+
+
+if __name__ == "__main__":
+    check()

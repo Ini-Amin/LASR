@@ -43,6 +43,26 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), and standalone offline finalized-report reader |
 
+### Agent review workspace
+
+The local dashboard opens a conversation-centered glass workspace with original
+mascots for the planner, reviewer, and 11 built-in specialist profiles. Read
+recorded conversations and expandable specialist task cards, ask local report
+lookup questions with source links, and inspect evidence beside the conversation.
+The right dock contains recorded tool metadata, an interactive exploration graph,
+profiles, and report details. A browser pane explicitly reports that no recording
+integration is connected.
+
+Report chat is deterministic local lookup, not LLM inference. Chat history and
+notes persist per session in this browser. The workspace reads the existing
+ledger without dispatching tools, starting agents, or calling a model. The roster
+does not imply 13 independent live processes. The existing control dashboard
+remains at `/classic`.
+
+See [the agent workspace guide](docs/agent-workspace.md) and the
+[focused code-quality review](docs/reviews/agent-workspace.md) for behavior,
+validation, and remaining limitations. This UI increment does not close P5–P8.
+
 ## 03 / Planned and not yet shipped
 
 - Full target-trust/deception assessment, operator-credential protection, and correlation-aware honeypot detection/quarantine (no evasion or bypass).
@@ -930,3 +950,4 @@ umask 077
 
 
 Apache-2.0 · [LICENSE](LICENSE)
+
