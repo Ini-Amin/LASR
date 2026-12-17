@@ -84,10 +84,62 @@ def check_review(page, pack):
             page.keyboard.press("Escape")
 
 
+def check_insights(page):
+    dialog = page.locator("#insights-dialog")
+    nav = dialog.locator("#insights-nav")
+    content = dialog.locator("#insights-content")
+    page.get_by_label("Ask about this report").fill("Berapa biaya sesi ini?")
+    page.locator("#chat-send").click()
+    expect(page.locator(".chat-answer").last).to_contain_text("USD 1.428")
+    page.reload()
+    page.locator(".chat-answer .source-chip").last.click()
+    expect(dialog).to_be_visible()
+    expect(content).to_contain_text("74,820")
+    content.get_by_label("Break down usage").select_option("models")
+    expect(content).to_contain_text("review-worker")
+    nav.get_by_text("System health").click()
+    expect(content).to_contain_text("24 GiB")
+    content.get_by_text("View health log").click()
+    expect(content.locator(".ins-event")).to_have_count(1)
+    content.get_by_label("Filter audit log").select_option("")
+    content.get_by_text("Next", exact=True).click()
+    expect(content.locator(".ins-event")).to_have_count(2)
+    nav.get_by_text("Report quality").click()
+    expect(content).to_contain_text("Passed")
+    nav.get_by_text("Evidence index").click()
+    content.get_by_label("Filter evidence").select_option("missing")
+    expect(content.locator(".ins-record")).to_have_count(1)
+    content.get_by_label("Filter evidence").select_option("present")
+    content.get_by_text("Refresh failures need a visible state").click()
+    expect(dialog).not_to_be_visible()
+    expect(page.locator("#details")).to_contain_text("EVIDENCE")
+    for width in [320, 390, 768, 900, 981, 1440]:
+        page.set_viewport_size({"width": width, "height": 844})
+        page.locator("#insights-button").click()
+        for item in nav.locator("button").all():
+            item.click()
+            assert "null" not in content.inner_text()
+            assert content.evaluate("(el)=>el.scrollWidth<=el.clientWidth"), width
+        page.keyboard.press("Escape")
+    page.locator("#session-switch").click()
+    page.locator(".session-row").filter(has_text="Earlier documentation review").click()
+    expect(page.locator("#session-name")).to_have_text("Earlier documentation review")
+    page.locator("#open-insights").click()
+    nav.get_by_text("Usage & cost").click()
+    expect(content).to_contain_text("No usage figures")
+    expect(content).not_to_contain_text("74,820")
+    page.keyboard.press("Escape")
+    page.locator("#session-switch").click()
+    page.locator(".session-row").filter(has_text="A clearer picture").click()
+    expect(page.locator("#session-name")).to_have_text(
+        "A clearer picture of the codebase."
+    )
+
+
 def check():
     with tempfile.TemporaryDirectory(prefix="lasr-ui-") as tmp:
         db = Path(tmp) / "review.db"
-        pack = seed_review(db)
+        pack = seed_review(db, insights=True)
         server = DashboardServer(db, port=0).start()
         try:
             with sync_playwright() as p:
@@ -262,6 +314,7 @@ def check():
                 expect(page.locator("#connection")).to_have_text("Connected")
 
                 check_review(page, pack)
+                check_insights(page)
                 page.reload()
                 expect(page.locator("#connection")).to_have_text("Connected")
 
@@ -322,7 +375,7 @@ def check():
                         {
                             "result": "passed",
                             "profiles": 13,
-                            "viewports": [320, 390, 768, 981, 1440],
+                            "viewports": [320, 390, 768, 900, 981, 1440],
                             "page_errors": errors,
                             "writes": writes,
                             "remote_requests": remote,

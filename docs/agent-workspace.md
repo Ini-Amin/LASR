@@ -96,6 +96,49 @@ is still in the history window. Imported files never feed the chat. Ask
 Specialist views show questions saved under that profile. All agents includes
 the entire saved conversation, including older questions without a profile tag.
 
+## Workspace feature map
+
+| Session data | Where to look | Scope |
+| --- | --- | --- |
+| Saved messages and tasks | Conversation, Activity, agent directory | Local lookup and specialist profiles |
+| Findings and coverage | Findings, Coverage, finding details | Recorded status, evidence and aggregate coverage |
+| Detection results and observations | Defense review | Saved outcomes, optional local pack, provenance flags |
+| Tool metadata and relationships | Terminal, Exploration graph | Recorded names, stages and links |
+| Duration and outcome totals | Insights → Overview | Selected session, across all roles |
+| Token use, model calls and cost | Insights → Usage & cost | Budget, cached input, estimates, missing prices, breakdown by role or model |
+| Disk and provider status | Insights → System health | Saved storage, limits, fallback counts, circuit state and number of session alerts |
+| Delivery checks and reviewer results | Insights → Report quality | Completeness, error and warning counts, proof levels and verdict totals |
+| Saved evidence references | Insights → Evidence index | Filter by availability at delivery, inspect digests and open linked findings |
+| Policy and approval decisions | Insights → Audit log | Historical metadata alongside review and health events |
+| Session history and personal notes | Session history, Notes | Reopen one session, keep browser-local annotations |
+
+The chart icon opens **Session insights** on all screen sizes. Each page
+uses the snapshot visible when opened. Close it to resume periodic refresh.
+Questions such as **Berapa biaya sesi ini?**, **System health**, **Kualitas
+laporan**, **Indeks bukti** and **Log audit** open the corresponding page
+from team chat. A saved reply retains its original figures. Its link opens
+the latest loaded snapshot for that session.
+
+An em dash marks missing data. Until a final summary exists, recorded model
+calls can supply partial token counts. A missing token count in any call
+leaves that total blank. Unpriced calls are excluded from costs. The usage
+table shows the top 40 groups by call count. The audit log shows up to 200
+recent events, and the index shows up to 200 valid digests with up to ten
+finding links each. Filters operate on the loaded rows. Without an index,
+finding digests are marked unchecked. No evidence blobs are opened.
+
+The workspace API exposes these bounded values under `insights`. Its `summary`
+contains only the status, final message, round and call counts, cost and
+degradation flag. Nested settlement text, alert contents, raw reviewer data
+and validation messages are excluded from this summary.
+
+### Remaining gaps
+
+The classic controls remain separate. The new workspace lacks a saved browser
+recording viewer, cross-session comparisons, and a report export screen.
+Session alerts are LASR runtime records. There is no external SIEM ingestion,
+SOAR connector or incident queue in this dashboard.
+
 ## State, privacy and limits
 
 The UI uses GET requests to the local dashboard only. It polls every five seconds
