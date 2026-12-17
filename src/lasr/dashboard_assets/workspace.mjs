@@ -83,6 +83,7 @@ const state = {
   signature: "",
   expanded: new Set(),
   drafts: new Map(),
+  experienceMode: "pentest",
 };
 const extraAgents = {
   system: { id: "system", name: "LASR", title: "Session record", mascot: 14 },
@@ -279,6 +280,47 @@ function renderHeader() {
     node.tabIndex = active ? 0 : -1;
   });
   $("view").setAttribute("aria-labelledby", `tab-${state.view}`);
+}
+
+const experienceModes = {
+  plan: {
+    label: "PLAN WORKSPACE",
+    title: "LASR is reading the mission record",
+    detail: "Saved objectives and dependencies are ready to explore",
+    agent: "planner",
+  },
+  pentest: {
+    label: "PENTEST WORKSPACE",
+    title: "LASR is reviewing the assessment",
+    detail: "Scope, tools, evidence and reports are in one workspace",
+    agent: "generalist",
+  },
+  defense: {
+    label: "DEFENSE WORKSPACE",
+    title: "LASR is reviewing the defense record",
+    detail: "Detection review, evidence and outcomes are ready to explore",
+    agent: "reviewer",
+  },
+};
+
+function renderExperience() {
+  const mode = experienceModes[state.experienceMode] || experienceModes.pentest;
+  const agent =
+    state.agent === "all" ? agentFor(mode.agent) : agentFor(state.agent);
+  document.querySelector(".workspace").dataset.experience =
+    state.experienceMode;
+  $("experience-label").textContent = mode.label;
+  $("presence-title").textContent = mode.title;
+  $("presence-detail").textContent = state.data?.run_id
+    ? mode.detail
+    : "Choose a saved session to explore its workspace";
+  $("presence-mascot").replaceChildren(mascot(agent));
+  document.querySelectorAll("[data-experience-mode]").forEach((button) => {
+    button.setAttribute(
+      "aria-pressed",
+      String(button.dataset.experienceMode === state.experienceMode),
+    );
+  });
 }
 
 function renderActivity() {
@@ -833,7 +875,11 @@ function renderDetails() {
         ? `${agentFor(state.agent).name} · Profile`
         : state.panel === "review"
           ? "Defense review"
-          : friendly(state.panel);
+          : state.panel === "opplan"
+            ? "Assessment plan"
+            : state.panel === "files"
+              ? "Saved files"
+              : friendly(state.panel);
 }
 
 function renderView() {
@@ -910,6 +956,7 @@ function render() {
       : null;
   renderTeam();
   renderHeader();
+  renderExperience();
   renderView();
   renderDetails();
   renderComposer();
@@ -1017,6 +1064,19 @@ for (const id of ["sessions-button", "session-switch"])
 $("session-search").addEventListener("input", renderSessions);
 $("help-button").addEventListener("click", () => openDialog("help-dialog"));
 $("open-review").addEventListener("click", () => showPanel("review"));
+document.querySelectorAll("[data-experience-mode]").forEach((button) =>
+  button.addEventListener("click", () => {
+    state.experienceMode = button.dataset.experienceMode;
+    renderExperience();
+  }),
+);
+document
+  .querySelectorAll("[data-panel-target]")
+  .forEach((button) =>
+    button.addEventListener("click", () =>
+      showPanel(button.dataset.panelTarget),
+    ),
+  );
 $("open-details").addEventListener("click", () => {
   document.querySelector(".workspace").classList.remove("tools-hidden");
   if (matchMedia("(max-width:980px)").matches) openDialog("detail-dialog");
@@ -1084,7 +1144,10 @@ function showPanel(panel) {
   state.panel = panel;
   const workspace = document.querySelector(".workspace");
   workspace.classList.remove("tools-hidden");
-  workspace.classList.toggle("tools-wide", panel === "graph");
+  workspace.classList.toggle(
+    "tools-wide",
+    ["opplan", "browser", "graph", "files"].includes(panel),
+  );
   renderDetails();
   document.querySelector(".inspector").scrollTop = 0;
   $("detail-dialog").scrollTop = 0;
@@ -1121,6 +1184,164 @@ function terminalPreview() {
     );
   return box;
 }
+
+function recordedTasks() {
+  return agents().flatMap((agent) =>
+    (agent.tasks || []).map((task) => ({ ...task, agent })),
+  );
+}
+
+function planPreview() {
+  const tasks = recordedTasks();
+  return el(
+    "div",
+    { class: "plan-preview" },
+    ...(tasks.length
+      ? tasks
+          .slice(0, 3)
+          .map((task) =>
+            el(
+              "div",
+              { class: "plan-preview-item" },
+              el("span", { text: task.title || "Recorded objective" }),
+            ),
+          )
+      : [
+          el(
+            "div",
+            { class: "plan-preview-item" },
+            el("span", { text: "No saved objectives in this session" }),
+          ),
+        ]),
+  );
+}
+
+function missionDocument() {
+  const tasks = recordedTasks();
+  return el(
+    "section",
+    { class: "mission-document" },
+    el(
+      "header",
+      { class: "mission-document-head" },
+      icon("route"),
+      el("span", { text: "ASSESSMENT PLAN · SAVED SESSION" }),
+    ),
+    el(
+      "div",
+      { class: "mission-document-body" },
+      el(
+        "div",
+        {},
+        el("h3", { text: "Objective" }),
+        el("p", {
+          text:
+            state.data?.goal ||
+            "Choose a session to inspect its recorded mission objective.",
+        }),
+      ),
+      el(
+        "div",
+        {},
+        el("h3", { text: "Recorded scope" }),
+        el("p", {
+          text:
+            state.data?.target || "No scope label was saved for this session.",
+        }),
+      ),
+      el(
+        "div",
+        {},
+        el("h3", { text: "Objectives" }),
+        tasks.length
+          ? el(
+              "ol",
+              {},
+              ...tasks.map((task) =>
+                el("li", {
+                  text: `${task.title || "Recorded objective"} · ${friendly(task.status || "recorded")}`,
+                }),
+              ),
+            )
+          : el("p", { text: "No task objectives were recorded." }),
+      ),
+      el(
+        "div",
+        {},
+        el("h3", { text: "Workspace note" }),
+        el("p", {
+          text: "This view organizes saved session information for review. It does not start tools or change the session.",
+        }),
+      ),
+    ),
+  );
+}
+
+function browserSurface() {
+  return el(
+    "section",
+    { class: "browser-surface" },
+    el(
+      "header",
+      { class: "browser-chrome" },
+      el("i", { "aria-hidden": "true" }),
+      el("span", { text: "Browser · saved session view" }),
+    ),
+    el(
+      "div",
+      { class: "browser-canvas" },
+      el(
+        "div",
+        {},
+        icon("browser"),
+        el("strong", { text: "No browser recording connected." }),
+        el("p", {
+          text: "Saved browser snapshots will appear here when the session includes them.",
+        }),
+      ),
+    ),
+  );
+}
+
+function filesSurface() {
+  const files = [
+    ["Session summary", "Saved outcome and contributions"],
+    ...(state.data?.findings || [])
+      .slice(0, 5)
+      .map((finding) => [
+        finding.title,
+        `${friendly(finding.status)} · ${finding.severity}`,
+      ]),
+  ];
+  return el(
+    "section",
+    { class: "files-surface" },
+    el(
+      "header",
+      { class: "files-head" },
+      icon("folder"),
+      el("span", { text: "SAVED REPORT FILES" }),
+    ),
+    el(
+      "div",
+      { class: "files-list" },
+      ...files.map(([title, detail]) =>
+        el(
+          "div",
+          { class: "files-row" },
+          icon("file"),
+          el(
+            "div",
+            {},
+            el("strong", { text: title }),
+            el("small", { text: detail }),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 function buildOverview() {
   const graph = state.data?.exploration;
   const frag = document.createDocumentFragment();
@@ -1133,6 +1354,15 @@ function buildOverview() {
         "review",
       ),
     );
+  frag.append(
+    toolCard(
+      "Assessment plan",
+      "route",
+      planPreview(),
+      "opplan",
+      "Saved objectives and dependencies",
+    ),
+  );
   frag.append(
     toolCard(
       "Terminal",
@@ -1250,10 +1480,12 @@ function buildPanel() {
     return frag;
   }
   const tabs = el("div", { class: "tool-tabs" });
-  for (const [id, name] of [
-    ["terminal", "Terminal"],
-    ["browser", "Browser"],
-    ["graph", "Graph"],
+  for (const [id, name, glyph] of [
+    ["opplan", "Plan", "route"],
+    ["terminal", "Terminal", "terminal"],
+    ["browser", "Browser", "browser"],
+    ["graph", "Graph", "graph"],
+    ["files", "Files", "folder"],
   ]) {
     const b = el(
       "button",
@@ -1261,7 +1493,7 @@ function buildPanel() {
         class: `tool-tab${state.panel === id ? " active" : ""}`,
         "aria-pressed": String(state.panel === id),
       },
-      icon(id),
+      icon(glyph),
       name,
     );
     b.addEventListener("click", () => showPanel(id));
@@ -1272,14 +1504,20 @@ function buildPanel() {
     frag.append(buildDetails());
     return frag;
   }
-  if (state.panel === "browser") {
+  if (state.panel === "opplan") {
     frag.append(
-      empty(
-        "No browser recording connected.",
-        "This session does not provide a saved browser view. Tool events and report evidence are available in the other panels.",
-        agentFor("recon"),
+      el(
+        "div",
+        { class: "panel-title" },
+        el("h2", { text: "Assessment plan" }),
+        tag("Saved"),
       ),
+      missionDocument(),
     );
+    return frag;
+  }
+  if (state.panel === "browser") {
+    frag.append(browserSurface());
     return frag;
   }
   if (state.panel === "terminal") {
@@ -1353,6 +1591,18 @@ function buildPanel() {
           [state.data?.counts.findings_held || 0, "Awaiting evidence"],
         ),
       ),
+    );
+    return frag;
+  }
+  if (state.panel === "files") {
+    frag.append(
+      el(
+        "div",
+        { class: "panel-title" },
+        el("h2", { text: "Saved files" }),
+        tag("Recorded"),
+      ),
+      filesSurface(),
     );
     return frag;
   }

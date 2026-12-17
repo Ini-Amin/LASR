@@ -184,6 +184,31 @@ def check_autonomous(page):
     )
 
 
+def check_mission_workspace(page):
+    modes = page.locator(".experience-switch")
+    expect(modes.get_by_role("button", name="Pentest", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    expect(page.locator("#experience-label")).to_have_text("PENTEST WORKSPACE")
+    modes.get_by_role("button", name="Plan", exact=True).click()
+    expect(page.locator("#experience-label")).to_have_text("PLAN WORKSPACE")
+    expect(modes.get_by_role("button", name="Plan", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    modes.get_by_role("button", name="Defense", exact=True).click()
+    expect(page.locator("#experience-label")).to_have_text("DEFENSE WORKSPACE")
+    page.locator("#details").get_by_role(
+        "button", name="Open Assessment plan", exact=True
+    ).click()
+    expect(page.locator("#details")).to_contain_text("ASSESSMENT PLAN")
+    page.locator(".tool-dock").get_by_role("button", name="Browser", exact=True).click()
+    expect(page.locator("#details")).to_contain_text("No browser recording connected.")
+    page.locator(".tool-dock").get_by_role("button", name="Files", exact=True).click()
+    expect(page.locator("#details")).to_contain_text("SAVED REPORT FILES")
+    modes.get_by_role("button", name="Pentest", exact=True).click()
+    expect(page.locator("#experience-label")).to_have_text("PENTEST WORKSPACE")
+
+
 def check():
     with tempfile.TemporaryDirectory(prefix="lasr-ui-") as tmp:
         db = Path(tmp) / "review.db"
@@ -227,6 +252,8 @@ def check():
                     "documentation separates"
                     in page.locator(".task-group[open]").inner_text()
                 )
+
+                check_mission_workspace(page)
 
                 # A real local question/answer, source inspection and durable history.
                 page.get_by_label("Ask about this report").fill("Show the evidence")
