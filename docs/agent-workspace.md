@@ -1,15 +1,14 @@
-# Agent review workspace
+# Conversation-centered review workspace
 
-The existing local dashboard now opens a workspace centered on recorded agent
-activity, specialist profiles and finding evidence. It uses three panels on a
-wide screen; on narrow screens the team directory and evidence panel use dialogs.
-The composition takes inspiration from the public Decepticon workspace preview.
-All implementation and mascot artwork in this increment are original.
+Open an existing database with `lasr dashboard --db ./lasr.db` and follow the
+printed local URL. The root page is a glass workspace with an icon rail,
+conversation, and contextual tools dock. On screens below 980px, the dock opens
+as a dialog. The agent directory is a dialog at every viewport.
 
-Open your existing database with `lasr dashboard --db ./lasr.db`, then follow the
-printed local URL. This command opens a viewer; it does not start a research run.
-An empty database has an empty state. Synthetic sample content exists only in the
-test fixture and is never inserted into a user's database.
+The public Decepticon workspace screenshots informed the composition: quiet
+translucent surfaces, inline specialist activity, a persistent composer, and
+details beside the conversation. Source code, styling, and mascot artwork here
+are original. No Decepticon code or artwork is bundled.
 
 ## Team identities
 
@@ -29,61 +28,88 @@ test fixture and is never inserted into a user's database.
 | Veil | `info_disclosure` | Disclosure specialist |
 | Trace | `codeaudit` | Code audit specialist |
 
-The roster reads the built-in specialist registry. Custom profiles are added when
-they appear in the selected session's records and use a fallback mascot. A profile
-can be used by several worker slots, and a slot can be reused for several
-specialties. The inspector shows recorded worker IDs and models; it never reports
-that a process is alive just because a profile exists. `Connected` refers to the
-dashboard connection, while agent status refers to the ledger.
+## Conversation and agent identity
 
-## Interaction
+The default Conversation tab combines saved agent messages with expandable task
+cards and a separate report-question history. Activity exposes the chronological
+record with source sequence numbers. Specialist selection filters the current
+records; Everyone restores the complete session. Profiles show recorded models,
+worker slots and tasks from LASR's registry. Reused worker slots do not relabel
+older contributions. Custom profiles receive a fallback mascot.
 
-- Select a teammate to filter its recorded activity and inspect its profile.
-- Use session history to read another run. This does not change the running
-  dashboard's control selection or queue a steering command.
-- Open a finding to inspect its recorded description, status and evidence.
-- Search the current view. Coverage always describes the entire selected session.
-- Save personal review notes on the Notes tab. They persist per session in this
-  browser's local storage. They are not messages to an agent or a model.
-- Use `/` to focus search, arrow keys to switch tabs, and Escape to close dialogs.
-- The previous operator dashboard is available at `/classic` and through Help.
+The composer is an actual local question/answer interface, explicitly labeled
+**Local report lookup** and **No AI model connected**. It retrieves summaries,
+findings, evidence, tasks, contributors, or matching keywords from the loaded
+session. Replies identify their source findings, events or profiles. It cannot
+reason beyond those records, run a task, send instructions to an agent, or invoke
+a provider. A mascot on a lookup reply identifies the selected review persona;
+it is not evidence of a new model response. English and Indonesian category
+keywords are supported; other text is searched literally.
 
-The new workspace performs GET requests only. It does not introduce a chat
-provider, execution workflow, or new agent capability. Raw ledger text is rendered
-as plain text. A redacted copy is prepared for the review response without changing
-source events or evidence. Masking is best effort; it is not an export certification.
+Questions and answers persist per session in this browser, separately from the
+original ledger. Notes remain personal annotations in a separate tab. Input
+drafts survive data refreshes and session switches within the page. Enter sends
+a question, Shift+Enter adds a line, and IME composition is respected.
 
-## Limits
+## Right-hand workspace
 
-Activity shows the latest 300 displayable entries, with the total shown in the
-view caption. Session history lists the latest 100 sessions. Individual activity
-and evidence text fields are bounded to 6,000 characters. A successful view does
-not independently verify a finding. The existing snapshot reader still has its
-one-million-event read limit; this increment does not implement ledger pagination.
+| Panel | Available behavior | Data boundary |
+| --- | --- | --- |
+| Terminal | Inspect recorded tool-call/result metadata, specialist identity and timestamps. | No shell input, raw arguments or result bodies. It is not a live terminal. |
+| Browser | Displays an explicit unavailable state. | No browser stream or saved screenshot adapter is implemented. |
+| Exploration graph | Select nodes, inspect relationships, zoom/fit, or use a keyboard-accessible node list. | Uses the existing exploration projection; it does not infer new paths or causal links. |
+| Specialists | View original mascots, specialties, tasks and contributions. | Status refers to session records, not process health. |
+| Reports | Read the session summary and inspect finding evidence and status beside the conversation. | Displayed claims are not independent verification. |
 
-Notes are limited to 50 entries of up to 6,000 characters per session. They are
-browser-local, are not synchronized or backed up, and use the origin plus run ID
-as their storage boundary. Changing the dashboard port changes the browser origin.
-Concurrent edits in different tabs are not a transactional collaboration system.
-Failed storage writes keep the draft and display an error.
+The graph widens the right pane while keeping the conversation and composer
+visible. Graph edges retain source relationship labels. Node attributes such as
+instructions are excluded; only IDs, types, labels and status are projected.
 
-## Development checks
+## State, privacy and limits
 
-The Python projection and HTTP tests are included in the normal pytest suite:
+The UI uses GET requests to the local dashboard only. It polls every five seconds
+while visible, allows one in-flight request, cancels superseded requests, and
+retains the last successful snapshot with an explicit stale label after errors.
+A failed session switch clears old session content instead of relabeling it.
+`Connected` refers to the API connection, not a live agent or browser process.
+
+All remote text uses DOM text APIs. Static modules and assets are packaged locally
+under a fixed allowlist and strict CSP. The server redacts a browser-facing copy
+without changing ledger records. Redaction remains best effort.
+
+- Activity: latest 300 displayable records; individual text fields up to 6,000 characters.
+- Tools: latest 120 metadata events, with the full count shown.
+- Graph: first 80 nodes in the existing projection order and up to 200 edges whose endpoints remain present; displayed/total counts are shown. Full labels are available in node details and the node list.
+- Session history: latest 100 sessions. The existing reader retains its one-million-event bound; this UI does not add server-side pagination.
+- Chat: 50 questions per session, up to 2,000 characters each; responses up to 18,000 characters and 15 references.
+- Notes: 50 per session, up to 6,000 characters each.
+
+Malformed browser history is not overwritten. Failed storage writes preserve the
+draft and show an error without fabricating a saved reply. Local storage is tied
+to the browser origin and run ID, is not backed up, and is not a transactional
+multi-user collaboration store. Changing the dashboard port changes its origin.
+
+An empty ledger produces an empty state. Synthetic example data exists only in
+`tests/dashboard_fixtures.py` and is never inserted into a user's database.
+
+## Validation
 
 ```sh
-PYTHONPATH=src pytest tests/test_dashboard.py tests/test_dashboard_workspace.py
+PYTHONPATH=src pytest tests/test_dashboard.py tests/test_dashboard_workspace.py tests/test_coverage.py tests/test_redaction.py
+node --test tests/dashboard_lookup.test.mjs
+PYTHONPATH=src LASR_TEST_CHROMIUM=/path/to/chromium python tests/dashboard_browser.py
 ```
 
-Optional browser checks require Playwright and Chromium:
+The browser check uses a temporary synthetic ledger, blocks non-loopback
+requests, and verifies zero writes or agent dispatches. It covers local report
+answers and source inspection, persistent history, scoped specialist responses,
+drafts, session switching, graph keyboard selection, notes, stale refresh
+recovery, storage failures, corrupt history, and desktop/tablet/mobile layouts.
 
-```sh
-PYTHONPATH=src python tests/dashboard_browser.py
-```
+## Mascot asset provenance
 
-Set `LASR_TEST_CHROMIUM` to use an already installed Chromium binary. The browser
-checks use a temporary synthetic ledger, reject non-loopback browser requests,
-and assert that the new workspace sends no write requests. No agent is run.
-
-Static HTML, CSS, JavaScript, SVG and the original PNG mascot atlas are bundled as
-Python package data. There is no frontend build step, CDN, or new runtime package.
+`src/lasr/dashboard_assets/mascots.png` is an original transparent 4×4 atlas created
+with the built-in image-generation tool. It is copied into the repository
+unchanged. CSS selects the corresponding cell for each profile; there is no
+runtime image-generation request. The generation prompt is recorded in
+`docs/reviews/mascot-art-prompt.txt`.

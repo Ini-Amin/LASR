@@ -45,13 +45,19 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 
 ### Agent review workspace
 
-The local dashboard now opens a dark, three-panel review workspace with original
-mascots for the planner, reviewer, and the 11 built-in specialist profiles. Select
-a teammate to read its recorded contributions, switch between saved sessions,
-inspect finding evidence, or keep personal review notes in this browser. The
-specialist roster follows LASR's registry; it does not imply 13 independent live
-processes. The workspace reads the existing ledger and does not dispatch tools,
-start agents, or call a model. The existing control dashboard remains at `/classic`.
+The local dashboard opens a conversation-centered glass workspace with original
+mascots for the planner, reviewer, and 11 built-in specialist profiles. Read
+recorded conversations and expandable specialist task cards, ask local report
+lookup questions with source links, and inspect evidence beside the conversation.
+The right dock contains recorded tool metadata, an interactive exploration graph,
+profiles, and report details. A browser pane explicitly reports that no recording
+integration is connected.
+
+Report chat is deterministic local lookup, not LLM inference. Chat history and
+notes persist per session in this browser. The workspace reads the existing
+ledger without dispatching tools, starting agents, or calling a model. The roster
+does not imply 13 independent live processes. The existing control dashboard
+remains at `/classic`.
 
 See [the agent workspace guide](docs/agent-workspace.md) and the
 [focused code-quality review](docs/reviews/agent-workspace.md) for behavior,

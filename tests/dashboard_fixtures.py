@@ -72,6 +72,26 @@ def seed_workspace(path):
         text="The documentation separates architecture, evaluation records, and the review workspace. I’ve recorded those boundaries so the report has a clear structure.",
     )
     record(
+        "hunt.tool_call",
+        intent_id="review-docs",
+        role="worker",
+        tool="read_file",
+        arguments={"path": "docs/architecture.md"},
+    )
+    record(
+        "hunt.tool_result",
+        intent_id="review-docs",
+        role="worker",
+        tool="read_file",
+        result={"ok": True, "text": "Synthetic documentation."},
+    )
+    record(
+        "hunt.fact",
+        intent_id="review-docs",
+        role="worker",
+        text="Documentation boundaries recorded.",
+    )
+    record(
         "hunt.intent_completed",
         intent_id="review-docs",
         title="Map the supplied documentation",
@@ -85,6 +105,7 @@ def seed_workspace(path):
         role="planner",
         title="Review dashboard presentation code",
         specialist="codeaudit",
+        depends_on=["review-docs"],
         status="pending",
     )
     record(
@@ -109,6 +130,26 @@ def seed_workspace(path):
         intent_id="review-code",
         role="worker",
         text="A failed refresh should keep the last successful snapshot and label it stale. The interface should never present old data as a new session.",
+    )
+    record(
+        "hunt.tool_call",
+        intent_id="review-code",
+        role="worker",
+        tool="read_file",
+        arguments={"path": "src/dashboard.py"},
+    )
+    record(
+        "hunt.tool_result",
+        intent_id="review-code",
+        role="worker",
+        tool="read_file",
+        result={"ok": True, "text": "Synthetic source review."},
+    )
+    record(
+        "hunt.fact",
+        intent_id="review-code",
+        role="worker",
+        text="Refresh state and source attribution reviewed.",
     )
     record(
         "hunt.finding",

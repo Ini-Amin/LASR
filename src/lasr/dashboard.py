@@ -41,6 +41,8 @@ WORKSPACE_ASSETS = {
     "/assets/favicon.svg": ("favicon.svg", "image/svg+xml"),
     "/assets/workspace.css": ("workspace.css", "text/css; charset=utf-8"),
     "/assets/workspace.mjs": ("workspace.mjs", "text/javascript; charset=utf-8"),
+    "/assets/report-lookup.mjs": ("report-lookup.mjs", "text/javascript; charset=utf-8"),
+    "/assets/workspace-graph.mjs": ("workspace-graph.mjs", "text/javascript; charset=utf-8"),
     "/assets/mascots.png": ("mascots.png", "image/png"),
 }
 

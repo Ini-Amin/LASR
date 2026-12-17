@@ -4,13 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>LASR · Agent workspace</title>
+    <title>LASR · Research workspace</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/workspace.css" />
     <script type="module" src="/assets/workspace.mjs"></script>
   </head>
   <body>
-    <a class="skip-link" href="#content">Skip to workspace</a>
+    <a class="skip-link" href="#content">Skip to conversation</a>
+    <div class="ambient" aria-hidden="true"><div class="horizon"></div></div>
     <div class="app-shell">
       <nav class="rail" aria-label="Main navigation">
         <a href="/" class="brand" aria-label="LASR home"
@@ -26,7 +27,7 @@
           aria-label="Workspace"
           title="Workspace"
         >
-          <span data-icon="workspace"></span>
+          <span data-icon="chat"></span>
         </button>
         <button
           class="rail-button"
@@ -44,6 +45,14 @@
         >
           <span data-icon="team"></span>
         </button>
+        <button
+          class="rail-button"
+          id="graph-button"
+          aria-label="Exploration graph"
+          title="Exploration graph"
+        >
+          <span data-icon="graph"></span>
+        </button>
         <div class="rail-bottom">
           <button
             class="rail-button"
@@ -52,49 +61,20 @@
             title="Workspace help"
           >
             <span data-icon="help"></span></button
-          ><span class="operator" title="Local workspace">L</span>
+          ><span class="operator" title="Local workspace">A</span>
         </div>
       </nav>
-      <aside class="team-sidebar" aria-label="Team">
-        <div class="sidebar-brand">
-          LASR<span class="version">WORKSPACE</span>
-        </div>
-        <button class="session-switch" id="session-switch">
-          <span data-icon="folder"></span
-          ><span
-            ><strong id="session-name">Your workspace</strong
-            ><small>Browse session history</small></span
-          ><span data-icon="chevron"></span>
-        </button>
-        <div class="section-label">
-          YOUR TEAM <span id="team-count">13 profiles</span>
-        </div>
-        <button id="all-agents" class="all-agents active">
-          <span class="team-symbol" data-icon="team"></span
-          ><span>Team activity</span
-          ><span id="activity-count" class="count">0</span>
-        </button>
-        <div id="agent-list" class="agent-list"></div>
-        <div class="sidebar-foot">
-          <span class="tiny-dot"></span>
-          <div>
-            <strong>One team. Distinct specialties.</strong>
-            <p>Profiles follow LASR's recorded roles.</p>
-          </div>
-        </div>
-      </aside>
       <div class="workspace">
         <header class="topbar">
-          <div class="breadcrumb">
-            <button
-              id="mobile-team"
-              class="icon-button mobile-only"
-              aria-label="Choose an agent"
-            >
-              <span data-icon="team"></span></button
-            ><span>Workspace</span><span class="divider">/</span
-            ><strong id="breadcrumb-session">Session overview</strong>
-          </div>
+          <button
+            class="session-switch"
+            id="session-switch"
+            aria-label="Select session"
+          >
+            <span class="wordmark">LASR</span><span class="separator"></span
+            ><span id="session-name">Research workspace</span
+            ><span data-icon="chevron"></span>
+          </button>
           <div class="top-actions">
             <span id="connection" class="connection" role="status"
               >Connecting…</span
@@ -107,9 +87,9 @@
               <span data-icon="refresh"></span></button
             ><button
               id="open-details"
-              class="icon-button details-toggle"
-              aria-label="Open details"
-              title="Details"
+              class="icon-button"
+              aria-label="Open workspace tools"
+              title="Workspace tools"
             >
               <span data-icon="panel"></span>
             </button>
@@ -119,25 +99,27 @@
           <span id="error-text"></span><button id="retry">Try again</button>
         </div>
         <div class="workspace-body">
-          <main id="content" tabindex="-1" aria-label="LASR live dashboard">
-            <section class="session-heading">
-              <div class="eyebrow">
-                <span class="accent-line"></span> AGENT WORKSPACE
-                <span id="run-status" class="tag">NO SESSION</span>
-              </div>
-              <h1 id="heading">A home for your research team.</h1>
-              <p id="description">
-                Your agents, their specialties, and the evidence behind their
-                work.
-              </p>
-              <div id="session-meta" class="session-meta"></div>
-            </section>
+          <main
+            id="content"
+            tabindex="-1"
+            aria-label="Conversation and recorded activity"
+          >
             <div class="workspace-toolbar">
               <div class="tabs" role="tablist" aria-label="Session views">
                 <button
                   role="tab"
-                  id="tab-activity"
+                  id="tab-chat"
                   aria-selected="true"
+                  aria-controls="view"
+                  data-view="chat"
+                >
+                  Conversation
+                </button>
+                <button
+                  role="tab"
+                  id="tab-activity"
+                  aria-selected="false"
+                  tabindex="-1"
                   aria-controls="view"
                   data-view="activity"
                 >
@@ -179,37 +161,91 @@
                 ><input
                   id="search"
                   type="search"
-                  placeholder="Search this view"
+                  placeholder="Search"
                   aria-label="Search this view"
                   maxlength="200"
                 /><kbd>/</kbd></label
               >
             </div>
-            <div class="feed-meta">
-              <span id="view-caption">Recorded session activity</span
-              ><button id="clear-agent" class="text-button" hidden>
-                Show all agents <span aria-hidden="true">×</span>
-              </button>
-            </div>
-            <section
-              id="view"
-              role="tabpanel"
-              aria-labelledby="tab-activity"
-              tabindex="0"
-            >
-              <div class="loading-state">
-                <span class="loading-dot"></span> Reading the session ledger…
+            <div class="conversation-scroll" id="conversation-scroll">
+              <section class="session-heading">
+                <div class="eyebrow">
+                  <span class="tiny-dot"></span> RESEARCH WORKSPACE
+                  <span id="run-status" class="tag">NO SESSION</span>
+                </div>
+                <h1 id="heading">
+                  A little clarity.<br />A whole team behind it.
+                </h1>
+                <p id="description">
+                  Bring the evidence together. Explore it with your team.
+                </p>
+                <div id="session-meta" class="session-meta"></div>
+              </section>
+              <div class="feed-meta">
+                <span id="view-caption">Session conversation</span
+                ><button id="clear-agent" class="text-button" hidden>
+                  Show all agents ×
+                </button>
               </div>
-            </section>
-            <div class="workspace-footer">
-              <span class="tiny-dot"></span
-              ><span id="footer-label">Read-only session view</span
-              ><span class="footer-key">/ to search · Esc to close</span>
+              <section
+                id="view"
+                role="tabpanel"
+                aria-labelledby="tab-chat"
+                tabindex="0"
+              >
+                <div class="loading-state">Reading the session…</div>
+              </section>
+            </div>
+            <div class="composer-wrap" id="composer-wrap">
+              <div class="suggestions" id="suggestions"></div>
+              <form id="chat-form" class="composer">
+                <label for="chat-input" class="sr-only"
+                  >Ask about this report</label
+                >
+                <textarea
+                  id="chat-input"
+                  placeholder="Ask about this report…"
+                  maxlength="2000"
+                  rows="2"
+                ></textarea>
+                <div class="composer-bottom">
+                  <button
+                    type="button"
+                    id="chat-agent"
+                    class="agent-picker"
+                    aria-label="Choose report specialist"
+                  ></button
+                  ><span class="composer-mode">Local report lookup</span
+                  ><button
+                    type="submit"
+                    id="chat-send"
+                    class="send-button"
+                    aria-label="Send report question"
+                  >
+                    <span data-icon="arrow"></span>
+                  </button>
+                </div>
+                <p class="inline-error" id="chat-error" role="alert" hidden></p>
+              </form>
+              <div class="composer-caption">
+                <span>Answers from saved records · No AI model connected</span
+                ><span class="footer-key"
+                  >Enter to send · Shift+Enter for a new line</span
+                >
+              </div>
             </div>
           </main>
-          <aside class="inspector" aria-label="Selected details">
-            <div class="inspector-label">
-              WORKSPACE DETAILS <span data-icon="panel"></span>
+          <aside class="inspector" aria-label="Workspace tools and evidence">
+            <div class="inspector-head">
+              <span class="eyebrow">WORKSPACE</span
+              ><button
+                id="collapse-tools"
+                class="icon-button"
+                aria-label="Collapse workspace tools"
+                title="Collapse"
+              >
+                <span data-icon="panel"></span>
+              </button>
             </div>
             <div id="details"></div>
           </aside>
@@ -219,7 +255,7 @@
     <dialog id="sessions-dialog" aria-labelledby="sessions-title">
       <div class="dialog-head">
         <div>
-          <span class="eyebrow">YOUR WORKSPACE</span>
+          <span class="eyebrow">PICK UP WHERE YOU LEFT OFF</span>
           <h2 id="sessions-title">Session history</h2>
         </div>
         <button
@@ -243,8 +279,9 @@
     <dialog id="team-dialog" aria-labelledby="team-title">
       <div class="dialog-head">
         <div>
-          <span class="eyebrow">MEET THE TEAM</span>
-          <h2 id="team-title">Every specialty has a face.</h2>
+          <span class="eyebrow">SMALL FACES. DISTINCT SPECIALTIES.</span>
+          <h2 id="team-title">Meet your team.</h2>
+          <p id="team-count"></p>
         </div>
         <button
           class="icon-button"
@@ -254,17 +291,19 @@
           ×
         </button>
       </div>
-      <p class="dialog-intro">
-        Atlas coordinates, Sage reviews, and specialist profiles are used by
-        LASR's worker pool. Select a profile to explore its recorded
-        contributions.
-      </p>
-      <div id="directory" class="directory-grid"></div>
+      <button id="all-agents" class="all-agents">
+        Everyone <span id="activity-count" class="count">0</span>
+      </button>
+      <div id="directory" class="directory"></div>
     </dialog>
     <dialog id="detail-dialog" aria-labelledby="detail-title">
       <div class="dialog-head">
-        <h2 id="detail-title">Session details</h2>
-        <button class="icon-button" data-close aria-label="Close details">
+        <h2 id="detail-title">Workspace</h2>
+        <button
+          class="icon-button"
+          data-close
+          aria-label="Close workspace tools"
+        >
           ×
         </button>
       </div>
@@ -272,41 +311,36 @@
     </dialog>
     <dialog id="help-dialog" aria-labelledby="help-title">
       <div class="dialog-head">
-        <h2 id="help-title">Make the workspace yours.</h2>
+        <h2 id="help-title">About this workspace</h2>
         <button class="icon-button" data-close aria-label="Close help">
           ×
         </button>
       </div>
-      <div class="help-copy">
-        <p>
-          Select a mascot to see its profile and contributions. Open a finding
-          to inspect the recorded evidence, or use session history to revisit
-          earlier work.
-        </p>
-        <p>
-          <strong>Status reflects the ledger.</strong> A connected dashboard
-          does not mean an agent is currently running. Specialist profiles can
-          share worker slots.
-        </p>
-        <p>
-          <strong>Notes stay in this browser.</strong> They are your review
-          notes, not messages to an agent. They are never sent to a model or
-          used as instructions.
-        </p>
-        <p>
-          Activity shows the latest 300 recorded entries. Text is rendered as
-          plain text, and the review copy is redacted without changing the
-          original ledger.
-        </p>
-        <p>
-          Keyboard: <kbd>/</kbd> search, arrow keys change tabs,
-          <kbd>Esc</kbd> closes dialogs.
-        </p>
-        <a class="classic-link" href="/classic"
-          >Open the existing control dashboard
-          <span aria-hidden="true">↗</span></a
-        >
-      </div>
+      <p>
+        Read saved conversations, specialist contributions, tool metadata, and
+        the exploration graph in one place.
+      </p>
+      <p>
+        The report conversation uses local record lookup with source references.
+        It does not call a language model. Chat history and personal notes are
+        saved in this browser for each session.
+      </p>
+      <p>
+        The terminal panel lists recorded tool events. Shell commands and raw
+        output are not available here. A browser recording is shown only when
+        supported; this version has no browser recording integration.
+      </p>
+      <p>
+        Graph connections come from LASR's recorded exploration relationships.
+        They do not establish causality or validate a finding. The latest 80
+        nodes, up to 200 edges, 300 activity entries and 120 tool events are
+        bounded views.
+      </p>
+      <p>
+        Connected describes the dashboard connection; specialist status
+        describes records, not process health.
+      </p>
+      <p><a href="/classic">Open the classic dashboard</a></p>
     </dialog>
     <div
       id="announcement"

@@ -15,6 +15,36 @@ from .skills import SpecialistRegistry
 ACTIVITY_LIMIT = 300
 SESSION_LIMIT = 100
 TEXT_LIMIT = 6000
+TOOL_LIMIT = 120
+GRAPH_LIMIT = 80
+
+
+def _graph_view(graph: dict[str, Any]) -> dict[str, Any]:
+    """Copy labels and relationships only, excluding operational attributes."""
+    raw_nodes = graph.get("nodes", [])
+    nodes = [
+        {
+            "id": _text(n.get("id"), 300),
+            "type": _text(n.get("type"), 80),
+            "label": _text(n.get("label"), 240),
+            "status": _text((n.get("attributes") or {}).get("status"), 80),
+        }
+        for n in raw_nodes[:GRAPH_LIMIT]
+    ]
+    ids = {n["id"] for n in nodes}
+    raw_edges = graph.get("edges", [])
+    edges = [
+        {key: _text(e.get(key), 300) for key in ("source", "target", "relation")}
+        for e in raw_edges
+        if e.get("source") in ids and e.get("target") in ids
+    ][:200]
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "nodes_total": len(raw_nodes),
+        "edges_total": len(raw_edges),
+    }
+
 
 # Original presentation identities. Runtime keys stay unchanged.
 IDENTITIES = {
@@ -160,6 +190,7 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
     assignments: dict[str, str] = {}
     finding_agents: dict[str, str] = {}
     activity = []
+    tool_activity = []
     finished = any(e.event_type == "hunt.summary" for e in selected)
     for event in selected:
         p, etype = event.payload, event.event_type
@@ -195,6 +226,19 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
         if etype == "hunt.finding" and p.get("id"):
             finding_agents[str(p["id"])] = agent_id
         profile = profiles.get(agent_id)
+        if etype in {"hunt.tool_call", "hunt.tool_result"}:
+            # Metadata only: never forward commands, arguments, result bodies,
+            # arbitrary URLs or browser HTML into the presentation layer.
+            tool_activity.append(
+                {
+                    "seq": event.seq,
+                    "tool": _text(p.get("tool"), 120),
+                    "phase": "call" if etype == "hunt.tool_call" else "result",
+                    "agent_id": agent_id,
+                    "intent_id": intent_id,
+                    "created_at": event.created_at,
+                }
+            )
         if profile is not None:
             profile["events"] += 1
             profile["last_seen"] = event.created_at
@@ -269,6 +313,14 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
         "sessions_total": total_sessions,
         "findings": findings,
         "coverage": snapshot["coverage"]["matrix"],
+        "exploration": _graph_view(snapshot["graphs"]["exploration"]),
+        "tool_activity": tool_activity[-TOOL_LIMIT:],
+        "tool_activity_total": len(tool_activity),
+        "capabilities": {
+            "report_chat": "local_lookup",
+            "terminal": "recorded_metadata",
+            "browser": "unavailable",
+        },
         "summary": snapshot["summary"],
         "read_only": True,
     }
