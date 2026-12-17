@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing plus optional Tree-sitter lexical frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, loopback traffic-recording proxy |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, rabbit-hole cap, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), and standalone offline finalized-report reader |
@@ -444,6 +444,21 @@ probing tool calls in a worker intent without a write-back. When the cap
 is reached, further non-write-back calls are blocked with
 `error: "rabbit_hole_cap"` and a `hunt.rabbit_hole` event until the
 worker records a fact or finding with `add_note` or `record_finding`.
+
+### Bounded HTTP burst
+
+`http_burst(url, count=5, method='GET', delay_ms=0, ...)` sends a bounded
+burst of identical requests to one in-scope URL for rate-limit or race
+testing. `count` is clamped to 1..50, `delay_ms` to 0..5000, and requests
+are sequential. Every request is a normal `http_request` through the same
+execution gate, scope allowlist, policy, identification header, canary
+check, evidence store, and tool budget; each inner request spends tool
+budget when a budget reserve is active (worker and codemode inner calls).
+The tool records one `http.burst` event with requested/sent counts,
+statuses, unique statuses, evidence hashes, and per-request results. If
+the budget stops the burst after some requests, the partial results are
+returned with `budget_stopped: true`. Honest limit: sequential requests
+only, so it is not a simultaneous race harness.
 
 ### Out-of-band interaction correlator
 

@@ -135,6 +135,21 @@ def main() -> None:
             payload["identities"] = list(identities)
         return rpc.call("identity_diff", payload)
 
+    def http_burst(url, count=5, method="GET", headers=None, body=None,
+                   identity=None, delay_ms=0, follow_redirects=True,
+                   timeout=30, max_bytes=65536):
+        payload = {
+            "method": method, "url": url, "count": count,
+            "delay_ms": delay_ms, "follow_redirects": follow_redirects,
+            "timeout": timeout, "max_bytes": max_bytes}
+        if headers is not None:
+            payload["headers"] = headers
+        if body is not None:
+            payload["body"] = body
+        if identity is not None:
+            payload["identity"] = identity
+        return rpc.call("http_burst", payload)
+
     def oob_issue(label=""):
         return rpc.call("oob_issue", {"label": label})
 
@@ -218,6 +233,7 @@ def main() -> None:
         "__builtins__": safe_builtins,
         "http_request": http_request,
         "identity_diff": identity_diff,
+        "http_burst": http_burst,
         "oob_issue": oob_issue,
         "oob_poll": oob_poll,
         "read_file": read_file,
