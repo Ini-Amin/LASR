@@ -28,6 +28,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .codemode_child import check_script
 from .blackboard import Blackboard, BlackboardError
+from .canary import detect_canary
 from .finding_policy import normalize_stubbed, validate_finding_controls
 from .gate import ExecutionGate, HostRegistry, ShellPolicy
 from .knowledge import (MAX_SOURCE_BYTES, chunk_text, detect_install_suggestion,
@@ -442,6 +443,7 @@ class ToolExecutor:
     taint: Any = None
     source_index: Any = None
     identities: Any = None
+    policy: Any = None
     approval_mode: str = "auto"
     approval_timeout: float = 30.0
     approver: Any = None
@@ -480,7 +482,8 @@ class ToolExecutor:
                 host_registry=self.host_registry,
                 never_list=self.never_list,
                 source_index=self.source_index,
-                identities=self.identities)
+                identities=self.identities,
+                policy=self.policy)
         if self.source_index is None:
             self.source_index = getattr(self.gate, "source_index", None)
         elif getattr(self.gate, "source_index", None) is None:
@@ -489,6 +492,10 @@ class ToolExecutor:
             self.identities = getattr(self.gate, "identities", None)
         elif getattr(self.gate, "identities", None) is None:
             self.gate.identities = self.identities
+        if self.policy is None:
+            self.policy = getattr(self.gate, "policy", None)
+        elif getattr(self.gate, "policy", None) is None:
+            self.gate.policy = self.policy
         if self.taint is None:
             self.taint = getattr(self.gate, "taint", None)
         if self.browser is not None and getattr(self.browser, "host_registry", None) is None:
@@ -1022,6 +1029,17 @@ class ToolExecutor:
                 discovered.append(host)
         if discovered:
             registry.record_discovered(discovered, source="http_response")
+        canary_config = getattr(getattr(self.gate, "policy", None), "canary", None)
+        canary_signals = detect_canary(
+            status=status, headers=resp_headers,
+            body=raw.decode("utf-8", "replace"), url=final_url,
+            config=canary_config)
+        if canary_signals:
+            self.store.append("canary.detected", {
+                "run_id": self.run_id, "source": "http_request",
+                "url": final_url, "status": status,
+                "identity": identity_name or None,
+                "evidence_sha256": digest, "signals": canary_signals})
         result_headers = resp_headers
         if identity is not None:
             try:
@@ -1041,6 +1059,8 @@ class ToolExecutor:
                   "elapsed_seconds": round(time.monotonic() - started, 3)}
         if identity is not None:
             result["identity"] = identity_name
+        if canary_signals:
+            result["_canary"] = canary_signals
         return result
 
     def _identity_diff(self, args: dict[str, Any],

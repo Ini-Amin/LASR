@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing plus optional Tree-sitter lexical frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, loopback traffic-recording proxy |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, rabbit-hole cap, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, CLI steering (`lasr steer`), and standalone offline finalized-report reader |
@@ -400,6 +400,50 @@ the intent is paused as `blocked` with a `hunt.loop_guard` event. A run
 also stops with status `no_progress` after
 `--max-no-progress-rounds` (default 2) consecutive rounds that add no
 new facts, notes, or findings.
+
+### Operator policy gate, auth/WAF canary, and rabbit-hole cap
+
+`--policy PATH` (or `LASR_POLICY`) loads an operator-controlled JSON
+policy, never model output. The file is forced to mode 600 on load and
+an empty policy allows everything; no bounty assumptions are hardcoded:
+
+```json
+{"http": {"allow_methods": ["GET", "POST"],
+          "deny_methods": ["DELETE"],
+          "allow_paths": ["/api/*"],
+          "deny_paths": ["/api/logout"],
+          "max_requests_total": 200,
+          "max_requests_per_host": 100,
+          "max_requests_per_path": 20,
+          "require_identity": true},
+ "tools": {"allow": ["http_request", "add_note", "record_finding"],
+           "deny": ["shell"]},
+ "canary": {"auth_statuses": [401, 407],
+            "waf_statuses": [403, 429, 503],
+            "waf_markers": ["captcha", "cloudflare"]}}
+```
+
+The policy is checked inside the single execution gate, so `http_request`,
+`identity_diff` inner requests, browser navigation, shell, codemode inner
+calls, and every other tool obey it. Denials record `policy_denied` in
+`gate.decision` and return `error: "policy_denied"` with the reason.
+Request caps count allowed HTTP requests only. Honest limit: the policy
+is a static JSON rule set (methods, path globs, tool allow/deny, request
+caps, identity requirement), not a full typed policy engine.
+
+The canary is deterministic and advisory: `http_request` and browser
+network responses are checked for auth challenges (401/407,
+`WWW-Authenticate`, redirects to login/signin/auth) and WAF/rate-limit
+responses (403/429/503 with configured markers or WAF headers, 200 pages
+with captcha/challenge markers). Signals are recorded as `canary.detected`
+and returned on `http_request` results as `_canary`; they do not change
+the finding status by themselves.
+
+`--max-rabbit-hole-calls N` (default 0, disabled) caps consecutive
+probing tool calls in a worker intent without a write-back. When the cap
+is reached, further non-write-back calls are blocked with
+`error: "rabbit_hole_cap"` and a `hunt.rabbit_hole` event until the
+worker records a fact or finding with `add_note` or `record_finding`.
 
 ### Skill playbooks, specialists, trace search, and semantic dedup
 

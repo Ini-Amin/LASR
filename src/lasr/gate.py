@@ -425,7 +425,8 @@ class ExecutionGate:
                  never_list: NeverList | None = None,
                  taint: TaintTracker | None = None,
                  source_index: SourceIndex | None = None,
-                 identities: Any = None):
+                 identities: Any = None,
+                 policy: Any = None):
         if approval_mode not in APPROVAL_MODES:
             raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
         self.store = store
@@ -439,6 +440,7 @@ class ExecutionGate:
         self.taint = taint or TaintTracker(store, run_id)
         self.source_index = source_index
         self.identities = identities
+        self.policy = policy
         self.kill_switch_path = Path(kill_switch_path) if kill_switch_path else None
         production = scope_is_production(getattr(scope, "allowed_hosts", ()))
         if approval_mode == "allow" and production:
@@ -724,6 +726,22 @@ class ExecutionGate:
         elif tool == "execute_code":
             signals.append({"signal": "codemode_inner_calls_gated", "weight": 0.6,
                             "detail": "every inner call re-enters this gate"})
+
+        if self.policy is not None:
+            allowed, policy_reason, policy_reasons = self.policy.check(tool, effective)
+            if not allowed:
+                signals.append({"signal": "policy_denied", "weight": 1.0,
+                                "detail": policy_reason,
+                                "reasons": policy_reasons})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, "policy_denied",
+                    ["adjust the request to satisfy the operator policy or "
+                     "update the policy file"],
+                    effective, error="policy_denied", message=policy_reason,
+                    taint_labels=active_taint)
+            self.policy.record(tool, effective)
+            signals.append({"signal": "policy_allowed", "weight": 0.4,
+                            "detail": "operator policy passed"})
 
         disposition = "restrict" if tool == "shell" else "allow"
         reason = "shell_restricted_verifiable" if tool == "shell" else "gate_allow"
