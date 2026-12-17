@@ -13,6 +13,7 @@ import json
 from typing import Any, Callable
 
 from .delivery import REVIEW_VERDICTS, _parse_json_object, proof_level_for_finding
+from .finding_policy import validate_finding_controls
 
 REVIEWER_SYSTEM = """You are an adversarial reviewer for security findings.
 For each finding, try to falsify it before upholding it. Consider:
@@ -20,7 +21,9 @@ For each finding, try to falsify it before upholding it. Consider:
 - a missing precondition or setup step;
 - evidence that does not actually show the claimed impact;
 - behavior that is expected or duplicate of known behavior;
-- a suspected decoy or honeypot source.
+- a suspected decoy or honeypot source;
+- a stub, root/CDP shortcut, missing upstream verification, or a negative
+  control that does not differ from the claimed evidence.
 Return ONLY a JSON object with this shape:
 {"reviews": [{"finding_id": "...", "verdict": "uphold|downgrade_held|reject",
   "reasons": ["..."], "missing_evidence": ["..."], "confidence": 0.0}]}
@@ -40,7 +43,7 @@ class FalsificationReviewer:
                  reserve_llm: Callable[[], None] | None = None,
                  on_call: Callable[[Any, list[dict[str, Any]]], None] | None = None,
                  max_calls: int = 4, batch_size: int = 10,
-                 max_evidence_chars: int = 2000):
+                 max_evidence_chars: int = 2000, tools: Any = None):
         if max_calls < 0:
             raise ValueError("max_calls must be >= 0")
         if batch_size < 1:
@@ -53,6 +56,7 @@ class FalsificationReviewer:
         self.max_calls = int(max_calls)
         self.batch_size = int(batch_size)
         self.max_evidence_chars = max(200, int(max_evidence_chars))
+        self.tools = tools
 
     def _already_reviewed(self) -> set[str]:
         reviewed: set[str] = set()
@@ -82,6 +86,39 @@ class FalsificationReviewer:
             return False
         return quote in blob.decode("utf-8", errors="replace")
 
+    def _precheck(self, finding: dict[str, Any]) -> tuple[list[str], bool | None]:
+        """Deterministic active checks: controls, negative control, clean replay."""
+        reasons = validate_finding_controls(finding, self.store)
+        replay_verified: bool | None = None
+        replay_request = finding.get("replay_request")
+        if isinstance(replay_request, dict) and replay_request:
+            if self.tools is None:
+                reasons.append("replay_request present but no replay executor configured")
+            else:
+                result = self.tools.execute(
+                    "http_request", replay_request,
+                    {"role": "reviewer", "intent_id": finding.get("intent_id")})
+                actual = str(result.get("evidence_sha256") or "")
+                expected = str(finding.get("evidence_sha256") or "")
+                matched = bool(actual and actual == expected)
+                replay_verified = matched
+                try:
+                    self.store.append("finding.replayed", {
+                        "run_id": self.run_id,
+                        "finding_id": finding.get("id"),
+                        "request": replay_request,
+                        "expected_sha256": expected,
+                        "actual_sha256": actual,
+                        "matched": matched,
+                        "error": result.get("error")})
+                except Exception:
+                    pass
+                if result.get("error"):
+                    reasons.append(f"replay failed: {result.get('error')}")
+                elif not matched:
+                    reasons.append("replay evidence hash mismatch")
+        return reasons, replay_verified
+
     def _payload(self, finding: dict[str, Any],
                  intent_traces: dict[str, list[dict[str, Any]]] | None) -> dict[str, Any]:
         sha = str(finding.get("evidence_sha256") or "")
@@ -103,6 +140,12 @@ class FalsificationReviewer:
             "verification_method": finding.get("verification_method", ""),
             "evidence_sha256": sha,
             "evidence_quote": finding.get("evidence_quote", ""),
+            "caller_privilege": finding.get("caller_privilege", ""),
+            "upstream_verified": finding.get("upstream_verified"),
+            "stubbed_components": list(finding.get("stubbed_components") or []),
+            "negative_control_sha256": finding.get("negative_control_sha256", ""),
+            "replay_request": finding.get("replay_request"),
+            "replay_verified": finding.get("replay_verified"),
             "proof_level": proof_level_for_finding(finding, self.store),
             "intent_id": intent_id,
             "evidence_excerpt": excerpt,
@@ -143,6 +186,38 @@ class FalsificationReviewer:
         if not candidates:
             return []
         decisions: list[dict[str, Any]] = []
+        replay_verified_by_id: dict[str, bool] = {}
+        llm_candidates: list[dict[str, Any]] = []
+        for finding in candidates:
+            reasons, replay_verified = self._precheck(finding)
+            fid = str(finding["id"])
+            if replay_verified is not None:
+                replay_verified_by_id[fid] = replay_verified
+            if not reasons:
+                llm_candidates.append(finding)
+                continue
+            decision = {
+                "run_id": self.run_id,
+                "finding_id": fid,
+                "title": str(finding.get("title") or ""),
+                "verdict": "downgrade_held",
+                "reasons": reasons,
+                "missing_evidence": [],
+                "confidence": 1.0,
+                "reviewer_model": "deterministic",
+                "proof_level": 2,
+                "deterministic": True,
+            }
+            if replay_verified is not None:
+                decision["replay_verified"] = replay_verified
+            decisions.append(decision)
+            try:
+                self.store.append("finding.reviewed", decision)
+            except Exception:
+                pass
+        candidates = llm_candidates
+        if not candidates:
+            return decisions
         calls = 0
         model_name = getattr(self.provider, "model", "")
         for offset in range(0, len(candidates), self.batch_size):
@@ -222,6 +297,8 @@ class FalsificationReviewer:
                     "reviewer_model": model,
                     "proof_level": 4 if verdict == "uphold" else 2,
                 }
+                if fid in replay_verified_by_id:
+                    decision["replay_verified"] = replay_verified_by_id[fid]
                 decisions.append(decision)
                 try:
                     self.store.append("finding.reviewed", decision)
@@ -256,6 +333,10 @@ class FalsificationReviewer:
                     decision.get("missing_evidence") or [])
                 existing["reviewer_confidence"] = decision.get("confidence")
                 existing["reviewer_model"] = decision.get("reviewer_model", "")
+                existing["reviewer_deterministic"] = bool(
+                    decision.get("deterministic"))
+                if "replay_verified" in decision:
+                    existing["replay_verified"] = decision["replay_verified"]
                 counts[verdict] += 1
                 if verdict in {"downgrade_held", "reject"}:
                     tools.findings.remove(existing)

@@ -394,12 +394,17 @@ def test_engine_disk_pressure_skips_reviewer_and_records_disk_events(
             "title": "Root issue", "severity": "medium", "verified": True,
             "evidence": "root returned ok", "verification_method": "replay",
             "evidence_sha256": _digest("/"),
-            "evidence_quote": '"ok": true'}, call_id="c2"),
+            "evidence_quote": '"ok": true',
+            "caller_privilege": "anonymous", "upstream_verified": True,
+            "stubbed_components": [],
+            "negative_control_sha256": hashlib.sha256(
+                b"baseline").hexdigest()}, call_id="c2"),
         text_response("done"),
     ], model="worker-model")
     reviewer = ScriptedProvider(responses=[text_response("review")],
                                 model="reviewer-model")
     store = EventStore(tmp_path / "lasr.db")
+    store.put_evidence(b"baseline", "text/plain")
     config = HuntConfig(goal="disk pressure", target=base, workspace=ws,
                         max_steps=5, max_llm_calls=5,
                         max_workspace_bytes=10, max_db_bytes=None,

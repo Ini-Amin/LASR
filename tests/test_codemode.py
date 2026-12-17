@@ -243,7 +243,8 @@ print(r['body'])
 
 
 def test_finding_from_script_hash_gate(tmp_path, lab):
-    executor, _ = make_executor(tmp_path, lab)
+    executor, store = make_executor(tmp_path, lab)
+    baseline = store.put_evidence(b"baseline", "text/plain")
     code = f"""
 r = http_request('GET', '{lab.base}/a')
 held = record_finding('Held one', 'low', description='d',
@@ -253,7 +254,11 @@ confirmed = record_finding('Confirmed one', 'medium', description='d',
                            evidence='hello codemode',
                            verification_method='GET /a', verified=True,
                            evidence_sha256=r['evidence_sha256'],
-                           evidence_quote='hello codemode')
+                           evidence_quote='hello codemode',
+                           caller_privilege='anonymous',
+                           upstream_verified=True,
+                           stubbed_components=[],
+                           negative_control_sha256='{baseline}')
 print(held['status'], confirmed['status'])
 """
     out = executor.execute("execute_code", {"code": code}, CTX)
