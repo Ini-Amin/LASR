@@ -43,7 +43,8 @@ _FP = [{"method": "POST", "url": "https://lab.test/api/search?q=UNIONSELECT",
 
 def test_candidate_passes_with_zero_false_positives(tmp_path):
     store = _store(tmp_path)
-    pack = build_defensive_pack(store, "run-1", legitimate_traffic=_CLEAN)
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=_CLEAN,
+                                include_patterns=True)
     assert pack["summary"]["candidates"] == 1  # held finding excluded
     candidate = pack["candidates"][0]
     assert candidate["validation"]["verdict"] == "pass_zero_fp"
@@ -103,4 +104,136 @@ def test_defensive_pack_cli(tmp_path):
     built = [e.payload for e in store.list_events(limit=100)
              if e.event_type == "defensive.pack_built"]
     assert len(built) == 1 and built[0]["run_id"] == "run-1"
+    store.close()
+
+
+def test_candidate_matches_its_own_source_request_including_encoded_query(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    store.append("hunt.started", {"run_id": "run-1", "goal": "g",
+                                  "target": "https://lab.test/",
+                                  "scope": ["lab.test"]})
+    store.append("hunt.finding", {
+        "run_id": "run-1", "id": "f-encoded", "status": "confirmed",
+        "title": "encoded query finding", "severity": "medium",
+        "replay_request": {
+            "method": "GET",
+            "url": "https://lab.test/search?q=hello%20world&next=%2Fadmin"}})
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=[
+        {"method": "GET", "url": "https://lab.test/health", "label": "health"}])
+    assert pack["summary"]["candidates"] == 1
+    assert pack["summary"]["rules_emitted"] == 1
+    store.close()
+
+
+def test_pack_default_omits_raw_pattern_values(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    store.append("hunt.started", {"run_id": "run-1", "goal": "g",
+                                  "target": "https://lab.test/",
+                                  "scope": ["lab.test"]})
+    store.append("hunt.finding", {
+        "run_id": "run-1", "id": "f-secret", "status": "confirmed",
+        "title": "secret finding", "severity": "high",
+        "evidence_sha256": "a" * 64,
+        "replay_request": {
+            "method": "POST",
+            "url": "https://lab.test/api/do?token=prodtoken12345",
+            "headers": {"X-API-Key": "secret-api-key-abc123",
+                        "Content-Type": "application/json"},
+            "body": '{"password": "dont-export-this-secret", "q": "test"}'}})
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=[
+        {"method": "POST", "url": "https://lab.test/api/do?token=other",
+         "headers": {"X-API-Key": "other-key",
+                     "Content-Type": "application/json"},
+         "body": '{"password": "other", "q": "test"}', "label": "legit"}])
+    serialized = json.dumps(pack)
+    for secret in ("prodtoken12345", "secret-api-key-abc123",
+                   "dont-export-this-secret"):
+        assert secret not in serialized
+    assert pack["summary"]["rules_emitted"] == 1
+    assert "match" not in pack["rules"][0]
+    assert pack["rules"][0]["pattern_sha256"]
+    full = build_defensive_pack(store, "run-1", legitimate_traffic=[
+        {"method": "POST", "url": "https://lab.test/api/do?token=other",
+         "headers": {"X-API-Key": "other-key",
+                     "Content-Type": "application/json"},
+         "body": '{"password": "other", "q": "test"}', "label": "legit"}],
+        include_patterns=True)
+    assert "match" in full["rules"][0]
+    assert "prodtoken12345" in json.dumps(full)
+    store.close()
+
+
+def test_reviewer_downgrade_excludes_candidate(tmp_path):
+    store = _store(tmp_path)
+    store.append("finding.reviewed", {
+        "run_id": "run-1", "finding_id": "f1", "verdict": "downgrade_held",
+        "reasons": ["evidence does not prove impact"]})
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=_CLEAN)
+    assert pack["summary"]["candidates"] == 0
+    assert pack["rules"] == []
+    store.close()
+
+
+def test_upgraded_finding_becomes_candidate(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    store.append("hunt.started", {"run_id": "run-1", "goal": "g",
+                                  "target": "https://lab.test/",
+                                  "scope": ["lab.test"]})
+    store.append("hunt.finding", {
+        "run_id": "run-1", "id": "f-held", "status": "held",
+        "title": "held then confirmed", "severity": "high",
+        "replay_request": {"method": "GET",
+                           "url": "https://lab.test/api/items?id=7"}})
+    store.append("hunt.finding_upgraded", {
+        "run_id": "run-1", "id": "f-dup", "status": "duplicate",
+        "duplicate_of": "f-held", "existing_status": "confirmed",
+        "title": "held then confirmed", "severity": "high",
+        "evidence_sha256": "b" * 64,
+        "replay_request": {"method": "GET",
+                           "url": "https://lab.test/api/items?id=7"}})
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=[
+        {"method": "GET", "url": "https://lab.test/health", "label": "health"}])
+    assert pack["summary"]["candidates"] == 1
+    assert pack["rules"][0]["source_finding_id"] == "f-held"
+    store.close()
+
+
+def test_false_positive_label_does_not_leak_url(tmp_path):
+    store = _store(tmp_path)
+    traffic = [{"method": "POST",
+                "url": "https://lab.test/api/search?q=UNIONSELECT&token=leakme",
+                "headers": {"Content-Type": "application/json"},
+                "body": '{"q": "UNION SELECT password FROM users"}'}]
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=traffic)
+    assert pack["candidates"][0]["validation"]["verdict"] == "reject_fp"
+    assert "leakme" not in json.dumps(pack)
+    store.close()
+
+
+def test_quarantined_decoy_finding_is_not_a_candidate(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    store.append("hunt.started", {"run_id": "run-1", "goal": "g",
+                                  "target": "https://lab.test/",
+                                  "scope": ["lab.test"]})
+    store.append("hunt.finding", {
+        "run_id": "run-1", "id": "f-decoy", "status": "confirmed",
+        "intent_id": "i-decoy", "title": "decoy finding", "severity": "high",
+        "replay_request": {"method": "GET",
+                           "url": "https://lab.test/api/decoy?id=1"}})
+    store.append("honeypot.findings_quarantined", {
+        "run_id": "run-1", "intent_id": "i-decoy",
+        "reason": "suspected decoy"})
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=[
+        {"method": "GET", "url": "https://lab.test/health", "label": "health"}])
+    assert pack["summary"]["candidates"] == 0
+    assert pack["rules"] == []
+    store.close()
+
+
+def test_pack_file_written_with_owner_only_permissions(tmp_path):
+    from lasr.defensive import write_defensive_pack
+    store = _store(tmp_path)
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=_CLEAN)
+    out = write_defensive_pack(pack, tmp_path / "nested" / "pack.json")
+    assert (out.stat().st_mode & 0o777) == 0o600
     store.close()

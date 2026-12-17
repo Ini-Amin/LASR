@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from .blackboard import is_conclusive_observation
 from .coverage import (TEST_CLASSES, analyze_hunt, classify_intent,
                        classify_text, parse_tool_assets)
+from .store import select_run_id
 
 _RANK = {"untested": 0, "blocked": 1, "tested": 2, "finding": 3}
 _CLASS_PRIORITY = {"auth": 0, "access_control": 0, "recon": 1,
@@ -25,20 +26,6 @@ _CLASS_PRIORITY = {"auth": 0, "access_control": 0, "recon": 1,
 _BLOCKED_STATUSES = {403, 429, 503}
 _DENIED_ERRORS = {"out_of_scope", "ambiguous_url", "out_of_scope_redirect",
                   "policy_denied"}
-
-
-def _select_run(events: list[Any], run_id: str | None) -> str:
-    if run_id:
-        return run_id
-    for event in reversed(events):
-        payload = event.payload or {}
-        if event.event_type == "hunt.started" and payload.get("run_id"):
-            return str(payload["run_id"])
-    for event in reversed(events):
-        payload = event.payload or {}
-        if payload.get("run_id"):
-            return str(payload["run_id"])
-    return ""
 
 
 def _in_run(event: Any, run_id: str) -> bool:
@@ -98,7 +85,7 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
         if store is None:
             raise ValueError("build_frontier requires a store or events")
         events = store.list_events(limit=1_000_000)
-    selected = _select_run(events, run_id)
+    selected = select_run_id(events, run_id)
     run_events = [e for e in events if _in_run(e, selected)]
     analysis = analyze_hunt(store, selected or None, events=events) \
         if store is not None else analyze_hunt(None, selected or None, events=events)
@@ -262,8 +249,24 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
                     isinstance(status_value, int)
                     and status_value in _BLOCKED_STATUSES):
                 verdict = "blocked"
+            elif error:
+                # A timeout or transport error observed no endpoint verdict;
+                # leave the cell untested instead of closing it as covered.
+                continue
+            elif isinstance(status_value, int):
+                verdict = "tested"
+            elif tool == "browser" and (result.get("url")
+                                        or result.get("action") == "goto"):
+                verdict = "tested"
+            elif tool == "shell":
+                if (result.get("status") == "ok"
+                        and result.get("exit_code") == 0
+                        and not result.get("timed_out")):
+                    verdict = "tested"
+                else:
+                    continue
             else:
-                verdict = "tested"  # tool errors still observed the endpoint
+                verdict = "tested"
             for spec in parse_tool_assets(tool, arguments):
                 if spec.get("kind") != "endpoint":
                     continue
@@ -302,6 +305,16 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
     covered = counts["tested"] + counts["finding"]
     actionable = [data for data in cells.values()
                   if data["verdict"] in {"untested", "blocked"}]
+    reachable_rows = {data["endpoint"] for data in cells.values()
+                      if data["verdict"] in {"tested", "finding"}}
+    reachable_identities = {data["identity"] for data in cells.values()
+                            if data["verdict"] in {"tested", "finding"}}
+    reachability = {
+        "endpoints": len(reachable_rows),
+        "endpoints_total": len(rows),
+        "identities": len(reachable_identities),
+        "identities_total": len(identity_set),
+    }
     actionable.sort(key=lambda d: (
         0 if d["verdict"] == "blocked" else 1,
         _CLASS_PRIORITY.get(d["vuln_class"], 5),
@@ -316,5 +329,9 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
                    "coverage_ratio": round(covered / total, 4) if total else 0.0,
                    "actionable": len(actionable)},
         "saturated": bool(total and not actionable),
+        "universal_coverage": bool(total and not actionable),
+        "open": bool(actionable),
+        "attempted": bool(intent_assets),
+        "reachability": reachability,
         "frontier": actionable[:limit],
     }

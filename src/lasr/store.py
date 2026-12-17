@@ -35,6 +35,21 @@ def _event_hash_material(previous_hash: str, event_id: str, event_type: str,
     return "\n".join(parts)
 
 
+def select_run_id(events: list[Any], run_id: str | None = None) -> str:
+    """Pick the requested run id, else the latest hunt run in the ledger."""
+    if run_id:
+        return run_id
+    for event in reversed(events):
+        payload = event.payload or {}
+        if event.event_type == "hunt.started" and payload.get("run_id"):
+            return str(payload["run_id"])
+    for event in reversed(events):
+        payload = event.payload or {}
+        if payload.get("run_id"):
+            return str(payload["run_id"])
+    return ""
+
+
 class EventStore:
     """Append-only event log and content-addressed evidence store."""
 

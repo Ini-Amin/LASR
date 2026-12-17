@@ -1064,6 +1064,9 @@ def main() -> None:
     defensive.add_argument("--traffic-file",
                            help="JSON list of legitimate traffic objects "
                                 "(method, url, headers, body) for 0-FP validation")
+    defensive.add_argument("--include-patterns", action="store_true",
+                           help="include raw match patterns (query/body/header values) in the pack; "
+                                "default export keeps only metadata and pattern digests")
     defensive.add_argument("--out", help="write the defensive pack JSON to this path "
                                          "(default: print to stdout)")
 
@@ -1177,7 +1180,8 @@ def main() -> None:
         store = EventStore(args.db)
         try:
             pack = build_defensive_pack(store, args.run_id,
-                                        legitimate_traffic=traffic)
+                                        legitimate_traffic=traffic,
+                                        include_patterns=args.include_patterns)
             store.append("defensive.pack_built", {
                 "run_id": pack.get("run_id") or args.run_id or "",
                 "summary": pack["summary"],

@@ -305,6 +305,8 @@ class TeamSummary:
     rabbit_holes: list[dict[str, Any]] = field(default_factory=list)
     coverage: dict[str, Any] = field(default_factory=dict)
     frontier: dict[str, Any] = field(default_factory=dict)
+    frontier_open: bool = False
+    universal_coverage: bool = False
     defensive: dict[str, Any] = field(default_factory=dict)
     proof_summary: dict[str, Any] = field(default_factory=dict)
     reviewer: dict[str, Any] = field(default_factory=dict)
@@ -350,6 +352,8 @@ class TeamSummary:
             "rabbit_holes": self.rabbit_holes,
             "coverage": self.coverage,
             "frontier": self.frontier,
+            "frontier_open": self.frontier_open,
+            "universal_coverage": self.universal_coverage,
             "defensive": self.defensive,
             "proof_summary": self.proof_summary,
             "reviewer": self.reviewer,
@@ -364,6 +368,65 @@ class TeamSummary:
             "provider_health": self.provider_health,
             "runtime": self.runtime,
         }
+
+
+def _bounded_json(payload: dict[str, Any], cap: int) -> str:
+    """Serialize a snapshot within cap without cutting JSON mid-token."""
+    cap = max(2, int(cap))
+
+    def dump(value: Any) -> str:
+        return json.dumps(value, indent=1)
+
+    text = dump(payload)
+    if len(text) <= cap:
+        return text
+    data = json.loads(json.dumps(payload))
+    # Newest entries are the useful ones for delta/facts/hints/reasons/
+    # findings, so trim from the front; frontier and uncovered lists are
+    # priority-ordered, so trim from the end.
+    list_paths = [(("facts",), True), (("hints",), True),
+                  (("reasons",), True), (("findings",), True),
+                  (("delta",), True), (("frontier", "frontier"), False),
+                  (("coverage", "uncovered"), False)]
+    for path, keep_newest in list_paths:
+        container: Any = data
+        for key in path[:-1]:
+            container = container.get(key) if isinstance(container, dict) else None
+        if not isinstance(container, dict):
+            continue
+        items = container.get(path[-1])
+        if not isinstance(items, list):
+            continue
+        while items and len(dump(data)) > cap:
+            if keep_newest:
+                items.pop(0)
+            else:
+                items.pop()
+    for key in ("delta", "hints", "reasons", "findings", "frontier",
+                "coverage", "traffic"):
+        if len(dump(data)) <= cap:
+            break
+        if key in data:
+            data[key] = [] if key in {"delta", "hints", "reasons", "findings"} else {}
+    if len(dump(data)) > cap:
+        for item in data.get("intents") or []:
+            for field in ("instruction", "result_summary", "error"):
+                if isinstance(item.get(field), str) and len(item[field]) > 80:
+                    item[field] = item[field][:77] + "..."
+        for item in data.get("facts") or []:
+            if isinstance(item.get("text"), str) and len(item["text"]) > 120:
+                item["text"] = item["text"][:117] + "..."
+    text = dump(data)
+    if len(text) <= cap:
+        return text
+    for key in ("intents", "facts", "blackboard_counts", "scope_mode"):
+        if len(dump(data)) <= cap:
+            break
+        data.pop(key, None)
+    text = dump(data)
+    if len(text) <= cap:
+        return text
+    return dump({"truncated": True}) if cap >= 20 else "{}"
 
 
 class TeamEngine:
@@ -910,6 +973,7 @@ class TeamEngine:
                     "method": entry.get("method", ""),
                     "endpoint": entry.get("endpoint", ""),
                     "status": entry.get("status", ""),
+                    "conditions": dict(entry.get("conditions") or {}),
                     "verdict": entry.get("verdict", ""),
                     "untested_identities": list(
                         entry.get("untested_identities") or [])}
@@ -922,10 +986,11 @@ class TeamEngine:
             entries = list(board.entries)
             unseen = [e for e in entries
                       if e.get("id") and e.get("id") not in self._planner_seen_ids]
-            delta = [compact(e) for e in unseen[-10:]]
-            for entry in entries:
-                if entry.get("id"):
-                    self._planner_seen_ids.add(str(entry["id"]))
+            # Send at most 10 new entries per snapshot and mark only the
+            # entries actually present after serialization, so a burst or a
+            # tight snapshot cap never silently skips entries.
+            delta_entries = unseen[-10:]
+            delta = [compact(e) for e in delta_entries]
         facts = [compact(e) for e in snap["facts"]]
         hints = [{"id": e.get("id"), "text": str(e.get("text") or "")[:300],
                   "origin": e.get("origin", ""), "intent_id": e.get("intent_id")}
@@ -933,11 +998,15 @@ class TeamEngine:
         reasons = [{"id": e.get("id"), "text": str(e.get("text") or "")[:300],
                     "intent_id": e.get("intent_id")}
                    for e in snap["reasons"]]
+        finding_source = [*self.tools.findings, *self.tools.held_findings]
+        if intent is not None:
+            finding_source = [f for f in finding_source
+                              if f.get("intent_id") in (intent.id, None, "")]
         findings = [{"id": f.get("id"), "title": f["title"][:200],
                      "severity": f["severity"], "status": f["status"],
                      "duplicate_count": f.get("duplicate_count", 0),
                      "intent_id": f.get("intent_id")}
-                    for f in (*self.tools.findings, *self.tools.held_findings)]
+                    for f in finding_source]
         coverage = analyze_hunt(self.store, self.run_id).summary.get("matrix", {})
         coverage_view = {
             "coverage_ratio": coverage.get("coverage_ratio", 0.0),
@@ -976,7 +1045,17 @@ class TeamEngine:
         else:
             payload["scope_mode"] = "planner_delta"
             payload["delta"] = delta
-        return json.dumps(payload, indent=1)[:self.config.snapshot_char_cap]
+        text = _bounded_json(payload, self.config.snapshot_char_cap)
+        if intent is None:
+            try:
+                present = {str(e.get("id")) for e in
+                           (json.loads(text).get("delta") or [])}
+            except Exception:
+                present = set()
+            for entry in delta_entries:
+                if str(entry.get("id")) in present:
+                    self._planner_seen_ids.add(str(entry["id"]))
+        return text
 
     def _planner_round(self, budget: _SharedBudget, round_number: int) -> dict[str, Any]:
         """One planner turn. Returns {added, rejected, concluded, goal_proven, summary}."""
@@ -1601,18 +1680,25 @@ class TeamEngine:
                             frontier_now = {}
                         counts_now = frontier_now.get("counts") or {}
                         actionable = int(counts_now.get("actionable") or 0)
-                        # Gate only the identity-isolation case: some cells
-                        # blocked while others (often other identities) are
-                        # still untested. A purely untested frontier remains
-                        # planner judgment, recorded in the summary frontier.
-                        gate_open = (int(counts_now.get("blocked") or 0) > 0
-                                     and int(counts_now.get("untested") or 0) > 0)
+                        # Veto the first conclude when the frontier shows
+                        # identity-isolation (blocked + untested) or a purely
+                        # untested surface. A second conclude accepts the open
+                        # frontier explicitly; the summary keeps
+                        # frontier_open/universal_coverage so finished is
+                        # never mistaken for universal coverage.
+                        gate_open = (
+                            int(counts_now.get("blocked") or 0) > 0
+                            or (bool(frontier_now.get("attempted"))
+                                and int(counts_now.get("tested") or 0) == 0
+                                and int(counts_now.get("finding") or 0) == 0))
                         if gate_open and actionable and not frontier_now.get("saturated"):
                             self._frontier_conclude_vetoes += 1
                             self._safe_append("hunt.frontier_open", {
                                 "run_id": self.run_id, "role": "planner",
                                 "round": round_number, "actionable": actionable,
+                                "reason": "planner_conclude",
                                 "counts": frontier_now.get("counts", {}),
+                                "reachability": frontier_now.get("reachability", {}),
                                 "frontier": frontier_now.get("frontier", [])[:5],
                                 "message": "planner conclude vetoed once: "
                                            "blind-spot frontier still open"})
@@ -1630,7 +1716,23 @@ class TeamEngine:
                     summary.status = "finished"
                     break
                 if outcome["added"] == 0 and not claimable:
-                    # Frontier empty and planner offered nothing new.
+                    # Planner offered nothing new. Record an open frontier
+                    # explicitly instead of treating finished as full coverage.
+                    try:
+                        frontier_now = self._frontier_view()
+                    except Exception:
+                        frontier_now = {}
+                    if frontier_now.get("open") and not frontier_now.get("saturated"):
+                        self._safe_append("hunt.frontier_open", {
+                            "run_id": self.run_id, "role": "planner",
+                            "round": round_number,
+                            "reason": "no_claimable_intents",
+                            "actionable": int((frontier_now.get("counts") or {}).get(
+                                "actionable") or 0),
+                            "counts": frontier_now.get("counts", {}),
+                            "reachability": frontier_now.get("reachability", {}),
+                            "frontier": frontier_now.get("frontier", [])[:5],
+                            "message": "run finished with an open blind-spot frontier"})
                     summary.status = "finished"
                     break
                 if self._progress_count() > progress_before:
@@ -1718,6 +1820,9 @@ class TeamEngine:
         summary.held_findings = list(self.tools.held_findings)
         try:
             summary.frontier = self._frontier_view(limit=20)
+            summary.frontier_open = bool(summary.frontier.get("open"))
+            summary.universal_coverage = bool(
+                summary.frontier.get("universal_coverage"))
         except Exception as exc:
             self.degrade.record("frontier_failed", "degrade",
                                 f"{type(exc).__name__}: {exc}")

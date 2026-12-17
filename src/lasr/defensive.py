@@ -13,10 +13,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
+
+from .store import select_run_id
 
 _STOP_TOKENS = {"true", "false", "null", "content", "type", "application",
                 "json", "text", "html", "charset", "utf-8", "header"}
@@ -44,18 +48,9 @@ def _body_text(body: Any) -> str:
     return str(body)
 
 
-def _select_run(events: list[Any], run_id: str | None) -> str:
-    if run_id:
-        return run_id
-    for event in reversed(events):
-        payload = event.payload or {}
-        if event.event_type == "hunt.started" and payload.get("run_id"):
-            return str(payload["run_id"])
-    for event in reversed(events):
-        payload = event.payload or {}
-        if payload.get("run_id"):
-            return str(payload["run_id"])
-    return ""
+def _pattern_digest(pattern: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(
+        pattern, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
 
 def candidate_from_finding(finding: dict[str, Any]) -> dict[str, Any] | None:
@@ -83,26 +78,69 @@ def candidate_from_finding(finding: dict[str, Any]) -> dict[str, Any] | None:
                "query_contains": query_contains,
                "body_contains": body_contains,
                "header_contains": header_contains}
+    if match_candidate(pattern, replay) != "match":
+        return None
     digest = hashlib.sha256(json.dumps(
         {"finding": finding.get("id"), **pattern}, sort_keys=True,
         default=str).encode()).hexdigest()[:12]
     return {"id": f"def-{digest}", "source_finding_id": finding.get("id"),
             "source_title": finding.get("title", ""),
             "evidence_sha256": finding.get("evidence_sha256", ""),
-            "pattern": pattern}
+            "pattern": pattern, "pattern_sha256": _pattern_digest(pattern)}
 
 
-def extract_candidates(events: list[Any], run_id: str | None = None) -> list[dict[str, Any]]:
-    selected = _select_run(events, run_id)
-    candidates: list[dict[str, Any]] = []
-    seen: set[str] = set()
+def _run_findings(events: list[Any], selected: str) -> dict[str, dict[str, Any]]:
+    """Fold finding, upgrade, and reviewer events into final finding state."""
+    findings: dict[str, dict[str, Any]] = {}
+    reviewed: dict[str, str] = {}
     for event in events:
-        if event.event_type != "hunt.finding":
-            continue
         payload = event.payload or {}
         if selected and payload.get("run_id") not in (None, "", selected):
             continue
-        candidate = candidate_from_finding(payload)
+        if event.event_type == "hunt.finding":
+            fid = str(payload.get("id") or "")
+            if fid:
+                findings[fid] = dict(payload)
+        elif event.event_type == "hunt.finding_upgraded":
+            existing_id = str(payload.get("duplicate_of")
+                              or payload.get("id") or "")
+            if not existing_id:
+                continue
+            merged = dict(findings.get(existing_id) or {"id": existing_id})
+            for key, value in payload.items():
+                if key not in {"status", "duplicate_of", "existing_status"}:
+                    merged[key] = value
+            merged["id"] = existing_id
+            merged["status"] = "confirmed"
+            findings[existing_id] = merged
+        elif event.event_type == "finding.reviewed":
+            fid = str(payload.get("finding_id") or "")
+            verdict = str(payload.get("verdict") or "").strip().lower()
+            if fid and verdict:
+                reviewed[fid] = verdict
+        elif event.event_type == "honeypot.findings_quarantined":
+            intent_id = payload.get("intent_id")
+            for finding in findings.values():
+                if finding.get("intent_id") == intent_id \
+                        and finding.get("status") == "confirmed":
+                    finding["status"] = "suspected_decoy"
+    for fid, verdict in reviewed.items():
+        finding = findings.get(fid)
+        if finding is None:
+            continue
+        if verdict in {"downgrade_held", "reject"}:
+            finding["status"] = "held"
+        elif verdict == "uphold":
+            finding["status"] = "confirmed"
+    return findings
+
+
+def extract_candidates(events: list[Any], run_id: str | None = None) -> list[dict[str, Any]]:
+    selected = select_run_id(events, run_id)
+    candidates: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for finding in _run_findings(events, selected).values():
+        candidate = candidate_from_finding(finding)
         if candidate and candidate["id"] not in seen:
             seen.add(candidate["id"])
             candidates.append(candidate)
@@ -113,11 +151,13 @@ def _traffic_view(item: dict[str, Any]) -> dict[str, Any]:
     url = str(item.get("url") or "")
     parsed = urlsplit(url)
     headers = item.get("headers") if isinstance(item.get("headers"), dict) else {}
+    query = "&".join(f"{k}={v}" for k, v in parse_qsl(
+        parsed.query, keep_blank_values=True))
     return {"method": str(item.get("method") or "GET").upper(),
-            "path": parsed.path or "/", "query": parsed.query or "",
+            "path": parsed.path or "/", "query": query,
             "headers": {str(k).lower(): str(v) for k, v in headers.items()},
             "body": item.get("body"),
-            "label": str(item.get("label") or url)}
+            "label": str(item.get("label") or "")}
 
 
 def match_candidate(pattern: dict[str, Any], traffic: dict[str, Any]) -> str:
@@ -149,11 +189,11 @@ def validate_candidate(candidate: dict[str, Any],
     checked = len(legitimate_traffic)
     false_positive_labels: list[str] = []
     unverifiable = 0
-    for item in legitimate_traffic:
+    for index, item in enumerate(legitimate_traffic):
         outcome = match_candidate(candidate["pattern"], item)
         if outcome == "match":
             false_positive_labels.append(
-                str(item.get("label") or item.get("url") or "traffic"))
+                str(item.get("label") or f"traffic[{index}]"))
         elif outcome == "unverifiable":
             unverifiable += 1
     if checked == 0:
@@ -174,30 +214,43 @@ def validate_candidate(candidate: dict[str, Any],
 
 def build_defensive_pack(store: Any = None, run_id: str | None = None, *,
                          events: list[Any] | None = None,
-                         legitimate_traffic: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Candidates from confirmed findings, each validated against traffic."""
+                         legitimate_traffic: list[dict[str, Any]] | None = None,
+                         include_patterns: bool = False) -> dict[str, Any]:
+    """Candidates from confirmed findings, each validated against traffic.
+
+    Raw pattern values (query values, body tokens, header values) can carry
+    operator secrets from real traffic, so the default export keeps only
+    metadata and a pattern digest. Pass ``include_patterns=True`` (CLI
+    ``--include-patterns``) with sanitized traffic to emit full match rules.
+    """
     if events is None:
         if store is None:
             raise ValueError("build_defensive_pack requires a store or events")
         events = store.list_events(limit=1_000_000)
-    selected = _select_run(events, run_id)
+    selected = select_run_id(events, run_id)
     candidates = extract_candidates(events, selected or None)
     traffic = list(legitimate_traffic or [])
     validated: list[dict[str, Any]] = []
     rules: list[dict[str, Any]] = []
     for candidate in candidates:
         result = validate_candidate(candidate, traffic)
-        entry = {**candidate, "validation": result}
+        entry = {k: v for k, v in candidate.items() if k != "pattern"}
+        if include_patterns:
+            entry["pattern"] = candidate["pattern"]
+        entry["validation"] = result
         validated.append(entry)
         if result["verdict"] == "pass_zero_fp":
-            rules.append({
+            rule = {
                 "id": candidate["id"],
                 "action": "log_and_block_candidate",
-                "match": candidate["pattern"],
                 "source_finding_id": candidate.get("source_finding_id"),
                 "evidence_sha256": candidate.get("evidence_sha256", ""),
+                "pattern_sha256": candidate.get("pattern_sha256", ""),
                 "validation": {"legitimate_checked": result["legitimate_checked"],
-                               "false_positives": 0}})
+                               "false_positives": 0}}
+            if include_patterns:
+                rule["match"] = candidate["pattern"]
+            rules.append(rule)
     summary = {
         "candidates": len(validated),
         "passed_zero_fp": sum(1 for c in validated
@@ -214,6 +267,7 @@ def build_defensive_pack(store: Any = None, run_id: str | None = None, *,
     return {"schema_version": 1, "run_id": selected,
             "source": "confirmed findings with replay_request",
             "validation": "offline matcher over operator-supplied legitimate traffic",
+            "patterns_included": bool(include_patterns),
             "summary": summary, "candidates": validated, "rules": rules}
 
 
@@ -229,6 +283,21 @@ def load_traffic_file(path: str | Path) -> list[dict[str, Any]]:
 def write_defensive_pack(pack: dict[str, Any], out_path: str | Path) -> Path:
     destination = Path(out_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(json.dumps(pack, indent=2, sort_keys=True),
-                           encoding="utf-8")
+    tmp = destination.with_name(
+        f".{destination.name}.{uuid.uuid4().hex[:8]}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(pack, indent=2, sort_keys=True))
+    except Exception:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    os.replace(tmp, destination)
     return destination
