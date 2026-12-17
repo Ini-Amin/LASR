@@ -21,6 +21,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from .http_semantics import method_semantics
+from .knowledge import SourceIndex
 from .runtime_security import NeverList
 from .secret_hygiene import contains_operator_secret
 from .taint import TaintTracker
@@ -422,7 +423,8 @@ class ExecutionGate:
                  host_registry: HostRegistry | None = None,
                  shell_policy: ShellPolicy | None = None,
                  never_list: NeverList | None = None,
-                 taint: TaintTracker | None = None):
+                 taint: TaintTracker | None = None,
+                 source_index: SourceIndex | None = None):
         if approval_mode not in APPROVAL_MODES:
             raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
         self.store = store
@@ -434,6 +436,7 @@ class ExecutionGate:
         self.shell_policy = shell_policy or ShellPolicy()
         self.never_list = never_list or NeverList.default()
         self.taint = taint or TaintTracker(store, run_id)
+        self.source_index = source_index
         self.kill_switch_path = Path(kill_switch_path) if kill_switch_path else None
         production = scope_is_production(getattr(scope, "allowed_hosts", ()))
         if approval_mode == "allow" and production:
@@ -470,7 +473,7 @@ class ExecutionGate:
             return "medium"
         if tool == "write_file":
             return "medium"
-        if tool == "http_request":
+        if tool in {"http_request", "fetch_source"}:
             # GET is not assumed read-only: real apps give it side effects.
             return "medium"
         if tool == "browser":
@@ -515,6 +518,72 @@ class ExecutionGate:
                                     message=f"argument contains operator secret {leaked}; blocked",
                                     taint_labels=active_taint)
 
+        source_entry = None
+        if tool == "fetch_source":
+            if self.source_index is None or not self.source_index.entries:
+                signals.append({"signal": "no_source_index", "weight": 1.0,
+                                "detail": "no source index is configured"})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, "no_source_index",
+                    ["pass --source-index with a manifest of pinned sources"],
+                    effective, error="no_source_index",
+                    message="fetch_source needs a configured source index",
+                    taint_labels=active_taint)
+            name = str(args.get("name") or "").strip()
+            query = str(args.get("query") or "").strip()
+            if name:
+                source_entry = self.source_index.get(name)
+                if source_entry is None:
+                    signals.append({"signal": "unknown_source", "weight": 1.0,
+                                    "detail": f"source {name!r} is not in the manifest"})
+                    return GateDecision(
+                        tool, risk, "deny", signals, 1.0, "unknown_source",
+                        ["use a source name from the configured manifest"],
+                        effective, error="unknown_source",
+                        message=f"source {name!r} is not in the source manifest",
+                        taint_labels=active_taint)
+            else:
+                if not query:
+                    signals.append({"signal": "missing_source_query", "weight": 1.0,
+                                    "detail": "fetch_source needs a name or an intent query"})
+                    return GateDecision(
+                        tool, risk, "deny", signals, 1.0, "missing_source_query",
+                        ["pass name or query from the operator/planner intent"],
+                        effective, error="missing_source_query",
+                        message="fetch_source needs a source name or query",
+                        taint_labels=active_taint)
+                source_entry = self.source_index.select(query)
+                if source_entry is None:
+                    signals.append({"signal": "no_matching_source", "weight": 1.0,
+                                    "detail": "no manifest entry matched the intent query"})
+                    return GateDecision(
+                        tool, risk, "deny", signals, 1.0, "no_matching_source",
+                        ["refine the query or add a manifest entry"],
+                        effective, error="no_matching_source",
+                        message="no source manifest entry matched the intent query",
+                        taint_labels=active_taint)
+            effective["name"] = source_entry.name
+            effective["_selected_by"] = "explicit" if name else "router"
+            try:
+                parsed_source = parse_strict_url(source_entry.source_url)
+            except AmbiguousURLError as exc:
+                signals.append({"signal": "invalid_source_url", "weight": 1.0,
+                                "detail": str(exc)})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, "invalid_source_url",
+                    ["fix the manifest source_url"], effective,
+                    error="invalid_source_url", message=str(exc),
+                    taint_labels=active_taint)
+            if parsed_source.scheme not in {"http", "https"} or not parsed_source.host:
+                signals.append({"signal": "invalid_source_url", "weight": 1.0,
+                                "detail": "source_url must be absolute http(s)"})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, "invalid_source_url",
+                    ["fix the manifest source_url"], effective,
+                    error="invalid_source_url",
+                    message="source_url must be absolute http(s)",
+                    taint_labels=active_taint)
+
         violation = None
         if tool == "shell":
             violation = self.never_list.check_shell(
@@ -522,8 +591,9 @@ class ExecutionGate:
         elif tool in {"read_file", "write_file"}:
             violation = self.never_list.check_path(
                 str(args.get("path") or ""), cwd=self.workspace)
-        elif tool in {"http_request", "browser"}:
-            url = str(args.get("url") or "")
+        elif tool in {"http_request", "browser", "fetch_source"}:
+            url = (source_entry.source_url if tool == "fetch_source"
+                   and source_entry is not None else str(args.get("url") or ""))
             if url:
                 host = ""
                 try:
@@ -597,6 +667,15 @@ class ExecutionGate:
                     taint_labels=active_taint)
             effective["command"] = result.command
             signals.extend(result.signals)
+        elif tool == "fetch_source":
+            assert source_entry is not None
+            signals.append({"signal": "source_allowlisted", "weight": 0.6,
+                            "detail": f"source {source_entry.name} is pinned in the manifest",
+                            "name": source_entry.name,
+                            "source_url": source_entry.source_url,
+                            "sha256": source_entry.sha256})
+            signals.append({"signal": "identify_header_injected", "weight": 0.6,
+                            "detail": f"{self.identify[0]} is operator-controlled"})
         elif tool == "execute_code":
             signals.append({"signal": "codemode_inner_calls_gated", "weight": 0.6,
                             "detail": "every inner call re-enters this gate"})

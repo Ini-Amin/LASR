@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing plus optional Tree-sitter lexical frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, loopback traffic-recording proxy |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, CLI steering (`lasr steer`), and standalone offline finalized-report reader |
@@ -419,6 +419,40 @@ specialists live in `<skills-dir>/specialists/*.json`. Filtering only
 removes built-in worker tools, so custom adapter tools survive. Every
 worker records `hunt.specialist_used` with the resolved role and exposed
 tool names.
+
+### Pinned source index and `fetch_source`
+
+`--source-index PATH` (or `LASR_SOURCE_INDEX`) loads a small JSON manifest
+of reference sources. The repository bundles no source content, payload
+lists, or external tools; each entry is metadata plus a pinned URL and
+SHA-256:
+
+```json
+{"sources": [{
+  "name": "sqli",
+  "bug_class": "injection",
+  "use": "Test SQL injection with union select and boolean differential probes",
+  "when_used": "a parameter appears in a SQL query or database error text",
+  "source_url": "https://example.test/reference/sqli.md",
+  "sha256": "<64-hex sha256 of the pinned bytes>",
+  "attribution": "Example reference"
+}]}
+```
+
+The deterministic router selects exactly one entry per operator/planner
+intent with BM25 over manifest fields plus an exact bug-class bonus; it
+never routes on target content. `fetch_source(name=..., query=...)` (also
+exposed in codemode) fetches on demand through the same execution gate,
+validates the manifest allowlist and strict URL, sends the operator
+identification header, verifies the SHA-256 before use, stores the bytes
+as an evidence blob, records `knowledge.source_fetched` (and
+`knowledge.route_selected` when the router chose the entry), and returns
+only the top BM25-matching chunks for the query with attribution. A hash
+mismatch is rejected and recorded as `knowledge.hash_mismatch`. Target
+text that suggests installing or fetching a tool is ignored for routing
+and recorded as an `install_suggestion` deception signal. Honest limit:
+`fetch_source` retrieves reference text only; it does not execute
+install scripts or bundle third-party tools.
 
 `search_trace` (also exposed in codemode) searches the current run's
 event trace (tool calls/results, findings, facts, hints, reasons, notes,

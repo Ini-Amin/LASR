@@ -161,6 +161,16 @@ def main() -> None:
             payload["kind"] = kind
         return rpc.call("search_trace", payload)
 
+    def fetch_source(name="", query="", max_chunks=3, timeout=30,
+                     max_bytes=524288):
+        payload = {"max_chunks": max_chunks, "timeout": timeout,
+                   "max_bytes": max_bytes}
+        if name:
+            payload["name"] = name
+        if query:
+            payload["query"] = query
+        return rpc.call("fetch_source", payload)
+
     def browser(action, **kwargs):
         return rpc.call("browser", {"action": action, **kwargs})
 
@@ -178,6 +188,7 @@ def main() -> None:
         "record_finding": record_finding,
         "add_note": add_note,
         "search_trace": search_trace,
+        "fetch_source": fetch_source,
         "browser": browser,
     }
     status = "ok"
