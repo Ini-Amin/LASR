@@ -177,6 +177,8 @@ def test_workspace_routes_assets_csp_and_read_only_selection(tmp_path):
             ("/assets/workspace.css", "text/css"),
             ("/assets/workspace.mjs", "text/javascript"),
             ("/assets/review.css", "text/css"),
+            ("/assets/insights.css", "text/css"),
+            ("/assets/insights.mjs", "text/javascript"),
             ("/assets/review.mjs", "text/javascript"),
             ("/assets/review-data.mjs", "text/javascript"),
             ("/assets/mascots.png", "image/png"),
@@ -388,5 +390,135 @@ def test_validation_history_is_bounded_and_errors_are_not_success(tmp_path):
         assert rows[0]["state"] == "error" and "private error" not in json.dumps(data)
         assert all(r["state"] == "invalid" and r["summary"] is None for r in rows[1:7])
         assert rows[7]["state"] == "ok"
+    finally:
+        store.close()
+
+
+def test_insights_scoped_snapshots_and_private_fields(tmp_path):
+    path = tmp_path / "insights.db"
+    seed_review(path, insights=True)
+    store = EventStore(path)
+    try:
+        store.append("gate.decision", {"disposition": "allow"})
+        store.append("hunt.degraded", {"run_id": "foreign", "reason": "disk_error"})
+        data = project(store, "review-current")
+        assert "private" not in json.dumps(data).lower()
+        info = data["insights"]
+        assert info["usage"]["models"]["total"] == 2
+        assert info["usage"]["roles"]["items"][0]["input_tokens"] == 40000
+        assert info["usage"]["estimated"] is True
+        assert info["health"]["disk"]["free_bytes"] == 24 << 30
+        assert info["health"]["alerts"] == 1
+        assert info["audit"]["totals"] == dict(policy=6, approval=2, review=1, health=1)
+        assert info["quality"]["score"] == 1 and info["quality"]["warnings"] == 1
+        assert info["evidence"]["missing"] == 1
+        assert info["evidence"]["items"][0]["findings"] == ["review-finding-1"]
+        older = project(store, "review-previous")["insights"]
+        assert not older["audit"]["items"]
+        assert not older["evidence"]["items"]
+        assert older["usage"]["cost_usd"] is None
+    finally:
+        store.close()
+
+
+def test_insights_incomplete_single_and_partial_sessions(tmp_path):
+    store = EventStore(tmp_path / "partial.db")
+    try:
+        store.append(
+            "hunt.llm_call", {"run_id": "r", "input_tokens": 0, "output_tokens": 5}
+        )
+        store.append(
+            "hunt.disk",
+            {"run_id": "r", "status": {"db_bytes": 0, "workspace_bytes": -1}},
+        )
+        store.append(
+            "hunt.finding", {"id": "local", "run_id": "r", "evidence_sha256": "b" * 64}
+        )
+        data = project(store, "r")["insights"]
+        assert data["usage"]["partial"] and data["usage"]["calls"] == 1
+        assert data["usage"]["input_tokens"] == 0
+        assert data["health"]["disk"]["db_bytes"] == 0
+        assert data["health"]["disk"]["workspace_bytes"] is None
+        assert not data["evidence"]["indexed"] and data["evidence"]["missing"] == 0
+        assert data["evidence"]["items"][0]["exists"] is None
+        store.append("hunt.llm_call", {"run_id": "r", "output_tokens": 2})
+        data = project(store, "r")["insights"]
+        assert data["usage"]["input_tokens"] is None
+        assert data["usage"]["output_tokens"] == 7
+        store.append(
+            "hunt.summary",
+            {
+                "run_id": "r",
+                "status": "finished",
+                "usage_estimated": "false",
+                "cost_usd": False,
+                "elapsed_seconds": -42,
+                "provider_health": {
+                    "primary_failures": 2,
+                    "breaker": {"state": "open"},
+                },
+                "delivery_completeness": {"score": 42, "passed": "false", "errors": []},
+                "reviewer": [],
+                "proof_summary": {"levels": {"0": True}},
+                "usd": {
+                    "by_model": {
+                        "unknown": {"calls": 3, "priced": False, "cost_usd": 0}
+                    }
+                },
+            },
+        )
+        info = project(store, "r")["insights"]
+        assert info["health"]["providers"][0]["breaker"] == "open"
+        assert info["quality"]["score"] is info["quality"]["passed"] is None
+        assert info["quality"]["levels"] == [None] * 5
+        assert not info["usage"]["partial"]
+        assert info["usage"]["cost_usd"] is info["usage"]["estimated"] is None
+        assert info["usage"]["models"]["items"][0]["cost_usd"] is None
+    finally:
+        store.close()
+
+
+def test_insight_limits_keep_totals_and_omit_invalid_evidence(tmp_path):
+    from lasr.dashboard_insights import AUDIT_LIMIT, EVIDENCE_LIMIT, GROUP_LIMIT
+
+    store = EventStore(tmp_path / "bounds.db")
+    try:
+        for _ in range(AUDIT_LIMIT + 3):
+            store.append("gate.decision", {"run_id": "r", "disposition": "private"})
+        store.append(
+            "hunt.delivery",
+            {
+                "run_id": "r",
+                "delivery": {
+                    "evidence_index": [None, {"sha256": "private"}]
+                    + [
+                        dict(sha256=f"{i:064x}", exists=False)
+                        for i in range(EVIDENCE_LIMIT + 1)
+                    ]
+                },
+            },
+        )
+        store.append(
+            "hunt.summary",
+            {
+                "run_id": "r",
+                "status": "finished",
+                "usd": {
+                    "by_role": {
+                        f"role-{i}": {"calls": i} for i in range(GROUP_LIMIT + 1)
+                    }
+                },
+            },
+        )
+        info = project(store, "r")["insights"]
+        assert "private" not in json.dumps(info)
+        assert info["audit"]["totals"]["policy"] == AUDIT_LIMIT + 3
+        assert len(info["audit"]["items"]) == AUDIT_LIMIT
+        assert info["audit"]["items"][0]["seq"] == AUDIT_LIMIT + 3
+        assert info["evidence"]["missing"] == EVIDENCE_LIMIT + 1
+        assert len(info["evidence"]["items"]) == EVIDENCE_LIMIT
+        assert info["evidence"]["invalid"] == 2
+        assert len(info["usage"]["roles"]["items"]) == GROUP_LIMIT
+        assert info["usage"]["roles"]["items"][0]["calls"] == GROUP_LIMIT
     finally:
         store.close()

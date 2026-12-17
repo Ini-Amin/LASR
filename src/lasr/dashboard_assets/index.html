@@ -8,6 +8,7 @@
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/assets/workspace.css" />
     <link rel="stylesheet" href="/assets/review.css" />
+    <link rel="stylesheet" href="/assets/insights.css" />
     <script type="module" src="/assets/workspace.mjs"></script>
   </head>
   <body>
@@ -54,6 +55,16 @@
         >
           <span data-icon="graph"></span>
         </button>
+        <button
+          id="insights-button"
+          class="rail-button"
+          aria-label="Session insights"
+          title="Session insights"
+          aria-haspopup="dialog"
+          disabled
+        >
+          <span data-icon="insights"></span>
+        </button>
         <div class="rail-bottom">
           <button
             class="rail-button"
@@ -77,6 +88,9 @@
             ><span data-icon="chevron"></span>
           </button>
           <div class="top-actions">
+            <button id="open-insights" aria-haspopup="dialog" disabled>
+              <span data-icon="insights"></span> Insights
+            </button>
             <button
               id="open-review"
               aria-label="Defense review"
@@ -318,6 +332,24 @@
       </div>
       <div id="mobile-details"></div>
     </dialog>
+    <dialog id="insights-dialog" aria-labelledby="insights-title">
+      <header class="insight-header">
+        <span data-icon="insights"></span>
+        <h2 id="insights-title">Session insights</h2>
+        <span id="insights-session"></span>
+        <button class="icon-button" aria-label="Close insights" data-close>
+          ×
+        </button>
+      </header>
+      <div class="insight-layout">
+        <nav id="insights-nav" aria-label="Insight pages"></nav>
+        <section
+          id="insights-content"
+          tabindex="-1"
+          aria-labelledby="insights-heading"
+        ></section>
+      </div>
+    </dialog>
     <dialog id="help-dialog" aria-labelledby="help-title">
       <div class="dialog-head">
         <h2 id="help-title">About this workspace</h2>
@@ -328,6 +360,11 @@
       <p>
         Read saved conversations, specialist contributions, tool metadata, and
         the exploration graph in one place.
+      </p>
+      <p>
+        Open Insights for usage, cost, system health, report checks, evidence
+        references and recorded decisions. The panel uses the selected session's
+        saved records.
       </p>
       <p>
         The report conversation uses local record lookup with source references.

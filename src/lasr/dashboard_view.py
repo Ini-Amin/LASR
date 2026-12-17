@@ -11,6 +11,7 @@ from collections import deque
 import re
 from typing import Any
 
+from .dashboard_insights import project_insights
 from .redaction import finalize_report_draft
 from .skills import SpecialistRegistry
 
@@ -393,7 +394,24 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
             "terminal": "recorded_metadata",
             "browser": "unavailable",
         },
-        "summary": snapshot["summary"],
+        # Only the final message is read directly. Nested reports, alerts and
+        # settlement content must not bypass the bounded insights projection.
+        "summary": {
+            key: value
+            for key, value in snapshot["summary"].items()
+            if key
+            in (
+                "status",
+                "final_message",
+                "rounds",
+                "llm_calls",
+                "tool_calls",
+                "cost_usd",
+                "degraded",
+            )
+            and type(value) in (str, int, float, bool)
+        },
+        "insights": project_insights(selected, findings),
         "read_only": True,
     }
     return finalize_report_draft(public).content
