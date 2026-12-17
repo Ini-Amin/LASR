@@ -1070,7 +1070,11 @@ $("open-review").addEventListener("click", () => showPanel("review"));
 document.querySelectorAll("[data-experience-mode]").forEach((button) =>
   button.addEventListener("click", () => {
     state.experienceMode = button.dataset.experienceMode;
+    state.panel = "overview";
+    document.querySelector(".workspace").classList.remove("tools-wide");
     renderExperience();
+    renderDetails();
+    renderChat();
   }),
 );
 document
@@ -1144,6 +1148,11 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !state.request) refresh();
 });
 function showPanel(panel) {
+  if (panel === "review" && state.experienceMode !== "defense") {
+    state.experienceMode = "defense";
+    renderExperience();
+    renderChat();
+  }
   state.panel = panel;
   const workspace = document.querySelector(".workspace");
   workspace.classList.remove("tools-hidden");
@@ -1348,7 +1357,7 @@ function filesSurface() {
 function buildOverview() {
   const graph = state.data?.exploration;
   const frag = document.createDocumentFragment();
-  if (state.data?.review && state.data.run_id)
+  if (state.experienceMode === "defense" && state.data?.review && state.data.run_id)
     frag.append(
       toolCard(
         "Defense review",
@@ -1357,15 +1366,17 @@ function buildOverview() {
         "review",
       ),
     );
-  frag.append(
-    toolCard(
-      "Assessment plan",
-      "route",
-      planPreview(),
-      "opplan",
-      "Saved objectives and dependencies",
-    ),
-  );
+  if (state.experienceMode !== "defense") {
+    frag.append(
+      toolCard(
+        "Assessment plan",
+        "route",
+        planPreview(),
+        "opplan",
+        "Saved objectives and dependencies",
+      ),
+    );
+  }
   frag.append(
     toolCard(
       "Terminal",
@@ -1490,6 +1501,7 @@ function buildPanel() {
     ["graph", "Graph", "graph"],
     ["files", "Files", "folder"],
   ]) {
+    if (id === "opplan" && state.experienceMode === "defense") continue;
     const b = el(
       "button",
       {
@@ -1953,7 +1965,9 @@ function renderComposer() {
       ...(state.agent === "all" && state.data?.insights?.usage?.calls != null
         ? ["Token usage"]
         : []),
-      state.agent === "all" && state.data?.review?.validation_total
+      state.experienceMode === "defense" &&
+      state.agent === "all" &&
+      state.data?.review?.validation_total
         ? "Review detection rules"
         : "Who contributed?",
     ].map((q) =>
