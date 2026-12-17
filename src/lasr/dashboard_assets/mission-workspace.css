@@ -698,15 +698,31 @@ body {
   box-shadow: 0 28px 100px #000000a8;
 }
 
+.workspace[data-experience="defense"] [data-panel-target="opplan"],
+.workspace:not([data-experience="defense"]) #open-review {
+  display: none !important;
+}
+
+@media (max-width: 1350px) {
+  .workspace .topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    height: auto;
+    padding-block: 6px;
+    row-gap: 5px;
+  }
+
+  .experience-switch {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
+  }
+}
+
 @media (max-width: 1120px) {
   .topbar {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .experience-switch {
-    order: 3;
-    display: none;
-  }
 
   .workspace-body,
   .workspace.tools-wide .workspace-body {

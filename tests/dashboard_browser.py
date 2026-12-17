@@ -190,6 +190,9 @@ def check_mission_workspace(page):
         "aria-pressed", "true"
     )
     expect(page.locator("#experience-label")).to_have_text("PENTEST WORKSPACE")
+    expect(page.locator("#open-review")).to_be_hidden()
+    expect(page.locator("#details")).not_to_contain_text("Defense review")
+    expect(page.locator("#suggestions")).not_to_contain_text("Review detection rules")
     modes.get_by_role("button", name="Plan", exact=True).click()
     expect(page.locator("#experience-label")).to_have_text("PLAN WORKSPACE")
     expect(modes.get_by_role("button", name="Plan", exact=True)).to_have_attribute(
@@ -197,6 +200,11 @@ def check_mission_workspace(page):
     )
     modes.get_by_role("button", name="Defense", exact=True).click()
     expect(page.locator("#experience-label")).to_have_text("DEFENSE WORKSPACE")
+    expect(page.locator("#open-review")).to_be_visible()
+    expect(page.locator("#details")).to_contain_text("Defense review")
+    page.locator("#open-review").click()
+    modes.get_by_role("button", name="Plan", exact=True).click()
+    expect(page.locator("#open-review")).to_be_hidden()
     page.locator("#details").get_by_role(
         "button", name="Open Assessment plan", exact=True
     ).click()
