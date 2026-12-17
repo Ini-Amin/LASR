@@ -32,6 +32,7 @@ from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           wrap_provider)
 from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
+from .policy import PolicyGate
 from .proxy import RecordingProxy
 from .runtime_security import NeverList, SandboxLimits
 from .secret_hygiene import redact_value
@@ -159,6 +160,7 @@ class HuntConfig:
     require_intent_reason: bool = True
     loop_guard_repeats: int = 3
     max_no_progress_rounds: int = 2
+    max_rabbit_hole_calls: int = 0  # 0 = disabled; probing calls before write-back
     reviewer_enabled: bool = True
     reviewer_max_calls: int = 4
     reviewer_batch_size: int = 10
@@ -175,6 +177,7 @@ class HuntConfig:
     skills_dir: str | Path | None = None
     source_index_path: str | Path | None = None
     identities_path: str | Path | None = None
+    policy_path: str | Path | None = None
     control_dir: str | Path | None = None
     never_list_path: str | Path | None = None
     sandbox_limits_path: str | Path | None = None
@@ -211,6 +214,10 @@ class HuntConfig:
             env_identities = os.environ.get("LASR_IDENTITIES", "").strip()
             if env_identities:
                 self.identities_path = env_identities
+        if self.policy_path is None:
+            env_policy = os.environ.get("LASR_POLICY", "").strip()
+            if env_policy:
+                self.policy_path = env_policy
         if self.approval_mode not in {"auto", "ask", "block", "allow"}:
             raise ValueError("approval_mode must be auto, ask, block, or allow")
         if self.approval_timeout < 0:
@@ -221,6 +228,8 @@ class HuntConfig:
             raise ValueError("loop_guard_repeats must be at least 2")
         if self.max_no_progress_rounds < 1:
             raise ValueError("max_no_progress_rounds must be positive")
+        if self.max_rabbit_hole_calls < 0:
+            raise ValueError("max_rabbit_hole_calls must be >= 0")
         if self.reviewer_max_calls < 0:
             raise ValueError("reviewer_max_calls must be >= 0")
         if self.reviewer_batch_size < 1:
@@ -367,9 +376,12 @@ class HuntEngine:
             config.identities_path,
             jar_path=workspace / "identity_jars.json")
             if config.identities_path else None)
+        self.policy = (PolicyGate.load(config.policy_path)
+                       if config.policy_path else None)
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
                                   scope=self.scope, identify=self.identify,
                                   identities=self.identities,
+                                  policy=self.policy,
                                   codemode_enabled=bool(config.codemode),
                                   codemode_max_inner_calls=config.codemode_max_inner_calls,
                                   approval_mode=config.approval_mode,

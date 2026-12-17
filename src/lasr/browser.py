@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from .canary import detect_canary
 from .identities import REDACTED, SECRET_HEADERS
 from .secret_hygiene import redact_secrets
 
@@ -289,13 +290,15 @@ class BrowserTool:
                  identify: tuple[str, str] = ("X-Bug-Bounty", "Ini-Amin"),
                  backend: Any = None,
                  backend_factory: Callable[[], Any] | None = None,
-                 max_tabs: int = 8):
+                 max_tabs: int = 8,
+                 canary_config: dict[str, Any] | None = None):
         self.store = store
         self.run_id = run_id
         self.workspace = Path(workspace)
         self.scope = scope
         self.host_registry: Any = None
         self.identify = identify
+        self.canary_config = canary_config
         self._backend = backend
         self._factory = backend_factory or (lambda: CamoufoxBackend())
         self._started = False
@@ -619,6 +622,20 @@ class BrowserTool:
             "worker_id": context.get("worker_id"),
             "count": len(records), "evidence_sha256": digest,
             "records": records})
+        for record in records:
+            if record.get("kind") != "response":
+                continue
+            signals = detect_canary(
+                status=record.get("status"),
+                headers=record.get("headers"),
+                url=str(record.get("url") or ""),
+                config=self.canary_config)
+            if signals:
+                self.store.append("canary.detected", {
+                    "run_id": self.run_id, "source": "browser",
+                    "action": action,
+                    "url": record.get("url"), "status": record.get("status"),
+                    "evidence_sha256": digest, "signals": signals})
         return {"count": len(records), "evidence_sha256": digest}
 
     def _network(self, args: dict[str, Any],

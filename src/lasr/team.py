@@ -37,6 +37,7 @@ from .identities import IdentityJar
 from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
 from .knowledge import SourceIndex
 from .leases import MutationLeaseManager
+from .policy import PolicyGate
 from .llm import LLMError
 from .dashboard import ControlPlane, SteeringController
 from .proxy import RecordingProxy
@@ -292,6 +293,7 @@ class TeamSummary:
     blackboard: dict[str, int] = field(default_factory=dict)
     intents_rejected: int = 0
     loop_guards: list[dict[str, Any]] = field(default_factory=list)
+    rabbit_holes: list[dict[str, Any]] = field(default_factory=list)
     coverage: dict[str, Any] = field(default_factory=dict)
     proof_summary: dict[str, Any] = field(default_factory=dict)
     reviewer: dict[str, Any] = field(default_factory=dict)
@@ -334,6 +336,7 @@ class TeamSummary:
             "blackboard": self.blackboard,
             "intents_rejected": self.intents_rejected,
             "loop_guards": self.loop_guards,
+            "rabbit_holes": self.rabbit_holes,
             "coverage": self.coverage,
             "proof_summary": self.proof_summary,
             "reviewer": self.reviewer,
@@ -404,10 +407,14 @@ class TeamEngine:
         self.repair_provider = self._wrap_provider(
             repair_provider if repair_provider is not None else reviewer_provider,
             "repair")
+        self.policy = (PolicyGate.load(config.policy_path)
+                       if config.policy_path else None)
         self.browser = BrowserTool(store=store, run_id=self.run_id, workspace=workspace,
                                    scope=self.scope, identify=self.identify,
                                    backend=browser_backend, backend_factory=browser_factory,
-                                   max_tabs=config.max_browser_tabs)
+                                   max_tabs=config.max_browser_tabs,
+                                   canary_config=(self.policy.canary
+                                                  if self.policy else None))
         self.never_list = (NeverList.load(config.never_list_path)
                            if config.never_list_path else NeverList.default())
         self.sandbox_limits = (SandboxLimits.load(config.sandbox_limits_path)
@@ -421,7 +428,7 @@ class TeamEngine:
         self.tools = tool_executor or ToolExecutor(
             store=store, run_id=self.run_id, workspace=workspace,
             scope=self.scope, identify=self.identify, browser=self.browser,
-            identities=self.identities,
+            identities=self.identities, policy=self.policy,
             codemode_enabled=bool(config.codemode),
             codemode_max_inner_calls=config.codemode_max_inner_calls,
             approval_mode=config.approval_mode,
@@ -495,6 +502,7 @@ class TeamEngine:
             require_reason=config.require_intent_reason)
         self.rejected_intents: list[dict[str, Any]] = []
         self.loop_guards: list[dict[str, Any]] = []
+        self.rabbit_holes: list[dict[str, Any]] = []
         self._round_added = 0
 
     def _runtime_summary(self) -> dict[str, Any]:
@@ -1197,6 +1205,7 @@ class TeamEngine:
                 f"Shared facts and findings so far:\n{self._state_snapshot()}"},
         ]
         tool_calls_used_box = [0]
+        probe_calls_since_write = 0
         wrap_up = False
         loop_guard = LoopGuard(threshold=config.loop_guard_repeats)
         seen_operator_ids: set[str] = set()
@@ -1239,7 +1248,24 @@ class TeamEngine:
                     break
                 for call in response.tool_calls:
                     write_back = call.name in {"add_note", "record_finding"}
-                    if tool_calls_used_box[0] >= config.max_tool_calls_per_intent \
+                    rabbit_cap = config.max_rabbit_hole_calls
+                    if (not write_back and rabbit_cap > 0
+                            and probe_calls_since_write >= rabbit_cap):
+                        result = {
+                            "error": "rabbit_hole_cap", "tool": call.name,
+                            "message": f"rabbit-hole cap reached: {rabbit_cap} "
+                                       "probing calls without a write-back; "
+                                       "record a fact/finding with add_note or "
+                                       "record_finding before probing again"}
+                        payload = {
+                            "run_id": self.run_id, "intent_id": intent.id,
+                            "title": intent.title,
+                            "worker_id": context["worker_id"],
+                            "calls": probe_calls_since_write,
+                            "cap": rabbit_cap, "tool": call.name}
+                        self.rabbit_holes.append(payload)
+                        self.store.append("hunt.rabbit_hole", payload)
+                    elif tool_calls_used_box[0] >= config.max_tool_calls_per_intent \
                             and not write_back:
                         result = {"error": "per_intent_tool_budget",
                                   "tool": call.name,
@@ -1251,13 +1277,19 @@ class TeamEngine:
                             {**context, "call_id": call.id,
                              "_reserve_inner_tool": reserve_inner})
                         tool_calls_used_box[0] += 1
+                        if write_back and "error" not in result:
+                            probe_calls_since_write = 0
+                        elif not write_back and result.get("error") not in {
+                                "per_intent_tool_budget", "budget_tool_calls",
+                                "budget_llm_calls"}:
+                            probe_calls_since_write += 1
                     content = tool_result_for_context(
                         result, config.tool_result_char_cap, tool=call.name)
                     messages.append({"role": "tool", "tool_call_id": call.id,
                                      "content": content})
                     if result.get("error") not in {
                             "per_intent_tool_budget", "budget_tool_calls",
-                            "budget_llm_calls"}:
+                            "budget_llm_calls", "rabbit_hole_cap"}:
                         hit = loop_guard.observe(call.name, call.arguments, result)
                         if hit is not None:
                             guard_payload = {
@@ -1514,6 +1546,7 @@ class TeamEngine:
         summary.reasons = counts["reasons"]
         summary.intents_rejected = len(self.rejected_intents)
         summary.loop_guards = list(self.loop_guards)
+        summary.rabbit_holes = list(self.rabbit_holes)
         try:
             summary.settlement = self._settlement_turn(budget, summary)
         except Exception as exc:

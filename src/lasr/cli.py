@@ -109,6 +109,14 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="team mode: identical tool call/error repeats before a loop guard fires")
     hunt.add_argument("--max-no-progress-rounds", type=int, default=2,
                       help="team mode: consecutive rounds with no new facts/findings before stopping")
+    hunt.add_argument("--max-rabbit-hole-calls", type=int, default=0,
+                      help="team mode: probing tool calls without a write-back "
+                           "(add_note/record_finding) before further probing is "
+                           "blocked (0 disables)")
+    hunt.add_argument("--policy",
+                      help="operator JSON policy file (mode 600) for HTTP/tool "
+                           "rules, request caps, and canary overrides "
+                           "(default LASR_POLICY)")
     hunt.add_argument("--max-cost-usd", type=float,
                       help="objective USD budget for LLM usage, reserved before each call")
     hunt.add_argument("--prices-file",
@@ -1131,6 +1139,7 @@ def main() -> None:
                 require_intent_reason=args.require_intent_reason,
                 loop_guard_repeats=args.loop_guard_repeats,
                 max_no_progress_rounds=args.max_no_progress_rounds,
+                max_rabbit_hole_calls=args.max_rabbit_hole_calls,
                 reviewer_enabled=not args.no_reviewer,
                 reviewer_max_calls=args.reviewer_max_calls,
                 reviewer_batch_size=args.reviewer_batch_size,
@@ -1147,6 +1156,7 @@ def main() -> None:
                 skills_dir=args.skills_dir,
                 source_index_path=args.source_index,
                 identities_path=args.identities,
+                policy_path=args.policy,
                 control_dir=args.control_dir,
                 never_list_path=args.never_list,
                 sandbox_limits_path=args.sandbox_limits,

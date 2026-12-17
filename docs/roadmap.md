@@ -74,7 +74,7 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 - [ ] Add versioned offline fingerprint pack with provenance and digest verification.
 - [~] Add passive, evidence-backed deception and consistency detectors over existing authorized observations. (Deterministic slice shipped 16 Dec 2026; correlation-aware scoring still open.)
 - [ ] Add correlation-aware scoring, evidence coverage and explicit uncertainty states.
-- [~] Add deterministic policy enforcement outside the LLM; TTDA can restrict or pause, never expand scope. (Severe-signal and honeypot pause shipped; full policy model still open.)
+- [~] Add deterministic policy enforcement outside the LLM; TTDA can restrict or pause, never expand scope. (Severe-signal and honeypot pause, operator policy gate, and auth/WAF canary shipped; full typed policy model still open.)
 - [ ] Add stale-assessment invalidation, fail-closed behavior and cross-engagement isolation.
 - [ ] Implement the synthetic benchmark, held-out split and required metrics.
 - [ ] Pass implementation-level Discriminator Review with no unresolved critical/high findings before marking P5 SHIPPED.
