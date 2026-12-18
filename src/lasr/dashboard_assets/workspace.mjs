@@ -192,7 +192,7 @@ function empty(title, description, face = agentFor("system")) {
   return el(
     "div",
     { class: "empty-state" },
-    mascot(face),
+    face ? mascot(face) : null,
     el("h2", { text: title }),
     el("p", { text: description }),
   );
@@ -249,6 +249,7 @@ function renderTeam() {
 function renderHeader() {
   const data = state.data;
   $("session-name").textContent = data?.title || data?.goal || "Your workspace";
+  $("session-switch").title = $("session-name").textContent;
 
   $("run-status").textContent = data?.run_id
     ? data.finished
@@ -273,7 +274,9 @@ function renderHeader() {
   $("session-meta").replaceChildren(...meta);
   $("findings-count").textContent = data?.findings.length || 0;
   $("clear-agent").hidden = !selected;
-  $("composer-wrap").hidden = state.view !== "chat";
+  document.querySelector(".session-heading").hidden = !data;
+  document.querySelector(".agent-presence").hidden = !data;
+  $("search").closest("label").hidden = !data?.run_id;
   document.querySelectorAll("[data-view]").forEach((node) => {
     const active = node.dataset.view === state.view;
     node.setAttribute("aria-selected", String(active));
@@ -285,19 +288,19 @@ function renderHeader() {
 const experienceModes = {
   plan: {
     label: "PLAN WORKSPACE",
-    title: "LASR is reading the mission record",
+    title: "Saved plan",
     detail: "Saved objectives and dependencies are ready to explore",
     agent: "planner",
   },
   pentest: {
     label: "PENTEST WORKSPACE",
-    title: "LASR is reviewing the assessment",
+    title: "Assessment record",
     detail: "Scope, tools, evidence and reports are in one workspace",
     agent: "generalist",
   },
   defense: {
     label: "DEFENSE WORKSPACE",
-    title: "LASR is reviewing the defense record",
+    title: "Defense record",
     detail: "Detection review, evidence and outcomes are ready to explore",
     agent: "reviewer",
   },
@@ -310,10 +313,13 @@ function renderExperience() {
   document.querySelector(".workspace").dataset.experience =
     state.experienceMode;
   $("experience-label").textContent = mode.label;
-  $("presence-title").textContent = mode.title;
-  $("presence-detail").textContent = state.data?.run_id
+  const hasSession = Boolean(state.data?.run_id);
+  $("presence-title").textContent = hasSession ? mode.title : "No session selected";
+  $("presence-detail").textContent = hasSession
     ? mode.detail
-    : "Choose a saved session to explore its workspace";
+    : state.data?.sessions?.length
+      ? "Select a saved session to read its report."
+      : "Saved reports will appear here when available.";
   $("presence-mascot").replaceChildren(mascot(agent));
   document.querySelectorAll("[data-experience-mode]").forEach((button) => {
     button.setAttribute(
@@ -326,9 +332,12 @@ function renderExperience() {
 function renderActivity() {
   const data = state.data;
   if (!data?.run_id) {
+    $("view-caption").textContent =
+      state.view === "chat" ? "Conversation" : "Activity";
     const intro = empty(
       "Meet your research team.",
-      "Open an existing session to see real contributions from Atlas, Sage, and LASR’s specialists.",
+      "Explore the profiles of Atlas, Sage and the rest of the team.",
+      null,
     );
     intro.prepend(
       el(
@@ -337,6 +346,9 @@ function renderActivity() {
         ...["planner", "recon", "reviewer"].map((id) => mascot(agentFor(id))),
       ),
     );
+    if (data?.sessions?.length) {
+      intro.append(button("Choose session", openSessionHistory, "btn primary"));
+    }
     intro.append(button("Explore the team", () => openDialog("team-dialog")));
     $("view").replaceChildren(intro);
     return;
@@ -348,8 +360,14 @@ function renderActivity() {
         .toLowerCase()
         .includes(state.search.toLowerCase()),
   );
-  $("view-caption").textContent =
-    `${items.length} entries${data.activity_total > data.activity_limit ? ` · Latest ${data.activity_limit} of ${data.activity_total}` : ""} · Recorded activity`;
+  if (state.view === "activity") {
+    const count = items.length === 1 ? "1 entry" : `${items.length} entries`;
+    $("view-caption").textContent = [
+      `${count} in time order`,
+      data.activity_total > data.activity_limit &&
+        `Latest ${data.activity_limit} of ${data.activity_total} records`,
+    ].filter(Boolean).join(" · ");
+  }
   if (!items.length) {
     $("view").replaceChildren(
       empty(
@@ -719,6 +737,9 @@ function renderNotes() {
         el("footer", {}, stamp(note.at), remove),
       );
     });
+  if (!error && state.search && !rendered.length) {
+    rendered.push(el("p", { class: "detail-note", text: "No matching notes." }));
+  }
   $("view").replaceChildren(form, ...rendered);
 }
 
@@ -936,14 +957,14 @@ function renderSessions() {
     $("sessions-list").append(
       el("p", {
         class: "dialog-intro",
-        text: "No matching sessions in this ledger.",
+        text: query ? "No matches in the loaded sessions." : "No saved sessions yet.",
       }),
     );
-  if (state.data?.sessions_total > 100)
+  if (state.data?.sessions_total > state.data?.sessions.length)
     $("sessions-list").append(
       el("p", {
         class: "detail-note",
-        text: `Showing the latest 100 of ${state.data.sessions_total} sessions.`,
+        text: `Showing the latest ${state.data.sessions.length} of ${state.data.sessions_total} sessions.`,
       }),
     );
 }
@@ -997,6 +1018,7 @@ async function refresh(changingSession = false) {
         text: "Reading the selected session…",
       }),
     );
+    $("view-caption").textContent = "Reading saved records…";
     connection("Loading session…", "loading");
   }
   try {
@@ -1026,7 +1048,7 @@ async function refresh(changingSession = false) {
     if (state.agent !== "all" && !agents().some((a) => a.id === state.agent))
       state.agent = "all";
     $("error-banner").hidden = true;
-    connection("Connected", "connected");
+    connection("API connected", "connected");
     if (signature !== state.signature) {
       state.signature = signature;
       render();
@@ -1038,13 +1060,15 @@ async function refresh(changingSession = false) {
     $("error-text").textContent = state.data
       ? "Could not refresh. Showing the last successful snapshot."
       : "Could not read the session. Check that the local dashboard is available.";
-    if (!state.data)
+    if (!state.data) {
+      $("view-caption").textContent = "Report unavailable";
       $("view").replaceChildren(
         empty(
           "The session is unavailable.",
           "Reconnect to the local dashboard, then try again.",
         ),
       );
+    }
   } finally {
     clearTimeout(timeout);
     if (revision === state.revision) {
@@ -1059,11 +1083,12 @@ $("clear-agent").addEventListener("click", () => chooseAgent("all"));
 $("home").addEventListener("click", () => chooseAgent("all"));
 for (const id of ["directory-button", "chat-agent"])
   $(id).addEventListener("click", () => openDialog("team-dialog"));
+function openSessionHistory() {
+  renderSessions();
+  openDialog("sessions-dialog");
+}
 for (const id of ["sessions-button", "session-switch"])
-  $(id).addEventListener("click", () => {
-    renderSessions();
-    openDialog("sessions-dialog");
-  });
+  $(id).addEventListener("click", openSessionHistory);
 $("session-search").addEventListener("input", renderSessions);
 $("help-button").addEventListener("click", () => openDialog("help-dialog"));
 $("open-review").addEventListener("click", () => showPanel("review"));
@@ -1074,7 +1099,7 @@ document.querySelectorAll("[data-experience-mode]").forEach((button) =>
     document.querySelector(".workspace").classList.remove("tools-wide");
     renderExperience();
     renderDetails();
-    renderChat();
+    renderComposer();
   }),
 );
 document
@@ -1095,6 +1120,11 @@ $("graph-button").addEventListener("click", () => showPanel("graph"));
 $("search").addEventListener("input", () => {
   state.search = $("search").value;
   renderView();
+  const feed = $("conversation-scroll");
+  const caption = $("view-caption");
+  feed.scrollTop = state.search
+    ? feed.scrollTop + caption.getBoundingClientRect().top - feed.getBoundingClientRect().top - 6
+    : 0;
 });
 for (const id of ["refresh", "retry"])
   $(id).addEventListener("click", () => refresh());
@@ -1103,6 +1133,7 @@ document.querySelectorAll("[data-view]").forEach((tab) =>
     state.view = tab.dataset.view;
     state.search = "";
     $("search").value = "";
+    $("conversation-scroll").scrollTop = 0;
     renderHeader();
     renderView();
     renderComposer();
@@ -1132,6 +1163,7 @@ document
 document.addEventListener("keydown", (event) => {
   if (
     event.key === "/" &&
+    $("search").getClientRects().length &&
     !document.querySelector("dialog[open]") &&
     !event.target.closest("input, textarea, [contenteditable=true]")
   ) {
@@ -1151,7 +1183,7 @@ function showPanel(panel) {
   if (panel === "review" && state.experienceMode !== "defense") {
     state.experienceMode = "defense";
     renderExperience();
-    renderChat();
+    renderComposer();
   }
   state.panel = panel;
   const workspace = document.querySelector(".workspace");
@@ -1941,16 +1973,25 @@ function renderChat() {
       ),
     );
   $("view").replaceChildren(...rendered);
-  $("view-caption").textContent =
-    `Recorded conversation · ${turns.length} report question${turns.length === 1 ? "" : "s"}${state.data.activity_total > state.data.activity_limit ? ` · Latest ${state.data.activity_limit} records` : ""}`;
+  $("view-caption").textContent = [
+    "Grouped by task",
+    state.search && `${items.length} matching record${items.length === 1 ? "" : "s"}`,
+    turns.length && `${turns.length} report question${turns.length === 1 ? "" : "s"}`,
+    state.data.activity_total > state.data.activity_limit &&
+      `Latest ${state.data.activity_limit} of ${state.data.activity_total} records`,
+  ].filter(Boolean).join(" · ");
   $("chat-error").hidden = !error;
   $("chat-error").textContent = error;
 }
 function renderComposer() {
-  $("composer-wrap").hidden = state.view !== "chat";
+  $("composer-wrap").hidden = state.view !== "chat" || !state.data?.run_id;
   const id = state.data?.run_id || "";
   const value = state.chatDrafts.get(id) || "";
   if ($("chat-input").value !== value) $("chat-input").value = value;
+  $("chat-agent").setAttribute(
+    "aria-label",
+    `Choose report specialist: ${agentFor(state.chatAgent).name}`,
+  );
   $("chat-agent").replaceChildren(
     mascot(agentFor(state.chatAgent)),
     agentFor(state.chatAgent).name,
@@ -1958,29 +1999,36 @@ function renderComposer() {
   );
   $("chat-input").disabled = !id;
   $("chat-send").disabled = !id;
+  const prompts = [
+    ["Summary", "Summarize this report"],
+    ["Evidence", "Show the evidence"],
+    ...(state.agent === "all" && state.data?.insights?.usage?.calls != null
+      ? [["Usage", "Token usage"]]
+      : []),
+    state.experienceMode === "defense" &&
+    state.agent === "all" &&
+    state.data?.review?.validation_total
+      ? ["Rules", "Review detection rules"]
+      : ["Authors", "Who contributed?"],
+  ];
   $("suggestions").replaceChildren(
-    ...[
-      "Summarize this report",
-      "Show the evidence",
-      ...(state.agent === "all" && state.data?.insights?.usage?.calls != null
-        ? ["Token usage"]
-        : []),
-      state.experienceMode === "defense" &&
-      state.agent === "all" &&
-      state.data?.review?.validation_total
-        ? "Review detection rules"
-        : "Who contributed?",
-    ].map((q) =>
-      button(
-        q,
+    ...prompts.map(([label, q]) => {
+      const chip = button(
+        "",
         () => {
           state.chatDrafts.set(id, q);
           $("chat-input").value = q;
           $("chat-input").focus();
         },
         "suggestion",
-      ),
-    ),
+      );
+      chip.title = q;
+      chip.append(
+        el("span", { class: "prompt-full", text: q }),
+        el("span", { class: "prompt-short", text: label }),
+      );
+      return chip;
+    }),
   );
 }
 $("chat-input").addEventListener("input", () =>

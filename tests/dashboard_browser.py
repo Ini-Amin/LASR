@@ -200,6 +200,11 @@ def check_mission_workspace(page):
     )
     modes.get_by_role("button", name="Defense", exact=True).click()
     expect(page.locator("#experience-label")).to_have_text("DEFENSE WORKSPACE")
+    for width in [1351, 1440]:
+        page.set_viewport_size({"width": width, "height": 900})
+        switch = modes.bounding_box()
+        actions = page.locator(".top-actions").bounding_box()
+        assert switch["x"] + switch["width"] <= actions["x"], width
     expect(page.locator("#open-review")).to_be_visible()
     expect(page.locator("#details")).to_contain_text("Defense review")
     page.locator("#open-review").click()
@@ -253,16 +258,25 @@ def check_long_goal(tmp):
             expect(page.locator("#session-switch")).to_have_accessible_name(
                 f"Select session {title}"
             )
-            for width in [320, 390, 600, 601, 700, 701, 1440]:
+            for width in [
+                320, 390, 600, 601, 700, 701, 980, 981, 1024, 1200, 1201, 1350, 1351, 1440
+            ]:
                 page.set_viewport_size({"width": width, "height": 900})
                 expect(page.locator("#search")).to_be_visible()
+                for row in [".tabs", ".workspace-toolbar", "#suggestions"]:
+                    assert page.locator(row).evaluate(
+                        "(el) => el.scrollWidth <= el.clientWidth + 1"
+                    ), (row, width)
                 if width <= 700:
                     page.locator("#search").focus()
                     expect(page.locator("#search")).to_be_focused()
                     expect(page.locator("#suggestions .suggestion").first).to_be_visible()
-                    assert page.locator("#suggestions").evaluate(
-                        "(row) => row.scrollWidth <= row.clientWidth + 1"
-                    ), width
+                    summary = page.locator("#suggestions .suggestion").first
+                    expect(summary).to_have_accessible_name("Summary")
+                    summary.click()
+                    expect(page.locator("#chat-input")).to_have_value(
+                        "Summarize this report"
+                    )
                 assert page.locator("#heading").bounding_box()["height"] <= 100, width
                 assert (
                     page.locator("#session-name").bounding_box()["width"] >= 60
@@ -304,10 +318,11 @@ def check():
                     ),
                 )
                 page.goto(server.base_url)
-                expect(page.locator("#connection")).to_have_text("Connected")
+                expect(page.locator("#connection")).to_have_text("API connected")
                 expect(page.locator("#tab-chat")).to_have_attribute(
                     "aria-selected", "true"
                 )
+                expect(page.locator("#view-caption")).to_contain_text("Grouped by task")
                 assert page.locator(".directory-card").count() == 13
                 assert page.locator(".task-group").count() == 2
                 page.locator(".task-group summary").filter(
@@ -332,7 +347,7 @@ def check():
                 expect(page.locator("#details")).to_contain_text("EVIDENCE")
                 page.reload()
                 expect(page.locator(".chat-question")).to_have_text("Show the evidence")
-                expect(page.locator("#connection")).to_have_text("Connected")
+                expect(page.locator("#connection")).to_have_text("API connected")
 
                 # Graph uses actual relationships and has keyboard-selectable nodes.
                 page.get_by_role(
@@ -420,6 +435,12 @@ def check():
                 # Previous note feature still works and notes are separate from chat.
                 page.get_by_role("tab", name="Notes", exact=True).click()
                 page.get_by_label("Leave a note for yourself").fill("Saved review note")
+                page.locator('[data-experience-mode="plan"]').click()
+                expect(page.locator("#tab-notes")).to_have_attribute(
+                    "aria-selected", "true"
+                )
+                expect(page.locator("#review-note")).to_have_value("Saved review note")
+                expect(page.locator("#composer-wrap")).to_be_hidden()
                 page.get_by_role("button", name="Save note", exact=True).click()
                 expect(page.locator(".saved-note")).to_contain_text("Saved review note")
                 page.get_by_role("tab", name="Conversation", exact=True).click()
@@ -434,7 +455,7 @@ def check():
                 expect(page.locator("#error-banner")).to_be_visible()
                 page.unroute("**/api/workspace*")
                 page.get_by_role("button", name="Try again", exact=True).click()
-                expect(page.locator("#connection")).to_have_text("Connected")
+                expect(page.locator("#connection")).to_have_text("API connected")
 
                 # Storage failure keeps the draft and doesn't add a fake answer.
                 page.evaluate(
@@ -451,13 +472,13 @@ def check():
                 )
                 assert page.locator(".chat-question").count() == 2
                 page.reload()
-                expect(page.locator("#connection")).to_have_text("Connected")
+                expect(page.locator("#connection")).to_have_text("API connected")
 
                 check_review(page, pack)
                 check_insights(page)
                 check_autonomous(page)
                 page.reload()
-                expect(page.locator("#connection")).to_have_text("Connected")
+                expect(page.locator("#connection")).to_have_text("API connected")
 
                 # Mobile and tablet keep panels in a dialog with no horizontal overflow.
                 for width in [390, 768, 1440]:
@@ -488,6 +509,8 @@ def check():
                 expect(page.locator("#tab-activity")).to_have_attribute(
                     "aria-selected", "true"
                 )
+
+                expect(page.locator("#view-caption")).to_contain_text("in time order")
 
                 # Corrupt history must not be silently overwritten.
                 page.evaluate(
