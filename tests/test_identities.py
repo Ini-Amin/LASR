@@ -167,6 +167,52 @@ def test_identity_session_cookie_persists_across_requests_and_restart(tmp_path):
         lab.close()
 
 
+def test_anonymous_identity_alias_works_without_operator_config(tmp_path):
+    lab = _Lab()
+    try:
+        jar = IdentityJar.load(_config(tmp_path),
+                               jar_path=tmp_path / "jars.json")
+        tools, store = _tools(tmp_path / "with-jar", lab.base, jar)
+        result = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/whoami",
+            "identity": "anonymous"}, {"role": "worker", "intent_id": "i1"})
+        assert result.get("status") == 200, result
+        assert json.loads(result["body"])["who"] == "anonymous"
+        assert "Authorization" not in lab.seen[-1]["headers"]
+        store.close()
+
+        tools2, store2 = _tools(tmp_path / "no-jar", lab.base, None)
+        result2 = tools2.execute("http_request", {
+            "method": "GET", "url": lab.base + "/whoami",
+            "identity": "anonymous"}, {"role": "worker", "intent_id": "i2"})
+        assert result2.get("status") == 200, result2
+        assert json.loads(result2["body"])["who"] == "anonymous"
+        store2.close()
+    finally:
+        lab.close()
+
+
+def test_configured_anonymous_identity_keeps_its_headers(tmp_path):
+    lab = _Lab()
+    try:
+        path = tmp_path / "identities.json"
+        path.write_text(json.dumps({"identities": {
+            "anonymous": {"headers": {
+                "Authorization": "Bearer alice-token-12345"}}}}),
+            encoding="utf-8")
+        os.chmod(path, 0o600)
+        jar = IdentityJar.load(path, jar_path=tmp_path / "jars.json")
+        tools, store = _tools(tmp_path / "configured", lab.base, jar)
+        result = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/whoami",
+            "identity": "anonymous"}, {"role": "worker", "intent_id": "i1"})
+        assert result.get("status") == 200, result
+        assert json.loads(result["body"])["who"] == "alice"
+        store.close()
+    finally:
+        lab.close()
+
+
 def test_unknown_identity_denied_through_gate(tmp_path):
     lab = _Lab()
     try:

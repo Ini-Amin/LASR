@@ -36,6 +36,7 @@ from .pacing import (HostPacer, ProgramGuidelines, parse_retry_after,
                      request_fingerprint, resolve_guidelines)
 from .finding_policy import normalize_stubbed, validate_finding_controls
 from .gate import ExecutionGate, HostRegistry, ShellPolicy
+from .identities import normalize_identity_name
 from .knowledge import (MAX_SOURCE_BYTES, chunk_text, detect_install_suggestion,
                         select_chunks, verify_sha256)
 from .leases import LeaseConflict
@@ -142,7 +143,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
              "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536},
              "identity": {"type": "string",
-                          "description": "Operator-configured identity name (headers and session cookies applied)"}},
+                          "description": "Operator-configured identity name (headers and session cookies applied); omit or use 'anonymous' for unauthenticated requests"}},
             ["method", "url"]),
     _schema("identity_diff",
             "Send the same request as two or more operator-configured identities "
@@ -173,7 +174,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "headers": {"type": "object", "additionalProperties": {"type": "string"}},
              "body": {"type": "string", "description": "Request body (text)"},
              "identity": {"type": "string",
-                          "description": "Operator-configured identity name"},
+                          "description": "Operator-configured identity name; omit or use 'anonymous' for unauthenticated requests"},
              "follow_redirects": {"type": "boolean", "default": True},
              "timeout": {"type": "number", "description": "Per-request timeout seconds, max 120", "default": 30},
              "max_bytes": {"type": "integer", "description": "Per-response body cap", "default": 65536}},
@@ -364,13 +365,27 @@ CODEMODE_SCHEMA = _schema(
 WORKER_TOOL_SCHEMAS: list[dict[str, Any]] = TOOL_SCHEMAS + [BROWSER_SCHEMA]
 
 
+CODEMODE_DIRECT_TOOL_NAMES = frozenset({
+    "http_request", "shell", "record_finding", "add_note", "search_trace"})
+
+
+def _compact_schemas(schemas: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [schema for schema in schemas
+            if str((schema.get("function") or {}).get("name") or "")
+            in CODEMODE_DIRECT_TOOL_NAMES]
+
+
 def worker_tool_schemas(codemode: bool = True) -> list[dict[str, Any]]:
-    """Worker schemas; codemode adds execute_code (default on)."""
-    return WORKER_TOOL_SCHEMAS + ([CODEMODE_SCHEMA] if codemode else [])
+    """Worker schemas; codemode exposes wrapped tools via execute_code."""
+    if codemode:
+        return _compact_schemas(WORKER_TOOL_SCHEMAS) + [CODEMODE_SCHEMA]
+    return list(WORKER_TOOL_SCHEMAS)
 
 
 def single_tool_schemas(codemode: bool = True) -> list[dict[str, Any]]:
-    return TOOL_SCHEMAS + ([CODEMODE_SCHEMA] if codemode else [])
+    if codemode:
+        return _compact_schemas(TOOL_SCHEMAS) + [CODEMODE_SCHEMA]
+    return list(TOOL_SCHEMAS)
 
 
 _TITLE_STOPWORDS = {"a", "an", "the", "in", "on", "at", "via", "of", "to",
@@ -1331,7 +1346,8 @@ class ToolExecutor:
                     continue  # identification header is operator-controlled
                 headers[str(key)] = str(value)
         headers[self.identify[0]] = self.identify[1]
-        identity_name = str(args.get("identity") or "").strip()
+        raw_identity = str(args.get("identity") or "").strip()
+        identity_name = normalize_identity_name(raw_identity, self.identities)
         identity = None
         if identity_name:
             if self.identities is None or not self.identities.has(identity_name):

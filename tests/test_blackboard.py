@@ -124,7 +124,53 @@ def test_fact_evidence_hash_and_verbatim_quote(tmp_path):
         board.add_fact("root returns 200", evidence_sha256=sha,
                        quote="HTTP/1.1 404 Not Found")
     assert exc.value.code == "quote_not_in_evidence"
+    assert "HTTP/1.1 200 OK" in exc.value.message
     assert board.counts()["facts"] == 1
+    store.close()
+
+
+def test_metadata_mismatch_reports_actual_tool_metadata(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    sha = store.put_evidence(b'{"ok":true}', "application/json")
+    store.append("hunt.tool_call", {
+        "run_id": "run-1", "tool": "http_request", "role": "worker",
+        "intent_id": "i1", "arguments": {
+            "method": "POST", "url": "http://127.0.0.1:3000/rest/user/login",
+            "identity": "anonymous"}})
+    store.append("hunt.tool_result", {
+        "run_id": "run-1", "tool": "http_request", "role": "worker",
+        "intent_id": "i1", "result": {
+            "status": 200, "evidence_sha256": sha}})
+    board = Blackboard(store=store, run_id="run-1")
+    with pytest.raises(BlackboardError) as exc:
+        board.add_fact("login answered", evidence_sha256=sha,
+                       identity="anonymous", method="GET",
+                       endpoint="GET http://127.0.0.1:3000/rest/user/login",
+                       status=200, quote='{"ok":true}')
+    assert exc.value.code == "evidence_metadata_mismatch"
+    assert "POST" in exc.value.message
+    assert "http_request" in exc.value.message
+    store.close()
+
+
+def test_metadata_mismatch_explains_shell_evidence(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    sha = store.put_evidence(b"success 46", "text/plain")
+    store.append("hunt.tool_call", {
+        "run_id": "run-1", "tool": "shell", "role": "worker",
+        "intent_id": "i1", "arguments": {"command": "curl -s .../api/Products"}})
+    store.append("hunt.tool_result", {
+        "run_id": "run-1", "tool": "shell", "role": "worker",
+        "intent_id": "i1", "result": {"stdout": "success 46",
+                                      "evidence_sha256": sha}})
+    board = Blackboard(store=store, run_id="run-1")
+    with pytest.raises(BlackboardError) as exc:
+        board.add_fact("product count", evidence_sha256=sha,
+                       identity="anonymous", method="GET",
+                       endpoint="GET http://127.0.0.1:3000/api/Products",
+                       status=200, quote="success 46")
+    assert exc.value.code == "evidence_metadata_mismatch"
+    assert "shell" in exc.value.message
     store.close()
 
 

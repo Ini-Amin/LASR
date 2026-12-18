@@ -293,6 +293,21 @@ def test_context_compaction_bounds_history(tmp_path, target_server):
     store.close()
 
 
+def test_engine_llm_call_event_records_prompt_composition(tmp_path, target_server):
+    base, _ = target_server
+    provider = ScriptedProvider(responses=[text_response("done")], model="m")
+    engine, store = _engine(tmp_path, provider, base)
+    engine.run()
+    call = next(e.payload for e in store.list_events(limit=100)
+                if e.event_type == "hunt.llm_call")
+    for key in ("system_chars", "user_chars", "assistant_chars",
+                "tool_chars", "schema_chars", "total_chars"):
+        assert key in call, call
+    assert call["system_chars"] > 0
+    assert call["schema_chars"] > 0
+    store.close()
+
+
 def test_shell_timeout_kills_process_group_and_keeps_partial(tmp_path):
     # Regression: worker script driving an interactive binary deadlocked
     # on p.stdout.read(); killing only the shell left the child holding

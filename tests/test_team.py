@@ -57,6 +57,150 @@ def _worker(*responses):
     return ScriptedProvider(responses=list(responses), model="worker-model")
 
 
+def test_planner_round_cap_scales_with_workers_and_remaining_tools(
+        tmp_path, target_server):
+    base, _ = target_server
+    planner = _planner(
+        tool_call_response("add_intent", {"title": "Alpha",
+                                          "instruction": "note alpha",
+                                          "reason": "first slot"}, call_id="p1"),
+        tool_call_response("add_intent", {"title": "Beta",
+                                          "instruction": "note beta",
+                                          "reason": "second slot"}, call_id="p2"),
+        tool_call_response("add_intent", {"title": "Gamma",
+                                          "instruction": "note gamma",
+                                          "reason": "over the round cap"}, call_id="p3"),
+        text_response("queued two"),
+        tool_call_response("conclude", {"summary": "both done"}, call_id="p4"),
+    )
+    worker = _worker(
+        tool_call_response("add_note", {"text": "fact alpha"}, call_id="w1"),
+        text_response("alpha done"),
+        tool_call_response("add_note", {"text": "fact beta"}, call_id="w2"),
+        text_response("beta done"),
+    )
+    engine, store = _team(tmp_path, planner, worker, base, workers=1,
+                          max_tool_calls=40, max_rounds=2)
+    summary = engine.run()
+    assert summary.intents_by_state == {"done": 2}
+    assert engine.rejected_intents
+    assert engine.rejected_intents[0]["reason_code"] == "round_intent_cap"
+    planner_prompt = planner.calls[0]["messages"][1]["content"]
+    assert "Queue at most 2 new intent" in planner_prompt
+    assert "Remaining budget" in planner_prompt
+    store.close()
+
+
+def test_worker_gets_wrap_up_nudge_before_tool_budget_runs_out(
+        tmp_path, target_server):
+    base, _ = target_server
+    planner = _planner(
+        tool_call_response("add_intent", {"title": "Wrap",
+                                          "instruction": "probe then note",
+                                          "reason": "exercise the nudge"}, call_id="p1"),
+        text_response("queued"),
+        tool_call_response("conclude", {"summary": "done"}, call_id="p2"),
+    )
+    worker = _worker(
+        tool_call_response("shell", {"command": "echo one"}, call_id="w1"),
+        tool_call_response("shell", {"command": "echo two"}, call_id="w2"),
+        tool_call_response("add_note", {"text": "wrapped up"}, call_id="w3"),
+        text_response("done"),
+    )
+    engine, store = _team(tmp_path, planner, worker, base, workers=1,
+                          max_tool_calls_per_intent=3)
+    summary = engine.run()
+    assert summary.intents_by_state == {"done": 1}
+    nudge_calls = [
+        call for call in worker.calls
+        if any("[budget wrap-up:" in str(m.get("content", ""))
+               for m in call["messages"])]
+    assert nudge_calls
+    # The nudge arrives while a tool call is still available (before call 3).
+    assert len(nudge_calls) <= 3
+    store.close()
+
+
+def test_wrap_up_turn_can_record_via_execute_code(tmp_path, target_server):
+    base, _ = target_server
+    planner = _planner(
+        tool_call_response("add_intent", {"title": "Record at wrap-up",
+                                          "instruction": "probe then record",
+                                          "reason": "exercise wrap-up recording"},
+                           call_id="p1"),
+        text_response("queued"),
+    )
+    worker = _worker(
+        tool_call_response("execute_code", {
+            "code": f"r = http_request(method='GET', url='{base}/')\n"
+                    "print(r.get('status'))"}, call_id="w1"),
+        tool_call_response("execute_code", {
+            "code": "add_note(text='wrap-up recorded fact', category='note')"},
+            call_id="w2"),
+    )
+    engine, store = _team(tmp_path, planner, worker, base, workers=1,
+                          max_tool_calls_per_intent=2, max_rounds=1)
+    summary = engine.run()
+    assert summary.intents_by_state == {"done": 1}
+    assert summary.blackboard["notes"] == 1
+    store.close()
+
+
+def test_wrap_up_retries_once_after_failed_write_back(tmp_path, target_server):
+    base, _ = target_server
+    planner = _planner(
+        tool_call_response("add_intent", {"title": "Retry write-back",
+                                          "instruction": "record at wrap-up",
+                                          "reason": "exercise wrap-up retry"},
+                           call_id="p1"),
+        text_response("queued"),
+    )
+    worker = _worker(
+        tool_call_response("shell", {"command": "echo probe"}, call_id="w1"),
+        tool_call_response("add_note", {
+            "text": "qualified fact without evidence", "category": "fact",
+            "kind": "fact", "identity": "anonymous"}, call_id="w2"),
+        tool_call_response("add_note", {"text": "plain note fallback"},
+                           call_id="w3"),
+    )
+    engine, store = _team(tmp_path, planner, worker, base, workers=1,
+                          max_tool_calls_per_intent=1, max_rounds=1)
+    summary = engine.run()
+    assert summary.intents_by_state == {"done": 1}
+    assert summary.blackboard["notes"] == 1
+    store.close()
+
+
+def test_llm_call_event_records_prompt_composition(tmp_path, target_server):
+    base, _ = target_server
+    planner = _planner(
+        tool_call_response("add_intent", {"title": "Compose",
+                                          "instruction": "note it",
+                                          "reason": "measure prompt size"},
+                           call_id="p1"),
+        text_response("queued"),
+        tool_call_response("conclude", {"summary": "done"}, call_id="p2"),
+    )
+    worker = _worker(
+        tool_call_response("add_note", {"text": "fact"}, call_id="w1"),
+    )
+    engine, store = _team(tmp_path, planner, worker, base, workers=1,
+                          max_rounds=2)
+    engine.run()
+    calls = [e.payload for e in store.list_events(limit=500)
+             if e.event_type == "hunt.llm_call"]
+    assert calls
+    for payload in calls:
+        for key in ("system_chars", "user_chars", "assistant_chars",
+                    "tool_chars", "schema_chars", "total_chars"):
+            assert key in payload, payload
+        assert payload["total_chars"] >= payload["schema_chars"]
+    worker_call = next(c for c in calls if c.get("role") == "worker")
+    assert worker_call["schema_chars"] > 0
+    assert worker_call["system_chars"] > 0
+    store.close()
+
+
 def test_team_end_to_end_done_and_done_empty(tmp_path, target_server):
     base, seen = target_server
     planner = _planner(
