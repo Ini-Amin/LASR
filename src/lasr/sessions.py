@@ -110,6 +110,8 @@ def load_run_state(store: EventStore, run_id: str | None = None) -> dict[str, An
 
     started: dict[str, Any] = {}
     summary: dict[str, Any] = {}
+    manifest: dict[str, Any] = {}
+    manifest_warnings: list[str] = []
     intents: dict[str, dict[str, Any]] = {}
     notes: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
@@ -129,6 +131,9 @@ def load_run_state(store: EventStore, run_id: str | None = None) -> dict[str, An
             started = dict(payload)
         elif kind == "hunt.summary":
             summary = dict(payload)
+        elif kind == "hunt.manifest":
+            manifest = _strip_run_id(payload)
+            manifest_warnings = [str(code) for code in payload.get("warnings") or []]
         elif kind == "hunt.intent_created":
             raw = _strip_run_id(payload)
             intents[str(raw.get("id"))] = {
@@ -256,4 +261,6 @@ def load_run_state(store: EventStore, run_id: str | None = None) -> dict[str, An
         "counters": counters,
         "per_role": dict(summary.get("per_role") or {}),
         "summary": summary,
+        "manifest": manifest,
+        "manifest_warnings": manifest_warnings,
     }

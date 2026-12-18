@@ -55,6 +55,7 @@ a question, Shift+Enter adds a line, and IME composition is respected.
 
 | Panel | Available behavior | Data boundary |
 | --- | --- | --- |
+| Live controls | Approve or deny pending tool requests and queue pause, resume, stop or planner messages in the shared file-based control plane. | Bounded queue state with redacted arguments. A running hunt consumes the queue; the workspace does not execute tools or start agents. |
 | Terminal | Inspect recorded tool-call/result metadata, specialist identity and timestamps. | No shell input, raw arguments or result bodies. It is not a live terminal. |
 | Browser | Displays an explicit unavailable state. | No browser stream or saved screenshot adapter is implemented. |
 | Exploration graph | Select nodes, inspect relationships, zoom/fit, or use a keyboard-accessible node list. | Uses the existing exploration projection; it does not infer new paths or causal links. |
@@ -109,7 +110,7 @@ the entire saved conversation, including older questions without a profile tag.
 | Disk and provider status | Insights → System health | Saved storage, limits, fallback counts, circuit state and number of session alerts |
 | Delivery checks and reviewer results | Insights → Report quality | Completeness, error and warning counts, proof levels and verdict totals |
 | Saved evidence references | Insights → Evidence index | Filter by availability at delivery, inspect digests and open linked findings |
-| Policy and approval decisions | Insights → Audit log | Historical metadata alongside review and health events |
+| Policy and approval decisions | Insights → Audit log, Live controls | Historical metadata alongside review and health events; pending queues and recorded decisions |
 | Session history and personal notes | Session history, Notes | Reopen one session, keep browser-local annotations |
 | Autonomous run narrative | Autonomous → Run map, Work queue, Checkpoints | Reconstruct saved planning, task ownership, progress and outcomes |
 
@@ -156,24 +157,44 @@ choose all agents for the session-wide autonomous view.
 
 ### UI boundary
 
-Autonomous is a presentation of the existing engine. It exposes no start,
-pause, resume, stop, steering, approval or provider controls. Those controls
-remain in the classic dashboard and this increment does not alter them.
+Autonomous is a presentation of the existing engine and stays read-only. Live
+approval and steering controls are in the workspace **Live controls** panel,
+which uses the same `<db>.control` file queues as the classic dashboard and
+CLI. Queueing a command or deciding an approval does not dispatch an agent or
+execute a tool in the browser; a running hunt consumes the queue. The classic
+dashboard remains available at `/classic`.
 
 ### Remaining gaps
 
-The classic controls remain separate. The new workspace lacks a saved browser
-recording viewer, cross-session comparisons, and a report export screen.
-Session alerts are LASR runtime records. There is no external SIEM ingestion,
-SOAR connector or incident queue in this dashboard.
+The workspace lacks a saved browser recording viewer, cross-session comparisons,
+and a report export screen. Session alerts are LASR runtime records. There is
+no external SIEM ingestion, SOAR connector or incident queue in this dashboard.
+
+## Live controls
+
+The **Live controls** tool opens pending approval requests, recent recorded
+approval decisions, queue actions and pending steering commands. Approve and
+Deny post to `/api/approvals/<request_id>`; Pause, Resume, Stop and planner
+messages post to `/api/steer`. Unknown or invalid input returns an error from
+the API and is shown inline without fabricating a queued item. An empty message
+is rejected locally.
+
+The steering draft, focus and cursor survive polling refreshes while the panel
+remains open. The panel polls the workspace snapshot and re-renders when the
+queue or decision list changes; it does not consume queue files. Pending
+approval arguments are the server-redacted, bounded browser projection, not raw
+tool arguments. Internal queue metadata and approver reasons are not projected
+into the workspace.
 
 ## State, privacy and limits
 
-The UI uses GET requests to the local dashboard only. It polls every five seconds
-while visible, allows one in-flight request, cancels superseded requests, and
-retains the last successful snapshot with an explicit stale label after errors.
-A failed session switch clears old session content instead of relabeling it.
-`Connected` refers to the API connection, not a live agent or browser process.
+The UI uses GET requests to the local dashboard, plus POST requests only to
+`/api/steer` and `/api/approvals/<request_id>` when the operator uses **Live
+controls**. It polls every five seconds while visible, allows one in-flight
+request, cancels superseded requests, and retains the last successful snapshot
+with an explicit stale label after errors. A failed session switch clears old
+session content instead of relabeling it. `Connected` refers to the API
+connection, not a live agent or browser process.
 
 All remote text uses DOM text APIs. Static modules and assets are packaged locally
 under a fixed allowlist and strict CSP. The server redacts a browser-facing copy
@@ -185,6 +206,7 @@ without changing ledger records. Redaction remains best effort.
 - Session history: latest 100 sessions. The existing reader retains its one-million-event bound; this UI does not add server-side pagination.
 - Chat: 50 questions per session, up to 2,000 characters each; responses up to 18,000 characters and 15 references.
 - Notes: 50 per session, up to 6,000 characters each.
+- Live controls: up to 20 pending approvals and 20 pending steering commands shown, with full counts. Approval arguments are truncated to 1,200 characters and steering messages to 500; recent decisions show up to 20 entries with only sequence, tool and approved flag.
 
 Malformed browser history is not overwritten. Failed storage writes preserve the
 draft and show an error without fabricating a saved reply. Local storage is tied
@@ -198,15 +220,17 @@ An empty ledger produces an empty state. Synthetic example data exists only in
 
 ```sh
 PYTHONPATH=src pytest tests/test_dashboard.py tests/test_dashboard_workspace.py tests/test_coverage.py tests/test_redaction.py
-node --test tests/dashboard_lookup.test.mjs
+node --test tests/dashboard_*.test.mjs
 PYTHONPATH=src LASR_TEST_CHROMIUM=/path/to/chromium python tests/dashboard_browser.py
 ```
 
 The browser check uses a temporary synthetic ledger, blocks non-loopback
-requests, and verifies zero writes or agent dispatches. It covers local report
-answers and source inspection, persistent history, scoped specialist responses,
-drafts, session switching, graph keyboard selection, notes, stale refresh
-recovery, storage failures, corrupt history, and desktop/tablet/mobile layouts.
+requests, and verifies that writes go only to the live control endpoints with no
+agent dispatch. It covers local report answers and source inspection, persistent
+history, scoped specialist responses, drafts, live approval and steering queues,
+draft focus across polling, session switching, graph keyboard selection, notes,
+stale refresh recovery, storage failures, corrupt history, and
+desktop/tablet/mobile layouts.
 
 ## Mascot asset provenance
 

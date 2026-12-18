@@ -1,13 +1,17 @@
-"""Read-only presentation of recorded sessions, specialist profiles and activity.
+"""Bounded presentation of recorded sessions, specialists, activity and controls.
 
-This module does not create agents, call providers or dispatch tools. Mascots
-identify existing runtime roles; a specialist is a profile used by worker slots,
-not an assertion that an independent process is currently alive.
+This module does not create agents, call providers or dispatch tools. Live
+approval and steering queues are projected for the workspace UI; the running
+hunt, classic dashboard, or CLI consumes them through the same control plane.
+Mascots identify existing runtime roles; a specialist is a profile used by
+worker slots, not an assertion that an independent process is currently alive.
 """
 
 from __future__ import annotations
 
 from collections import deque
+import json
+import math
 import re
 from typing import Any
 
@@ -21,7 +25,91 @@ TEXT_LIMIT = 6000
 TOOL_LIMIT = 120
 GRAPH_LIMIT = 80
 VALIDATION_LIMIT = 20
+CONTROL_LIMIT = 20
+APPROVAL_ARGUMENT_LIMIT = 1200
+STEERING_TEXT_LIMIT = 500
 OUTCOMES = ("passed_zero_fp", "rejected_fp", "unverifiable", "no_traffic")
+
+def _epoch(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0.0
+    number = float(value)
+    return number if math.isfinite(number) else 0.0
+
+def _control_approval_view(item: dict[str, Any]) -> dict[str, Any]:
+    arguments = item.get("arguments")
+    if isinstance(arguments, dict):
+        rendered = json.dumps(
+            arguments, sort_keys=True, ensure_ascii=False, default=str
+        )
+    elif isinstance(arguments, list):
+        rendered = json.dumps(arguments, ensure_ascii=False, default=str)
+    elif arguments is None:
+        rendered = ""
+    else:
+        rendered = str(arguments)
+    return {
+        "request_id": _text(item.get("request_id"), 120),
+        "tool": _text(item.get("tool"), 120),
+        "risk_level": _text(item.get("risk_level"), 40),
+        "arguments": _text(rendered, APPROVAL_ARGUMENT_LIMIT),
+        "created_at": _epoch(item.get("created_at")),
+    }
+
+def _control_steering_view(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": _text(item.get("id"), 120),
+        "command": _text(item.get("command"), 40),
+        "text": _text(item.get("text"), STEERING_TEXT_LIMIT),
+        "by": _text(item.get("by"), 80),
+        "created_at": _epoch(item.get("created_at")),
+    }
+
+def _control_decision_view(item: dict[str, Any]) -> dict[str, Any]:
+    """Match the audit-log boundary: only decision outcome and tool label."""
+    seq = item.get("seq")
+    return {
+        "seq": seq if isinstance(seq, int) and not isinstance(seq, bool) else 0,
+        "tool": _text(item.get("tool"), 120),
+        "approved": bool(item.get("approved")),
+    }
+
+def _controls_view(snapshot: dict[str, Any]) -> dict[str, Any]:
+    approvals = snapshot.get("approvals")
+    approvals = approvals if isinstance(approvals, dict) else {}
+    steering = snapshot.get("steering")
+    steering = steering if isinstance(steering, dict) else {}
+
+    def records(container: dict[str, Any], key: str) -> list[dict[str, Any]]:
+        value = container.get(key)
+        if not isinstance(value, list):
+            return []
+        return [item for item in value if isinstance(item, dict)]
+
+    pending_approvals = records(approvals, "pending")
+    recent_approvals = records(approvals, "recent")
+    pending_steering = records(steering, "pending")
+    return {
+        "available": True,
+        "approvals": {
+            "pending": [
+                _control_approval_view(item)
+                for item in pending_approvals[:CONTROL_LIMIT]
+            ],
+            "pending_total": len(pending_approvals),
+            "recent": [
+                _control_decision_view(item)
+                for item in recent_approvals[-CONTROL_LIMIT:]
+            ],
+        },
+        "steering": {
+            "pending": [
+                _control_steering_view(item)
+                for item in pending_steering[:CONTROL_LIMIT]
+            ],
+            "pending_total": len(pending_steering),
+        },
+    }
 
 
 def _validation_record(event: Any) -> dict[str, Any]:
@@ -421,7 +509,10 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
             "report_chat": "local_lookup",
             "terminal": "recorded_metadata",
             "browser": "unavailable",
+            "steering": "control_queue",
+            "approvals": "control_queue",
         },
+        "controls": _controls_view(snapshot),
         # Only the final message is read directly. Nested reports, alerts and
         # settlement content must not bypass the bounded insights projection.
         "summary": {
@@ -440,6 +531,6 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
             and type(value) in (str, int, float, bool)
         },
         "insights": project_insights(selected, findings),
-        "read_only": True,
+        "read_only": False,
     }
     return finalize_report_draft(public).content

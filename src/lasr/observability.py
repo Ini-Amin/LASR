@@ -64,6 +64,10 @@ class RunManifest:
     """Reproducibility manifest; accepts safe metadata and never redacts operational state."""
 
     @staticmethod
+    def config_sha256(safe_config: dict[str, Any]) -> str:
+        return hashlib.sha256(_canonical(safe_config).encode()).hexdigest()
+
+    @staticmethod
     def create(path: str | Path, *, run_id: str, safe_config: dict[str, Any],
                repository_revision: str | None = None, tokenizer_name: str | None = None) -> dict[str, Any]:
         if not run_id:
@@ -72,7 +76,7 @@ class RunManifest:
             raise ValueError("safe_config must be an object")
         if contains_sensitive_field_name(safe_config):
             raise ValueError("safe_config must not contain credential fields")
-        config_hash = hashlib.sha256(_canonical(safe_config).encode()).hexdigest()
+        config_hash = RunManifest.config_sha256(safe_config)
         payload = {
             "schema_version": 1,
             "run_id": run_id,
@@ -103,11 +107,59 @@ class RunManifest:
         return record
 
     @staticmethod
-    def verify(path: str | Path) -> bool:
-        record = json.loads(Path(path).read_text(encoding="utf-8"))
-        manifest_hash = record.pop("manifest_sha256", None)
+    def _verify_record(record: Any) -> bool:
+        if not isinstance(record, dict):
+            return False
+        manifest_hash = record.get("manifest_sha256")
         if not manifest_hash:
             return False
-        expected = hashlib.sha256(_canonical(record).encode()).hexdigest()
-        config_hash = hashlib.sha256(_canonical(record.get("safe_config", {})).encode()).hexdigest()
-        return manifest_hash == expected and record.get("config_sha256") == config_hash
+        body = {key: value for key, value in record.items()
+                if key != "manifest_sha256"}
+        safe_config = record.get("safe_config")
+        if not isinstance(safe_config, dict):
+            return False
+        expected = hashlib.sha256(_canonical(body).encode()).hexdigest()
+        return (manifest_hash == expected
+                and record.get("config_sha256") == RunManifest.config_sha256(safe_config))
+
+    @staticmethod
+    def verify(path: str | Path) -> bool:
+        try:
+            record = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return RunManifest._verify_record(record)
+
+    @staticmethod
+    def check(path: str | Path, *, run_id: str,
+              safe_config: dict[str, Any]) -> list[str]:
+        """Return stable warning codes without trusting or rewriting the file."""
+        destination = Path(path)
+        if not destination.exists():
+            return ["manifest_missing"]
+        try:
+            record = json.loads(destination.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ["manifest_unreadable"]
+        if not isinstance(record, dict):
+            return ["manifest_unreadable"]
+        warnings: list[str] = []
+        if not RunManifest._verify_record(record):
+            warnings.append("manifest_integrity_mismatch")
+        if record.get("run_id") != run_id:
+            warnings.append("manifest_run_id_mismatch")
+        old_config = record.get("safe_config")
+        old_config = old_config if isinstance(old_config, dict) else {}
+
+        def scope_set(value: Any) -> list[str]:
+            if not isinstance(value, (list, tuple, set)):
+                return []
+            return sorted({str(item) for item in value})
+
+        if old_config.get("target") != safe_config.get("target"):
+            warnings.append("manifest_target_mismatch")
+        if scope_set(old_config.get("scope")) != scope_set(safe_config.get("scope")):
+            warnings.append("manifest_scope_mismatch")
+        if record.get("config_sha256") != RunManifest.config_sha256(safe_config):
+            warnings.append("manifest_config_sha256_mismatch")
+        return warnings

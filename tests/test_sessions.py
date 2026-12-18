@@ -209,3 +209,124 @@ def test_sessions_cli_list_and_show(tmp_path, target_server):
     assert state["run_id"] == summary.run_id
     assert state["goal"] == "cli session"
     assert state["status"] == "finished"
+
+
+def test_single_hunt_writes_verified_run_manifest(tmp_path):
+    from lasr.observability import RunManifest
+    store = EventStore(tmp_path / "manifest.db")
+    provider = ScriptedProvider(responses=[text_response("done")],
+                                model="single-model")
+    config = HuntConfig(goal="manifest single", target="http://127.0.0.1:9",
+                        scope=["127.0.0.1"], workspace=tmp_path / "ws",
+                        mode="single", max_steps=1, max_llm_calls=1,
+                        max_tool_calls=1, reviewer_enabled=False,
+                        settlement_enabled=False)
+    summary = HuntEngine(provider, store, config).run()
+    manifest_path = tmp_path / "ws" / "run-manifest.json"
+    assert manifest_path.exists()
+    assert (manifest_path.stat().st_mode & 0o777) == 0o600
+    assert RunManifest.verify(manifest_path)
+    record = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert record["run_id"] == summary.run_id
+    assert record["safe_config"]["mode"] == "single"
+    assert record["safe_config"]["target"] == "http://127.0.0.1:9"
+    assert record["safe_config"]["scope"] == ["127.0.0.1"]
+    assert summary.manifest["verified"] is True
+    assert summary.manifest["warnings"] == []
+    assert summary.warnings == []
+    assert "api_key" not in json.dumps(record["safe_config"])
+    state = load_run_state(store, summary.run_id)
+    assert state["manifest"]["verified"] is True
+    assert state["manifest_warnings"] == []
+    manifest_events = [e.payload for e in store.list_events(limit=500)
+                       if e.event_type == "hunt.manifest"]
+    assert len(manifest_events) == 1
+    assert manifest_events[0]["manifest_sha256"] == record["manifest_sha256"]
+    assert store.verify_chain() == (True, None)
+    store.close()
+
+
+def test_resume_warns_on_manifest_target_scope_and_config_mismatch(
+        tmp_path, target_server):
+    base, seen = target_server
+    db = tmp_path / "resume-manifest.db"
+    store = EventStore(db)
+    first_provider = ScriptedProvider(responses=[
+        tool_call_response("http_request", {"method": "GET", "url": base + "/first"},
+                           call_id="c1"),
+    ], model="single-model")
+    config = HuntConfig(goal="resume manifest", target=base,
+                        scope=["127.0.0.1"], workspace=tmp_path / "ws",
+                        mode="single", max_steps=1, max_llm_calls=1,
+                        max_tool_calls=5, reviewer_enabled=False,
+                        settlement_enabled=False)
+    first = HuntEngine(first_provider, store, config).run()
+    run_id = first.run_id
+    store.close()
+
+    reopened = EventStore(db)
+    second_provider = ScriptedProvider(responses=[
+        text_response("resumed and finished")], model="single-model")
+    resume_config = HuntConfig(goal="resume manifest", target=base + "/changed",
+                               scope=["127.0.0.1", "localhost"],
+                               workspace=tmp_path / "ws", mode="single",
+                               max_steps=3, max_llm_calls=3, max_tool_calls=5,
+                               reviewer_enabled=False, settlement_enabled=False,
+                               resume_run_id=run_id)
+    second = HuntEngine(second_provider, reopened, resume_config).run()
+    assert second.status == "finished"
+    assert set(second.manifest["warnings"]) >= {
+        "manifest_target_mismatch", "manifest_scope_mismatch",
+        "manifest_config_sha256_mismatch"}
+    assert second.warnings
+    resumed_events = [e.payload for e in reopened.list_events(limit=500)
+                      if e.event_type == "hunt.manifest"]
+    assert resumed_events[-1]["warnings"] == second.manifest["warnings"]
+    state = load_run_state(reopened, run_id)
+    assert state["manifest_warnings"] == second.manifest["warnings"]
+    reopened.close()
+
+
+def test_team_hunt_writes_manifest_and_warns_on_resume_config_mismatch(tmp_path):
+    from lasr.observability import RunManifest
+    db = tmp_path / "team-manifest.db"
+    store = EventStore(db)
+    planner = ScriptedProvider(responses=[
+        tool_call_response("conclude", {"summary": "done", "goal_proven": True},
+                           call_id="p1"),
+    ], model="planner-model")
+    worker = ScriptedProvider(responses=[], model="worker-model")
+    config = HuntConfig(goal="team manifest", target="http://127.0.0.1:9",
+                        scope=["127.0.0.1"], workspace=tmp_path / "ws",
+                        mode="team", workers=1, max_rounds=1, max_llm_calls=4,
+                        max_tool_calls=4, reviewer_enabled=False,
+                        settlement_enabled=False)
+    first = TeamEngine(planner, worker, store, config).run()
+    assert first.status == "finished"
+    manifest_path = tmp_path / "ws" / "run-manifest.json"
+    assert manifest_path.exists()
+    assert RunManifest.verify(manifest_path)
+    assert first.manifest["verified"] is True
+    assert first.manifest["warnings"] == []
+    run_id = first.run_id
+    store.close()
+
+    reopened = EventStore(db)
+    planner2 = ScriptedProvider(responses=[
+        tool_call_response("conclude", {"summary": "done again",
+                                        "goal_proven": True}, call_id="p2"),
+    ], model="planner-model")
+    worker2 = ScriptedProvider(responses=[], model="worker-model")
+    resume_config = HuntConfig(goal="team manifest", target="http://127.0.0.1:9",
+                               scope=["127.0.0.1"], workspace=tmp_path / "ws",
+                               mode="team", workers=1, max_rounds=2,
+                               max_llm_calls=8, max_tool_calls=4,
+                               reviewer_enabled=False, settlement_enabled=False,
+                               resume_run_id=run_id)
+    second = TeamEngine(planner2, worker2, reopened, resume_config).run()
+    assert second.status == "finished"
+    assert "manifest_config_sha256_mismatch" in second.manifest["warnings"]
+    assert "manifest_target_mismatch" not in second.manifest["warnings"]
+    assert "manifest_scope_mismatch" not in second.manifest["warnings"]
+    assert second.warnings
+    reopened.close()

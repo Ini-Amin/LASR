@@ -30,6 +30,7 @@ from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           UsageTrackingProvider, provider_health,
                           settlement_messages, settlement_record,
                           wrap_provider)
+from .observability import RunManifest
 from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
 from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
@@ -330,6 +331,92 @@ class HuntConfig:
             raise ValueError("proxy_port must be between 0 and 65535")
 
 
+_MANIFEST_CONFIG_FIELDS = (
+    "mode", "goal", "target", "max_steps", "max_llm_calls", "max_tool_calls",
+    "timeout_seconds", "max_rounds", "workers", "max_tool_calls_per_intent",
+    "max_browser_tabs", "max_cost_usd", "codemode",
+    "codemode_max_inner_calls", "approval_mode", "approval_timeout",
+    "max_intents", "max_intents_per_round", "require_intent_reason",
+    "loop_guard_repeats", "max_no_progress_rounds", "frontier_limit",
+    "frontier_gate_conclude", "max_rabbit_hole_calls", "reviewer_enabled",
+    "reviewer_max_calls", "reviewer_batch_size", "settlement_enabled",
+    "provider_max_concurrency", "circuit_failure_threshold",
+    "circuit_cooldown_seconds", "sandbox_backend", "record_proxy",
+    "max_rps", "burst", "max_concurrency", "min_delay_ms", "max_retries",
+    "backoff_base_seconds", "backoff_max_seconds", "block_threshold",
+    "pause_on_block", "pause_seconds", "dedupe_window_seconds",
+)
+
+_MANIFEST_WARNING_MESSAGES = {
+    "manifest_missing": "run manifest is missing; original configuration could not be verified",
+    "manifest_unreadable": "run manifest is unreadable; original configuration could not be verified",
+    "manifest_integrity_mismatch": "run manifest integrity digest does not match",
+    "manifest_run_id_mismatch": "run manifest belongs to a different run id",
+    "manifest_target_mismatch": "run manifest target differs from the current target",
+    "manifest_scope_mismatch": "run manifest scope differs from the current scope",
+    "manifest_config_sha256_mismatch": "run manifest config digest differs from the current configuration",
+    "manifest_write_failed": "run manifest could not be written",
+}
+
+
+def safe_manifest_config(config: HuntConfig, *, scope: list[str],
+                         models: dict[str, str] | None = None) -> dict[str, Any]:
+    """Explicit allowlist of non-credential run configuration for the manifest."""
+    safe = {field: getattr(config, field) for field in _MANIFEST_CONFIG_FIELDS}
+    safe["scope"] = sorted({str(host) for host in scope})
+    safe["models"] = dict(models or {})
+    return safe
+
+
+def manifest_warning_messages(codes: list[str]) -> list[str]:
+    return [
+        _MANIFEST_WARNING_MESSAGES.get(code, f"run manifest warning: {code}")
+        for code in codes
+    ]
+
+
+def prepare_run_manifest(workspace: str | Path, run_id: str,
+                         safe_config: dict[str, Any], *, resume: bool) -> dict[str, Any]:
+    """Create an immutable manifest on first run, or verify an existing one."""
+    path = Path(workspace) / "run-manifest.json"
+    record: dict[str, Any] | None = None
+    warnings: list[str] = []
+    created = False
+    if path.exists():
+        warnings = RunManifest.check(path, run_id=run_id, safe_config=safe_config)
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            loaded = None
+        record = loaded if isinstance(loaded, dict) else None
+    elif resume:
+        warnings = ["manifest_missing"]
+    else:
+        try:
+            record = RunManifest.create(path, run_id=run_id, safe_config=safe_config)
+            created = True
+        except FileExistsError:
+            warnings = RunManifest.check(path, run_id=run_id, safe_config=safe_config)
+            try:
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                loaded = None
+            record = loaded if isinstance(loaded, dict) else None
+    info: dict[str, Any] = {
+        "path": str(path),
+        "created": created,
+        "verified": bool(record is not None and RunManifest.verify(path)),
+        "config_sha256": (
+            str(record.get("config_sha256"))
+            if record and record.get("config_sha256")
+            else RunManifest.config_sha256(safe_config)),
+        "warnings": warnings,
+    }
+    if record and record.get("manifest_sha256"):
+        info["manifest_sha256"] = str(record["manifest_sha256"])
+    return info
+
+
 @dataclass
 class HuntSummary:
     run_id: str
@@ -366,12 +453,15 @@ class HuntSummary:
     runtime: dict[str, Any] = field(default_factory=dict)
     alerts: list[str] = field(default_factory=list)
     resumed_from: str = ""
+    manifest: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "run_id": self.run_id, "status": self.status, "goal": self.goal,
             "target": self.target, "scope": self.scope, "workspace": self.workspace,
             "resumed_from": self.resumed_from,
+            "manifest": self.manifest, "warnings": self.warnings,
             "steps": self.steps, "llm_calls": self.llm_calls, "tool_calls": self.tool_calls,
             "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
             "usage_estimated": self.usage_estimated,
@@ -563,6 +653,24 @@ class HuntEngine:
             return self.steering.wait_if_paused(deadline=deadline)
         return "running"
 
+    def _record_run_manifest(self, safe_config: dict[str, Any]) -> dict[str, Any]:
+        try:
+            info = prepare_run_manifest(
+                self.tools.workspace, self.run_id, safe_config,
+                resume=bool(self.resume_state))
+        except Exception as exc:
+            info = {
+                "path": str(self.tools.workspace / "run-manifest.json"),
+                "created": False,
+                "verified": False,
+                "config_sha256": RunManifest.config_sha256(safe_config),
+                "warnings": ["manifest_write_failed"],
+            }
+            self.degrade.record("run_manifest_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+        self._safe_append("hunt.manifest", {"run_id": self.run_id, **info})
+        return info
+
     def _disk_event(self, stage: str) -> Any:
         try:
             cleaned = self.disk.cleanup()
@@ -728,6 +836,12 @@ class HuntEngine:
             summary.output_tokens = counters["output_tokens"]
             summary.usage_estimated = counters["usage_estimated"]
             summary.resumed_from = self.resume_state["run_id"]
+        safe_config = safe_manifest_config(
+            config, scope=list(self.scope.allowed_hosts),
+            models={"worker": getattr(self.provider, "model", "")})
+        summary.manifest = self._record_run_manifest(safe_config)
+        summary.warnings = manifest_warning_messages(
+            list(summary.manifest.get("warnings") or []))
         started = time.monotonic()
         deadline = started + config.timeout_seconds
         self._safe_append("hunt.started", {

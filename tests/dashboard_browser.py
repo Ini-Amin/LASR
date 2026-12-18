@@ -184,6 +184,102 @@ def check_autonomous(page):
     )
 
 
+def check_controls(page, server, db):
+    panel = page.locator("#details")
+    server.control.approvals.request({
+        "request_id": "req-ws",
+        "tool": "write_file",
+        "risk_level": "medium",
+        "arguments": {"path": "notes.txt", "token": "secret-workspace-token"},
+        "internal_note": "private-workspace-note",
+    })
+    store = EventStore(db)
+    try:
+        store.append("gate.approval_decision", {
+            "run_id": "review-current", "request_id": "req-ws",
+            "tool": "write_file", "approved": True,
+            "approver": "operator", "reason": "workspace click"})
+    finally:
+        store.close()
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    controls_entry = page.get_by_role(
+        "button", name="Open Live controls", exact=True
+    )
+    expect(controls_entry).to_contain_text("1 pending approval")
+    controls_entry.click()
+    expect(panel).to_contain_text("Live controls")
+    expect(panel).to_contain_text("PENDING APPROVALS")
+    expect(panel.locator(".control-card").first).to_contain_text("write_file")
+    expect(panel).to_contain_text("req-ws")
+    expect(panel.locator(".control-arguments")).to_contain_text("[REDACTED]")
+    assert "secret-workspace-token" not in page.locator("body").text_content()
+    assert "private-workspace-note" not in page.locator("body").text_content()
+
+    # A message draft keeps value, cursor and focus across a polled change.
+    steer = panel.get_by_label("Message for the running hunt")
+    steer.fill("Draft survives poll")
+    steer.evaluate("(el) => el.setSelectionRange(2, 5)")
+    server.control.steering.submit("resume", by="tester")
+    expect(panel).to_contain_text("Steering · resume", timeout=8000)
+    expect(steer).to_be_focused()
+    expect(steer).to_have_value("Draft survives poll")
+    assert steer.evaluate("(el) => [el.selectionStart, el.selectionEnd]") == [2, 5]
+
+    panel.get_by_role("button", name="Send steering message", exact=True).click()
+    expect(panel).to_contain_text("Message queued for the running hunt.")
+    expect(steer).to_have_value("")
+    panel.get_by_role("button", name="Pause the running hunt", exact=True).click()
+    expect(panel).to_contain_text("Pause command queued.")
+    expect(panel).to_contain_text("Steering · pause")
+
+    # An empty message is rejected client-side without a queue write.
+    steer.fill("   ")
+    panel.get_by_role("button", name="Send steering message", exact=True).click()
+    expect(panel.get_by_role("alert")).to_contain_text(
+        "Write a message before sending."
+    )
+    steer.fill("")
+
+    panel.get_by_role(
+        "button", name="Approve write_file request req-ws", exact=True
+    ).click()
+    expect(panel).to_contain_text("Approval recorded for req-ws.")
+    expect(panel).to_contain_text("write_file · approved")
+    expect(panel).not_to_contain_text("Request req-ws")
+    assert server.control.approvals.decision("req-ws")["approved"] is True
+    assert server.control.approvals.pending() == []
+
+    server.control.approvals.request({
+        "request_id": "req-deny", "tool": "shell",
+        "risk_level": "high", "arguments": {"command": "id"}})
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(panel).to_contain_text("Request req-deny")
+    panel.get_by_role(
+        "button", name="Deny shell request req-deny", exact=True
+    ).click()
+    expect(panel).to_contain_text("Denial recorded for req-deny.")
+    expect(panel).not_to_contain_text("Request req-deny")
+    assert server.control.approvals.decision("req-deny")["approved"] is False
+    assert [item["command"] for item in server.control.steering.pending()] == [
+        "resume", "message", "pause"
+    ]
+
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.get_by_role("button", name="Open workspace tools", exact=True).click()
+    expect(page.locator("#detail-dialog")).to_be_visible()
+    expect(page.locator("#mobile-details")).to_contain_text("Live controls")
+    assert page.locator("#detail-dialog").evaluate(
+        "(el) => el.scrollWidth <= el.clientWidth"
+    )
+    page.locator("#detail-dialog").get_by_role(
+        "button", name="Close workspace tools", exact=True
+    ).click()
+    expect(page.locator("#detail-dialog")).to_be_hidden()
+    page.set_viewport_size({"width": 1440, "height": 1000})
+    page.locator("#details .panel-back").click()
+    expect(page.locator("#details .summary-link")).to_be_visible()
+
+
 def check_reader_ux(page):
     search = page.locator("#search")
     search.fill("documentation separates")
@@ -474,15 +570,15 @@ def check():
                     "Draft survives refresh"
                 )
                 page.get_by_role("button", name="Session history", exact=True).click()
-                page.get_by_role(
-                    "button", name="Earlier documentation review", exact=False
+                page.locator(".session-row").filter(
+                    has_text="Earlier documentation review"
                 ).click()
                 expect(page.locator("#view")).to_contain_text("Previous session only.")
                 assert page.locator(".chat-question").count() == 0
                 expect(page.get_by_label("Ask about this report")).to_have_value("")
                 page.get_by_role("button", name="Session history", exact=True).click()
-                page.get_by_role(
-                    "button", name="A clearer picture of the codebase.", exact=False
+                page.locator(".session-row").filter(
+                    has_text="A clearer picture of the codebase."
                 ).click()
                 expect(page.get_by_label("Ask about this report")).to_have_value(
                     "Draft survives refresh"
@@ -526,6 +622,9 @@ def check():
                 expect(page.locator("#connection")).to_have_text("API connected")
 
                 # Storage failure keeps the draft and doesn't add a fake answer.
+                page.get_by_label("Ask about this report").fill(
+                    "Draft survives refresh"
+                )
                 page.evaluate(
                     "() => { Storage.prototype.setItem = () => { throw new DOMException('Full','QuotaExceededError'); }; }"
                 )
@@ -547,6 +646,16 @@ def check():
                 check_autonomous(page)
                 page.reload()
                 expect(page.locator("#connection")).to_have_text("API connected")
+                assert not writes, writes
+                check_controls(page, server, db)
+                assert len(writes) == 4, writes
+                assert all(
+                    url.startswith(server.base_url + "/api/steer")
+                    or url.startswith(server.base_url + "/api/approvals/")
+                    for url in writes
+                ), writes
+                control_writes = list(writes)
+                writes.clear()
 
                 # Mobile and tablet keep panels in a dialog with no horizontal overflow.
                 for width in [390, 768, 1440]:
@@ -601,7 +710,9 @@ def check():
                 assert not errors, errors
                 assert not writes, writes
                 assert not remote, remote
-                assert server.control.steering.pending() == []
+                assert [item["command"] for item in server.control.steering.pending()] == [
+                    "resume", "message", "pause"
+                ]
                 print(
                     json.dumps(
                         {
@@ -609,7 +720,7 @@ def check():
                             "profiles": 13,
                             "viewports": [320, 390, 768, 900, 981, 1440],
                             "page_errors": errors,
-                            "writes": writes,
+                            "writes": control_writes,
                             "remote_requests": remote,
                         }
                     )

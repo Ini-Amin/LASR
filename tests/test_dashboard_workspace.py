@@ -11,6 +11,23 @@ from lasr.store import EventStore
 from dashboard_fixtures import seed_review, seed_workspace
 
 
+def _get_json(url):
+    with urllib.request.urlopen(url, timeout=5) as response:
+        return response.status, json.loads(response.read().decode("utf-8"))
+
+
+def _post_json(url, payload):
+    data = json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=data, method="POST",
+        headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8"))
+
+
 def project(store, run_id):
     events = store.list_events(limit=10000)
     scoped = [e for e in events if e.payload.get("run_id") == run_id]
@@ -34,7 +51,12 @@ def test_projection_keeps_sessions_separate_and_does_not_mutate_ledger(tmp_path)
         before = [(e.seq, e.payload.copy()) for e in with_store.list_events(limit=1000)]
         current = project(with_store, "review-current")
         older = project(with_store, "review-previous")
-        assert current["read_only"] is True
+        assert current["read_only"] is False
+        assert current["controls"]["available"] is True
+        assert current["controls"]["approvals"]["pending"] == []
+        assert current["controls"]["steering"]["pending"] == []
+        assert current["capabilities"]["steering"] == "control_queue"
+        assert current["capabilities"]["approvals"] == "control_queue"
         assert "Previous session only." not in json.dumps(current["activity"])
         assert "Unscoped note" not in json.dumps(current)
         assert len(older["activity"]) == 2
@@ -207,7 +229,7 @@ def test_finding_owner_is_not_reassigned_with_reused_intent(tmp_path):
         store.close()
 
 
-def test_workspace_routes_assets_csp_and_read_only_selection(tmp_path):
+def test_workspace_routes_assets_csp_and_session_selection(tmp_path):
     path = tmp_path / "review.db"
     seed_workspace(path)
     server = DashboardServer(path, run_id="review-current", port=0).start()
@@ -224,6 +246,7 @@ def test_workspace_routes_assets_csp_and_read_only_selection(tmp_path):
             ("/assets/mission-workspace.css", "text/css"),
             ("/assets/review.mjs", "text/javascript"),
             ("/assets/review-data.mjs", "text/javascript"),
+            ("/assets/controls.mjs", "text/javascript"),
             ("/assets/mascots.png", "image/png"),
             ("/assets/favicon.svg", "image/svg+xml"),
         ]:
@@ -242,7 +265,10 @@ def test_workspace_routes_assets_csp_and_read_only_selection(tmp_path):
         with urllib.request.urlopen(
             server.base_url + "/api/workspace?run_id=review-previous"
         ) as response:
-            assert json.load(response)["run_id"] == "review-previous"
+            selected = json.load(response)
+            assert selected["run_id"] == "review-previous"
+            assert selected["read_only"] is False
+            assert selected["controls"]["available"] is True
         assert server.run_id == "review-current"
         with urllib.request.urlopen(server.base_url + "/classic") as response:
             assert b"Operator steering" in response.read()
@@ -563,5 +589,117 @@ def test_insight_limits_keep_totals_and_omit_invalid_evidence(tmp_path):
         assert info["evidence"]["invalid"] == 2
         assert len(info["usage"]["roles"]["items"]) == GROUP_LIMIT
         assert info["usage"]["roles"]["items"][0]["calls"] == GROUP_LIMIT
+    finally:
+        store.close()
+
+def test_workspace_api_exposes_live_control_queues_and_decisions(tmp_path):
+    path = tmp_path / "review.db"
+    seed_review(path)
+    server = DashboardServer(path, run_id="review-current", port=0).start()
+    try:
+        base = server.base_url
+        server.control.approvals.request({
+            "request_id": "req-ws",
+            "tool": "write_file",
+            "risk_level": "medium",
+            "arguments": {"path": "a.txt", "password": "hunter2-secret"},
+            "private_debug": "must-not-leak",
+        })
+        queued = server.control.steering.submit(
+            "message", "x" * 900, by="tester")
+        status, data = _get_json(base + "/api/workspace")
+        assert status == 200
+        assert data["read_only"] is False
+        controls = data["controls"]
+        assert controls["available"] is True
+        approval = controls["approvals"]["pending"][0]
+        assert approval["request_id"] == "req-ws"
+        assert approval["tool"] == "write_file"
+        assert approval["risk_level"] == "medium"
+        assert len(approval["arguments"]) <= 1200
+        assert "[REDACTED]" in approval["arguments"]
+        assert "hunter2-secret" not in json.dumps(controls)
+        assert "must-not-leak" not in json.dumps(controls)
+        steering = controls["steering"]["pending"][0]
+        assert steering["id"] == queued["id"]
+        assert steering["command"] == "message" and steering["by"] == "tester"
+        assert len(steering["text"]) == 500
+        assert data["capabilities"]["steering"] == "control_queue"
+        assert data["capabilities"]["approvals"] == "control_queue"
+
+        status, decided = _post_json(
+            base + "/api/approvals/req-ws",
+            {"approved": True, "reason": "workspace click"})
+        assert status == 200 and decided["decision"]["approved"] is True
+        assert server.control.approvals.pending() == []
+        store = EventStore(path)
+        try:
+            store.append("gate.approval_decision", {
+                "run_id": "review-current", "request_id": "req-ws",
+                "tool": "write_file", "approved": True,
+                "approver": "operator", "reason": "workspace click"})
+        finally:
+            store.close()
+        status, data = _get_json(base + "/api/workspace")
+        assert data["controls"]["approvals"]["pending"] == []
+        recent = data["controls"]["approvals"]["recent"][-1]
+        assert set(recent) == {"seq", "tool", "approved"}
+        assert recent["approved"] is True
+        assert recent["tool"] == "write_file"
+
+        server.control.approvals.request({
+            "request_id": "req-deny", "tool": "shell",
+            "risk_level": "high", "arguments": {"command": "id"}})
+        status, denied = _post_json(
+            base + "/api/approvals/req-deny", {"approved": False})
+        assert status == 200 and denied["decision"]["approved"] is False
+        assert server.control.approvals.pending() == []
+
+        status, pause = _post_json(base + "/api/steer", {"command": "pause"})
+        assert status == 200 and pause["queued"] is True
+        assert [item["command"] for item in server.control.steering.pending()] == [
+            "message", "pause"]
+        status, data = _get_json(base + "/api/workspace")
+        assert [
+            item["command"] for item in data["controls"]["steering"]["pending"]
+        ] == ["message", "pause"]
+        status, bad = _post_json(base + "/api/steer", {"command": "bogus"})
+        assert status == 400 and "error" in bad
+        status, missing = _post_json(
+            base + "/api/approvals/missing", {"approved": False})
+        assert status == 404 and "error" in missing
+        # Reading the workspace snapshot does not consume queue files.
+        assert len(server.control.steering.pending()) == 2
+    finally:
+        server.close()
+
+def test_workspace_control_projection_is_bounded_and_omits_internal_fields(tmp_path):
+    from lasr.dashboard import ControlPlane
+    from lasr.dashboard_view import CONTROL_LIMIT
+
+    store = EventStore(tmp_path / "controls.db")
+    control = ControlPlane(store.path)
+    try:
+        for i in range(CONTROL_LIMIT + 4):
+            control.approvals.request({
+                "request_id": f"req-{i:02d}", "tool": "shell",
+                "risk_level": "high", "arguments": {"command": "echo hi"},
+                "internal_note": "private-internal-value"})
+            control.steering.submit("message", f"queued note {i}")
+        control.steering.submit("pause", metadata={"internal": "private-steer-value"})
+        events = store.list_events(limit=1000)
+        snapshot = build_snapshot(store, control=control, events=events)
+        data = project_workspace(events, snapshot)
+        controls = data["controls"]
+        assert len(controls["approvals"]["pending"]) == CONTROL_LIMIT
+        assert controls["approvals"]["pending_total"] == CONTROL_LIMIT + 4
+        assert len(controls["steering"]["pending"]) == CONTROL_LIMIT
+        assert controls["steering"]["pending_total"] == CONTROL_LIMIT + 5
+        assert set(controls["approvals"]["pending"][0]) == {
+            "request_id", "tool", "risk_level", "arguments", "created_at"}
+        assert set(controls["steering"]["pending"][0]) == {
+            "id", "command", "text", "by", "created_at"}
+        assert "private-internal-value" not in json.dumps(data)
+        assert "private-steer-value" not in json.dumps(data)
     finally:
         store.close()

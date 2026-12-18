@@ -3,12 +3,19 @@ import { graphSvg } from "./workspace-graph.mjs";
 import { createReview, reviewState } from "./review.mjs";
 import { createInsights } from "./insights.mjs";
 import { createAutonomous } from "./autonomous.mjs";
+import {
+  controlErrorMessage,
+  controlSummary,
+  controlsSignature,
+} from "./controls.mjs";
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const paths = {
   route:
     "M4 5h10M14 5l3-3m-3 3 3 3M20 19H10M10 19l-3-3m3 3-3 3M4 5v7a7 7 0 0 0 7 7h9",
   queue: "M5 6h14M5 12h14M5 18h14M2 6h.1M2 12h.1M2 18h.1",
+  controls:
+    "M4 7h9m4 0h3M4 17h3m4 0h9M13 4v6M7 14v6",
   checkpoints: "M12 3v18m-6-6 6 6 6-6M6 9l6-6 6 6",
   insights: "M4 20V10m6 10V4m6 16v-7m5 7H2",
   coins:
@@ -100,6 +107,10 @@ const state = {
   graphZoom: 1,
   chatAgent: "reviewer",
   chatDrafts: new Map(),
+  steerDraft: "",
+  controlBusy: false,
+  controlError: "",
+  controlNotice: "",
   search: "",
   finding: "",
   request: null,
@@ -966,14 +977,23 @@ function buildDetails() {
 }
 function renderDetails() {
   $("open-review").disabled = !state.data?.run_id;
-  const focused = document.activeElement?.dataset.focus;
+  const active = document.activeElement;
+  const focused = active?.dataset.focus;
+  const selection =
+    active?.matches("input, textarea") && active.selectionStart != null
+      ? [active.selectionStart, active.selectionEnd]
+      : null;
   const scope = $("detail-dialog").open ? $("mobile-details") : $("details");
   $("details").replaceChildren(buildPanel());
   $("mobile-details").replaceChildren(buildPanel());
-  if (focused)
-    [...scope.querySelectorAll("[data-focus]")]
-      .find((node) => node.dataset.focus === focused)
-      ?.focus({ preventScroll: true });
+  if (focused) {
+    const target = [...scope.querySelectorAll("[data-focus]")].find(
+      (node) => node.dataset.focus === focused,
+    );
+    target?.focus({ preventScroll: true });
+    if (selection && target?.setSelectionRange)
+      target.setSelectionRange(...selection);
+  }
   $("detail-title").textContent =
     state.panel === "overview"
       ? "Workspace"
@@ -985,7 +1005,9 @@ function renderDetails() {
             ? "Assessment plan"
             : state.panel === "files"
               ? "Saved files"
-              : friendly(state.panel);
+              : state.panel === "controls"
+                ? "Live controls"
+                : friendly(state.panel);
 }
 
 function renderView() {
@@ -1013,6 +1035,10 @@ function selectSession(id) {
   state.panel = "overview";
   state.graphNode = "";
   state.chatAgent = "reviewer";
+  state.steerDraft = "";
+  state.controlBusy = false;
+  state.controlError = "";
+  state.controlNotice = "";
   document.querySelector(".workspace").classList.remove("tools-wide");
   const url = new URL(location.href);
   url.searchParams.set("run_id", id);
@@ -1382,8 +1408,15 @@ async function refresh(changingSession = false) {
       data.run_id,
       data.last_seq,
       data.sessions.map((s) => s.last_seq),
+      controlsSignature(data.controls),
     ]);
-    if (data.run_id !== state.data?.run_id) state.review = reviewState();
+    if (data.run_id !== state.data?.run_id) {
+      state.review = reviewState();
+      state.steerDraft = "";
+      state.controlBusy = false;
+      state.controlError = "";
+      state.controlNotice = "";
+    }
     state.data = data;
     if (state.agent !== "all" && !agents().some((a) => a.id === state.agent))
       state.agent = "all";
@@ -1542,7 +1575,7 @@ function showPanel(panel) {
   workspace.classList.remove("tools-hidden");
   workspace.classList.toggle(
     "tools-wide",
-    ["opplan", "browser", "graph", "files"].includes(panel),
+    ["opplan", "browser", "graph", "files", "controls"].includes(panel),
   );
   renderDetails();
   document.querySelector(".inspector").scrollTop = 0;
@@ -1710,6 +1743,316 @@ function browserSurface() {
   );
 }
 
+function epochStamp(seconds) {
+  return Number.isFinite(seconds) && seconds > 0
+    ? stamp(seconds * 1000)
+    : el("time", { text: "—" });
+}
+
+async function postControl(path, body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort("timeout"), 10000);
+  let response;
+  try {
+    response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("Control request timed out");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok)
+    throw new Error(controlErrorMessage(response.status, payload));
+  return payload || {};
+}
+
+async function decideControl(requestId, approved) {
+  if (state.controlBusy) return;
+  state.controlBusy = true;
+  state.controlError = "";
+  state.controlNotice = "";
+  renderDetails();
+  try {
+    await postControl(`/api/approvals/${encodeURIComponent(requestId)}`, {
+      approved,
+      reason: "workspace operator decision",
+    });
+    state.controlNotice = approved
+      ? `Approval recorded for ${requestId}.`
+      : `Denial recorded for ${requestId}.`;
+    announce(state.controlNotice);
+  } catch (error) {
+    state.controlError = `Could not record the decision: ${error.message}`;
+  } finally {
+    state.controlBusy = false;
+    renderDetails();
+    await refresh();
+  }
+}
+
+async function queueControl(command, text = "") {
+  if (state.controlBusy) return;
+  state.controlBusy = true;
+  state.controlError = "";
+  state.controlNotice = "";
+  renderDetails();
+  try {
+    await postControl("/api/steer", { command, text });
+    if (command === "message") state.steerDraft = "";
+    const labels = { pause: "Pause", resume: "Resume", stop: "Stop" };
+    state.controlNotice =
+      command === "message"
+        ? "Message queued for the running hunt."
+        : `${labels[command] || "Steering"} command queued.`;
+    announce(state.controlNotice);
+  } catch (error) {
+    state.controlError = `Could not queue steering: ${error.message}`;
+  } finally {
+    state.controlBusy = false;
+    renderDetails();
+    await refresh();
+  }
+}
+
+function controlsPreview() {
+  if (!state.data?.controls?.available)
+    return el("div", { class: "browser-preview", text: "Control queue unavailable" });
+  const summary = controlSummary(state.data.controls);
+  return el(
+    "div",
+    { class: "controls-preview" },
+    el("span", {
+      text: `${summary.approvalsTotal} pending approval${summary.approvalsTotal === 1 ? "" : "s"}`,
+    }),
+    el("span", {
+      text: `${summary.steeringTotal} queued steering command${summary.steeringTotal === 1 ? "" : "s"}`,
+    }),
+  );
+}
+
+function controlsPanel() {
+  const frag = document.createDocumentFragment();
+  const controls = state.data?.controls;
+  frag.append(
+    el(
+      "div",
+      { class: "panel-title" },
+      el("h2", { text: "Live controls" }),
+      tag(controls?.available ? "File queue" : "Unavailable"),
+    ),
+  );
+  if (!controls?.available) {
+    frag.append(
+      empty(
+        "Live controls unavailable.",
+        "The workspace API did not expose the shared control queue.",
+      ),
+    );
+    return frag;
+  }
+  frag.append(
+    el("p", {
+      class: "detail-note",
+      text: "Approve pending tools and queue steering commands in the shared file-based control plane. A running hunt consumes the queue; this workspace does not execute tools or start agents.",
+    }),
+  );
+  if (state.controlError)
+    frag.append(
+      el("p", { class: "inline-error", role: "alert", text: state.controlError }),
+    );
+  if (state.controlNotice)
+    frag.append(
+      el("p", { class: "control-notice", role: "status", text: state.controlNotice }),
+    );
+
+  const approvals = controls.approvals?.pending || [];
+  const approvalsTotal = controls.approvals?.pending_total ?? approvals.length;
+  frag.append(
+    el(
+      "h3",
+      { class: "section-label" },
+      "PENDING APPROVALS",
+      el("span", { text: String(approvalsTotal) }),
+    ),
+  );
+  if (!approvals.length)
+    frag.append(el("p", { class: "detail-note", text: "No approvals are waiting." }));
+  if (approvalsTotal > approvals.length)
+    frag.append(
+      el("p", {
+        class: "detail-note",
+        text: `Showing the first ${approvals.length} of ${approvalsTotal} pending requests.`,
+      }),
+    );
+  for (const item of approvals) {
+    const card = el(
+      "article",
+      { class: "control-card" },
+      el(
+        "header",
+        { class: "control-card-head" },
+        el("strong", { text: item.tool || "tool" }),
+        item.risk_level
+          ? tag(
+              friendly(item.risk_level),
+              ["high", "critical"].includes(item.risk_level) ? item.risk_level : "",
+            )
+          : null,
+      ),
+      el("p", {
+        class: "control-meta",
+        text: `Request ${item.request_id || "unknown"}`,
+      }),
+    );
+    if (item.arguments)
+      card.append(el("pre", { class: "control-arguments", text: item.arguments }));
+    const actions = el("div", { class: "control-actions" });
+    const approve = button(
+      "Approve",
+      () => decideControl(item.request_id, true),
+      "btn primary",
+    );
+    approve.setAttribute(
+      "aria-label",
+      `Approve ${item.tool || "tool"} request ${item.request_id}`,
+    );
+    approve.dataset.focus = `control-approve-${item.request_id}`;
+    approve.disabled = state.controlBusy;
+    const deny = button("Deny", () => decideControl(item.request_id, false), "btn");
+    deny.setAttribute(
+      "aria-label",
+      `Deny ${item.tool || "tool"} request ${item.request_id}`,
+    );
+    deny.dataset.focus = `control-deny-${item.request_id}`;
+    deny.disabled = state.controlBusy;
+    actions.append(approve, deny);
+    card.append(actions);
+    frag.append(card);
+  }
+
+  const recent = (controls.approvals?.recent || []).slice().reverse().slice(0, 5);
+  if (recent.length) {
+    frag.append(el("h3", { class: "section-label" }, "RECENT APPROVAL DECISIONS"));
+    frag.append(
+      el(
+        "ul",
+        { class: "control-recent" },
+        ...recent.map((item) =>
+          el("li", {
+            text: `${item.tool || "tool"} · ${item.approved ? "approved" : "denied"}`,
+          }),
+        ),
+      ),
+    );
+  }
+
+  frag.append(el("h3", { class: "section-label" }, "OPERATOR STEERING"));
+  const steerActions = el("div", { class: "control-actions" });
+  for (const [command, label] of [
+    ["pause", "Pause"],
+    ["resume", "Resume"],
+    ["stop", "Stop"],
+  ]) {
+    const action = button(label, () => queueControl(command), "btn");
+    action.setAttribute("aria-label", `${label} the running hunt`);
+    action.dataset.focus = `control-${command}`;
+    action.disabled = state.controlBusy;
+    steerActions.append(action);
+  }
+  frag.append(
+    el("p", {
+      class: "detail-note",
+      text: "Pause and resume apply before the next turn; stop ends the run with operator_stopped. Commands wait in the queue until a running hunt consumes them.",
+    }),
+    steerActions,
+  );
+  const form = el("form", { class: "control-form" });
+  const input = el("input", {
+    type: "text",
+    class: "control-input",
+    placeholder: "Message for the planner",
+    "aria-label": "Message for the running hunt",
+    maxlength: "500",
+    autocomplete: "off",
+  });
+  input.value = state.steerDraft;
+  input.dataset.focus = "control-message";
+  input.addEventListener("input", () => {
+    state.steerDraft = input.value;
+    state.controlError = "";
+  });
+  const send = el("button", {
+    type: "submit",
+    class: "btn primary",
+    text: "Send message",
+    "aria-label": "Send steering message",
+  });
+  send.dataset.focus = "control-send";
+  send.disabled = state.controlBusy;
+  form.append(input, send);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (!text) {
+      state.controlError = "Write a message before sending.";
+      state.controlNotice = "";
+      renderDetails();
+      return;
+    }
+    queueControl("message", text);
+  });
+  frag.append(form);
+
+  const steering = controls.steering?.pending || [];
+  const steeringTotal = controls.steering?.pending_total ?? steering.length;
+  frag.append(
+    el(
+      "h3",
+      { class: "section-label" },
+      "QUEUED STEERING",
+      el("span", { text: String(steeringTotal) }),
+    ),
+  );
+  if (!steering.length)
+    frag.append(el("p", { class: "detail-note", text: "No commands are queued." }));
+  if (steeringTotal > steering.length)
+    frag.append(
+      el("p", {
+        class: "detail-note",
+        text: `Showing the first ${steering.length} of ${steeringTotal} queued commands.`,
+      }),
+    );
+  for (const item of steering) {
+    const card = el(
+      "article",
+      { class: "control-card" },
+      el(
+        "header",
+        { class: "control-card-head" },
+        el("strong", { text: `Steering · ${friendly(item.command)}` }),
+        epochStamp(item.created_at),
+      ),
+    );
+    if (item.text) card.append(el("p", { class: "control-text", text: item.text }));
+    card.append(
+      el("p", { class: "control-meta", text: `Queued by ${item.by || "operator"}` }),
+    );
+    frag.append(card);
+  }
+  return frag;
+}
+
 function filesSurface() {
   const files = [
     ["Session summary", "Saved outcome and contributions"],
@@ -1788,6 +2131,15 @@ function buildOverview() {
       ),
     );
   }
+  frag.append(
+    toolCard(
+      "Live controls",
+      "controls",
+      controlsPreview(),
+      "controls",
+      "Approvals & steering · Shared file queue",
+    ),
+  );
   frag.append(
     toolCard(
       "Terminal",
@@ -1891,6 +2243,7 @@ function buildPanel() {
     ["browser", "Browser", "browser"],
     ["graph", "Graph", "graph"],
     ["files", "Files", "folder"],
+    ["controls", "Controls", "controls"],
   ]) {
     if (id === "opplan" && state.experienceMode === "defense") continue;
     const b = el(
@@ -2014,6 +2367,10 @@ function buildPanel() {
       ),
       filesSurface(),
     );
+    return frag;
+  }
+  if (state.panel === "controls") {
+    frag.append(controlsPanel());
     return frag;
   }
   if (state.panel === "graph") {

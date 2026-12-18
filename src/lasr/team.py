@@ -36,8 +36,11 @@ from .defensive import build_defensive_pack
 from .frontier import build_frontier
 from .delivery import finalize_delivery
 from .identities import IdentityJar
-from .engine import CODEMODE_GUIDANCE, HuntConfig, compact_messages, tool_result_for_context
+from .engine import (CODEMODE_GUIDANCE, HuntConfig, compact_messages,
+                     manifest_warning_messages, prepare_run_manifest,
+                     safe_manifest_config, tool_result_for_context)
 from .knowledge import SourceIndex
+from .observability import RunManifest
 from .leases import MutationLeaseManager
 from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
 from .policy import PolicyGate
@@ -321,6 +324,8 @@ class TeamSummary:
     provider_health: dict[str, Any] = field(default_factory=dict)
     runtime: dict[str, Any] = field(default_factory=dict)
     resumed_from: str = ""
+    manifest: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def budget_stop_reason(self) -> str:
@@ -331,6 +336,7 @@ class TeamSummary:
             "run_id": self.run_id, "status": self.status, "mode": self.mode,
             "goal": self.goal, "target": self.target, "scope": self.scope,
             "workspace": self.workspace, "resumed_from": self.resumed_from,
+            "manifest": self.manifest, "warnings": self.warnings,
             "rounds": self.rounds, "steps": self.steps,
             "llm_calls": self.llm_calls, "tool_calls": self.tool_calls,
             "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
@@ -664,6 +670,24 @@ class TeamEngine:
             on_event=self._on_provider_event,
             enable_breaker=self.config.circuit_failure_threshold > 0)
         return UsageTrackingProvider(wrapped, self.usage, role=role)
+
+    def _record_run_manifest(self, safe_config: dict[str, Any]) -> dict[str, Any]:
+        try:
+            info = prepare_run_manifest(
+                self.tools.workspace, self.run_id, safe_config,
+                resume=bool(self.resume_state))
+        except Exception as exc:
+            info = {
+                "path": str(self.tools.workspace / "run-manifest.json"),
+                "created": False,
+                "verified": False,
+                "config_sha256": RunManifest.config_sha256(safe_config),
+                "warnings": ["manifest_write_failed"],
+            }
+            self.degrade.record("run_manifest_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+        self._safe_append("hunt.manifest", {"run_id": self.run_id, **info})
+        return info
 
     def _safe_append(self, event_type: str, payload: dict[str, Any]) -> bool:
         try:
@@ -1609,6 +1633,19 @@ class TeamEngine:
                     llm_calls=int(raw.get("llm_calls") or 0),
                     input_tokens=int(raw.get("input_tokens") or 0),
                     output_tokens=int(raw.get("output_tokens") or 0))
+        models = {
+            "planner": getattr(self.planner, "model", ""),
+            "worker": getattr(self.worker, "model", ""),
+        }
+        if self.reviewer_provider is not None:
+            models["reviewer"] = getattr(self.reviewer_provider, "model", "")
+        if self.repair_provider is not None:
+            models["repair"] = getattr(self.repair_provider, "model", "")
+        safe_config = safe_manifest_config(
+            config, scope=list(self.scope.allowed_hosts), models=models)
+        summary.manifest = self._record_run_manifest(safe_config)
+        summary.warnings = manifest_warning_messages(
+            list(summary.manifest.get("warnings") or []))
         self._budget_ref = budget
         self._write_status()
         self._safe_append("hunt.started", {

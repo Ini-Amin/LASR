@@ -470,6 +470,105 @@ body {
   background: var(--surface-card);
 }
 
+.controls-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 12px 13px;
+  color: var(--muted);
+  font-size: var(--label-size);
+  background: var(--surface-input);
+}
+
+.control-card {
+  display: grid;
+  gap: 7px;
+  padding: 12px;
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--surface-card);
+}
+
+.control-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.control-card-head strong {
+  overflow-wrap: anywhere;
+}
+
+.control-meta {
+  color: var(--muted);
+  font-size: var(--label-size);
+}
+
+.control-arguments {
+  margin: 0;
+  padding: 9px;
+  max-height: 160px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-input);
+  color: var(--text);
+  font: 11px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.control-text {
+  color: var(--text);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.control-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.control-form {
+  display: flex;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.control-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  background: var(--surface-input);
+  color: var(--ink);
+}
+
+.control-input::placeholder {
+  color: var(--faint);
+}
+
+.control-notice {
+  color: #b3dccc;
+  font-size: var(--label-size);
+  margin-top: 8px;
+}
+
+.control-recent {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: var(--label-size);
+  line-height: 1.8;
+}
+
 .team-strip .mascot {
   filter: saturate(0.7) drop-shadow(0 2px 3px #0005);
 }
