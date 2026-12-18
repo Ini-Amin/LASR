@@ -14,11 +14,18 @@ Signals are split by meaning:
 - ``waf_blocking``: a challenge/block/rate-limit response, including
   vendor challenge pages served with 200. This feeds pacing backoff/pause
   and marks the frontier cell as WAF-blocked instead of app-403-blocked.
+
+Raw response header/cookie values are stored on each signal
+(``raw_headers`` / ``raw_cookies``) in the local ledger for replay and
+inspection; report finalization redacts them before sharing. The fixed
+fingerprint ``evidence`` labels still never carry header/cookie values.
 """
 from __future__ import annotations
 
 import re
 from typing import Any
+
+from .tls_fingerprint import impersonate_candidates
 
 DEFAULT_AUTH_STATUSES = (401, 407)
 DEFAULT_WAF_STATUSES = (403, 429, 503)
@@ -181,9 +188,10 @@ _DEFAULT_WAF_ADVISORY: dict[str, Any] = {
 }
 _WAF_ADVISORY: dict[str, dict[str, Any]] = {
     vendor: {
-        "capabilities_needed": ("browser_js", "cookie_jar"),
+        "capabilities_needed": ("browser_js", "cookie_jar",
+                                "tls_impersonation"),
         "fallback_ladder": ("backoff_pause", "reduce_rate", "browser_tool",
-                            "operator_review"),
+                            "tls_impersonate", "operator_review"),
     }
     for vendor in ("cloudflare", "aws", "akamai", "imperva", "datadome")
 }
@@ -193,11 +201,32 @@ def _waf_advisory(vendor: str) -> dict[str, Any]:
     profile = _WAF_ADVISORY.get(vendor, _DEFAULT_WAF_ADVISORY)
     return {"advisory_only": True,
             "capabilities_needed": list(profile["capabilities_needed"]),
+            "tls_impersonate_candidates": impersonate_candidates(vendor),
             "fallback_ladder": list(profile["fallback_ladder"])}
 
 
 def _lower_headers(headers: dict[str, Any] | None) -> dict[str, str]:
     return {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+
+
+def _raw_capture(headers: dict[str, Any] | None) -> tuple[dict[str, str], dict[str, str]]:
+    """Raw (name, value) headers plus cookie/set-cookie values, as stored.
+
+    Values are kept verbatim in the local ledger; redaction happens only at
+    report finalization. Cookie values are keyed by lower-cased header name.
+    """
+    raw_headers: dict[str, str] = {}
+    raw_cookies: dict[str, str] = {}
+    for key, value in (headers or {}).items():
+        name = str(key)
+        text = str(value)
+        raw_headers[name] = text
+        lowered = name.lower()
+        if lowered in {"cookie", "set-cookie"}:
+            raw_cookies[lowered] = (
+                f"{raw_cookies[lowered]}, {text}" if lowered in raw_cookies
+                else text)
+    return raw_headers, raw_cookies
 
 
 def _cookie_blob(lower_headers: dict[str, str]) -> str:
@@ -405,4 +434,8 @@ def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
             "candidates": candidates,
             "advisory": advisory,
         })
+    raw_headers, raw_cookies = _raw_capture(headers)
+    for signal in signals:
+        signal["raw_headers"] = dict(raw_headers)
+        signal["raw_cookies"] = dict(raw_cookies)
     return signals

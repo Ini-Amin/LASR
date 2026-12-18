@@ -24,6 +24,7 @@ from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
                         preset_defaults, resolve_fallback_provider,
                         resolve_hunt_providers, resolve_provider_for_role,
                         resolve_reviewer_provider, check_profile)
+from .redaction import finalize_report_draft
 from .reliability import DiskBudget
 from .replay import replay_context
 from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
@@ -700,6 +701,9 @@ def _cmd_delivery(args: argparse.Namespace) -> None:
             if repair_info.get("attempted"):
                 store.append("hunt.delivery_repair", {
                     "run_id": delivery.get("run_id", ""), **repair_info})
+        # Reports are the sanitization boundary: raw stored values stay in
+        # the local ledger/evidence, exported delivery copies are redacted.
+        delivery = finalize_report_draft(delivery).content
         if args.out:
             path = Path(args.out)
             path.parent.mkdir(parents=True, exist_ok=True)

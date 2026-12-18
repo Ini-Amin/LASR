@@ -85,7 +85,7 @@ validation, and remaining limitations. This UI increment does not close P5–P8.
 
 ## 03 / Planned and not yet shipped
 
-- Full target-trust/deception assessment, operator-credential protection, and correlation-aware honeypot detection/quarantine (no evasion or bypass).
+- Full target-trust/deception assessment, operator-credential protection, and correlation-aware honeypot detection/quarantine. TTDA detection itself stays passive (no interaction with suspected decoys); the opt-in TLS transport profile below is a separate authorized-engagement transport choice and does not change trust assessment.
 - HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits, optionally wrapped in bubblewrap (`--sandbox-backend`); its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
 - Semantic multi-language CodeGraph analysis (imports, cross-file symbols, conservative call resolution) beyond the shipped lexical frontends.
 - A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
@@ -532,10 +532,30 @@ with captcha/challenge markers). Passive vendor fingerprints are recorded
 as `waf_detected`; challenge/block/rate-limit responses as `waf_blocking`
 (which also feeds pacing). WAF signals include ranked `candidates`
 (multiple matching vendors with confidence/score) and advisory-only
-`capabilities_needed`/`fallback_ladder` labels for the planner; no
-evasion or impersonation is performed. Signals are recorded as
+`capabilities_needed`/`fallback_ladder` labels for the planner, including
+`tls_impersonate_candidates` ordering hints. Signals are recorded as
 `canary.detected` and returned on `http_request` results as `_canary`;
-they do not change the finding status by themselves.
+they do not change the finding status by themselves. Response
+`raw_headers`/`raw_cookies` values are stored verbatim on signals and in a
+local `http.exchange` evidence blob (keyed by
+`exchange_evidence_sha256` on the result) for replay/inspection; the
+model-visible result headers stay redacted, and report/delivery export
+redacts raw captures at the report boundary.
+
+Optional TLS transport: `http_request`, `identity_diff`, and `http_burst`
+accept `tls_impersonate` (for example `"chrome"`, `"firefox"`, `"safari"`)
+to send through curl_cffi's browser TLS/HTTP2 fingerprint instead of the
+stdlib transport. This is an opt-in extra (`pip install
+'lasr-prototype[fingerprint]'`); core LASR stays stdlib-only and errors
+with `tls_impersonation_unavailable` when curl_cffi is absent. The
+operator identification header, scope/gate/pacing/evidence checks, and
+per-identity cookie jar all still apply; an explicit operator
+`User-Agent` is preserved, otherwise the profile's browser headers are
+used. Redirects are followed manually only to in-scope hosts (an
+out-of-scope target is recorded as `hunt.scope_denied` and returned as
+the redirect response). A profile is a transport hint, not proof that a
+WAF challenge will pass; pacing/backoff and operator review remain the
+fallback ladder.
 
 `--max-rabbit-hole-calls N` (default 0, disabled) caps consecutive
 probing tool calls in a worker intent without a write-back. When the cap
@@ -607,8 +627,10 @@ Honest limits: the pacer is in-process per host, not a distributed rate
 limiter shared across separate runs or processes; pause state is in
 memory and resets on restart; retries cover 429/503 only; the adaptive
 rate halves on blocks and recovers after 5 consecutive successes; the
-identification header is still sent on every request. This is honest
-traffic management, not stealth or fingerprint spoofing.
+identification header is still sent on every request, including requests
+sent with an opt-in `tls_impersonate` fingerprint profile. Default
+transport remains the stdlib client; fingerprint impersonation is an
+explicit per-request operator/model choice, never applied silently.
 
 ### Bounded HTTP burst
 

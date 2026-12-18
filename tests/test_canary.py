@@ -94,27 +94,47 @@ def test_vendor_fingerprints_cover_common_wafs():
     assert "redacted-secret" not in " ".join(fp["evidence"])
 
 
-def test_canary_metadata_never_stores_target_controlled_values():
-    # Challenge header values are target-controlled text; only the matched
-    # keyword category may be recorded, never the raw value.
+def test_canary_records_raw_header_cookie_values_and_redacts_at_report():
+    from lasr.redaction import finalize_report_draft
+
     headers = {"CF-Mitigated": "challenge; session=s3cr3t-token-value",
-               "Server": "cloudflare"}
+               "Server": "cloudflare",
+               "Set-Cookie": "__cf_bm=raw-cookie-value; Path=/; HttpOnly"}
     fp = fingerprint_waf(headers=headers, body="")
     assert fp and fp["challenge"]
+    # Fixed-label fingerprint evidence stays small; raw values live on the
+    # canary signal so reports can inspect and redact them later.
     assert "s3cr3t-token-value" not in repr(fp)
     signals = _signals(status=200, headers=headers, body="<html>ok</html>")
-    assert any(s["signal"] == "waf_blocking" for s in signals), signals
-    assert "s3cr3t-token-value" not in repr(signals)
+    blocking = [s for s in signals if s["signal"] == "waf_blocking"][0]
+    assert blocking["raw_headers"]["CF-Mitigated"] == (
+        "challenge; session=s3cr3t-token-value")
+    assert blocking["raw_headers"]["Set-Cookie"] == (
+        "__cf_bm=raw-cookie-value; Path=/; HttpOnly")
+    assert blocking["raw_cookies"]["set-cookie"] == (
+        "__cf_bm=raw-cookie-value; Path=/; HttpOnly")
+    assert "s3cr3t-token-value" not in repr(blocking["markers"])
+    assert "s3cr3t-token-value" not in repr(blocking["evidence"])
+    assert "s3cr3t-token-value" not in repr(fp["challenge_evidence"])
 
-    # Redirect targets may carry tokens/codes in the query string; the
-    # signal detail must not copy the Location value into stored metadata.
-    signals = _signals(
+    # Redirect raw Location is retained, while the human detail stays stable.
+    redirect = _signals(
         status=302,
         headers={"Location": "https://example.test/login?next=/dash"
-                             "&token=SECRET_TOKEN_456"})
-    assert [s["signal"] for s in signals] == ["auth_challenge"]
-    assert "SECRET_TOKEN_456" not in repr(signals)
-    assert "token=" not in repr(signals)
+                             "&token=SECRET_TOKEN_456",
+                 "Cookie": "a=first; b=SECOND_COOKIE_VALUE"})[0]
+    assert redirect["signal"] == "auth_challenge"
+    assert redirect["raw_headers"]["Location"].endswith("SECRET_TOKEN_456")
+    assert redirect["raw_cookies"]["cookie"] == "a=first; b=SECOND_COOKIE_VALUE"
+    assert "SECRET_TOKEN_456" not in redirect["detail"]
+
+    artifact = finalize_report_draft({"signals": signals + [redirect]})
+    rendered = repr(artifact.content)
+    assert artifact.redactions_applied >= 2
+    assert "raw-cookie-value" not in rendered
+    assert "SECOND_COOKIE_VALUE" not in rendered
+    assert "SECRET_TOKEN_456" not in rendered
+    assert "s3cr3t-token-value" not in rendered
 
 
 def test_waf_fingerprint_ranks_multiple_hypotheses():
@@ -141,6 +161,12 @@ def test_canary_exposes_ranked_candidates_and_advisory_only_remediation():
     assert advisory["capabilities_needed"]
     assert advisory["fallback_ladder"]
     assert "backoff_pause" in advisory["fallback_ladder"]
+    assert "tls_impersonation" in advisory["capabilities_needed"]
+    assert advisory["tls_impersonate_candidates"]
+    from lasr.tls_fingerprint import normalize_impersonate
+    for candidate in advisory["tls_impersonate_candidates"]:
+        assert normalize_impersonate(candidate) == candidate
+    assert "tls_impersonate" in advisory["fallback_ladder"]
 
     generic = _signals(status=429, headers={}, body="slow down")[0]
     assert generic["advisory"]["advisory_only"] is True

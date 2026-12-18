@@ -27,7 +27,7 @@ _TEXT_PATTERNS = (
     (re.compile(r"(?im)^([ \t]*(?:proxy-)?authorization[ \t]*:)(?![ \t]*(?:Bearer|Basic)[ \t])([ \t]*)[^\r\n]+"),
      r"\1\2[REDACTED]"),
     # Standalone credential assignments, including token fields.
-    (re.compile(r"""(?i)\b((?:session[_-]?token|token|aws[_-]?secret[_-]?access[_-]?key|signing[_-]?key)\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)"""),
+    (re.compile(r"""(?i)\b((?:session(?:[_-]?(?:id|token))?|sid|token|aws[_-]?secret[_-]?access[_-]?key|signing[_-]?key)\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)"""),
      r"\1[REDACTED]"),
     # Entire cookie header values, not just the first semicolon-delimited field.
     (re.compile(r"(?im)^([ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*"),

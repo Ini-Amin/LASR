@@ -27,6 +27,7 @@ from .pacing import HostPacer, ProgramGuidelines
 from .runtime_security import NeverList
 from .secret_hygiene import contains_operator_secret
 from .taint import TaintTracker
+from .tls_fingerprint import normalize_impersonate
 from .url_policy import AmbiguousURLError, parse_strict_url, strict_url_allowed
 
 APPROVAL_MODES = ("auto", "ask", "block", "allow")
@@ -713,6 +714,26 @@ class ExecutionGate:
                     message=f"unknown identities: {', '.join(unknown)}",
                     taint_labels=active_taint)
             effective["identities"] = names
+
+        if tool in {"http_request", "identity_diff", "http_burst"} \
+                and args.get("tls_impersonate") is not None:
+            try:
+                tls_profile = normalize_impersonate(args.get("tls_impersonate"))
+            except ValueError as exc:
+                signals.append({"signal": "unsupported_tls_impersonate",
+                                "weight": 1.0, "detail": str(exc)})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0,
+                    "unsupported_tls_impersonate",
+                    ["use a supported tls_impersonate profile such as "
+                     "'chrome', 'firefox' or 'safari'"],
+                    effective, error="unsupported_tls_impersonate",
+                    message=str(exc), taint_labels=active_taint)
+            if tls_profile:
+                effective["tls_impersonate"] = tls_profile
+                signals.append({"signal": "tls_impersonate_requested",
+                                "weight": 0.4,
+                                "detail": f"TLS fingerprint profile {tls_profile!r} requested"})
 
         violation = None
         if tool == "shell":

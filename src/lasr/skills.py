@@ -84,6 +84,8 @@ class Skill:
     classes: tuple[str, ...] = ()
     steps: tuple[str, ...] = ()
     evidence: tuple[str, ...] = ()
+    preconditions: tuple[str, ...] = ()
+    pitfalls: tuple[str, ...] = ()
     source: str = "builtin"
     path: str = ""
     sha256: str = ""
@@ -93,14 +95,28 @@ class Skill:
             "name": self.name, "title": self.title,
             "description": self.description, "classes": list(self.classes),
             "steps": list(self.steps), "evidence": list(self.evidence),
+            "preconditions": list(self.preconditions),
+            "pitfalls": list(self.pitfalls),
             "source": self.source, "sha256": self.sha256,
         }
 
     def render(self, max_chars: int = MAX_SKILL_TEXT) -> str:
         lines = [f"Skill playbook: {self.name} ({self.title})",
-                 self.description, "", "Method:"]
+                 self.description]
+        if self.preconditions:
+            lines.append("")
+            lines.append("Preconditions:")
+            for item in self.preconditions:
+                lines.append(f"- {item}")
+        lines.append("")
+        lines.append("Method:")
         for index, step in enumerate(self.steps, 1):
             lines.append(f"{index}. {step}")
+        if self.pitfalls:
+            lines.append("")
+            lines.append("Known misjudgments:")
+            for item in self.pitfalls:
+                lines.append(f"- {item}")
         if self.evidence:
             lines.append("")
             lines.append("Evidence discipline:")
@@ -236,6 +252,13 @@ _BUILTIN_SKILLS: tuple[Skill, ...] = (
             "Check common exposed files and debug endpoints with safe GET requests.",
             "Test default credentials only against declared test accounts or documented defaults.",
             "Separate cosmetic header gaps from exploitable misconfiguration.",
+        ),
+        preconditions=(
+            "Confirm a block/challenge response is not a cached proxy reply before attributing it.",
+        ),
+        pitfalls=(
+            "A 403/429 from a WAF is not proof the endpoint is secure.",
+            "A missing security header alone is cosmetic unless an exploitable path is shown.",
         ),
         evidence=(
             "Quote the header, error page, or response that proves the configuration.",
@@ -374,9 +397,15 @@ def _parse_skill_json(path: Path) -> Skill:
     if not steps:
         raise SkillError(f"skill {name!r} needs at least one step")
     evidence = _as_text_list(raw.get("evidence"), "evidence", limit=12)
+    preconditions = _as_text_list(raw.get("preconditions"), "preconditions",
+                                  limit=12)
+    pitfalls = _as_text_list(raw.get("pitfalls")
+                             or raw.get("known_misjudgments"), "pitfalls",
+                             limit=12)
     classes = _as_classes(raw.get("classes"))
     return Skill(name=name, title=title, description=description,
                  classes=classes, steps=steps, evidence=evidence,
+                 preconditions=preconditions, pitfalls=pitfalls,
                  source="custom", path=str(path),
                  sha256=_sha256(path.read_bytes()))
 
@@ -409,33 +438,74 @@ def _parse_skill_markdown(path: Path) -> Skill:
     title = (title or name)[:200]
     steps: list[str] = []
     evidence: list[str] = []
+    preconditions: list[str] = []
+    pitfalls: list[str] = []
     in_evidence = False
+    section = "body"
     paragraphs: list[str] = []
     current: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current
+        if not current:
+            return
+        joined = " ".join(current)
+        current = []
+        if section == "preconditions":
+            preconditions.append(joined)
+        elif section == "pitfalls":
+            pitfalls.append(joined)
+        elif section == "evidence":
+            evidence.append(joined)
+        else:
+            paragraphs.append(joined)
+
+    def _section_for(heading: str) -> str:
+        if heading in {"evidence", "evidence discipline", "evidence rules"}:
+            return "evidence"
+        if heading in {"preconditions", "precondition", "prerequisites"}:
+            return "preconditions"
+        if heading in {"known misjudgments", "known-misjudgments",
+                       "pitfalls", "misjudgments"}:
+            return "pitfalls"
+        if heading in {"method", "steps", "procedure"}:
+            return "steps"
+        return "body"
+
     for line in lines:
         stripped = line.strip()
         if not stripped:
-            if current:
-                paragraphs.append(" ".join(current))
-                current = []
+            _flush()
             continue
         if stripped.startswith("#"):
+            _flush()
             heading = stripped.lstrip("#").strip().lower().rstrip(":")
-            in_evidence = heading in {"evidence", "evidence discipline",
-                                      "evidence rules"}
+            section = _section_for(heading)
+            in_evidence = section == "evidence"
             continue
         lowered = stripped.lower().rstrip(":")
-        if lowered in {"evidence", "evidence discipline", "evidence rules"}:
-            in_evidence = True
+        if lowered in {"evidence", "evidence discipline", "evidence rules",
+                       "preconditions", "precondition", "prerequisites",
+                       "known misjudgments", "pitfalls", "misjudgments",
+                       "method", "steps", "procedure"}:
+            _flush()
+            section = _section_for(lowered)
+            in_evidence = section == "evidence"
             continue
         bullet = re.match(r"^(?:[-*]|\d+[.)])\s+(.*)$", stripped)
         if bullet:
             item = bullet.group(1).strip()
-            (evidence if in_evidence else steps).append(item)
+            if section == "preconditions":
+                preconditions.append(item)
+            elif section == "pitfalls":
+                pitfalls.append(item)
+            elif section == "evidence" or in_evidence:
+                evidence.append(item)
+            else:
+                steps.append(item)
         else:
             current.append(stripped)
-    if current:
-        paragraphs.append(" ".join(current))
+    _flush()
     description = meta.get("description", "").strip()
     if not description and paragraphs:
         description = paragraphs[0]
@@ -450,6 +520,9 @@ def _parse_skill_markdown(path: Path) -> Skill:
                  classes=classes,
                  steps=_as_text_list(steps, "steps"),
                  evidence=_as_text_list(evidence, "evidence", limit=12),
+                 preconditions=_as_text_list(preconditions, "preconditions",
+                                             limit=12),
+                 pitfalls=_as_text_list(pitfalls, "pitfalls", limit=12),
                  source="custom", path=str(path),
                  sha256=_sha256(path.read_bytes()))
 
