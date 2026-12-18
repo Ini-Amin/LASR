@@ -21,6 +21,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from .http_semantics import method_semantics
+from .identities import normalize_identity_name
 from .knowledge import SourceIndex
 from .pacing import HostPacer, ProgramGuidelines
 from .runtime_security import NeverList
@@ -667,7 +668,9 @@ class ExecutionGate:
                     taint_labels=active_taint)
 
         if tool in {"http_request", "http_burst"}:
-            identity_name = str(args.get("identity") or "").strip()
+            raw_identity = str(args.get("identity") or "").strip()
+            identity_name = normalize_identity_name(raw_identity,
+                                                    self.identities)
             if identity_name:
                 if self.identities is None or not self.identities.has(identity_name):
                     signals.append({"signal": "unknown_identity", "weight": 1.0,
@@ -680,6 +683,8 @@ class ExecutionGate:
                         taint_labels=active_taint)
                 signals.append({"signal": "identity_configured", "weight": 0.5,
                                 "detail": f"operator identity {identity_name!r}"})
+            elif raw_identity:
+                effective["identity"] = ""
         elif tool == "identity_diff":
             if self.identities is None or not self.identities.names():
                 signals.append({"signal": "no_identities", "weight": 1.0,

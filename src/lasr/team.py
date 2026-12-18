@@ -38,7 +38,8 @@ from .delivery import finalize_delivery
 from .identities import IdentityJar
 from .engine import (CODEMODE_GUIDANCE, HuntConfig, compact_messages,
                      manifest_warning_messages, prepare_run_manifest,
-                     safe_manifest_config, tool_result_for_context)
+                     prompt_composition, safe_manifest_config,
+                     tool_result_for_context)
 from .knowledge import SourceIndex
 from .observability import RunManifest
 from .leases import MutationLeaseManager
@@ -604,6 +605,7 @@ class TeamEngine:
         self.loop_guards: list[dict[str, Any]] = []
         self.rabbit_holes: list[dict[str, Any]] = []
         self._round_added = 0
+        self._round_intent_limit = config.max_intents_per_round
         self._planner_seen_ids: set[str] = set()
         self._frontier_conclude_vetoes = 0
         self._last_frontier: dict[str, Any] = {}
@@ -781,7 +783,8 @@ class TeamEngine:
                            for c in response.tool_calls],
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
-            "usage_estimated": response.usage_estimated})
+            "usage_estimated": response.usage_estimated,
+            **prompt_composition(messages, tools)})
         self._note_provider_refusal(role, provider, response, intent_id)
         self._write_status()
         return response
@@ -1108,6 +1111,10 @@ class TeamEngine:
         """One planner turn. Returns {added, rejected, concluded, goal_proven, summary}."""
         config = self.config
         self._round_added = 0
+        remaining_tools = max(0, budget.max_tool_calls - budget.tool_calls)
+        self._round_intent_limit = max(1, min(
+            config.max_intents_per_round, max(1, config.workers * 2),
+            max(1, remaining_tools // 8)))
         operator_messages = self.steering.messages()
         operator_block = ""
         if operator_messages:
@@ -1122,7 +1129,12 @@ class TeamEngine:
                 skill_catalog=self.skills.prompt_catalog(),
                 specialist_catalog=self.specialists.prompt_catalog())},
             {"role": "user", "content":
-                f"Round {round_number} of {config.max_rounds}. Shared state:\n"
+                f"Round {round_number} of {config.max_rounds}. "
+                f"Workers this round: {config.workers}. Remaining budget: "
+                f"{remaining_tools} tool calls, "
+                f"{max(0, budget.max_llm_calls - budget.llm_calls)} LLM calls. "
+                f"Queue at most {self._round_intent_limit} new intent(s) this "
+                "round; each intent needs roughly 6-10 tool calls. Shared state:\n"
                 f"{self._state_snapshot()}\n\n"
                 "Add intents for the next productive tests, or conclude."
                 + operator_block},
@@ -1193,7 +1205,8 @@ class TeamEngine:
                 existing = [i.to_dict() for i in self.intents]
             decision = self.admission.check(
                 title=title, instruction=instruction, reason=reason,
-                existing=existing, round_added=self._round_added)
+                existing=existing, round_added=self._round_added,
+                round_limit=self._round_intent_limit)
             if not decision.admitted:
                 return self._reject_intent(
                     title=title, instruction=instruction, reason=reason,
@@ -1455,6 +1468,8 @@ class TeamEngine:
         tool_calls_used_box = [0]
         probe_calls_since_write = 0
         wrap_up = False
+        wrap_up_retry = False
+        low_budget_warned = False
         loop_guard = LoopGuard(threshold=config.loop_guard_repeats)
         seen_operator_ids: set[str] = set()
 
@@ -1480,6 +1495,19 @@ class TeamEngine:
                         seen_operator_ids.add(message["id"])
                         messages.append({"role": "user",
                                          "content": f"[operator steering] {message['text']}"})
+                remaining_intent = (
+                    config.max_tool_calls_per_intent - tool_calls_used_box[0])
+                remaining_global = budget.max_tool_calls - budget.tool_calls
+                if (not low_budget_warned and tool_calls_used_box[0] > 0
+                        and (0 < remaining_intent <= 2
+                             or 0 < remaining_global <= 2)):
+                    low_budget_warned = True
+                    left = max(0, min(remaining_intent, remaining_global))
+                    messages.append({"role": "user", "content":
+                        f"[budget wrap-up: {left} tool call(s) left for this "
+                        "intent. Stop probing and record your fact or finding "
+                        "with add_note / record_finding now, then finish with "
+                        "a summary.]"})
                 if tool_calls_used_box[0] >= config.max_tool_calls_per_intent and not wrap_up:
                     wrap_up = True
                     messages.append({"role": "user", "content":
@@ -1510,6 +1538,7 @@ class TeamEngine:
                 if not response.tool_calls:
                     intent.result_summary = response.content.strip()[:4000]
                     break
+                write_failed = False
                 for call in response.tool_calls:
                     write_back = call.name in {"add_note", "record_finding"}
                     rabbit_cap = config.max_rabbit_hole_calls
@@ -1530,7 +1559,8 @@ class TeamEngine:
                         self.rabbit_holes.append(payload)
                         self.store.append("hunt.rabbit_hole", payload)
                     elif tool_calls_used_box[0] >= config.max_tool_calls_per_intent \
-                            and not write_back:
+                            and not write_back \
+                            and not (wrap_up and call.name == "execute_code"):
                         result = {"error": "per_intent_tool_budget",
                                   "tool": call.name,
                                   "message": "per-intent tool budget reached; "
@@ -1541,6 +1571,8 @@ class TeamEngine:
                             {**context, "call_id": call.id,
                              "_reserve_inner_tool": reserve_inner})
                         tool_calls_used_box[0] += 1
+                        if write_back and result.get("error"):
+                            write_failed = True
                         if write_back and "error" not in result:
                             probe_calls_since_write = 0
                         elif not write_back and result.get("error") not in {
@@ -1622,6 +1654,9 @@ class TeamEngine:
                         self._write_status()
                         return
                 if wrap_up:
+                    if write_failed and not wrap_up_retry:
+                        wrap_up_retry = True
+                        continue
                     if not intent.result_summary:
                         intent.result_summary = (
                             "per-intent tool budget reached; wrapped up")

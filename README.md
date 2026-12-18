@@ -470,7 +470,19 @@ size and time; no real-provider long-horizon token benchmark has been run.
 Intent admission (`--max-intents`, default 64;
 `--max-intents-per-round`, default 8; `--require-intent-reason`, default
 on) rejects missing reasons, duplicate titles/instructions, and intents
-beyond the caps. Loop guards (`--loop-guard-repeats`, default 3) detect
+beyond the caps. In team mode the effective per-round cap is the smaller
+of `--max-intents-per-round`, `workers * 2`, and
+`remaining_tool_calls // 8` (at least 1), and the planner sees the
+remaining tool/LLM budget. Workers get a wrap-up nudge when 1-2 tool
+calls remain on their intent or global budget. The final wrap-up turn
+can still record facts/findings directly or through `execute_code`, and
+a failed direct write-back gets one retry turn so validation errors can
+be corrected. `add_note` validation
+errors name the evidence source metadata and, for quote mismatches,
+include a verbatim excerpt from the blob. Each `hunt.llm_call` event also
+records prompt composition character counts (`system_chars`,
+`user_chars`, `assistant_chars`, `tool_chars`, `schema_chars`,
+`total_chars`) for token-cost measurement. Loop guards (`--loop-guard-repeats`, default 3) detect
 a worker repeating the same tool call with the same result (volatile
 fields like elapsed time are ignored) or the same error: at the
 threshold the worker is nudged to change approach, and one repeat later
@@ -644,6 +656,13 @@ Specialists are optional worker roles (`generalist`, `recon`, `auth`,
 `access_control`, `injection`, `xss`, `ssrf`, `misconfig`,
 `business_logic`, `info_disclosure`, `codeaudit`) that add a short role
 prompt and narrow the exposed worker tool schemas to relevant tools.
+When codemode is enabled, schemas also omit tools wrapped by
+`execute_code` (`identity_diff`, `http_burst`, `oob_issue`, `oob_poll`,
+`read_file`, `write_file`, `fetch_source`, `browser`), exposing
+`execute_code` plus direct `http_request`, `shell`, `record_finding`,
+`add_note`, and `search_trace`; wrapped tools remain callable inside
+`execute_code` and by name. This cuts worker schema payload from about
+14k to 7.7k characters.
 They resolve from an explicit `specialist` field, the intent's skill, or
 keywords in the intent text, falling back to `generalist`; custom
 specialists live in `<skills-dir>/specialists/*.json`. Filtering only
@@ -707,7 +726,10 @@ never-list, evidence storage, and tool budget as any other request.
 Session cookies from `Set-Cookie` are stored per identity in a mode-600
 jar under the run workspace (`identity_jars.json`) and reused on later
 requests and after restart. Unknown identity names are denied by the
-gate. Secret header and cookie values are redacted from returned headers
+gate. When no identity named `anonymous` is configured, the name
+`anonymous` (and common unauthenticated aliases) means no extra
+credentials, so workers can use it without an identity file; a configured
+identity with that name keeps its headers. Secret header and cookie values are redacted from returned headers
 and event payloads; `identity.request` records the identity name, status,
 and evidence hash only.
 

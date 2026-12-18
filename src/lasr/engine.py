@@ -99,6 +99,28 @@ def tool_result_for_context(result: dict[str, Any], cap: int, *,
     return truncate_for_context(serialized, cap, cleaned.get("evidence_sha256"))
 
 
+def prompt_composition(messages: list[dict[str, Any]],
+                       tools: list[dict[str, Any]] | None) -> dict[str, int]:
+    """Character breakdown of one model request for token-cost analysis."""
+    totals = {"system_chars": 0, "user_chars": 0, "assistant_chars": 0,
+              "tool_chars": 0}
+    role_keys = {"system": "system_chars", "user": "user_chars",
+                 "assistant": "assistant_chars", "tool": "tool_chars"}
+    for message in messages:
+        content = message.get("content") or ""
+        if not isinstance(content, str):
+            content = json.dumps(content, default=str)
+        key = role_keys.get(str(message.get("role") or ""), "user_chars")
+        totals[key] += len(content)
+        if message.get("tool_calls"):
+            totals["assistant_chars"] += len(
+                json.dumps(message.get("tool_calls"), default=str))
+    schema_chars = len(json.dumps(tools, default=str)) if tools else 0
+    message_chars = sum(totals.values())
+    return {**totals, "schema_chars": schema_chars,
+            "total_chars": message_chars + schema_chars}
+
+
 def compact_messages(messages: list[dict[str, Any]], budget: int) -> list[dict[str, Any]]:
     """Bound history size: shrink old tool results, then drop oldest turns.
 
@@ -698,8 +720,10 @@ class HuntEngine:
         summary.llm_calls += 1
 
     def _record_call(self, role: str, provider: Any, response: Any, *,
-                     step: int = 0, tool_calls: bool = True) -> None:
-        self.store.append("hunt.llm_call", {
+                     step: int = 0, tool_calls: bool = True,
+                     messages: list[dict[str, Any]] | None = None,
+                     tools: list[dict[str, Any]] | None = None) -> None:
+        payload: dict[str, Any] = {
             "run_id": self.run_id, "step": step, "role": role,
             "model": response.model or getattr(provider, "model", ""),
             "finish_reason": response.finish_reason,
@@ -709,7 +733,10 @@ class HuntEngine:
                            if tool_calls else []),
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
-            "usage_estimated": response.usage_estimated})
+            "usage_estimated": response.usage_estimated}
+        if messages is not None:
+            payload.update(prompt_composition(messages, tools))
+        self.store.append("hunt.llm_call", payload)
 
     def _call_provider(self, role: str, provider: Any,
                        messages: list[dict[str, Any]],
@@ -721,7 +748,8 @@ class HuntEngine:
             reserve()
         response = provider.chat(messages, tools)
         self._record_call(role, provider, response, step=step,
-                          tool_calls=tool_calls)
+                          tool_calls=tool_calls, messages=messages,
+                          tools=tools)
         if is_refusal_finish_reason(response.finish_reason):
             self.store.append("hunt.provider_refusal", {
                 "run_id": self.run_id, "role": role, "step": step,
@@ -737,7 +765,7 @@ class HuntEngine:
         summary.output_tokens += response.output_tokens
         summary.usage_estimated = summary.usage_estimated or response.usage_estimated
         self._record_call(role, provider, response, step=summary.steps,
-                          tool_calls=False)
+                          tool_calls=False, messages=messages)
 
     def _run_reviewer(self, summary: HuntSummary) -> None:
         if self.reviewer_provider is None or not self.config.reviewer_enabled:

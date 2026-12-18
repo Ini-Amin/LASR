@@ -288,6 +288,18 @@ def test_codemode_off_schema_and_executor(tmp_path, lab):
     names_on = [s["function"]["name"] for s in worker_tool_schemas(True)]
     assert "execute_code" not in names_off
     assert "execute_code" in names_on
+    assert "browser" in names_off
+    for wrapped in ("identity_diff", "http_burst", "oob_issue", "oob_poll",
+                    "read_file", "write_file", "fetch_source", "browser"):
+        assert wrapped not in names_on
+    assert {"execute_code", "http_request", "shell", "record_finding",
+            "add_note", "search_trace"} <= set(names_on)
+    assert len(json.dumps(worker_tool_schemas(True))) \
+        < len(json.dumps(worker_tool_schemas(False)))
+    code_schema = next(s for s in worker_tool_schemas(True)
+                       if s["function"]["name"] == "execute_code")
+    assert "identity_diff" in code_schema["function"]["description"]
+    assert "browser" in code_schema["function"]["description"]
     executor, _ = make_executor(tmp_path, lab, codemode_enabled=False)
     out = executor.execute("execute_code", {"code": "print(1)"}, CTX)
     assert out["error"] == "codemode_disabled"

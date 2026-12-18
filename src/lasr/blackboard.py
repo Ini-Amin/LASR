@@ -241,9 +241,12 @@ class Blackboard:
         if quote:
             if quote.encode("utf-8") not in blob \
                     and quote not in blob.decode("utf-8", "replace"):
+                snippet = " ".join(
+                    blob.decode("utf-8", "replace")[:120].split())
                 raise BlackboardError(
                     "quote_not_in_evidence",
-                    "quote does not occur verbatim in the evidence blob")
+                    "quote does not occur verbatim in the evidence blob; "
+                    f"use a verbatim substring such as {snippet!r}")
 
     @staticmethod
     def _endpoint_parts(value: str) -> tuple[str, str, str]:
@@ -294,11 +297,13 @@ class Blackboard:
                 arguments = queue.pop(0) if queue else {}
                 result = payload.get("result") or {}
                 if str(result.get("evidence_sha256") or "") == evidence_sha256:
-                    candidates.append({"arguments": arguments,
+                    candidates.append({"tool": str(payload.get("tool") or ""),
+                                       "arguments": arguments,
                                        "result": result})
             elif event.event_type == "identity.request":
                 if str(payload.get("evidence_sha256") or "") == evidence_sha256:
-                    candidates.append({"arguments": {
+                    candidates.append({"tool": "identity_request",
+                                       "arguments": {
                         "method": "GET", "url": payload.get("url"),
                         "identity": payload.get("identity")},
                         "result": {"status": payload.get("status")}})
@@ -332,10 +337,23 @@ class Blackboard:
                 if fact_path and fact_path != call_path:
                     continue
             return
+        available = []
+        for candidate in candidates[:3]:
+            arguments = candidate["arguments"]
+            result = candidate["result"]
+            available.append(
+                f"tool={candidate.get('tool') or '?'} "
+                f"method={str(arguments.get('method') or '').upper() or '-'} "
+                f"endpoint={arguments.get('url') or result.get('url') or '-'} "
+                f"identity={arguments.get('identity') or result.get('identity') or 'anonymous'} "
+                f"status={result.get('status', '-')}")
+        detail = "; ".join(available) or "no matching tool result"
         raise BlackboardError(
             "evidence_metadata_mismatch",
             "observation identity/method/endpoint/status does not match the "
-            "tool result that produced evidence_sha256")
+            "tool result that produced evidence_sha256; evidence source: "
+            f"{detail}. Pass those exact values, omit the optional metadata, "
+            "or cite the http_request evidence_sha256 instead.")
 
     def add_fact(self, text: str, *, source: str = "tool_output",
                  confidence: str = "observed", evidence_sha256: str = "",
@@ -547,7 +565,8 @@ class IntentAdmission:
         self.require_reason = bool(require_reason)
 
     def check(self, *, title: str, instruction: str, reason: str = "",
-              existing: Any = (), round_added: int = 0) -> AdmissionDecision:
+              existing: Any = (), round_added: int = 0,
+              round_limit: int | None = None) -> AdmissionDecision:
         title = str(title or "").strip()
         instruction = str(instruction or "").strip()
         reason = str(reason or "").strip()
@@ -581,10 +600,13 @@ class IntentAdmission:
             return AdmissionDecision(
                 False, "intent_cap",
                 f"intent cap reached ({self.max_intents})")
-        if int(round_added) >= self.max_intents_per_round:
+        limit = self.max_intents_per_round
+        if round_limit is not None:
+            limit = max(1, min(limit, int(round_limit)))
+        if int(round_added) >= limit:
             return AdmissionDecision(
                 False, "round_intent_cap",
-                f"per-round intent cap reached ({self.max_intents_per_round})")
+                f"per-round intent cap reached ({limit})")
         return AdmissionDecision(True)
 
 

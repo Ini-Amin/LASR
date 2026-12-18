@@ -22,6 +22,27 @@ SECRET_HEADERS = frozenset({
     "x-api-key", "x-auth-token", "x-access-token",
 })
 REDACTED = "[REDACTED]"
+UNAUTHENTICATED_IDENTITY_ALIASES = frozenset({
+    "anonymous", "anon", "unauthenticated", "unauth", "none", "default",
+})
+
+
+def normalize_identity_name(name: Any, identities: Any = None) -> str:
+    """Resolve an operator identity name or an unauthenticated alias.
+
+    Configured identities keep their exact name. Names like "anonymous"
+    map to "" (no extra credentials) when the operator did not configure
+    an identity with that name; other unknown names stay unchanged so the
+    gate can still deny them.
+    """
+    text = str(name or "").strip()
+    if not text:
+        return ""
+    if identities is not None and identities.has(text):
+        return text
+    if text.lower() in UNAUTHENTICATED_IDENTITY_ALIASES:
+        return ""
+    return text
 
 
 @dataclass
