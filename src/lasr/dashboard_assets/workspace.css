@@ -1799,10 +1799,6 @@ dialog::backdrop {
   .tools-wide .workspace-toolbar {
     padding: 13px 14px 5px;
   }
-  .workspace-toolbar > .search,
-  .tools-wide .search {
-    display: none;
-  }
   .tabs {
     width: 100%;
     padding: 3px;
