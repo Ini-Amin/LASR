@@ -41,7 +41,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
-| Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), and standalone offline finalized-report reader |
+| Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), workspace live controls sharing the same queues, and standalone offline finalized-report reader |
 
 ### Agent review workspace
 
@@ -68,11 +68,16 @@ Open **Autonomous** to read the saved run map, agent work queue and checkpoints
 beside the conversation. It is a read-only interface over one session. It does
 not dispatch an agent, schedule a task, or change a run.
 
+Open **Live controls** to approve or deny pending tool requests and queue
+pause, resume, stop or planner messages in the shared file-based control plane.
+A running hunt consumes the queue; the workspace itself does not dispatch tools
+or start agents. The existing control dashboard remains at `/classic` and uses
+the same queues.
+
 Report chat is deterministic local lookup, not LLM inference. Chat history and
 notes persist per session in this browser. The workspace reads the existing
 ledger without dispatching tools, starting agents, or calling a model. The roster
-does not imply 13 independent live processes. The existing control dashboard
-remains at `/classic`.
+does not imply 13 independent live processes.
 
 See [the agent workspace guide](docs/agent-workspace.md) and the
 [focused code-quality review](docs/reviews/agent-workspace.md) for behavior,

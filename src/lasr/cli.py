@@ -1360,6 +1360,8 @@ def main() -> None:
             print(f"lasr hunt: {exc}", file=sys.stderr)
             raise SystemExit(2) from exc
         print(json.dumps(summary.to_dict(), indent=2))
+        for warning in getattr(summary, "warnings", None) or []:
+            print(f"lasr hunt: warning: {warning}", file=sys.stderr)
         if summary.status == "error":
             raise SystemExit(1)
 

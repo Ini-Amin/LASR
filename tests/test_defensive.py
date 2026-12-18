@@ -253,3 +253,55 @@ def test_pack_file_written_with_owner_only_permissions(tmp_path):
     out = write_defensive_pack(pack, tmp_path / "nested" / "pack.json")
     assert (out.stat().st_mode & 0o777) == 0o600
     store.close()
+
+def test_query_match_requires_a_complete_decoded_pair():
+    from lasr.defensive import match_candidate
+    pattern = {"method": "GET", "path": "/search",
+               "query_contains": ["q=UNIONSELECT"],
+               "body_contains": [], "header_contains": {}}
+    assert match_candidate(pattern, {
+        "method": "GET", "url": "https://lab.test/search?q=UNIONSELECTED"}) == "no_match"
+    assert match_candidate(pattern, {
+        "method": "GET", "url": "https://lab.test/search?xq=UNIONSELECT"}) == "no_match"
+    assert match_candidate(pattern, {
+        "method": "GET", "url": "https://lab.test/search?q=UNIONSELECT"}) == "match"
+    assert match_candidate(pattern, {
+        "method": "GET", "url": "https://lab.test/search?q=hello&q=UNIONSELECT"}) == "match"
+    assert match_candidate(pattern, {
+        "method": "GET", "url": "https://lab.test/search?q=hello+world"}) == "no_match"
+
+def test_body_token_matching_respects_token_boundaries(tmp_path):
+    store = _store(tmp_path)
+    traffic = [{"method": "POST",
+                "url": "https://lab.test/api/search?q=UNIONSELECT",
+                "headers": {"Content-Type": "application/json"},
+                "body": '{"q": "reunion select password from users"}',
+                "label": "legit-reunion"}]
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=traffic)
+    assert pack["candidates"][0]["validation"]["verdict"] == "pass_zero_fp"
+    assert pack["summary"]["rules_emitted"] == 1
+    store.close()
+
+def test_encoded_path_and_dot_segments_are_canonicalized():
+    from lasr.defensive import match_candidate
+    pattern = {"method": "GET", "path": "/api/search",
+               "query_contains": [], "body_contains": [], "header_contains": {}}
+    assert match_candidate(pattern, {
+        "method": "GET", "url": "https://lab.test/api/%73earch"}) == "match"
+    assert match_candidate(pattern, {
+        "method": "GET", "url": "https://lab.test/api/x/../search"}) == "match"
+    assert match_candidate(pattern, {
+        "method": "GET", "url": "https://lab.test/api/search/extra"}) == "no_match"
+
+def test_content_type_matches_media_type_case_and_parameters():
+    from lasr.defensive import match_candidate
+    pattern = {"method": "POST", "path": "/api/do",
+               "query_contains": [], "body_contains": [],
+               "header_contains": {"Content-Type": "application/json"}}
+    assert match_candidate(pattern, {
+        "method": "POST", "url": "https://lab.test/api/do",
+        "headers": {"content-type": " Application/JSON; charset=utf-8 "},
+        "body": ""}) == "match"
+    assert match_candidate(pattern, {
+        "method": "POST", "url": "https://lab.test/api/do",
+        "headers": {"content-type": "text/plain"}, "body": ""}) == "no_match"

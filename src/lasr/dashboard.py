@@ -46,6 +46,7 @@ WORKSPACE_ASSETS = {
     "/assets/insights.mjs": ("insights.mjs", "text/javascript; charset=utf-8"),
     "/assets/autonomous.css": ("autonomous.css", "text/css; charset=utf-8"),
     "/assets/autonomous.mjs": ("autonomous.mjs", "text/javascript; charset=utf-8"),
+    "/assets/controls.mjs": ("controls.mjs", "text/javascript; charset=utf-8"),
     "/assets/mission-workspace.css": (
         "mission-workspace.css",
         "text/css; charset=utf-8",
@@ -954,7 +955,8 @@ class DashboardServer:
             scoped = [event for event in events if event.payload.get("run_id") == selected]
             if selected and not scoped:
                 raise KeyError("Unknown session")
-            snapshot = build_snapshot(store, selected, events=scoped)
+            snapshot = build_snapshot(
+                store, selected, events=scoped, control=self.control)
             return project_workspace(events, snapshot)
         finally:
             store.close()

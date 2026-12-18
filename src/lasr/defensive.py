@@ -20,6 +20,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+_UNRESERVED = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+_HEX_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+
 from .store import select_run_id
 
 _STOP_TOKENS = {"true", "false", "null", "content", "type", "application",
@@ -45,7 +49,48 @@ def _body_text(body: Any) -> str:
         return ""
     if isinstance(body, bytes):
         return body.decode("utf-8", "replace")
+    if isinstance(body, (dict, list)):
+        return json.dumps(body, sort_keys=True, default=str)
     return str(body)
+
+def _normalize_path(path: Any) -> str:
+    """Decode unreserved escapes and resolve dot segments without merging slashes."""
+    raw = str(path or "/")
+    if not raw.startswith("/"):
+        raw = "/" + raw
+
+    def decode(match: re.Match[str]) -> str:
+        character = chr(int(match.group(1), 16))
+        return character if character in _UNRESERVED else "%" + match.group(1).upper()
+
+    raw = _HEX_ESCAPE.sub(decode, raw)
+    segments = raw.split("/")
+    out: list[str] = []
+    for segment in segments:
+        if segment == ".":
+            continue
+        if segment == "..":
+            if len(out) > 1:
+                out.pop()
+            continue
+        out.append(segment)
+    if not out:
+        return "/"
+    if out[0] != "":
+        out.insert(0, "")
+    return "/".join(out) or "/"
+
+def _normalize_header(name: str, value: Any) -> str:
+    text = " ".join(str(value or "").strip().split())
+    if name.lower() == "content-type":
+        return text.split(";", 1)[0].strip().lower()
+    return text
+
+def _body_has_token(body: str, token: str) -> bool:
+    if not token:
+        return False
+    pattern = r"(?<![a-z0-9_.-])" + re.escape(token) + r"(?![a-z0-9_.-])"
+    return re.search(pattern, body.lower()) is not None
 
 
 def _pattern_digest(pattern: dict[str, Any]) -> str:
@@ -63,7 +108,7 @@ def candidate_from_finding(finding: dict[str, Any]) -> dict[str, Any] | None:
     url = str(replay["url"])
     parsed = urlsplit(url)
     method = str(replay.get("method") or "GET").upper()
-    path = parsed.path or "/"
+    path = _normalize_path(parsed.path or "/")
     query_contains = [f"{k}={v}" for k, v in parse_qsl(parsed.query) if v][:5]
     body_contains = _tokens(_body_text(replay.get("body")))
     if not body_contains and not query_contains:
@@ -151,10 +196,11 @@ def _traffic_view(item: dict[str, Any]) -> dict[str, Any]:
     url = str(item.get("url") or "")
     parsed = urlsplit(url)
     headers = item.get("headers") if isinstance(item.get("headers"), dict) else {}
-    query = "&".join(f"{k}={v}" for k, v in parse_qsl(
-        parsed.query, keep_blank_values=True))
+    query_pairs = [(str(k), str(v)) for k, v in parse_qsl(
+        parsed.query, keep_blank_values=True)]
     return {"method": str(item.get("method") or "GET").upper(),
-            "path": parsed.path or "/", "query": query,
+            "path": _normalize_path(parsed.path or "/"),
+            "query_pairs": query_pairs,
             "headers": {str(k).lower(): str(v) for k, v in headers.items()},
             "body": item.get("body"),
             "label": str(item.get("label") or "")}
@@ -165,21 +211,39 @@ def match_candidate(pattern: dict[str, Any], traffic: dict[str, Any]) -> str:
     view = _traffic_view(traffic)
     if view["method"] != str(pattern.get("method") or "GET").upper():
         return "no_match"
-    if view["path"] != str(pattern.get("path") or "/"):
+    if view["path"] != _normalize_path(pattern.get("path") or "/"):
         return "no_match"
-    query = view["query"].lower()
-    for needle in pattern.get("query_contains") or []:
-        if str(needle).lower() not in query:
+    pairs = [(k.lower(), v.lower()) for k, v in view["query_pairs"]]
+    needles = pattern.get("query_contains") or []
+    if isinstance(needles, str):
+        needles = [needles]
+    for needle in needles:
+        key, separator, value = str(needle).partition("=")
+        if separator:
+            if (key.lower(), value.lower()) not in pairs:
+                return "no_match"
+        elif not any(key.lower() == pair_key or key.lower() == pair_value
+                     for pair_key, pair_value in pairs):
             return "no_match"
-    for name, value in (pattern.get("header_contains") or {}).items():
-        if view["headers"].get(str(name).lower()) != str(value):
+    header_contains = pattern.get("header_contains") or {}
+    if not isinstance(header_contains, dict):
+        return "no_match"
+    for name, value in header_contains.items():
+        header_name = str(name).lower()
+        if header_name not in view["headers"]:
             return "no_match"
-    body_tokens = [str(t).lower() for t in pattern.get("body_contains") or []]
+        if _normalize_header(header_name, view["headers"][header_name]) \
+                != _normalize_header(header_name, value):
+            return "no_match"
+    body_tokens = pattern.get("body_contains") or []
+    if isinstance(body_tokens, str):
+        body_tokens = [body_tokens]
     if body_tokens:
         if view["body"] is None:
             return "unverifiable"
         body = _body_text(view["body"]).lower()
-        if any(token not in body for token in body_tokens):
+        if any(not _body_has_token(body, str(token).lower())
+               for token in body_tokens):
             return "no_match"
     return "match"
 
