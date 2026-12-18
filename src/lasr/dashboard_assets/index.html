@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="default">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -227,7 +227,12 @@
               >
             </div>
             <div class="conversation-scroll" id="conversation-scroll">
-              <section class="session-heading" hidden>
+              <button id="intro-toggle" aria-expanded="false"
+                aria-controls="session-heading session-intro" hidden>
+                <span id="intro-title"></span>
+                <span data-icon="chevron"></span>
+              </button>
+              <section class="session-heading" id="session-heading" hidden>
                 <div class="eyebrow">
                   <span class="tiny-dot"></span>
                   <span id="experience-label">PENTEST WORKSPACE</span>
@@ -241,7 +246,7 @@
                 </p>
                 <div id="session-meta" class="session-meta"></div>
               </section>
-              <section class="agent-presence" aria-live="polite" hidden>
+              <section class="agent-presence" id="session-intro" aria-live="polite" hidden>
                 <div
                   id="presence-mascot"
                   class="presence-mascot"
@@ -274,6 +279,10 @@
             </div>
             <div class="composer-wrap" id="composer-wrap" hidden>
               <div class="suggestions" id="suggestions"></div>
+              <div class="draft-undo" id="draft-undo" hidden>
+                <span>Suggestion inserted</span>
+                <button class="text-button" id="undo-insert">Undo</button>
+              </div>
               <form id="chat-form" class="composer">
                 <label for="chat-input" class="sr-only"
                   >Ask about this report</label
@@ -366,6 +375,7 @@
         </select>
       </div>
       <div id="history-range" class="archive-meta" role="status"></div>
+      <div id="history-picks" aria-label="Selected summaries" role="group" hidden></div>
       <div id="sessions-list" tabindex="0" aria-label="Saved sessions" role="region"></div>
       <nav class="archive-pager" aria-label="History pages">
         <button id="history-prev" class="arc-action">Previous</button>
@@ -374,10 +384,10 @@
       </nav>
       <div class="archive-footer">
         <div class="arc-selection">
-          <span id="history-selection" role="status">Select two saved reports</span>
+          <span id="history-selection" role="status">Select two summaries</span>
           <button class="text-button" id="history-clear" hidden>Clear</button>
         </div>
-        <button class="arc-action arc-primary" id="history-compare" disabled>Compare</button>
+        <button class="arc-action arc-primary" id="history-compare" aria-label="Compare summaries" disabled>Compare</button>
       </div>
     </dialog>
     <dialog id="report-dialog" class="archive" aria-labelledby="report-title">
@@ -396,7 +406,7 @@
             <option value="txt">Text (.txt)</option>
             <option value="json">JSON (.json)</option>
           </select>
-          <button class="arc-action arc-primary" id="report-export">Export</button>
+          <button class="arc-action arc-primary" id="report-export">Export summary</button>
         </div>
       </div>
       <div id="export-result" role="status"></div>
@@ -507,14 +517,23 @@
         bounded views.
       </p>
       <p>
-        Connected describes the dashboard connection; specialist status
-        describes records, not process health.
+        API connected describes the dashboard connection. Specialist status
+        reflects saved records.
+      </p>
+      <p>
+        In Session history, select two saved summaries to compare them across
+        pages. Use Summary to export a single report summary. Search covers loaded
+        sessions only. This tab remembers your workspace mode and selected view.
+      </p>
+      <p>
+        Suggestions insert text into your draft. Use Undo before editing to
+        restore it. Unsaved drafts last until you reload the page.
       </p>
       <p><a href="/classic">Open the classic dashboard</a></p>
     </dialog>
     <div
       id="announcement"
-      class="sr-only"
+      class="workspace-notice"
       role="status"
       aria-live="polite"
     ></div>

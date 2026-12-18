@@ -56,15 +56,15 @@
   flex-shrink: 0;
 }
 .review-preview .review-note {
-  font-size: 10px;
+  font-size: var(--label-size);
   margin-top: 4px;
 }
 .review-preview,
 .review-panel {
-  --positive: #8edfc5;
-  --warning: #ffac8f;
-  --unclear: #bda7fa;
-  --neutral: #90a9bc;
+  --positive: var(--primary);
+  --warning: var(--warning-ink);
+  --unclear: var(--secondary);
+  --neutral: var(--neutral-ink);
 }
 .review-panel .mint,
 .review-preview .mint,
@@ -110,7 +110,7 @@
   align-items: center;
   gap: 12px;
   text-align: left;
-  border-radius: 12px;
+  border-radius: var(--radius-card);
   border: 1px solid var(--line);
   padding: 10px 14px;
   background: #c1e5ed08;
@@ -166,7 +166,7 @@
 .review-note {
   margin: 0;
   line-height: 1.55;
-  color: #b6cbd6;
+  color: var(--muted);
   font-size: 12px;
 }
 .review-tabs {
@@ -179,7 +179,7 @@
 .review-tab {
   flex: 1;
   font-size: 12px;
-  color: #b6cbd6;
+  color: var(--muted);
   border-radius: 10px;
   min-height: 36px;
   padding: 6px 3px;
@@ -263,7 +263,7 @@
 .review-chart > div {
   text-align: center;
   color: #c0d0d6;
-  font-size: 11px;
+  font-size: var(--label-size);
   max-width: 75%;
   z-index: 1;
 }
@@ -301,7 +301,7 @@
   border-block: 1px solid var(--line);
   padding: 12px 0;
   gap: 12px;
-  font-size: 11px;
+  font-size: var(--label-size);
   color: #b8cdd9;
 }
 .review-stats strong {
@@ -345,7 +345,7 @@
   color: #bbcfd9;
   text-transform: capitalize;
   letter-spacing: 0.01em;
-  font-size: 11px;
+  font-size: var(--label-size);
   border-radius: 7px;
   border: 1px solid var(--line);
   padding: 4px 8px;
@@ -367,7 +367,7 @@
   font-size: 12px;
 }
 .review-imports .review-note {
-  font-size: 11px;
+  font-size: var(--label-size);
   margin-top: 2px;
 }
 .review-imports [role="alert"] {
@@ -408,7 +408,7 @@
     font-size: 24px;
   }
   .review-chart > div {
-    font-size: 10px;
+    font-size: var(--label-size);
   }
   .review-heading h2 {
     font-size: 20px;
@@ -429,10 +429,10 @@
 }
 @media (max-width: 360px) {
   .review-chart > div {
-    font-size: 9px;
+    font-size: var(--label-size);
   }
   .review-count {
-    font-size: 11px;
+    font-size: var(--label-size);
   }
   .review-metrics {
     grid-template-columns: 38% minmax(0, 1fr);
