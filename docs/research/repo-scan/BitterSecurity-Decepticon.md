@@ -74,9 +74,10 @@ LangGraph-based agent runtime with a Rust sandbox runtime opt-in, sandbox-isolat
 
 ## What to borrow / what not to copy (license)
 
-Apache-2.0 — borrowing with attribution is permitted, including the profile schema idea and YAML structure:
+Apache-2.0 — borrowing with attribution is permitted, including the profile schema idea and YAML structure. `THIRD_PARTY_LICENSES.md` covers vendored/referenced corpus content (`skills/_corpus/`, e.g. PayloadsAllTheThings MIT), so repo-level Apache-2.0 does not automatically cover that corpus:
 
 - **Borrow:** ranked multi-hypothesis detection (vs LASR's single best vendor); multi-signal confidence thresholds; profiles-as-data with staleness metadata and NO-SITE-NAME rule; remediation fields (`capabilities_needed`, fallback ladder) as *advisory* canary metadata for the planner; frontier waivers + finish-gate wording; skill-graph indexing if LASR's skill corpus grows.
+- **Adopted (clean-room):** ranked WAF hypotheses and advisory-only remediation labels in `src/lasr/canary.py`; schema concept only, no upstream code/YAML/tables copied.
 - **Do not copy:** TLS-impersonation candidate/avoid lists (empirical, fast-staling, and outside LASR's stdlib fetch model); the Rust/Python dual implementation; LangGraph runtime. Treat vendor lists as priors to re-validate, exactly as the YAML itself warns.
 
 ## Scan limitations

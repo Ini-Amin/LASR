@@ -1,0 +1,64 @@
+# License and reuse matrix — scanned repos
+
+Consolidated verification of the nine repos in this directory plus their
+known external/vendored assets. Purpose: make the reuse boundary explicit
+before any pattern or data enters Apache-2.0 LASR. This matrix records
+license evidence, not legal advice; unverified assets stay pattern-only
+until checked.
+
+Verification basis: shallow depth-1 clones under
+`/home/amen/Downloads/opencodejb/repo-scan-clones/` (read-only; no scanned
+repo code executed), license files read at the scanned commit SHA
+(2026-12-18), and per-repo notes in this directory.
+
+## Repositories
+
+| Repo | Commit | License evidence | Reuse status for LASR (Apache-2.0) |
+|---|---|---|---|
+| BaaRai/ARTEX | `9c5069c6` | AGPL-3.0 (`LICENSE`) | Clean-room reimplementation of patterns only. Do not paste Go/TS/docs/`SKILL.md` prose. |
+| markmini1234/ARTEX-Ultra | `e71b3b3c` | AGPL-3.0 (`LICENSE`) | Clean-room reimplementation of patterns only. Do not paste code/docs/rules. |
+| chu0119/Pojun | `6327c8cb` | AGPL-3.0 (`LICENSE`) | Clean-room reimplementation of patterns only. Do not paste Go code or prompt text. |
+| oritera/Cairn | `8e7e0ea6` | AGPL-3.0 (`LICENSE`) | Clean-room reimplementation of patterns only. |
+| aels/redcat | `d3008151` | MIT (`LICENSE`, integration glue and local skills); library is heterogeneous per `library/LICENSES.tsv` | Glue patterns usable with attribution; library entries only after per-entry license check. |
+| Exploit-Garbage/Plumb | `ea792b4e` | Apache-2.0 (`LICENSE`) | Compatible with attribution; rewrite expert-pack prose instead of bulk-copying; resolve canonical tree before citing paths. |
+| BitterSecurity/Decepticon | `ee8f895d` | Apache-2.0 (`LICENSE`) | Compatible with attribution; check `THIRD_PARTY_LICENSES.md` before reusing vendored corpus content. |
+| GreyDGL/PentestGPT | `e8b1bb77` | MIT (`LICENSE.md`, Copyright (c) 2023 Grey_D) | Compatible with attribution; legacy prompts/vendored skills need separate checks below. |
+| vxcontrol/pentagi | `bfe9bf15` | MIT (`LICENSE`, Copyright (c) 2025 PentAGI Development Team); `EULA.md` and `NOTICE` also present | Source code is MIT; EULA governs use of pre-built images/web UI. MIT prevails for source code per the EULA conflict clause. Pattern-only in LASR today. |
+
+## Asset-level caveats and missing checks
+
+| Asset | License/evidence | Rule / open check |
+|---|---|---|
+| BaaRai `knowledge/data/*` | Separate from AGPL: ATT&CK Terms of Use, WSTG CC-BY-SA-4.0 (shortened descriptions), CWE Terms of Use; `knowledge/NOTICE` + license texts | Keep attribution/license texts/digests; WSTG adaptations stay share-alike. Do not copy without adopting the notice. |
+| BaaRai/Ultra dependency `github.com/Autumn-27/norma` | Not vendored in the clones; upstream license not verified | Verify upstream license before adding as a dependency. |
+| Pojun `skills/*/kb-packs/*` | Per-manifest: most CC0-1.0; `hf-iot-thread` Apache-2.0 derived and `review_status: draft` | Check each manifest before reuse; keep `license`, `review_status`, `sources`, `sha256`. |
+| Pojun `skills/src-hunting/references/*` | Repo AGPL-3.0 | Clean-room rewrite only; vendor bypass claims need per-engagement validation. |
+| Ultra `detections/*` rules | Repo AGPL-3.0; rule content may derive from Sigma/Suricata conventions | Treat as reference only; verify rule-level provenance before reuse. |
+| redcat `library/evasion/waf-bypass--waf-evasion/` | Upstream `razor-ai/openhunt`, AGPL-3.0 (`LICENSES.tsv`) | Schema/verdict rule only, independently rewritten; no document/table copying into Apache-2.0 files. |
+| redcat `waf-profiling-bypass`, `waf-detection--wafw00f` | Upstream status `no-license-file` (`H-mmer/pentest-agents`, `wgpsec/AboutSecurity` per `LICENSES.tsv`) | No redistribution right without upstream permission; independent rewrite only. |
+| redcat library overall | 113 upstream repos in `LICENSES.tsv`: 33 `no-license-file`, 9 `repository-error`, 3 AGPL-3.0, 1 PolyForm-Noncommercial-1.0, remainder permissive (sample verified for named WAF skills) | Ingestion filter: status `found` + permissive license, per document; record source commit from `LINKS.tsv`. |
+| Decepticon vendored/referenced corpus | `THIRD_PARTY_LICENSES.md`: PayloadsAllTheThings submodule MIT; other referenced repos listed there | Do not treat repo-level Apache-2.0 as covering vendored corpus content. WAF profile schema is repo-authored; borrow as clean-room schema only. |
+| PentestGPT vendored skills | `.agents/skills/*` copied from `mattpocock/skills`, pinned in `skills-lock.json`; no license file inside the clone's `.agents/skills` | Verify `mattpocock/skills` license before reusing any skill text; currently not used by LASR. |
+| Plumb `plumb/` vs `backend/src/plumb/` | Both under Apache-2.0 (`LICENSE`) | Duplicate tree; confirm canonical source before citing line numbers or porting. |
+
+## What LASR has actually adopted (clean-room)
+
+- Canary ranked multi-hypothesis + advisory-only remediation metadata:
+  concept from Decepticon `waf_detector.py`/`waf_profiles.yaml`
+  (Apache-2.0, scanned commit above), independently implemented in
+  `src/lasr/canary.py`; no upstream code, YAML, or vendor tables copied.
+- API/TTDA/counterdeception concepts from ARTEX lineage (AGPL-3.0),
+  independently implemented in Python; no Go/TS/prose copied.
+- OWASP Top 10 2021 / CWE / WSTG taxonomy from LASR's own deterministic
+  mapper (`src/lasr/taxonomy.py`), not copied from a scanned repo.
+
+## Ingestion checklist for future work
+
+1. Record repo URL, exact commit SHA, file path, and license evidence.
+2. Filter out `no-license-file`, `repository-error`, and AGPL assets unless
+   an explicit AGPL boundary or clean-room rewrite is chosen.
+3. For Apache-2.0/MIT code or data actually copied: keep copyright/license
+   text, add attribution in `NOTICE`/docs, and note modifications.
+4. For CC-BY-SA (WSTG) data: preserve attribution and share-alike terms.
+5. Keep target-controlled values out of license/provenance metadata; store
+   only fixed evidence labels.

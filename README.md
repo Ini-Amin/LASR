@@ -528,9 +528,14 @@ The canary is deterministic and advisory: `http_request` and browser
 network responses are checked for auth challenges (401/407,
 `WWW-Authenticate`, redirects to login/signin/auth) and WAF/rate-limit
 responses (403/429/503 with configured markers or WAF headers, 200 pages
-with captcha/challenge markers). Signals are recorded as `canary.detected`
-and returned on `http_request` results as `_canary`; they do not change
-the finding status by themselves.
+with captcha/challenge markers). Passive vendor fingerprints are recorded
+as `waf_detected`; challenge/block/rate-limit responses as `waf_blocking`
+(which also feeds pacing). WAF signals include ranked `candidates`
+(multiple matching vendors with confidence/score) and advisory-only
+`capabilities_needed`/`fallback_ladder` labels for the planner; no
+evasion or impersonation is performed. Signals are recorded as
+`canary.detected` and returned on `http_request` results as `_canary`;
+they do not change the finding status by themselves.
 
 `--max-rabbit-hole-calls N` (default 0, disabled) caps consecutive
 probing tool calls in a worker intent without a write-back. When the cap

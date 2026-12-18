@@ -1,7 +1,7 @@
 """Hermetic tests for passive WAF vendor fingerprinting and blocking split."""
 from __future__ import annotations
 
-from lasr.canary import detect_canary, fingerprint_waf
+from lasr.canary import detect_canary, fingerprint_waf, rank_waf_hypotheses
 from lasr.pacing import HostPacer, ProgramGuidelines
 
 
@@ -115,6 +115,36 @@ def test_canary_metadata_never_stores_target_controlled_values():
     assert [s["signal"] for s in signals] == ["auth_challenge"]
     assert "SECRET_TOKEN_456" not in repr(signals)
     assert "token=" not in repr(signals)
+
+
+def test_waf_fingerprint_ranks_multiple_hypotheses():
+    headers = {
+        "CF-Ray": "8abc123-SIN", "Server": "cloudflare",
+        "X-Amzn-Waf-Action": "allow", "X-Amz-Cf-Id": "abc",
+        "X-Amz-Cf-Pop": "SIN1",
+    }
+    ranked = rank_waf_hypotheses(headers=headers, body="")
+    assert [item["vendor"] for item in ranked[:2]] == ["aws", "cloudflare"]
+    assert ranked[0]["confidence"] == "high"
+    assert ranked[0]["score"] > ranked[1]["score"]
+    assert fingerprint_waf(headers=headers, body="")["vendor"] == "aws"
+
+
+def test_canary_exposes_ranked_candidates_and_advisory_only_remediation():
+    headers = {"CF-Mitigated": "challenge", "Server": "cloudflare"}
+    signals = _signals(status=403, headers=headers,
+                       body="Attention Required! | Cloudflare")
+    blocking = [s for s in signals if s["signal"] == "waf_blocking"][0]
+    assert [c["vendor"] for c in blocking["candidates"][:1]] == ["cloudflare"]
+    advisory = blocking["advisory"]
+    assert advisory["advisory_only"] is True
+    assert advisory["capabilities_needed"]
+    assert advisory["fallback_ladder"]
+    assert "backoff_pause" in advisory["fallback_ladder"]
+
+    generic = _signals(status=429, headers={}, body="slow down")[0]
+    assert generic["advisory"]["advisory_only"] is True
+    assert "backoff_pause" in generic["advisory"]["fallback_ladder"]
 
 
 def test_custom_policy_waf_marker_still_blocks():

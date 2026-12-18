@@ -78,6 +78,9 @@ Relative to `/home/amen/Downloads/opencodejb/LASR/README.md:86-100`:
 
 ## 5. License boundaries (summary)
 
+Consolidated verified matrix across all scanned repos:
+`_license-reuse-matrix.md`.
+
 | Asset | License | Reuse rule for LASR (Apache-2.0) |
 |---|---|---|
 | Cairn engine code, prompts, docs | AGPL-3.0 (`LICENSE`) | Patterns only; clean-room reimplement in Python. Pasting triggers AGPL obligations on the combined/distributed work. |

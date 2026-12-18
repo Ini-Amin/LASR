@@ -5,7 +5,7 @@
 | Repo URL | https://github.com/vxcontrol/pentagi |
 | Commit SHA | `bfe9bf15a5748c71d265cad6c1ef8eab293ce98b` |
 | Commit date | 2026-12-05T18:16:54+03:00 |
-| License | MIT (`LICENSE`, Copyright (c) 2025 PentAGI Development Team; also `EULA.md`, `NOTICE`) |
+| License | MIT for source (`LICENSE`, Copyright (c) 2025 PentAGI Development Team); `EULA.md` governs distributed images/web UI and states MIT prevails for source code; also `NOTICE`, `licenses/` |
 | scanned_at | 2026-12-18 |
 | Language / size | Go + TypeScript; 1,785 files, ~155 MB working tree. Go 788, TS 279, TSX 276, Markdown 101, SQL 62. |
 | Tests | Go `*_test.go` alongside packages (e.g. `backend/pkg/controller/flow_test.go`), frontend tests; not run |
@@ -60,7 +60,7 @@ The most productionized runtime of the scanned set: flow lifecycle in `backend/p
 
 ## What to borrow / what not to copy (license)
 
-MIT (plus `EULA.md` terms for the product) — legally permissive for pattern borrowing with attribution, but the codebase is a full platform (Go API + React UI + compose stack), far outside LASR's stdlib-first scope:
+MIT for source code; `EULA.md` adds terms for pre-built Docker images and web UI, with the MIT license prevailing for source-code conflicts. Legally permissive for pattern borrowing with attribution, but the codebase is a full platform (Go API + React UI + compose stack), far outside LASR's stdlib-first scope:
 
 - **Borrow (patterns):** dedicated "memorist" curation role between workers and long-term memory; embedding/KG retrieval as a *separate* layer from the event ledger; prompt templates as files.
 - **Do not copy:** the platform itself (auth, tenancy, GraphQL schema, frontend) and its incidental WAF/OWASP content. Nothing here implements canary, taxonomy or frontier semantics LASR needs.
