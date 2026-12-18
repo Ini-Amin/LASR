@@ -30,7 +30,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .codemode_child import check_script
 from .blackboard import Blackboard, BlackboardError
-from .canary import detect_canary
+from .canary import detect_canary, has_blocking_signal
 from .oob import OobCorrelator
 from .pacing import (HostPacer, ProgramGuidelines, parse_retry_after,
                      request_fingerprint, resolve_guidelines)
@@ -1518,7 +1518,7 @@ class ToolExecutor:
             result["_canary"] = canary_signals
         if (dedupe_key is not None and pacer is not None
                 and status not in pacer.guidelines.block_statuses
-                and not canary_signals):
+                and not has_blocking_signal(canary_signals)):
             pacer.dedupe_remember(host, dedupe_key, result)
         return result
 
@@ -1851,6 +1851,11 @@ class ToolExecutor:
                 args.get("negative_control_sha256") or "").strip(),
             "duplicate_count": 0,
         }
+        from .taxonomy import classify_finding
+        taxonomy = classify_finding(finding)
+        finding["owasp_top10"] = taxonomy["owasp"]
+        finding["cwe"] = taxonomy["cwe"]
+        finding["wstg"] = taxonomy["wstg"]
         replay_request = args.get("replay_request")
         if isinstance(replay_request, dict) and replay_request:
             finding["replay_request"] = dict(replay_request)
@@ -1936,7 +1941,8 @@ class ToolExecutor:
                               "evidence_sha256", "evidence_quote",
                               "caller_privilege", "upstream_verified",
                               "stubbed_components", "negative_control_sha256",
-                              "replay_request", "proof_event_id") if k in finding})
+                              "replay_request", "proof_event_id",
+                              "owasp_top10", "cwe", "wstg") if k in finding})
             existing["status"] = "confirmed"
             existing.pop("held_reason", None)
             self.findings.append(existing)

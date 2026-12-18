@@ -82,6 +82,15 @@ def proof_level_for_finding(finding: dict[str, Any], store: Any = None, *,
 
 
 def _finding_record(payload: dict[str, Any]) -> dict[str, Any]:
+    owasp = list(payload.get("owasp_top10") or [])
+    cwe = list(payload.get("cwe") or [])
+    wstg = list(payload.get("wstg") or [])
+    if not (owasp or cwe or wstg):
+        from .taxonomy import classify_finding
+        inferred = classify_finding(payload)
+        owasp = inferred["owasp"]
+        cwe = inferred["cwe"]
+        wstg = inferred["wstg"]
     return {
         "id": str(payload.get("id") or ""),
         "title": str(payload.get("title") or ""),
@@ -94,6 +103,9 @@ def _finding_record(payload: dict[str, Any]) -> dict[str, Any]:
         "evidence_sha256": str(payload.get("evidence_sha256") or ""),
         "evidence_quote": str(payload.get("evidence_quote") or ""),
         "caller_privilege": str(payload.get("caller_privilege") or ""),
+        "owasp_top10": owasp,
+        "cwe": cwe,
+        "wstg": wstg,
         "upstream_verified": bool(payload.get("upstream_verified")),
         "stubbed_components": normalize_stubbed(
             payload.get("stubbed_components")),
@@ -124,6 +136,9 @@ def _typed_finding(record: dict[str, Any], proof_level: int) -> dict[str, Any]:
         "evidence_sha256": record["evidence_sha256"],
         "evidence_quote": record["evidence_quote"],
         "caller_privilege": record["caller_privilege"],
+        "owasp_top10": list(record.get("owasp_top10") or []),
+        "cwe": list(record.get("cwe") or []),
+        "wstg": list(record.get("wstg") or []),
         "upstream_verified": record["upstream_verified"],
         "stubbed_components": list(record["stubbed_components"]),
         "negative_control_sha256": record["negative_control_sha256"],
@@ -204,7 +219,8 @@ def build_delivery(store: Any, run_id: str | None = None, *,
             if existing is not None:
                 for key in ("description", "evidence", "verification_method",
                             "verified", "role", "intent_id", "evidence_sha256",
-                            "evidence_quote", "proof_event_id"):
+                            "evidence_quote", "proof_event_id",
+                            "owasp_top10", "cwe", "wstg"):
                     if key in payload:
                         existing[key] = payload[key]
                 existing["status"] = "confirmed"
@@ -661,6 +677,19 @@ def render_markdown(delivery: dict[str, Any], *, max_rows: int = 40) -> str:
         lines.append(f"- Evidence SHA-256: {finding.get('evidence_sha256', '')}")
         lines.append(f"- Evidence quote: {finding.get('evidence_quote', '')}")
         lines.append(f"- Verification: {finding.get('verification_method', '')}")
+        owasp = finding.get("owasp_top10") or []
+        if owasp:
+            lines.append("- OWASP Top 10: " + ", ".join(
+                f"{item.get('id')}:2021 {item.get('name')}"
+                for item in owasp if isinstance(item, dict)))
+        cwe = finding.get("cwe") or []
+        if cwe:
+            lines.append("- CWE: " + ", ".join(
+                f"{item.get('id')} {item.get('name')}"
+                for item in cwe if isinstance(item, dict)))
+        wstg = finding.get("wstg") or []
+        if wstg:
+            lines.append("- WSTG: " + ", ".join(str(item) for item in wstg))
         if finding.get("reviewer_verdict"):
             lines.append(f"- Reviewer: {finding.get('reviewer_verdict')}")
         lines.append("")
