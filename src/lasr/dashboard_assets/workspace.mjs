@@ -65,11 +65,35 @@ document
   .querySelectorAll("[data-icon]")
   .forEach((n) => n.replaceChildren(icon(n.dataset.icon)));
 
+// Keep only presentation choices in this tab. Never persist draft contents here.
+const viewKey = "lasr:workspace-view:v1";
+function readView() {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(viewKey));
+    return value && typeof value === "object" ? value : {};
+  } catch {
+    return {};
+  }
+}
+const previousView = readView();
+function rememberView() {
+  try {
+    sessionStorage.setItem(viewKey, JSON.stringify({
+      mode: state.experienceMode,
+      tab: state.view,
+    }));
+  } catch {
+    // Browsers can disable storage. In-memory navigation still works.
+  }
+}
+
 const state = {
   data: null,
   runId: new URLSearchParams(location.search).get("run_id") || "",
   agent: "all",
-  view: "chat",
+  view: [...document.querySelectorAll("[data-view]")].some(
+    (tab) => tab.dataset.view === previousView.tab,
+  ) ? previousView.tab : "chat",
   panel: "overview",
   review: reviewState(),
   graphNode: "",
@@ -83,7 +107,9 @@ const state = {
   signature: "",
   expanded: new Set(),
   drafts: new Map(),
-  experienceMode: "pentest",
+  experienceMode: [...document.querySelectorAll("[data-experience-mode]")].some(
+    (mode) => mode.dataset.experienceMode === previousView.mode,
+  ) ? previousView.mode : "pentest",
 };
 const extraAgents = {
   system: { id: "system", name: "LASR", title: "Session record", mascot: 14 },
@@ -124,8 +150,13 @@ function button(text, fn, className = "btn") {
   node.addEventListener("click", fn);
   return node;
 }
+let noticeTimer;
 function announce(message) {
+  clearTimeout(noticeTimer);
   $("announcement").textContent = message;
+  noticeTimer = setTimeout(() => {
+    $("announcement").textContent = "";
+  }, 3600);
 }
 const review = createReview({
   el,
@@ -202,6 +233,8 @@ function chooseAgent(id) {
   state.agent = id;
   state.finding = "";
   state.view = "chat";
+  rememberView();
+  resetIntro();
   state.search = "";
   $("search").value = "";
   if ($("team-dialog").open) $("team-dialog").close();
@@ -246,6 +279,21 @@ function renderTeam() {
   $("directory").replaceChildren(...cards);
 }
 
+// At very short heights the whole main column scrolls.
+function readingPane() {
+  return matchMedia("(max-height: 560px)").matches
+    ? $("content") : $("conversation-scroll");
+}
+
+function resetIntro() {
+  $("intro-toggle").setAttribute("aria-expanded", "false");
+  readingPane().scrollTop = 0;
+}
+$("intro-toggle").addEventListener("click", (event) => {
+  const toggle = event.currentTarget;
+  toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
+});
+
 function renderHeader() {
   const data = state.data;
   $("session-name").textContent = data?.title || data?.goal || "Your workspace";
@@ -274,8 +322,11 @@ function renderHeader() {
   $("session-meta").replaceChildren(...meta);
   $("findings-count").textContent = data?.findings.length || 0;
   $("clear-agent").hidden = !selected;
-  document.querySelector(".session-heading").hidden = !data;
-  document.querySelector(".agent-presence").hidden = !data;
+  $("intro-toggle").hidden = !data?.run_id;
+  $("intro-title").textContent = $("heading").textContent;
+  $("intro-toggle").setAttribute("aria-label", `Session details · ${$("heading").textContent}`);
+  $("session-heading").hidden = !data;
+  $("session-intro").hidden = !data;
   $("search").closest("label").hidden = !data?.run_id;
   document.querySelectorAll("[data-view]").forEach((node) => {
     const active = node.dataset.view === state.view;
@@ -310,8 +361,9 @@ function renderExperience() {
   const mode = experienceModes[state.experienceMode] || experienceModes.pentest;
   const agent =
     state.agent === "all" ? agentFor(mode.agent) : agentFor(state.agent);
-  document.querySelector(".workspace").dataset.experience =
-    state.experienceMode;
+  // Include the sidebar and sibling dialogs in the same visual context.
+  document.documentElement.dataset.experience = state.experienceMode;
+  document.querySelector(".workspace").dataset.experience = state.experienceMode;
   $("experience-label").textContent = mode.label;
   const hasSession = Boolean(state.data?.run_id);
   $("presence-title").textContent = hasSession ? mode.title : "No session selected";
@@ -327,6 +379,30 @@ function renderExperience() {
       String(button.dataset.experienceMode === state.experienceMode),
     );
   });
+}
+
+// Use text nodes for matches so record text and queries are always literal.
+function highlightMatches() {
+  if (!state.search.trim()) return;
+  const query = state.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(query, "giu");
+  const nodes = $("view").querySelectorAll(
+    ".message-text, .entry-meta strong, .entry-source, .chat-question, .saved-note p",
+  );
+  for (const element of nodes) {
+    if (element.childElementCount) continue;
+    const text = element.textContent;
+    const fragment = document.createDocumentFragment();
+    let start = 0;
+    for (const match of text.matchAll(pattern)) {
+      fragment.append(text.slice(start, match.index), el("mark", { text: match[0] }));
+      start = match.index + match[0].length;
+    }
+    if (start) {
+      fragment.append(text.slice(start));
+      element.replaceChildren(fragment);
+    }
+  }
 }
 
 function renderActivity() {
@@ -397,7 +473,7 @@ function renderActivity() {
         ),
       );
       if (["message", "note", "summary", "error"].includes(item.kind)) {
-        const expanded = state.expanded.has(item.seq);
+        const expanded = Boolean(state.search) || state.expanded.has(item.seq);
         const long = item.text.length > 850;
         body.append(
           el("p", {
@@ -405,7 +481,7 @@ function renderActivity() {
             text: long && !expanded ? `${item.text.slice(0, 850)}…` : item.text,
           }),
         );
-        if (long)
+        if (long && !state.search)
           body.append(
             button(
               expanded ? "Show less" : "Read full entry",
@@ -701,9 +777,14 @@ function renderNotes() {
         "The note could not be saved. Your draft is still here; check available browser storage.";
       return;
     }
+    const outsideFilter = !text.toLowerCase().includes(state.search.toLowerCase());
+    if (outsideFilter) {
+      state.search = "";
+      $("search").value = "";
+    }
     state.drafts.delete(runId);
-    renderNotes();
-    announce("Review note saved in this browser.");
+    renderView();
+    announce(outsideFilter ? "Note saved. Filter cleared to show it." : "Note saved in this browser.");
     $("review-note").focus();
   });
   const rendered = notes
@@ -725,7 +806,8 @@ function renderNotes() {
               current.error || "The note could not be deleted.";
             return;
           }
-          renderNotes();
+          renderView();
+          $("review-note").focus();
           announce("Review note deleted.");
         },
         "text-button",
@@ -912,14 +994,20 @@ function renderView() {
   else if (state.view === "coverage") renderCoverage();
   else if (state.view === "notes") renderNotes();
   else renderActivity();
+  highlightMatches();
 }
 function selectSession(id) {
   $("sessions-dialog").close();
+  historyIndex = 1;
+  $("session-search").value = "";
+  historySelection.clear();
   state.runId = id;
   state.agent = "all";
   state.finding = "";
   state.search = "";
   state.view = "chat";
+  rememberView();
+  resetIntro();
   $("search").value = "";
   state.expanded.clear();
   state.panel = "overview";
@@ -958,10 +1046,32 @@ function reportDate(value) {
 
 function updateHistorySelection() {
   const count = historySelection.size;
+  const picks = $("history-picks");
+  picks.hidden = !count;
+  picks.replaceChildren(...[...historySelection].map((id, index) => {
+    const row = state.data.sessions.find((s) => s.id === id);
+    const title = row?.title || id;
+    const duplicate = [...historySelection].some((other) =>
+      other !== id && state.data.sessions.some((s) => s.id === other && s.title === title),
+    );
+    const name = duplicate ? id + " · " + title : title;
+    const side = index === 0 ? "A" : "B";
+    const remove = button("×", () => {
+      historySelection.delete(id);
+      updateHistorySelection();
+      (picks.querySelector("button") || $("session-search")).focus();
+    }, "pick-remove");
+    remove.setAttribute("aria-label", `Remove ${side} · ${name} · ${id}`);
+    return el("div", { class: "history-pick", title: `${name} · ${id}` },
+      el("b", { text: side }),
+      el("span", { text: name }),
+      remove,
+    );
+  }));
   $("history-clear").hidden = !count;
   $("history-compare").disabled = count !== 2;
   $("history-selection").textContent = count
-    ? `${count} of 2 selected` : "Select two saved reports";
+    ? `${count} of 2 selected` : "Select two summaries";
   for (const check of $("sessions-list").querySelectorAll("input")) {
     check.checked = historySelection.has(check.value);
     check.disabled = !check.checked && count === 2;
@@ -969,11 +1079,17 @@ function updateHistorySelection() {
   }
 }
 
+function hasSummary(session) {
+  return session.id === state.data?.run_id
+    ? state.data.finished
+    : session.status !== "recorded";
+}
+
 function historyRow(session) {
   const title = session.title || session.id;
   const label = `${title} · ${session.id}`;
   const selected = session.id === state.data?.run_id;
-  const saved = selected ? state.data.finished : session.status !== "recorded";
+  const saved = hasSummary(session);
   const row = el("div", { class: "archive-row" });
   const open = el(
     "button",
@@ -1002,12 +1118,12 @@ function historyRow(session) {
       updateHistorySelection();
     });
     const report = button("", () => openReports([session.id]), "arc-open");
-    report.append(icon("file"), el("span", { text: "Report" }));
-    report.title = "View and export report";
-    report.setAttribute("aria-label", `View and export report for ${label}`);
+    report.append(icon("file"), el("span", { text: "Summary" }));
+    report.title = "View and export summary";
+    report.setAttribute("aria-label", `View and export summary for ${label}`);
     row.append(el("label", { class: "arc-check" }, check), open, report);
   } else {
-    row.append(el("span"), open, el("small", { text: "No report" }));
+    row.append(el("span"), open, el("small", { text: "No summary" }));
   }
   return row;
 }
@@ -1019,7 +1135,7 @@ function renderSessions() {
   const result = historyPage(rows, query, historyIndex, size);
   historyIndex = result.page;
   for (const id of historySelection)
-    if (!rows.some((s) => s.id === id)) historySelection.delete(id);
+    if (!rows.some((s) => s.id === id && hasSummary(s))) historySelection.delete(id);
   const count = state.data?.sessions_total || rows.length;
   const range = result.total
     ? `${result.start + 1}–${result.start + result.rows.length} of ${result.total}`
@@ -1117,6 +1233,7 @@ function showReports(reports) {
     }),
   );
   body.scrollTop = 0;
+  $("report-dialog").scrollTop = 0;
   $("report-swap").hidden = !b;
   $("report-download").hidden = false;
   $("export-result").textContent = "";
@@ -1127,13 +1244,15 @@ async function openReports(ids) {
   const controller = new AbortController();
   reportRequest = controller;
   shownReports = [];
-  $("report-title").textContent = ids.length === 2 ? "Compare reports" : "Report summary";
+  $("report-title").textContent = ids.length === 2 ? "Compare summaries" : "Report summary";
+  $("report-export").textContent = ids.length === 2 ? "Export comparison" : "Export summary";
   $("report-download").hidden = true;
   $("export-result").textContent = "";
   $("report-body").replaceChildren(
     el("p", { class: "arc-empty", role: "status", text: "Reading saved reports…" }),
   );
   openDialog("report-dialog");
+  $("report-dialog").scrollTop = 0;
   $("report-title").focus({ preventScroll: true });
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
@@ -1163,7 +1282,11 @@ $("report-dialog").addEventListener("close", () => {
   $("report-body").replaceChildren();
 });
 $("report-swap").addEventListener("click", () => {
-  if (shownReports.length === 2) showReports([...shownReports].reverse());
+  if (shownReports.length !== 2) return;
+  showReports([...shownReports].reverse());
+  historySelection.clear();
+  for (const report of shownReports) historySelection.add(report.id);
+  updateHistorySelection();
 });
 $("report-export").addEventListener("click", () => {
   if (!shownReports.length) return;
@@ -1172,7 +1295,9 @@ $("report-export").addEventListener("click", () => {
   const file = new Blob([formatSavedReports(shownReports, format)], {
     type: type + ";charset=utf-8",
   });
-  const name = shownReports.length === 2 ? "comparison" : "report";
+  const kind = shownReports.length === 2 ? "comparison" : "summary";
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const name = kind + "-" + stamp;
   const url = URL.createObjectURL(file);
   const link = el("a", { href: url, download: `LASR-${name}.${format}` });
   document.body.append(link);
@@ -1187,6 +1312,7 @@ function render() {
   autonomous.sync(state.data);
   const active = document.activeElement;
   const focused = active?.dataset.focus;
+  const focusScope = active?.closest("#mobile-details, #details") || document;
   const inputId = active?.matches("input, textarea") ? active.id : "";
   const selection =
     inputId && active.selectionStart != null
@@ -1200,7 +1326,7 @@ function render() {
   renderComposer();
   if ($("sessions-dialog").open) renderSessions();
   if (focused)
-    [...document.querySelectorAll("[data-focus]")]
+    [...focusScope.querySelectorAll("[data-focus]")]
       .find((n) => n.dataset.focus === focused)
       ?.focus({ preventScroll: true });
   if (inputId && $(inputId)) {
@@ -1298,9 +1424,6 @@ $("home").addEventListener("click", () => chooseAgent("all"));
 for (const id of ["directory-button", "chat-agent"])
   $(id).addEventListener("click", () => openDialog("team-dialog"));
 function openSessionHistory() {
-  historyIndex = 1;
-  historySelection.clear();
-  $("session-search").value = "";
   renderSessions();
   openDialog("sessions-dialog");
 }
@@ -1311,6 +1434,7 @@ $("open-review").addEventListener("click", () => showPanel("review"));
 document.querySelectorAll("[data-experience-mode]").forEach((button) =>
   button.addEventListener("click", () => {
     state.experienceMode = button.dataset.experienceMode;
+    rememberView();
     state.panel = "overview";
     document.querySelector(".workspace").classList.remove("tools-wide");
     renderExperience();
@@ -1334,12 +1458,16 @@ $("collapse-tools").addEventListener("click", () =>
 );
 $("graph-button").addEventListener("click", () => showPanel("graph"));
 $("search").addEventListener("input", () => {
-  state.search = $("search").value;
+  state.search = $("search").value.trim();
   renderView();
-  const feed = $("conversation-scroll");
+  const pane = readingPane();
   const caption = $("view-caption");
-  feed.scrollTop = state.search
-    ? feed.scrollTop + caption.getBoundingClientRect().top - feed.getBoundingClientRect().top - 6
+  // Keep the search field on screen while typing on a short display.
+  const origin = pane === $("content")
+    ? $("search").getBoundingClientRect().top - 6
+    : caption.getBoundingClientRect().top - 6;
+  pane.scrollTop = state.search
+    ? pane.scrollTop + origin - pane.getBoundingClientRect().top
     : 0;
 });
 for (const id of ["refresh", "retry"])
@@ -1347,9 +1475,10 @@ for (const id of ["refresh", "retry"])
 document.querySelectorAll("[data-view]").forEach((tab) =>
   tab.addEventListener("click", () => {
     state.view = tab.dataset.view;
+    rememberView();
     state.search = "";
     $("search").value = "";
-    $("conversation-scroll").scrollTop = 0;
+    readingPane().scrollTop = 0;
     renderHeader();
     renderView();
     renderComposer();
@@ -1388,16 +1517,23 @@ document.addEventListener("keydown", (event) => {
   }
 });
 window.addEventListener("storage", (event) => {
-  if (event.key === noteKey() && state.view === "notes") renderNotes();
-  if (event.key === chatKey() && state.view === "chat") renderChat();
+  if (event.key === noteKey() && state.view === "notes") renderView();
+  if (event.key === chatKey() && state.view === "chat") renderView();
 });
 window.addEventListener("pagehide", () => state.request?.abort());
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !state.request) refresh();
 });
+let overviewSource = "";
 function showPanel(panel) {
+  const active = document.activeElement;
+  if (state.panel === "overview") {
+    overviewSource = active?.closest("#details, #mobile-details")
+      ? active.dataset.focus || "" : "";
+  }
   if (panel === "review" && state.experienceMode !== "defense") {
     state.experienceMode = "defense";
+    rememberView();
     renderExperience();
     renderComposer();
   }
@@ -1411,7 +1547,17 @@ function showPanel(panel) {
   renderDetails();
   document.querySelector(".inspector").scrollTop = 0;
   $("detail-dialog").scrollTop = 0;
-  if (matchMedia("(max-width:980px)").matches) openDialog("detail-dialog");
+  const compact = matchMedia("(max-width:980px)").matches;
+  if (compact) openDialog("detail-dialog");
+  const scope = compact ? $("mobile-details") : $("details");
+  const back = panel === "overview" && overviewSource
+    ? [...scope.querySelectorAll("[data-focus]")].find(
+        (node) => node.dataset.focus === overviewSource,
+      )
+    : null;
+  const next = back || scope.querySelector("button:not(:disabled)");
+  next?.focus({ preventScroll: true });
+  if (back) back.scrollIntoView({ block: "nearest" });
 }
 function toolCard(title, name, content, panel, caption = "") {
   const card = el(
@@ -1421,6 +1567,7 @@ function toolCard(title, name, content, panel, caption = "") {
     content,
     caption ? el("div", { class: "tool-caption", text: caption }) : null,
   );
+  card.dataset.focus = "overview-" + panel;
   card.addEventListener("click", () => showPanel(panel));
   return card;
 }
@@ -1556,7 +1703,7 @@ function browserSurface() {
         icon("browser"),
         el("strong", { text: "No browser recording connected." }),
         el("p", {
-          text: "Saved browser snapshots will appear here when the session includes them.",
+          text: "This workspace does not include a recording viewer.",
         }),
       ),
     ),
@@ -1605,6 +1752,22 @@ function filesSurface() {
 function buildOverview() {
   const graph = state.data?.exploration;
   const frag = document.createDocumentFragment();
+  if (state.data?.run_id) {
+    const summary = el(
+      "button",
+      { class: "report-link summary-link", "data-focus": "overview-summary" },
+      icon("file"),
+      el("div", {},
+        el("strong", { text: "Session summary" }),
+        el("small", {
+          text: state.data.finished ? "Read or export this summary" : "Saved overview",
+        }),
+      ),
+      icon("chevron"),
+    );
+    summary.addEventListener("click", () => showPanel("summary"));
+    frag.append(summary);
+  }
   if (state.experienceMode === "defense" && state.data?.review && state.data.run_id)
     frag.append(
       toolCard(
@@ -1684,28 +1847,11 @@ function buildOverview() {
   );
   strip.addEventListener("click", () => openDialog("team-dialog"));
   frag.append(strip);
-  frag.append(
-    el(
-      "h3",
-      { class: "section-label" },
-      "REPORTS",
-      el("span", { text: state.data?.findings.length || 0 }),
-    ),
-  );
-  const summary = el(
-    "button",
-    { class: "report-link" },
-    icon("file"),
-    el(
-      "div",
-      {},
-      el("strong", { text: "Session summary" }),
-      el("small", { text: "Outcomes and recorded contributions" }),
-    ),
-    icon("chevron"),
-  );
-  summary.addEventListener("click", () => showPanel("summary"));
-  frag.append(summary);
+  if (state.data?.findings.length) {
+    frag.append(el("h3", { class: "section-label" }, "FINDINGS",
+      el("span", { text: state.data.findings.length }),
+    ));
+  }
   for (const f of (state.data?.findings || []).slice(0, 3)) {
     const b = el(
       "button",
@@ -1719,6 +1865,7 @@ function buildOverview() {
       ),
       icon("chevron"),
     );
+    b.dataset.focus = "overview-entry-" + f.id;
     b.addEventListener("click", () => openFinding(f.id));
     frag.append(b);
   }
@@ -1727,16 +1874,12 @@ function buildOverview() {
 function buildPanel() {
   if (state.panel === "overview") return buildOverview();
   const frag = document.createDocumentFragment();
-  frag.append(
-    button(
-      "← Workspace overview",
-      () => {
-        state.finding = "";
-        showPanel("overview");
-      },
-      "text-button",
-    ),
-  );
+  const back = button("← Workspace overview", () => {
+    state.finding = "";
+    showPanel("overview");
+  }, "text-button panel-back");
+  back.dataset.focus = "workspace-back";
+  frag.append(back);
   if (state.panel === "review" && state.data?.review) {
     frag.append(review.panel(state.data));
     return frag;
@@ -1834,7 +1977,7 @@ function buildPanel() {
   }
   if (state.panel === "summary") {
     if (state.data?.finished)
-      frag.append(button("View and export report", () => openReports([state.data.run_id]), "btn primary"));
+      frag.append(button("View and export summary", () => openReports([state.data.run_id]), "btn primary"));
     frag.append(
       button("View session insights", () => {
         if ($("detail-dialog").open) $("detail-dialog").close();
@@ -2055,6 +2198,7 @@ function readChat() {
 function openRecord(id) {
   if ($("detail-dialog").open) $("detail-dialog").close();
   state.view = "activity";
+  rememberView();
   state.agent = "all";
   state.chatAgent = "reviewer";
   state.search = "";
@@ -2118,11 +2262,15 @@ function renderChat() {
       );
       const task = specialist?.tasks.find((t) => t.id === item.intent_id);
       const group = el("details", { class: "task-group" });
-      group.open = state.expanded.has(`task:${item.intent_id}`);
-      group.addEventListener("toggle", () => {
-        if (group.open) state.expanded.add(`task:${item.intent_id}`);
-        else state.expanded.delete(`task:${item.intent_id}`);
-      });
+      const key = `task:${item.intent_id}`;
+      // Search temporarily reveals matches without changing the reader's layout.
+      group.open = Boolean(state.search) || state.expanded.has(key);
+      if (!state.search) {
+        group.addEventListener("toggle", () => {
+          if (group.open) state.expanded.add(key);
+          else state.expanded.delete(key);
+        });
+      }
       group.append(
         el(
           "summary",
@@ -2201,9 +2349,53 @@ function renderChat() {
   $("chat-error").hidden = !error;
   $("chat-error").textContent = error;
 }
+let lastInsertion = null;
+function clearInsertion() {
+  lastInsertion = null;
+  $("draft-undo").hidden = true;
+}
+
+function insertSuggestion(question) {
+  const input = $("chat-input");
+  const id = state.data?.run_id;
+  if (!id) return;
+  const text = input.value;
+  if (text === question) {
+    input.focus();
+    return;
+  }
+  // A selection must not be replaced when a suggestion is clicked.
+  const at = input.selectionEnd;
+  const prefix = at && !/\s$/.test(text.slice(0, at)) ? " " : "";
+  const suffix = at < text.length && !/^\s/.test(text.slice(at)) ? " " : "";
+  const addition = prefix + question + suffix;
+  if (text.length + addition.length > input.maxLength) {
+    announce("Suggestion too long. Your draft was kept.");
+    input.focus();
+    return;
+  }
+  lastInsertion = { id, text, start: input.selectionStart, end: at };
+  input.setRangeText(addition, at, at, "end");
+  state.chatDrafts.set(id, input.value);
+  $("draft-undo").hidden = false;
+  input.focus();
+}
+
+$("undo-insert").addEventListener("click", () => {
+  if (!lastInsertion || lastInsertion.id !== state.data?.run_id) return;
+  const { id, text, start, end } = lastInsertion;
+  const input = $("chat-input");
+  input.value = text;
+  state.chatDrafts.set(id, text);
+  clearInsertion();
+  input.focus();
+  input.setSelectionRange(start, end);
+});
+
 function renderComposer() {
   $("composer-wrap").hidden = state.view !== "chat" || !state.data?.run_id;
   const id = state.data?.run_id || "";
+  if (lastInsertion?.id !== id) clearInsertion();
   const value = state.chatDrafts.get(id) || "";
   if ($("chat-input").value !== value) $("chat-input").value = value;
   $("chat-agent").setAttribute(
@@ -2233,11 +2425,7 @@ function renderComposer() {
     ...prompts.map(([label, q]) => {
       const chip = button(
         "",
-        () => {
-          state.chatDrafts.set(id, q);
-          $("chat-input").value = q;
-          $("chat-input").focus();
-        },
+        () => insertSuggestion(q),
         "suggestion",
       );
       chip.title = q;
@@ -2249,9 +2437,10 @@ function renderComposer() {
     }),
   );
 }
-$("chat-input").addEventListener("input", () =>
-  state.chatDrafts.set(state.data?.run_id || "", $("chat-input").value),
-);
+$("chat-input").addEventListener("input", () => {
+  clearInsertion();
+  state.chatDrafts.set(state.data?.run_id || "", $("chat-input").value);
+});
 $("chat-input").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
@@ -2294,12 +2483,13 @@ $("chat-form").addEventListener("submit", (event) => {
     );
     return;
   }
+  clearInsertion();
   state.chatDrafts.delete(state.data.run_id);
   state.search = "";
   $("search").value = "";
   renderChat();
   renderComposer();
-  const scroll = $("conversation-scroll");
+  const scroll = readingPane();
   scroll.scrollTop = scroll.scrollHeight;
   $("chat-input").focus();
   announce("Report answer ready. Sources are linked below the reply.");

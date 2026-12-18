@@ -184,6 +184,62 @@ def check_autonomous(page):
     )
 
 
+def check_reader_ux(page):
+    search = page.locator("#search")
+    search.fill("documentation separates")
+    expect(page.locator(".task-group[open] mark").first).to_be_visible()
+    search.fill("")
+    expect(page.locator(".task-group[open]")).to_have_count(0)
+
+    draft = page.locator("#chat-input")
+    draft.fill("Working draft")
+    draft.evaluate("(input) => input.setSelectionRange(0, input.value.length)")
+    page.locator("#suggestions .suggestion").first.click()
+    expect(draft).to_have_value("Working draft Summarize this report")
+    page.locator("#undo-insert").click()
+    expect(draft).to_have_value("Working draft")
+    expect(draft).to_be_focused()
+    draft.fill("")
+
+    summary = page.locator("#details .summary-link")
+    summary.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#details .panel-back")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(summary).to_be_focused()
+
+    page.locator("#sessions-button").click()
+    choices = page.locator(".arc-check input")
+    choices.nth(0).check()
+    choices.nth(1).check()
+    picks = page.locator(".history-pick span")
+    expect(picks).to_have_count(2)
+    names = picks.all_text_contents()
+    page.keyboard.press("Escape")
+    page.locator("#sessions-button").click()
+    expect(picks).to_have_text(names)
+    page.locator("#history-compare").click()
+    expect(page.locator("#report-title")).to_have_text("Compare summaries")
+    page.locator("#report-swap").click()
+    page.keyboard.press("Escape")
+    expect(picks).to_have_text(names[::-1])
+    page.locator(".pick-remove").first.click()
+    expect(picks).to_have_count(1)
+    expect(page.locator("#history-compare")).to_be_disabled()
+    page.locator("#history-clear").click()
+    page.keyboard.press("Escape")
+
+    for width, height in [(320, 568), (844, 390)]:
+        page.set_viewport_size({"width": width, "height": height})
+        toggle = page.locator("#intro-toggle")
+        expect(toggle).to_be_visible()
+        expect(page.locator("#session-heading")).to_be_hidden()
+        toggle.click()
+        expect(page.locator("#session-heading")).to_be_visible()
+        toggle.click()
+    page.set_viewport_size({"width": 1440, "height": 1000})
+
+
 def check_mission_workspace(page):
     modes = page.locator(".experience-switch")
     expect(modes.get_by_role("button", name="Pentest", exact=True)).to_have_attribute(
@@ -325,6 +381,7 @@ def check():
                 expect(page.locator("#view-caption")).to_contain_text("Grouped by task")
                 assert page.locator(".directory-card").count() == 13
                 assert page.locator(".task-group").count() == 2
+                check_reader_ux(page)
                 page.locator(".task-group summary").filter(
                     has_text="Map the supplied documentation"
                 ).click()
@@ -441,7 +498,18 @@ def check():
                 )
                 expect(page.locator("#review-note")).to_have_value("Saved review note")
                 expect(page.locator("#composer-wrap")).to_be_hidden()
+                page.locator("#search").fill("unrelated filter")
                 page.get_by_role("button", name="Save note", exact=True).click()
+                expect(page.locator("#search")).to_have_value("")
+                expect(page.locator("#announcement")).to_contain_text("Filter cleared")
+                expect(page.locator(".saved-note")).to_contain_text("Saved review note")
+                page.reload()
+                expect(page.locator("#tab-notes")).to_have_attribute(
+                    "aria-selected", "true"
+                )
+                expect(page.locator('[data-experience-mode="plan"]')).to_have_attribute(
+                    "aria-pressed", "true"
+                )
                 expect(page.locator(".saved-note")).to_contain_text("Saved review note")
                 page.get_by_role("tab", name="Conversation", exact=True).click()
 
