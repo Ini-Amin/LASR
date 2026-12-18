@@ -117,6 +117,27 @@ def test_chunking_and_bm25_retrieval_only_returns_relevant_chunks():
     assert "union select" in hits[0]["text"].lower()
 
 
+def test_source_entry_optional_version_and_license_are_preserved(tmp_path):
+    sha = "a" * 64
+    index_path = tmp_path / "sources.json"
+    index_path.write_text(json.dumps([
+        {"name": "sqli", "bug_class": "injection", "use": "u",
+         "when_used": "w", "source_url": "https://example.test/q.md",
+         "sha256": sha, "version": "2024.1", "license": "CC-BY-4.0"},
+        {"name": "xss", "bug_class": "xss", "use": "u", "when_used": "w",
+         "source_url": "https://example.test/x.md", "sha256": sha},
+    ]), encoding="utf-8")
+    index = SourceIndex.load(index_path)
+    assert index.get("sqli").version == "2024.1"
+    assert index.get("sqli").license == "CC-BY-4.0"
+    assert index.get("xss").version == "" and index.get("xss").license == ""
+    entry = SourceEntry(name="a", bug_class="b", use="u", when_used="w",
+                        source_url="https://example.test/a", sha256=sha,
+                        version="1.0", license="MIT")
+    assert entry.to_dict()["version"] == "1.0"
+    assert entry.to_dict()["license"] == "MIT"
+
+
 def test_fetch_source_hash_verified_records_ledger_and_chunks(tmp_path):
     lab = _lab()
     try:

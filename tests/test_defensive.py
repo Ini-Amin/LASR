@@ -163,6 +163,22 @@ def test_pack_default_omits_raw_pattern_values(tmp_path):
     store.close()
 
 
+def test_defensive_pack_scopes_findings_to_exact_run(tmp_path):
+    store = _store(tmp_path)
+    for fid, run_id in (("f-norun", None), ("f-other", "run-2")):
+        payload = {"id": fid, "status": "confirmed",
+                   "title": "leaked finding", "severity": "high",
+                   "replay_request": {"method": "GET",
+                                      "url": "https://lab.test/api/other?id=1"}}
+        if run_id:
+            payload["run_id"] = run_id
+        store.append("hunt.finding", payload)
+    pack = build_defensive_pack(store, "run-1", legitimate_traffic=_CLEAN)
+    assert pack["summary"]["candidates"] == 1
+    assert pack["candidates"][0]["source_finding_id"] == "f1"
+    store.close()
+
+
 def test_reviewer_downgrade_excludes_candidate(tmp_path):
     store = _store(tmp_path)
     store.append("finding.reviewed", {

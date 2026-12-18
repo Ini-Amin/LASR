@@ -13,6 +13,7 @@ from .models import EventRecord
 from .secret_hygiene import redact_value, secret_values
 
 GENESIS = "0" * 64
+SCHEMA_VERSION = 2
 
 
 class IdempotencyConflict(ValueError):
@@ -179,6 +180,22 @@ class EventStore:
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_objective ON usage_ledger(objective_id, created_at)")
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage_ledger(provider, created_at)")
             self._db.execute("CREATE INDEX IF NOT EXISTS idx_reservations_status_expiry ON budget_reservations(status, expires_at)")
+            version = int(self._db.execute("PRAGMA user_version").fetchone()[0])
+            if version < 2:
+                self._db.executescript("""
+                    CREATE TABLE IF NOT EXISTS evidence_provenance (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        sha256 TEXT NOT NULL,
+                        run_id TEXT NOT NULL DEFAULT '',
+                        tool TEXT NOT NULL DEFAULT '',
+                        tool_call_id TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_evidence_provenance_sha
+                        ON evidence_provenance(sha256);
+                """)
+            if version < SCHEMA_VERSION:
+                self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def append(self, event_type: str, payload: dict[str, Any],
                idempotency_key: str | None = None) -> EventRecord:
@@ -254,20 +271,37 @@ class EventStore:
             return False, up_to_seq
         return True, None
 
-    def put_evidence(self, content: bytes, media_type: str = "application/octet-stream") -> str:
+    def put_evidence(self, content: bytes, media_type: str = "application/octet-stream",
+                     *, run_id: str = "", tool: str = "",
+                     tool_call_id: str = "") -> str:
         for value in sorted(secret_values().values(), key=len, reverse=True):
             raw = value.encode("utf-8")
             if raw and raw in content:
                 content = content.replace(raw, b"[REDACTED]")
         digest = hashlib.sha256(content).hexdigest()
+        provenance = {"run_id": str(run_id or ""), "tool": str(tool or ""),
+                      "tool_call_id": str(tool_call_id or "")}
         with self._lock:  # parallel workers share one connection
             with self._db:
                 cursor = self._db.execute(
                     "INSERT OR IGNORE INTO evidence_blobs(sha256,media_type,byte_length,content,created_at) VALUES(?,?,?,?,?)",
                     (digest, media_type, len(content), sqlite3.Binary(content), _utc_now()))
+                self._db.execute(
+                    "INSERT INTO evidence_provenance(sha256,run_id,tool,tool_call_id,created_at) VALUES(?,?,?,?,?)",
+                    (digest, provenance["run_id"], provenance["tool"],
+                     provenance["tool_call_id"], _utc_now()))
             if cursor.rowcount:
-                self.append("evidence.stored", {"sha256": digest, "media_type": media_type, "byte_length": len(content)})
+                self.append("evidence.stored", {"sha256": digest, "media_type": media_type,
+                                                "byte_length": len(content), **provenance})
         return digest
+
+    def evidence_provenance(self, digest: str) -> list[dict[str, str]]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT run_id, tool, tool_call_id FROM evidence_provenance "
+                "WHERE sha256=? ORDER BY id", (digest,)).fetchall()
+        return [{"run_id": row["run_id"], "tool": row["tool"],
+                 "tool_call_id": row["tool_call_id"]} for row in rows]
 
     def get_evidence(self, digest: str) -> bytes | None:
         with self._lock:

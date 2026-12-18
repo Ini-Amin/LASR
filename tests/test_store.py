@@ -1,6 +1,47 @@
 from lasr.store import EventStore
 
 
+def test_evidence_provenance_is_recorded_and_schema_versioned(tmp_path):
+    store = EventStore(tmp_path / "provenance.db")
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 2
+    digest = store.put_evidence(
+        b"HTTP/1.1 200 OK", "text/plain", run_id="run-1",
+        tool="http_request", tool_call_id="call-7")
+    assert store.evidence_provenance(digest) == [{
+        "run_id": "run-1", "tool": "http_request",
+        "tool_call_id": "call-7"}]
+    store.close()
+
+
+def test_legacy_store_is_migrated_with_evidence_provenance_table(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "legacy.db"
+    db = sqlite3.connect(path)
+    db.executescript("""
+        CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_id TEXT NOT NULL UNIQUE, event_type TEXT NOT NULL,
+            created_at TEXT NOT NULL, payload_json TEXT NOT NULL,
+            previous_hash TEXT NOT NULL, event_hash TEXT NOT NULL UNIQUE);
+        CREATE TABLE evidence_blobs (sha256 TEXT PRIMARY KEY,
+            media_type TEXT NOT NULL, byte_length INTEGER NOT NULL,
+            content BLOB NOT NULL, created_at TEXT NOT NULL);
+    """)
+    db.commit()
+    db.close()
+    store = EventStore(path)
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 2
+    columns = [row["name"] for row in
+               store._db.execute("PRAGMA table_info(evidence_provenance)")]
+    assert columns == ["id", "sha256", "run_id", "tool", "tool_call_id",
+                       "created_at"]
+    digest = store.put_evidence(b"legacy upgrade", "text/plain",
+                                run_id="r1", tool="http_request",
+                                tool_call_id="c1")
+    assert store.evidence_provenance(digest)[0]["tool"] == "http_request"
+    store.close()
+
+
 def test_event_chain_and_evidence_dedup(tmp_path):
     store = EventStore(tmp_path / "test.db")
     first = store.append("run.created", {"run": "r1"})

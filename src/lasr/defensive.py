@@ -95,7 +95,7 @@ def _run_findings(events: list[Any], selected: str) -> dict[str, dict[str, Any]]
     reviewed: dict[str, str] = {}
     for event in events:
         payload = event.payload or {}
-        if selected and payload.get("run_id") not in (None, "", selected):
+        if selected and payload.get("run_id") != selected:
             continue
         if event.event_type == "hunt.finding":
             fid = str(payload.get("id") or "")

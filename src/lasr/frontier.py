@@ -31,7 +31,7 @@ _DENIED_ERRORS = {"out_of_scope", "ambiguous_url", "out_of_scope_redirect",
 def _in_run(event: Any, run_id: str) -> bool:
     if not run_id:
         return True
-    return (event.payload or {}).get("run_id") in (None, "", run_id)
+    return (event.payload or {}).get("run_id") == run_id
 
 
 def _parse_endpoint_row(row: str) -> tuple[str, str, str]:
@@ -44,34 +44,57 @@ def _parse_endpoint_row(row: str) -> tuple[str, str, str]:
     return method.upper(), host, ("/" + path if sep else "/")
 
 
+_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
 def _match_endpoint(value: str, rows: list[str], method: str = "") -> str:
     value = str(value or "").strip()
     if not value:
         return ""
-    if value in rows:
-        return value
-    host_path = ""
-    if "://" in value:
-        url_text = value
-        scheme_at = value.find("http", 0, value.find("://") + 3)
-        if scheme_at > 0:
-            url_text = value[scheme_at:]
-        parsed = urlsplit(url_text)
-        host_path = f"{parsed.netloc or parsed.hostname or ''}{parsed.path or '/'}"
-    else:
-        host_path = value.split(" ", 1)[-1].strip()
+    value_method = ""
+    rest = value
+    head, sep, tail = value.partition(" ")
+    if sep and head.upper() in _METHODS:
+        value_method = head.upper()
+        rest = tail.strip()
     wanted_method = str(method or "").upper()
+    if wanted_method and value_method and wanted_method != value_method:
+        return ""
+    effective_method = value_method or wanted_method
+    target_host = ""
+    target_path = ""
+    if "://" in rest:
+        url_text = rest
+        scheme_at = url_text.find("http", 0, url_text.find("://") + 3)
+        if scheme_at > 0:
+            url_text = url_text[scheme_at:]
+        parsed = urlsplit(url_text)
+        target_host = (parsed.hostname or "").lower()
+        target_path = parsed.path or "/"
+    elif rest.startswith("/"):
+        if not value_method:
+            return ""
+        target_path = rest.split(" ", 1)[0]
+    elif rest and " " not in rest and "/" in rest:
+        target_host, _, path = rest.partition("/")
+        target_host = target_host.lower()
+        target_path = "/" + path
+    else:
+        return ""
+    if "/" not in target_path:
+        target_path = "/"
     for row in rows:
         row_method, row_host, row_path = _parse_endpoint_row(row)
-        if wanted_method and row_method != wanted_method:
+        if effective_method and row_method != effective_method:
             continue
-        if host_path in (f"{row_host}{row_path}", row_path, row):
+        if target_host and row_host.lower() != target_host:
+            continue
+        if not row_path:
+            continue
+        if target_path == row_path:
             return row
-    for row in rows:
-        _m, row_host, row_path = _parse_endpoint_row(row)
-        if row_path != "/" and row_path in value:
-            return row
-        if host_path and host_path in row:
+        if row_path != "/" and target_path.startswith(row_path) \
+                and target_path[len(row_path)] == "/":
             return row
     return ""
 
