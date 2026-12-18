@@ -250,8 +250,19 @@ def check_long_goal(tmp):
             title = "Hunt the EZVIZ Bug Bounty program on YesWeHack"
             expect(page.locator("#heading")).to_have_text(title)
             expect(page.locator("#session-name")).to_have_text(title)
-            for width in [320, 1440]:
+            expect(page.locator("#session-switch")).to_have_accessible_name(
+                f"Select session {title}"
+            )
+            for width in [320, 390, 600, 601, 700, 701, 1440]:
                 page.set_viewport_size({"width": width, "height": 900})
+                expect(page.locator("#search")).to_be_visible()
+                if width <= 700:
+                    page.locator("#search").focus()
+                    expect(page.locator("#search")).to_be_focused()
+                    expect(page.locator("#suggestions .suggestion").first).to_be_visible()
+                    assert page.locator("#suggestions").evaluate(
+                        "(row) => row.scrollWidth <= row.clientWidth + 1"
+                    ), width
                 assert page.locator("#heading").bounding_box()["height"] <= 100, width
                 assert (
                     page.locator("#session-name").bounding_box()["width"] >= 60
