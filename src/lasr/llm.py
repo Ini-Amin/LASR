@@ -195,7 +195,8 @@ class OpenAICompatibleProvider:
 
     def chat(self, messages: Sequence[Mapping[str, Any]],
              tools: Sequence[Mapping[str, Any]] | None = None) -> LLMResponse:
-        payload: dict[str, Any] = {"model": self.model, "messages": list(messages)}
+        payload: dict[str, Any] = {"model": self.model, "messages": list(messages),
+                                   "stream": False}
         if self.reasoning_effort:
             payload["reasoning"] = {"effort": self.reasoning_effort}
         if tools:
