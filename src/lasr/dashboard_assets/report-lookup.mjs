@@ -275,3 +275,68 @@ export function answerReport(data, question, agentId = "all") {
         sources: [],
       };
 }
+
+// Saved report presentation. Keep the export allowlist independent of the workspace payload.
+export function historyPage(rows, query, requested, size) {
+  const term = query.trim().toLowerCase();
+  const matches = rows.filter(({ id, title }) =>
+    `${title} ${id}`.toLowerCase().includes(term),
+  );
+  const total = matches.length;
+  const pages = Math.max(1, Math.ceil(total / size));
+  const page = Math.min(pages, Math.max(1, requested));
+  const start = (page - 1) * size;
+  return { rows: matches.slice(start, start + size), start, total, page, pages };
+}
+
+export function savedReport(data, id) {
+  if (!id || data?.run_id !== id || data.finished !== true)
+    throw new Error("A matching, completed report is required.");
+  const text = (v) => (typeof v === "string" ? v.trim() : "");
+  return {
+    id,
+    title: text(data.title) || id,
+    recorded: text(data.last_event_at),
+    status: text(data.status) || text(data.summary?.status) || "finished",
+    entries: Number.isSafeInteger(data.activity_total) && data.activity_total >= 0
+      ? data.activity_total : null,
+    contributors: Array.isArray(data.agents)
+      ? data.agents.filter((agent) => agent.events > 0).length : null,
+    summary: text(data.summary?.final_message),
+  };
+}
+
+export function reportChanges(a, b) {
+  const delta = (key) =>
+    a[key] == null || b[key] == null ? null : b[key] - a[key];
+  return {
+    entries: delta("entries"),
+    contributors: delta("contributors"),
+    summary: !a.summary || !b.summary
+      ? "Unavailable" : a.summary === b.summary ? "Unchanged" : "Changed",
+  };
+}
+
+export function formatSavedReports(reports, format) {
+  const [a, b] = reports;
+  const changes = b ? reportChanges(a, b) : undefined;
+  if (format === "json")
+    return JSON.stringify({ reports, change_from_a_to_b: changes }, null, 2);
+  const lines = reports.map((report, index) => [
+    `${b ? (index ? "B · " : "A · ") : ""}${report.title}`,
+    `Session ID  ${report.id}`,
+    `Recorded    ${report.recorded || "Unknown"}`,
+    `Status      ${report.status}`,
+    `Entries     ${report.entries ?? "Unknown"}`,
+    `Contributors  ${report.contributors ?? "Unknown"}`,
+    "",
+    report.summary || "No summary was recorded.",
+  ].join("\n"));
+  if (changes) lines.push([
+    "Change from A to B",
+    `Entries       ${changes.entries ?? "Unknown"}`,
+    `Contributors  ${changes.contributors ?? "Unknown"}`,
+    `Summary       ${changes.summary}`,
+  ].join("\n"));
+  return ["LASR · Saved report" + (b ? " comparison" : ""), ...lines].join("\n\n") + "\n";
+}

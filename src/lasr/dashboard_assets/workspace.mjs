@@ -1,4 +1,4 @@
-import { answerReport } from "./report-lookup.mjs";
+import { answerReport, formatSavedReports, historyPage, reportChanges, savedReport } from "./report-lookup.mjs";
 import { graphSvg } from "./workspace-graph.mjs";
 import { createReview, reviewState } from "./review.mjs";
 import { createInsights } from "./insights.mjs";
@@ -913,61 +913,275 @@ function renderView() {
   else if (state.view === "notes") renderNotes();
   else renderActivity();
 }
-function renderSessions() {
-  const query = $("session-search").value.toLowerCase();
-  const sessions = (state.data?.sessions || []).filter((s) =>
-    `${s.title} ${s.id}`.toLowerCase().includes(query),
+function selectSession(id) {
+  $("sessions-dialog").close();
+  state.runId = id;
+  state.agent = "all";
+  state.finding = "";
+  state.search = "";
+  state.view = "chat";
+  $("search").value = "";
+  state.expanded.clear();
+  state.panel = "overview";
+  state.graphNode = "";
+  state.chatAgent = "reviewer";
+  document.querySelector(".workspace").classList.remove("tools-wide");
+  const url = new URL(location.href);
+  url.searchParams.set("run_id", id);
+  history.replaceState(null, "", url);
+  refresh(true);
+}
+
+async function readSavedReport(id, signal) {
+  if (state.data?.run_id === id) return state.data;
+  const response = await fetch(`/api/workspace?run_id=${encodeURIComponent(id)}`, {
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) throw new Error("Report unavailable");
+  return response.json();
+}
+
+// The history view only pages through the list already provided by the dashboard.
+const historySelection = new Set();
+let historyIndex = 1;
+let reportRequest;
+let shownReports = [];
+
+function reportDate(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.valueOf())) return "No date";
+  return date.toLocaleDateString("en-GB", {
+    day: "numeric", month: "short", year: "numeric",
+  });
+}
+
+function updateHistorySelection() {
+  const count = historySelection.size;
+  $("history-clear").hidden = !count;
+  $("history-compare").disabled = count !== 2;
+  $("history-selection").textContent = count
+    ? `${count} of 2 selected` : "Select two saved reports";
+  for (const check of $("sessions-list").querySelectorAll("input")) {
+    check.checked = historySelection.has(check.value);
+    check.disabled = !check.checked && count === 2;
+    check.closest(".archive-row").classList.toggle("chosen", check.checked);
+  }
+}
+
+function historyRow(session) {
+  const title = session.title || session.id;
+  const label = `${title} · ${session.id}`;
+  const selected = session.id === state.data?.run_id;
+  const saved = selected ? state.data.finished : session.status !== "recorded";
+  const row = el("div", { class: "archive-row" });
+  const open = el(
+    "button",
+    { class: "session-row", title: label },
+    el(
+      "div",
+      {},
+      el("strong", { text: title }),
+      el("small", {
+        text: `${reportDate(session.updated_at)} · ${session.events} events · ${session.id}`,
+      }),
+    ),
+    tag(friendly(session.status)),
   );
-  $("sessions-list").replaceChildren(
-    ...sessions.map((session) => {
-      const row = el(
-        "button",
-        { class: "session-row" },
-        icon("folder"),
-        el(
-          "div",
-          {},
-          el("strong", { text: session.title }),
-          el("small", { text: `${session.id} · ${session.events} events` }),
-        ),
-        tag(friendly(session.status)),
-      );
-      row.addEventListener("click", () => {
-        $("sessions-dialog").close();
-        state.runId = session.id;
-        state.agent = "all";
-        state.finding = "";
-        state.search = "";
-        state.view = "chat";
-        $("search").value = "";
-        state.expanded.clear();
-        state.panel = "overview";
-        state.graphNode = "";
-        state.chatAgent = "reviewer";
-        document.querySelector(".workspace").classList.remove("tools-wide");
-        const url = new URL(location.href);
-        url.searchParams.set("run_id", session.id);
-        history.replaceState(null, "", url);
-        refresh(true);
-      });
-      return row;
+  if (selected) open.setAttribute("aria-current", "true");
+  open.addEventListener("click", () => selectSession(session.id));
+  if (saved) {
+    const check = el("input", {
+      type: "checkbox", value: session.id,
+      "aria-label": `Compare ${label}`,
+    });
+    check.addEventListener("change", () => {
+      if (check.checked && historySelection.size < 2)
+        historySelection.add(session.id);
+      else historySelection.delete(session.id);
+      updateHistorySelection();
+    });
+    const report = button("", () => openReports([session.id]), "arc-open");
+    report.append(icon("file"), el("span", { text: "Report" }));
+    report.title = "View and export report";
+    report.setAttribute("aria-label", `View and export report for ${label}`);
+    row.append(el("label", { class: "arc-check" }, check), open, report);
+  } else {
+    row.append(el("span"), open, el("small", { text: "No report" }));
+  }
+  return row;
+}
+
+function renderSessions() {
+  const rows = state.data?.sessions || [];
+  const query = $("session-search").value;
+  const size = Number($("history-size").value);
+  const result = historyPage(rows, query, historyIndex, size);
+  historyIndex = result.page;
+  for (const id of historySelection)
+    if (!rows.some((s) => s.id === id)) historySelection.delete(id);
+  const count = state.data?.sessions_total || rows.length;
+  const range = result.total
+    ? `${result.start + 1}–${result.start + result.rows.length} of ${result.total}`
+    : "0";
+  $("history-range").textContent = [
+    `${range} ${query.trim() ? "matches" : "sessions"}`,
+    count > rows.length && `Latest ${rows.length} of ${count} loaded`,
+  ].filter(Boolean).join(" · ");
+  $("history-page").textContent = `Page ${result.page} of ${result.pages}`;
+  $("history-prev").disabled = result.page === 1;
+  $("history-next").disabled = result.page === result.pages;
+  const list = $("sessions-list");
+  list.replaceChildren(...result.rows.map(historyRow));
+  if (!result.total) {
+    list.append(el("p", {
+      class: "arc-empty",
+      text: query.trim() ? "No matches in the loaded sessions." : "No saved sessions yet.",
+    }));
+  }
+  list.scrollTop = 0;
+  updateHistorySelection();
+}
+
+function moveHistory(step) {
+  historyIndex += step;
+  renderSessions();
+  if (document.activeElement?.disabled || document.activeElement === document.body)
+    $("sessions-list").focus({ preventScroll: true });
+}
+
+$("history-prev").addEventListener("click", () => moveHistory(-1));
+$("history-next").addEventListener("click", () => moveHistory(1));
+$("history-size").addEventListener("change", () => {
+  historyIndex = 1;
+  renderSessions();
+});
+$("session-search").addEventListener("input", () => {
+  historyIndex = 1;
+  renderSessions();
+});
+$("history-clear").addEventListener("click", () => {
+  historySelection.clear();
+  updateHistorySelection();
+  $("session-search").focus();
+});
+$("history-compare").addEventListener("click", () =>
+  openReports([...historySelection]),
+);
+
+function reportCard(report, index, paired) {
+  const labels = [
+    ["Status", friendly(report.status)],
+    ["Entries", report.entries],
+    ["Contributors", report.contributors],
+  ];
+  return el(
+    "article",
+    { class: "arc-card" },
+    el("div", { class: "arc-date" },
+      paired ? el("b", { text: index ? "B" : "A" }) : icon("file"),
+      reportDate(report.recorded),
+    ),
+    el("h3", { text: report.title }),
+    el("small", { text: report.id }),
+    el("dl", {}, ...labels.flatMap(([name, value]) => [
+      el("dt", { text: name }), el("dd", { text: value ?? "—" }),
+    ])),
+    el("h4", { text: "Summary" }),
+    el("p", { text: report.summary || "No summary was recorded." }),
+  );
+}
+
+function showReports(reports) {
+  shownReports = reports;
+  const [a, b] = reports;
+  const body = $("report-body");
+  body.replaceChildren();
+  if (b) {
+    const changes = reportChanges(a, b);
+    const delta = (n) => n == null ? "—" : n > 0 ? `+${n}` : String(n);
+    body.append(el("div", { class: "arc-change" },
+      el("strong", { text: "A → B" }),
+      el("span", { text: `Entries  ${delta(changes.entries)}` }),
+      el("span", { text: `Contributors  ${delta(changes.contributors)}` }),
+      el("span", { text: `Summary  ${changes.summary.toLowerCase()}` }),
+    ));
+  }
+  body.append(
+    el("div", { class: "arc-grid" },
+      ...reports.map((report, i) => reportCard(report, i, Boolean(b))),
+    ),
+    el("p", {
+      class: "arc-hint",
+      text: "Exports include the displayed report details. Private notes and chat history stay in your browser.",
     }),
   );
-  if (!sessions.length)
-    $("sessions-list").append(
-      el("p", {
-        class: "dialog-intro",
-        text: query ? "No matches in the loaded sessions." : "No saved sessions yet.",
-      }),
-    );
-  if (state.data?.sessions_total > state.data?.sessions.length)
-    $("sessions-list").append(
-      el("p", {
-        class: "detail-note",
-        text: `Showing the latest ${state.data.sessions.length} of ${state.data.sessions_total} sessions.`,
-      }),
-    );
+  body.scrollTop = 0;
+  $("report-swap").hidden = !b;
+  $("report-download").hidden = false;
+  $("export-result").textContent = "";
 }
+
+async function openReports(ids) {
+  reportRequest?.abort();
+  const controller = new AbortController();
+  reportRequest = controller;
+  shownReports = [];
+  $("report-title").textContent = ids.length === 2 ? "Compare reports" : "Report summary";
+  $("report-download").hidden = true;
+  $("export-result").textContent = "";
+  $("report-body").replaceChildren(
+    el("p", { class: "arc-empty", role: "status", text: "Reading saved reports…" }),
+  );
+  openDialog("report-dialog");
+  $("report-title").focus({ preventScroll: true });
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const reports = await Promise.all(
+      ids.map(async (id) => savedReport(await readSavedReport(id, controller.signal), id)),
+    );
+    if (reportRequest === controller) showReports(reports);
+  } catch {
+    if (reportRequest !== controller) return;
+    controller.abort();
+    $("report-body").replaceChildren(
+      el("p", {
+        class: "arc-empty", role: "alert",
+        text: "A completed report could not be read. Check your selection or retry.",
+      }),
+      button("Try again", () => openReports(ids), "arc-action"),
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+$("report-dialog").addEventListener("close", () => {
+  reportRequest?.abort();
+  reportRequest = null;
+  shownReports = [];
+  $("report-body").replaceChildren();
+});
+$("report-swap").addEventListener("click", () => {
+  if (shownReports.length === 2) showReports([...shownReports].reverse());
+});
+$("report-export").addEventListener("click", () => {
+  if (!shownReports.length) return;
+  const format = $("report-format").value;
+  const type = format === "json" ? "application/json" : "text/plain";
+  const file = new Blob([formatSavedReports(shownReports, format)], {
+    type: type + ";charset=utf-8",
+  });
+  const name = shownReports.length === 2 ? "comparison" : "report";
+  const url = URL.createObjectURL(file);
+  const link = el("a", { href: url, download: `LASR-${name}.${format}` });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  $("export-result").textContent = `Download requested · ${link.download}`;
+});
+
 function render() {
   insights.sync(state.data);
   autonomous.sync(state.data);
@@ -1084,12 +1298,14 @@ $("home").addEventListener("click", () => chooseAgent("all"));
 for (const id of ["directory-button", "chat-agent"])
   $(id).addEventListener("click", () => openDialog("team-dialog"));
 function openSessionHistory() {
+  historyIndex = 1;
+  historySelection.clear();
+  $("session-search").value = "";
   renderSessions();
   openDialog("sessions-dialog");
 }
 for (const id of ["sessions-button", "session-switch"])
   $(id).addEventListener("click", openSessionHistory);
-$("session-search").addEventListener("input", renderSessions);
 $("help-button").addEventListener("click", () => openDialog("help-dialog"));
 $("open-review").addEventListener("click", () => showPanel("review"));
 document.querySelectorAll("[data-experience-mode]").forEach((button) =>
@@ -1617,6 +1833,8 @@ function buildPanel() {
     return frag;
   }
   if (state.panel === "summary") {
+    if (state.data?.finished)
+      frag.append(button("View and export report", () => openReports([state.data.run_id]), "btn primary"));
     frag.append(
       button("View session insights", () => {
         if ($("detail-dialog").open) $("detail-dialog").close();
