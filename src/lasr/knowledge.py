@@ -43,6 +43,8 @@ class SourceEntry:
     source_url: str
     sha256: str
     attribution: str = ""
+    version: str = ""
+    license: str = ""
 
     def __post_init__(self) -> None:
         name = str(self.name or "").strip().lower()
@@ -75,6 +77,8 @@ class SourceEntry:
         object.__setattr__(self, "sha256", sha256)
         object.__setattr__(self, "attribution",
                            str(self.attribution or source_url).strip())
+        object.__setattr__(self, "version", str(self.version or "").strip())
+        object.__setattr__(self, "license", str(self.license or "").strip())
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -82,6 +86,7 @@ class SourceEntry:
             "use": self.use, "when_used": self.when_used,
             "source_url": self.source_url, "sha256": self.sha256,
             "attribution": self.attribution,
+            "version": self.version, "license": self.license,
         }
 
     def routing_text(self) -> str:
@@ -105,7 +110,9 @@ def _entry_from_raw(raw: Any) -> SourceEntry:
         when_used=str(raw.get("when_used") or raw.get("when") or ""),
         source_url=str(raw.get("source_url") or raw.get("url") or ""),
         sha256=str(raw.get("sha256") or ""),
-        attribution=str(raw.get("attribution") or ""))
+        attribution=str(raw.get("attribution") or ""),
+        version=str(raw.get("version") or ""),
+        license=str(raw.get("license") or ""))
 
 
 @dataclass

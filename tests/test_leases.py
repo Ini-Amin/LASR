@@ -78,7 +78,7 @@ def test_write_file_honors_mutation_lease(tmp_path):
 
 def test_lease_acquire_is_atomic_across_processes(tmp_path):
     db_path = str(tmp_path / "leases.db")
-    ctx = multiprocessing.get_context("fork")
+    ctx = multiprocessing.get_context("spawn")
     barrier = ctx.Barrier(4)
     queue = ctx.Queue()
     procs = [ctx.Process(target=_race_acquire,

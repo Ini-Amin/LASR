@@ -76,13 +76,16 @@ class TrafficRecorder:
                         response_headers: Mapping[str, Any] | list[tuple[str, Any]],
                         response_body: bytes, truncated: bool,
                         duration_ms: float) -> dict[str, Any]:
-        request_digest = (self.store.put_evidence(request_body, "application/octet-stream")
-                          if request_body else "")
+        request_digest = (self.store.put_evidence(
+            request_body, "application/octet-stream", run_id=self.run_id,
+            tool="proxy", tool_call_id=request_id)
+            if request_body else "")
         response_dict = _headers_dict(response_headers)
         content_type = next((value for key, value in response_dict.items()
                              if key.lower() == "content-type"), "")
         response_digest = self.store.put_evidence(
-            response_body, content_type or "application/octet-stream")
+            response_body, content_type or "application/octet-stream",
+            run_id=self.run_id, tool="proxy", tool_call_id=request_id)
         request_payload = {
             "run_id": self.run_id, "request_id": request_id,
             "method": method, "url": url,

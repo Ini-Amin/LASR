@@ -175,6 +175,66 @@ def test_confirmed_requires_hash_bound_quote(tmp_path):
     store.close()
 
 
+def test_confirmed_rejects_agent_controlled_artifacts_only(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    tools = ToolExecutor(store=store, run_id="t", workspace=tmp_path / "ws",
+                         scope=HuntScope.build(TARGET), codemode_enabled=True)
+    baseline = store.put_evidence(b"GET /login -> 200 login", "text/plain")
+    shell = tools.execute("shell", {"command": "printf '200 dashboard'"}, {})
+    tools.execute("write_file", {"path": "note.txt",
+                                 "content": "200 dashboard"}, {})
+    read = tools.execute("read_file", {"path": "note.txt"}, {})
+    code = "print('200 dashboard')"
+    script = tools.execute("execute_code", {"code": code}, {})
+    code_digest = next(
+        e.payload["code_sha256"] for e in store.list_events(limit=200)
+        if e.event_type == "codemode.script_start")
+    artifacts = [shell["evidence_sha256"], read["evidence_sha256"],
+                 script["evidence_sha256"], code_digest]
+    for index, digest in enumerate(artifacts):
+        result = tools.execute("record_finding", {
+            "title": f"Agent artifact {index}", "severity": "high",
+            "verified": True, "evidence": "200 dashboard",
+            "verification_method": "replay", "evidence_sha256": digest,
+            "evidence_quote": "200 dashboard",
+            "caller_privilege": "user", "upstream_verified": True,
+            "stubbed_components": [], "negative_control_sha256": baseline})
+        assert result["status"] == "held", result
+        assert "agent-controlled" in result["held_reason"]
+    assert not tools.findings
+    store.close()
+
+
+def test_write_file_is_atomic(tmp_path, monkeypatch):
+    import os as os_module
+
+    tools, store = _executor(tmp_path)
+    tools.execute("write_file", {"path": "note.txt", "content": "old"}, {})
+    target = tmp_path / "ws" / "note.txt"
+    calls = []
+    original_replace = os_module.replace
+
+    def failing_replace(src, dst):
+        calls.append((str(src), str(dst)))
+        raise OSError("simulated crash before replace")
+
+    monkeypatch.setattr("lasr.tools.os.replace", failing_replace)
+    failed = tools.execute("write_file", {"path": "note.txt",
+                                          "content": "new"}, {})
+    assert failed.get("error") == "tool_error"
+    assert target.read_text(encoding="utf-8") == "old"
+    assert calls and calls[0][1] == str(target)
+    assert [p.name for p in target.parent.iterdir() if
+            p.name != "note.txt"] == []
+    monkeypatch.setattr("lasr.tools.os.replace", original_replace)
+    ok = tools.execute("write_file", {"path": "note.txt", "content": "new"}, {})
+    assert ok["path"] == "note.txt"
+    assert target.read_text(encoding="utf-8") == "new"
+    assert [p.name for p in target.parent.iterdir() if
+            p.name != "note.txt"] == []
+    store.close()
+
+
 # -- counterdeception ------------------------------------------------------------
 
 def test_deception_signal_detection():

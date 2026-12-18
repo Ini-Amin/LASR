@@ -7,10 +7,55 @@ import pytest
 
 from lasr.blackboard import Blackboard, BlackboardError
 from lasr.engine import HuntConfig
-from lasr.frontier import build_frontier
+from lasr.frontier import _match_endpoint, build_frontier
 from lasr.llm import ScriptedProvider, text_response, tool_call_response
 from lasr.store import EventStore
 from lasr.team import Intent, TeamEngine
+
+
+def test_match_endpoint_requires_method_and_path_boundary():
+    rows = ["GET lab.test/admin", "POST lab.test/admin",
+            "GET lab.test/api/user"]
+    assert _match_endpoint("GET https://lab.test/admin", rows) == \
+        "GET lab.test/admin"
+    assert _match_endpoint("POST https://lab.test/admin", rows, "GET") == ""
+    assert _match_endpoint("GET https://lab.test/administrator", rows,
+                           "GET") == ""
+    assert _match_endpoint("GET https://other.test/admin", rows, "GET") == ""
+    assert _match_endpoint("GET /api/username", rows, "GET") == ""
+    assert _match_endpoint("GET /api/user", rows, "GET") == \
+        "GET lab.test/api/user"
+    assert _match_endpoint("GET /admin blocked for alice", rows, "GET") == \
+        "GET lab.test/admin"
+    assert _match_endpoint("GET /admin/users", rows, "GET") == \
+        "GET lab.test/admin"
+    assert _match_endpoint("/admin", rows, "GET") == ""
+
+
+def test_frontier_ignores_events_without_matching_run_id(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    store.append("hunt.started", {
+        "run_id": "run-1", "goal": "check admin",
+        "target": "https://lab.test/admin", "scope": ["lab.test"]})
+    sha = store.put_evidence(b"HTTP 200 OK\n", "text/plain")
+    for fid, run_id in (("leak-norun", None), ("leak-other", "run-2")):
+        payload = {
+            "id": fid, "kind": "fact", "text": "GET /admin allowed",
+            "identity": "alice", "method": "GET",
+            "endpoint": "GET https://lab.test/admin", "status": 200,
+            "verdict": "tested", "category": "access_control",
+            "confidence": "observed", "evidence_sha256": sha,
+            "intent_id": "i1", "role": "worker"}
+        if run_id:
+            payload["run_id"] = run_id
+        store.append("hunt.fact", payload)
+    view = build_frontier(store, "run-1", identities=["alice"],
+                          frontier_limit=500)
+    assert view["counts"]["tested"] == 0
+    cells = {(c["endpoint"], c["identity"], c["vuln_class"]): c["verdict"]
+             for c in view["frontier"]}
+    assert cells[("GET lab.test/admin", "alice", "access_control")] == "untested"
+    store.close()
 
 
 def test_conclusive_fact_requires_identity_and_evidence(tmp_path):

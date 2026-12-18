@@ -15,6 +15,7 @@ from contextlib import nullcontext
 import select
 import signal
 import sys
+import tempfile
 import re
 import subprocess
 import threading
@@ -665,6 +666,14 @@ class ToolExecutor:
             return "failed"
         return "completed"
 
+    def _put_evidence(self, content: bytes, media_type: str, tool: str,
+                      context: dict[str, Any] | None = None) -> str:
+        context = context or {}
+        return self.store.put_evidence(
+            content, media_type, run_id=self.run_id, tool=tool,
+            tool_call_id=str(context.get("_tool_call_id")
+                             or context.get("call_id") or ""))
+
     def execute(self, name: str, arguments: dict[str, Any],
                 context: dict[str, Any] | None = None) -> dict[str, Any]:
         context = context or {}
@@ -686,8 +695,9 @@ class ToolExecutor:
                 "run_id": self.run_id, "tool": name, "env_var": env_var,
                 **attribution})
             return result
-        self.store.append("hunt.tool_call", {"run_id": self.run_id, "tool": name,
-                                             "arguments": arguments, **attribution})
+        call_event = self.store.append("hunt.tool_call", {
+            "run_id": self.run_id, "tool": name,
+            "arguments": arguments, **attribution})
         if not decision.allowed:
             result = self.output.process_result(
                 self._gate_denial(decision, name, arguments, attribution), tool=name)
@@ -714,11 +724,12 @@ class ToolExecutor:
             "browser": self._browser,
             "execute_code": self._execute_code,
         }.get(name)
+        handler_context = {**context, "_tool_call_id": call_event.event_id}
         if handler is None:
             result: dict[str, Any] = {"error": "unknown_tool", "tool": name}
         else:
             try:
-                result = handler(arguments or {}, context)
+                result = handler(arguments or {}, handler_context)
             except Exception as exc:  # tool errors go back to the model, loop continues
                 result = {"error": "tool_error", "tool": name, "message": str(exc)}
         if name in UNTRUSTED_TOOLS:
@@ -795,7 +806,8 @@ class ToolExecutor:
                        "intent_id": context.get("intent_id")}
         if context.get("call_id"):
             attribution["call_id"] = context["call_id"]
-        code_digest = self.store.put_evidence(code.encode(), "text/x-python")
+        code_digest = self._put_evidence(
+            code.encode(), "text/x-python", "execute_code", context)
         self.store.append("codemode.script_start", {
             "run_id": self.run_id, "script_id": script_id, **attribution,
             "code_sha256": code_digest, "code_chars": len(code),
@@ -807,7 +819,8 @@ class ToolExecutor:
         def finish(status: str, stdout: str, result: Any = None,
                    error: str = "", result_error: str = "") -> dict[str, Any]:
             stored = stdout[:65_536]
-            digest = self.store.put_evidence(stored.encode(), "text/plain")
+            digest = self._put_evidence(
+                stored.encode(), "text/plain", "execute_code", context)
             truncated = len(stdout) > 4_000
             with self._lock:
                 stats = self.codemode_stats
@@ -1152,7 +1165,9 @@ class ToolExecutor:
                     return {"error": "request_failed", "url": url, "message": str(exc)}
             truncated = len(raw) > max_bytes
             raw = raw[:max_bytes]
-            digest = self.store.put_evidence(raw, resp_headers.get("Content-Type", "application/octet-stream"))
+            digest = self._put_evidence(
+                raw, resp_headers.get("Content-Type", "application/octet-stream"),
+                "http_request", ctx)
             canary_config = getattr(getattr(self.gate, "policy", None), "canary", None)
             canary_signals = detect_canary(
                 status=status, headers=resp_headers,
@@ -1481,11 +1496,11 @@ class ToolExecutor:
                   "stdout_truncated": len(stdout) > max_chars,
                   "stderr_truncated": len(stderr) > max_chars,
                   "elapsed_seconds": round(time.monotonic() - started, 3)}
-        result["evidence_sha256"] = self.store.put_evidence(
+        result["evidence_sha256"] = self._put_evidence(
             (f"status={'timeout' if timed_out else 'ok'} "
              f"timeout_seconds={timeout} exit_code={exit_code}\n"
              + stdout + "\n--- stderr ---\n" + stderr).encode(),
-            "text/plain")
+            "text/plain", "shell", context)
         return result
 
     # -- files ------------------------------------------------------------
@@ -1503,7 +1518,8 @@ class ToolExecutor:
         return {"path": str(path.relative_to(self.workspace.resolve())),
                 "content": raw[:MAX_FILE_BYTES].decode("utf-8", "replace"),
                 "truncated": len(raw) > MAX_FILE_BYTES,
-                "evidence_sha256": self.store.put_evidence(raw[:MAX_FILE_BYTES], "text/plain")}
+                "evidence_sha256": self._put_evidence(
+                    raw[:MAX_FILE_BYTES], "text/plain", "read_file", context)}
 
     def _write_file(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         content = str(args.get("content") or "")
@@ -1529,7 +1545,18 @@ class ToolExecutor:
                         "message": f"resource {relative} is leased by {exc.owner}"}
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(content)
+                os.replace(tmp_name, path)
+            except Exception:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
         finally:
             if lease is not None:
                 self.lease_manager.release(relative, lease["token"])
@@ -1737,7 +1764,8 @@ class ToolExecutor:
                     "max_bytes": max_bytes}
         actual_sha = hashlib.sha256(raw).hexdigest()
         if not verify_sha256(raw, entry.sha256):
-            rejected_digest = self.store.put_evidence(raw, content_type)
+            rejected_digest = self._put_evidence(
+                raw, content_type, "fetch_source", context)
             self.store.append("knowledge.hash_mismatch", {
                 "run_id": self.run_id, "name": entry.name,
                 "source_url": entry.source_url,
@@ -1752,7 +1780,7 @@ class ToolExecutor:
                     "actual_sha256": actual_sha,
                     "evidence_sha256": rejected_digest,
                     "message": "source bytes did not match the pinned sha256; rejected"}
-        digest = self.store.put_evidence(raw, content_type)
+        digest = self._put_evidence(raw, content_type, "fetch_source", context)
         text = raw.decode("utf-8", "replace")
         chunk_query = query or f"{entry.use} {entry.when_used}"
         max_chunks = max(1, min(int(args.get("max_chunks") or 3), 8))

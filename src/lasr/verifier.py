@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from .store import EventStore
 
 
+AGENT_CONTROLLED_TOOLS = frozenset({"execute_code", "read_file", "shell"})
+
+
 class VerificationError(ValueError):
     pass
 
@@ -46,6 +49,15 @@ class IndependentEvidenceVerifier:
         missing = [quote for quote in quotes if quote not in text]
         if missing:
             raise VerificationError("one or more proof quotes do not occur verbatim in the evidence")
+        provenance = self.store.evidence_provenance(evidence_sha256)
+        if provenance and all(
+                str(row.get("tool") or "") in AGENT_CONTROLLED_TOOLS
+                for row in provenance):
+            tools = ", ".join(sorted({
+                str(row.get("tool") or "") for row in provenance}))
+            raise VerificationError(
+                "evidence is only an agent-controlled artifact from "
+                f"{tools}; needs a valid external observation")
         payload = {
             "finding_id": finding_id,
             "evidence_sha256": evidence_sha256,

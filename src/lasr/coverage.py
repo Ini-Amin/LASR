@@ -285,8 +285,7 @@ def _select_run_id(events: list[Any], run_id: str | None) -> str:
 def _event_in_run(event: Any, run_id: str) -> bool:
     if not run_id:
         return True
-    payload_run = event.payload.get("run_id")
-    return payload_run in (None, "", run_id)
+    return event.payload.get("run_id") == run_id
 
 
 def analyze_hunt(store: Any, run_id: str | None = None,

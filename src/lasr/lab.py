@@ -125,7 +125,10 @@ class LocalLabClient:
             truncated = len(raw_body) > self.policy.context.max_response_bytes
             body = raw_body[:self.policy.context.max_response_bytes]
             content_type = response.getheader("Content-Type") or "application/octet-stream"
-            evidence_sha = self.store.put_evidence(body, content_type)
+            evidence_sha = self.store.put_evidence(
+                body, content_type,
+                run_id=str(self.policy.context.engagement_id or ""),
+                tool="lab", tool_call_id=request_id)
             headers = {}
             for name in ("Content-Type", "Content-Length", "Location"):
                 value = response.getheader(name)

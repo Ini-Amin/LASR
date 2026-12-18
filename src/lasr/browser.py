@@ -643,7 +643,10 @@ class BrowserTool:
             if len(self._network_log) > MAX_NETWORK_LOG:
                 self._network_log = self._network_log[-MAX_NETWORK_LOG:]
         blob = json.dumps(records, sort_keys=True).encode("utf-8")
-        digest = self.store.put_evidence(blob, "application/json")
+        digest = self.store.put_evidence(
+            blob, "application/json", run_id=self.run_id, tool="browser",
+            tool_call_id=str(context.get("_tool_call_id")
+                             or context.get("call_id") or ""))
         self.store.append("browser.network", {
             "run_id": self.run_id, "action": action,
             "role": context.get("role"), "intent_id": context.get("intent_id"),
@@ -781,7 +784,10 @@ class BrowserTool:
         shots_dir.mkdir(parents=True, exist_ok=True)
         path = shots_dir / f"shot-{int(time.time())}-{number}.png"
         path.write_bytes(bytes(raw))
-        digest = self.store.put_evidence(bytes(raw), "image/png")
+        digest = self.store.put_evidence(
+            bytes(raw), "image/png", run_id=self.run_id, tool="browser",
+            tool_call_id=str(context.get("_tool_call_id")
+                             or context.get("call_id") or ""))
         return {"action": "screenshot", "path": str(path.relative_to(self.workspace)),
                 "byte_length": len(raw), "evidence_sha256": digest,
                 "url": self._call("current_url", context, args)}
