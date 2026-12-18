@@ -130,7 +130,9 @@
             >
               <span data-icon="shield"></span><span>Defense review</span>
             </button>
-            <span id="connection" class="connection" role="status"
+            <span id="connection" class="connection"
+              role="status"
+              title="Connection to the workspace API only"
               >Connecting…</span
             ><button
               id="refresh"
@@ -210,19 +212,22 @@
                   Notes
                 </button>
               </div>
-              <label class="search"
+              <label class="search" hidden
                 ><span data-icon="search"></span
                 ><input
                   id="search"
                   type="search"
-                  placeholder="Search"
+                  placeholder="Search loaded data"
                   aria-label="Search this view"
+                  aria-describedby="search-scope"
                   maxlength="200"
-                /><kbd>/</kbd></label
+                /><span id="search-scope" class="sr-only"
+                  >Only records loaded in this view are searched.</span
+                ><kbd aria-hidden="true">/</kbd></label
               >
             </div>
             <div class="conversation-scroll" id="conversation-scroll">
-              <section class="session-heading">
+              <section class="session-heading" hidden>
                 <div class="eyebrow">
                   <span class="tiny-dot"></span>
                   <span id="experience-label">PENTEST WORKSPACE</span>
@@ -236,7 +241,7 @@
                 </p>
                 <div id="session-meta" class="session-meta"></div>
               </section>
-              <section class="agent-presence" aria-live="polite">
+              <section class="agent-presence" aria-live="polite" hidden>
                 <div
                   id="presence-mascot"
                   class="presence-mascot"
@@ -244,7 +249,7 @@
                 ></div>
                 <div>
                   <strong id="presence-title"
-                    >LASR is reviewing the session</strong
+                    >Reading saved records…</strong
                   >
                   <span id="presence-detail"
                     >Saved records are ready to explore</span
@@ -252,7 +257,7 @@
                 </div>
               </section>
               <div class="feed-meta">
-                <span id="view-caption">Session conversation</span
+                <span id="view-caption" role="status">Reading saved records…</span
                 ><button id="clear-agent" class="text-button" hidden>
                   Show all agents ×
                 </button>
@@ -261,12 +266,13 @@
                 id="view"
                 role="tabpanel"
                 aria-labelledby="tab-chat"
+                aria-describedby="view-caption"
                 tabindex="0"
               >
                 <div class="loading-state">Reading the session…</div>
               </section>
             </div>
-            <div class="composer-wrap" id="composer-wrap">
+            <div class="composer-wrap" id="composer-wrap" hidden>
               <div class="suggestions" id="suggestions"></div>
               <form id="chat-form" class="composer">
                 <label for="chat-input" class="sr-only"

@@ -1628,9 +1628,6 @@ dialog::backdrop {
 #detail-dialog {
   width: 650px;
 }
-.tools-wide .search {
-  display: none;
-}
 .tools-wide .tabs button {
   padding: 7px 10px;
 }
@@ -1658,9 +1655,6 @@ dialog::backdrop {
   .workspace-toolbar {
     padding-left: 24px;
     padding-right: 24px;
-  }
-  .workspace-toolbar > .search {
-    display: none;
   }
   .workspace-body {
     grid-template-columns: minmax(0, 1fr) 300px;
@@ -1708,9 +1702,6 @@ dialog::backdrop {
     min-height: 65px;
     padding: 0 22px;
   }
-  .workspace-toolbar > .search {
-    display: flex;
-  }
   .workspace-toolbar {
     padding-top: 17px;
   }
@@ -1724,9 +1715,6 @@ dialog::backdrop {
   }
   .session-heading {
     padding-top: 25px;
-  }
-  .tools-wide .search {
-    display: flex;
   }
 }
 @media (max-width: 600px) {
