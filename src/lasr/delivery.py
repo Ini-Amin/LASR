@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from .coverage import analyze_hunt
 from .finding_policy import normalize_stubbed
+from .redaction import finalize_report_draft
 
 DELIVERY_SCHEMA_VERSION = 1
 PROOF_LEVELS: dict[int, str] = {
@@ -641,7 +642,12 @@ def finalize_delivery(store: Any, run_id: str, summary: Any = None, *,
 
 
 def render_markdown(delivery: dict[str, Any], *, max_rows: int = 40) -> str:
-    """Render a delivery contract as a human-readable Markdown report."""
+    """Render a delivery contract as a human-readable Markdown report.
+
+    The contract is redacted at this report boundary first: raw stored
+    headers/cookies and credential text never reach shared markdown.
+    """
+    delivery = finalize_report_draft(delivery).content
     symbols = {"untested": ".", "tested": "T", "blocked": "B",
                "finding": "F"}
     lines = [f"# LASR Delivery: {delivery.get('run_id', '')}", ""]

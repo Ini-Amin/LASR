@@ -115,29 +115,33 @@ def main() -> None:
 
     def http_request(method, url, headers=None, body=None,
                      follow_redirects=True, timeout=30, max_bytes=65536,
-                     identity=None):
+                     identity=None, tls_impersonate=None):
         payload = {
             "method": method, "url": url, "headers": headers, "body": body,
             "follow_redirects": follow_redirects, "timeout": timeout,
             "max_bytes": max_bytes}
         if identity is not None:
             payload["identity"] = identity
+        if tls_impersonate is not None:
+            payload["tls_impersonate"] = tls_impersonate
         return rpc.call("http_request", payload)
 
     def identity_diff(url, identities=None, method="GET", headers=None,
                       body=None, follow_redirects=True, timeout=30,
-                      max_bytes=65536):
+                      max_bytes=65536, tls_impersonate=None):
         payload = {
             "method": method, "url": url, "headers": headers, "body": body,
             "follow_redirects": follow_redirects, "timeout": timeout,
             "max_bytes": max_bytes}
         if identities is not None:
             payload["identities"] = list(identities)
+        if tls_impersonate is not None:
+            payload["tls_impersonate"] = tls_impersonate
         return rpc.call("identity_diff", payload)
 
     def http_burst(url, count=5, method="GET", headers=None, body=None,
                    identity=None, delay_ms=0, follow_redirects=True,
-                   timeout=30, max_bytes=65536):
+                   timeout=30, max_bytes=65536, tls_impersonate=None):
         payload = {
             "method": method, "url": url, "count": count,
             "delay_ms": delay_ms, "follow_redirects": follow_redirects,
@@ -148,6 +152,8 @@ def main() -> None:
             payload["body"] = body
         if identity is not None:
             payload["identity"] = identity
+        if tls_impersonate is not None:
+            payload["tls_impersonate"] = tls_impersonate
         return rpc.call("http_burst", payload)
 
     def oob_issue(label=""):

@@ -41,12 +41,13 @@ from .knowledge import (MAX_SOURCE_BYTES, chunk_text, detect_install_suggestion,
                         select_chunks, verify_sha256)
 from .leases import LeaseConflict
 from .output import OutputChokePoint
-from .proxy import ForcedProxyHandler
+from .proxy import ForcedProxyHandler, redact_headers as _redact_response_headers
 from .runtime_security import (NeverList, SandboxLimits, bwrap_argv,
                                detect_os_sandbox)
 from .secret_hygiene import (contains_operator_secret, redact_value,
                              sanitized_shell_env)
 from .store import EventStore
+from . import tls_fingerprint
 from .url_policy import AmbiguousURLError, parse_strict_url, strict_url_allowed
 from .verifier import IndependentEvidenceVerifier, VerificationError
 
@@ -143,7 +144,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
              "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536},
              "identity": {"type": "string",
-                          "description": "Operator-configured identity name (headers and session cookies applied); omit or use 'anonymous' for unauthenticated requests"}},
+                          "description": "Operator-configured identity name (headers and session cookies applied); omit or use 'anonymous' for unauthenticated requests"},
+             "tls_impersonate": {"type": "string",
+                          "description": "Optional curl_cffi TLS/HTTP2 fingerprint profile (e.g. chrome, firefox, safari); requires the fingerprint extra and keeps the operator identification header"}},
             ["method", "url"]),
     _schema("identity_diff",
             "Send the same request as two or more operator-configured identities "
@@ -156,6 +159,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "headers": {"type": "object", "additionalProperties": {"type": "string"}},
              "body": {"type": "string", "description": "Request body (text)"},
              "follow_redirects": {"type": "boolean", "default": True},
+             "tls_impersonate": {"type": "string",
+                          "description": "Optional curl_cffi TLS fingerprint profile applied to every identity request"},
              "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
              "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536}},
             ["url"]),
@@ -175,6 +180,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "body": {"type": "string", "description": "Request body (text)"},
              "identity": {"type": "string",
                           "description": "Operator-configured identity name; omit or use 'anonymous' for unauthenticated requests"},
+             "tls_impersonate": {"type": "string",
+                          "description": "Optional curl_cffi TLS fingerprint profile applied to every burst request"},
              "follow_redirects": {"type": "boolean", "default": True},
              "timeout": {"type": "number", "description": "Per-request timeout seconds, max 120", "default": 30},
              "max_bytes": {"type": "integer", "description": "Per-response body cap", "default": 65536}},
@@ -1359,7 +1366,24 @@ class ToolExecutor:
                     continue
                 headers[str(key)] = str(value)
             headers[self.identify[0]] = self.identify[1]
-        headers.setdefault("User-Agent", "LASR-hunt/0.6 (autonomous security research)")
+        tls_profile: str | None = None
+        if args.get("tls_impersonate") is not None:
+            try:
+                tls_profile = tls_fingerprint.normalize_impersonate(
+                    args.get("tls_impersonate"))
+            except ValueError as exc:
+                return {"error": "unsupported_tls_impersonate", "url": url,
+                        "message": str(exc)}
+            if tls_profile and not tls_fingerprint.is_available():
+                return {"error": "tls_impersonation_unavailable", "url": url,
+                        "profile": tls_profile,
+                        "message": ("curl_cffi is not installed; install the "
+                                    "fingerprint extra (pip install "
+                                    "'lasr-prototype[fingerprint]')")}
+        if not any(str(key).lower() == "user-agent" for key in headers) \
+                and not tls_profile:
+            headers["User-Agent"] = (
+                "LASR-hunt/0.6 (autonomous security research)")
         body = args.get("body")
         data = body.encode() if isinstance(body, str) and body else None
         timeout = max(1.0, min(float(args.get("timeout") or 30), 120.0))
@@ -1369,7 +1393,7 @@ class ToolExecutor:
         registry = self.gate.host_registry
 
         dedupe_key = None
-        if (pacer is not None and not ctx.get("_no_dedupe")
+        if (pacer is not None and not ctx.get("_no_dedupe") and not tls_profile
                 and method in {"GET", "HEAD"}
                 and pacer.guidelines.dedupe_window_seconds > 0):
             dedupe_key = request_fingerprint(method, url, body, identity_name,
@@ -1404,33 +1428,67 @@ class ToolExecutor:
         if self.proxy_url:
             handlers.append(ForcedProxyHandler(self.proxy_url))
         handlers.append(_RedirectHandler())
-        if identity is not None:
+        if identity is not None and not tls_profile:
             self.identities.seed_cookies(identity_name, url)
             handlers.append(urllib.request.HTTPCookieProcessor(
                 self.identities.jar_for(identity_name)))
-        opener = urllib.request.build_opener(*handlers)
+        opener = None if tls_profile else urllib.request.build_opener(*handlers)
         started = time.monotonic()
         max_retries = (max(0, int(pacer.guidelines.max_retries))
                        if pacer is not None else 0)
         retries = 0
         retry_history: list[dict[str, Any]] = []
+        sent_truncated = False
         while True:
+            sent_truncated = False
             slot = pacer.slot(host) if pacer is not None else nullcontext()
             with slot:
-                request = urllib.request.Request(url, data=data, headers=headers,
-                                                 method=method)
-                try:
-                    with opener.open(request, timeout=timeout) as response:
-                        status, resp_headers, final_url = response.status, dict(response.headers.items()), response.geturl()
-                        raw = response.read(max_bytes + 1)
-                except urllib.error.HTTPError as exc:
-                    status = exc.code
-                    resp_headers = dict(exc.headers.items()) if exc.headers else {}
-                    final_url = exc.geturl() or url
-                    raw = exc.read(max_bytes + 1) if exc.fp else b""
-                except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                    return {"error": "request_failed", "url": url, "message": str(exc)}
-            truncated = len(raw) > max_bytes
+                if tls_profile:
+                    if identity is not None:
+                        self.identities.seed_cookies(identity_name, url)
+                    try:
+                        sent = tls_fingerprint.send_curl_cffi(
+                            method=method, url=url, headers=headers, body=data,
+                            timeout=timeout, max_bytes=max_bytes,
+                            follow_redirects=follow, profile=tls_profile,
+                            proxy_url=self.proxy_url,
+                            cookie_jar=(self.identities.jar_for(identity_name)
+                                        if identity is not None else None),
+                            host_allowed=lambda h: bool(
+                                scope.allows(h)
+                                or registry.is_approved(h or "")))
+                    except tls_fingerprint.TransportError as exc:
+                        return {"error": "request_failed", "url": url,
+                                "message": str(exc) or "curl_cffi transport failed"}
+                    status = int(sent["status"])
+                    resp_headers = dict(sent["headers"])
+                    final_url = str(sent["final_url"])
+                    raw = bytes(sent["body"])
+                    sent_truncated = bool(sent.get("truncated"))
+                    blocked_redirect = sent.get("blocked_redirect")
+                    if blocked_redirect:
+                        store.append("hunt.scope_denied", {
+                            "run_id": run_id,
+                            "error": "out_of_scope_redirect", "denied": True,
+                            "url": blocked_redirect.get("url", ""),
+                            "host": blocked_redirect.get("host", ""),
+                            "allowed_hosts": list(scope.allowed_hosts)})
+                else:
+                    request = urllib.request.Request(
+                        url, data=data, headers=headers, method=method)
+                    try:
+                        assert opener is not None
+                        with opener.open(request, timeout=timeout) as response:
+                            status, resp_headers, final_url = response.status, dict(response.headers.items()), response.geturl()
+                            raw = response.read(max_bytes + 1)
+                    except urllib.error.HTTPError as exc:
+                        status = exc.code
+                        resp_headers = dict(exc.headers.items()) if exc.headers else {}
+                        final_url = exc.geturl() or url
+                        raw = exc.read(max_bytes + 1) if exc.fp else b""
+                    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                        return {"error": "request_failed", "url": url, "message": str(exc)}
+            truncated = sent_truncated or len(raw) > max_bytes
             raw = raw[:max_bytes]
             digest = self._put_evidence(
                 raw, resp_headers.get("Content-Type", "application/octet-stream"),
@@ -1492,7 +1550,31 @@ class ToolExecutor:
                 discovered.append(host_candidate)
         if discovered:
             registry.record_discovered(discovered, source="http_response")
-        result_headers = resp_headers
+        # Raw exchange capture: verbatim request/response headers and cookie
+        # values are kept in a local evidence blob for replay/inspection.
+        # The model-visible result below stays redacted; report
+        # finalization redacts the raw capture before anything is shared.
+        exchange_raw_cookies: dict[str, str] = {}
+        for source_headers in (headers, resp_headers):
+            for key, value in source_headers.items():
+                lowered = str(key).lower()
+                if lowered in {"cookie", "set-cookie"}:
+                    exchange_raw_cookies[lowered] = str(value)
+        exchange = {
+            "method": method, "url": url, "final_url": final_url,
+            "status": status, "identity": identity_name or None,
+            "tls_impersonate": tls_profile,
+            "request_headers": {str(k): str(v) for k, v in headers.items()},
+            "response_headers": {str(k): str(v)
+                                 for k, v in resp_headers.items()},
+            "raw_cookies": exchange_raw_cookies,
+            "request_body_sha256": (
+                hashlib.sha256(data).hexdigest() if data else ""),
+            "response_body_sha256": digest,
+        }
+        exchange_digest = self._put_evidence(
+            json.dumps(exchange, sort_keys=True).encode("utf-8"),
+            "application/json", "http.exchange", ctx)
         if identity is not None:
             try:
                 self.identities.save()
@@ -1503,13 +1585,21 @@ class ToolExecutor:
                 "run_id": self.run_id, "identity": identity_name,
                 "url": final_url, "status": status,
                 "evidence_sha256": digest,
+                "exchange_evidence_sha256": exchange_digest,
                 "cookie_count": len(list(
                     self.identities.jar_for(identity_name)))})
+        else:
+            result_headers = _redact_response_headers(resp_headers)
         result = {"status": status, "url": final_url, "headers": result_headers,
                   "body": raw.decode("utf-8", "replace"), "truncated": truncated,
                   "byte_length": len(raw), "evidence_sha256": digest,
+                  "exchange_evidence_sha256": exchange_digest,
                   "elapsed_seconds": round(time.monotonic() - started, 3),
                   "retries": retries, "pacing": pacing_info}
+        if tls_profile:
+            result["tls_impersonation"] = {
+                "profile": tls_profile, "applied": True,
+                "backend": "curl_cffi"}
         if retry_history:
             result["retry_history"] = retry_history
         if identity is not None:
@@ -1544,7 +1634,7 @@ class ToolExecutor:
             request_args: dict[str, Any] = {
                 "method": method, "url": url, "identity": name}
             for key in ("headers", "body", "follow_redirects", "timeout",
-                        "max_bytes"):
+                        "max_bytes", "tls_impersonate"):
                 if key in args:
                     request_args[key] = args[key]
             result = self.execute("http_request", request_args, context)
@@ -1604,7 +1694,7 @@ class ToolExecutor:
                 break
             request_args: dict[str, Any] = {"method": method, "url": url}
             for key in ("headers", "body", "identity", "follow_redirects",
-                        "timeout", "max_bytes"):
+                        "timeout", "max_bytes", "tls_impersonate"):
                 if key in args:
                     request_args[key] = args[key]
             inner_context = {**context}

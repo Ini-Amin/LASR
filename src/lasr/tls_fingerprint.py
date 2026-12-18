@@ -1,0 +1,217 @@
+"""Optional TLS fingerprint impersonation through curl_cffi.
+
+The core runtime stays stdlib-only. When ``curl_cffi`` is installed (the
+``fingerprint`` extra) ``http_request`` can opt into a browser TLS/HTTP2
+fingerprint profile via ``tls_impersonate``. The profile controls the TLS
+ClientHello and default browser headers; the operator identification header
+is always added by the caller. ``curl_cffi`` is imported lazily so importing
+LASR never requires it.
+
+Advisory WAF candidate ordering is a clean-room schema adaptation of the
+ranked-hypothesis / fallback idea from Decepticon (Apache-2.0, ee8f895d).
+Candidate order is a hint, not proof that a profile passes a challenge.
+"""
+from __future__ import annotations
+
+import importlib.util
+import re
+from typing import Any, Callable
+from urllib.parse import urljoin, urlsplit
+
+DEFAULT_PROFILES = (
+    "chrome", "chrome_android", "firefox", "safari", "safari_ios", "edge",
+)
+_PROFILE_RE = re.compile(r"^[a-z0-9_]{2,40}$")
+_DEFAULT_CANDIDATES = ("chrome", "firefox", "safari")
+_WAF_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "akamai": ("safari", "safari_ios", "firefox", "chrome"),
+    "cloudflare": ("chrome", "firefox", "safari"),
+    "aws": ("chrome", "firefox", "safari"),
+    "imperva": ("chrome", "firefox", "safari"),
+    "datadome": ("chrome", "safari", "firefox"),
+    "f5_bigip": ("chrome", "firefox"),
+    "azure_front_door": ("chrome", "firefox", "safari"),
+}
+MAX_REDIRECTS = 5
+REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+SENSITIVE_REDIRECT_HEADERS = frozenset({"authorization", "proxy-authorization"})
+
+
+class TransportError(RuntimeError):
+    """Network failure in the optional curl_cffi transport."""
+
+
+def is_available() -> bool:
+    """True when curl_cffi can be imported in this environment."""
+    try:
+        return importlib.util.find_spec("curl_cffi") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def supported_profiles() -> tuple[str, ...]:
+    """Static aliases plus fingerprints exposed by the installed curl_cffi."""
+    profiles = list(DEFAULT_PROFILES)
+    if is_available():
+        try:
+            from typing import get_args
+            from curl_cffi.requests.impersonate import BrowserTypeLiteral
+            for item in get_args(BrowserTypeLiteral):
+                if isinstance(item, str) and item not in profiles:
+                    profiles.append(item)
+        except Exception:  # pragma: no cover - version-specific import shape
+            pass
+    return tuple(profiles)
+
+
+def normalize_impersonate(value: Any) -> str | None:
+    """Validate and normalise one impersonation profile name."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("tls_impersonate must be a string profile name")
+    profile = value.strip().lower()
+    if not profile:
+        return None
+    if not _PROFILE_RE.match(profile):
+        raise ValueError("tls_impersonate must use letters, digits and '_'")
+    if profile not in supported_profiles():
+        raise ValueError(
+            f"unknown tls_impersonate profile {profile!r}; "
+            f"supported: {', '.join(supported_profiles()[:12])}")
+    return profile
+
+
+def impersonate_candidates(vendor: Any) -> list[str]:
+    """Ordered advisory profiles for a WAF vendor; never proof of passing."""
+    name = str(vendor or "").strip().lower()
+    return list(_WAF_CANDIDATES.get(name, _DEFAULT_CANDIDATES))
+
+
+def _merge_header_items(items: Any) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    seen: dict[str, str] = {}
+    for key, value in items:
+        name = str(key)
+        lowered = name.lower()
+        if lowered in seen:
+            merged[seen[lowered]] = f"{merged[seen[lowered]]}, {value}"
+        else:
+            seen[lowered] = name
+            merged[name] = str(value)
+    return merged
+
+
+def _read_bounded(response: Any, max_bytes: int) -> tuple[bytes, bool]:
+    parts: list[bytes] = []
+    total = 0
+    for chunk in response.iter_content():
+        if not chunk:
+            continue
+        parts.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            break
+    raw = b"".join(parts)
+    return raw[:max_bytes], len(raw) > max_bytes
+
+
+def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
+                   body: bytes | None, timeout: float, max_bytes: int,
+                   follow_redirects: bool, profile: str,
+                   proxy_url: str | None = None,
+                   cookie_jar: Any = None,
+                   host_allowed: Callable[[str], bool]) -> dict[str, Any]:
+    """Perform one request (following manual in-scope redirects only).
+
+    Returns status, raw headers (duplicates joined), final URL, bounded body,
+    truncated flag and ``blocked_redirect`` metadata when a redirect target
+    was outside scope and therefore not followed.
+    """
+    try:
+        from curl_cffi import requests as curl_requests
+    except Exception as exc:  # pragma: no cover - optional dependency
+        raise TransportError(
+            "curl_cffi is not installed; install the 'fingerprint' extra") from exc
+    session = curl_requests.Session()
+    if cookie_jar is not None:
+        session.cookies.jar = cookie_jar
+    current_method = method.upper()
+    current_url = url
+    payload = body
+    current_headers = dict(headers)
+    redirected = 0
+    blocked_redirect: dict[str, str] | None = None
+    try:
+        while True:
+            kwargs: dict[str, Any] = {
+                "headers": current_headers,
+                "timeout": timeout,
+                "impersonate": profile,
+                "allow_redirects": False,
+                "stream": True,
+            }
+            if payload is not None:
+                kwargs["data"] = payload
+            if proxy_url:
+                kwargs["proxy"] = proxy_url
+            try:
+                response = session.request(current_method, current_url, **kwargs)
+            except Exception as exc:
+                raise TransportError(str(exc)) from exc
+            try:
+                status = int(response.status_code)
+                items = (response.headers.multi_items()
+                         if hasattr(response.headers, "multi_items")
+                         else response.headers.items())
+                response_headers = _merge_header_items(items)
+                location = ""
+                for item in items:
+                    if str(item[0]).lower() == "location":
+                        location = str(item[1])
+                        break
+                if (follow_redirects and status in REDIRECT_STATUSES
+                        and location and redirected < MAX_REDIRECTS):
+                    next_url = urljoin(current_url, location)
+                    next_host = (urlsplit(next_url).hostname or "").lower()
+                    if not host_allowed(next_host):
+                        blocked_redirect = {"url": next_url, "host": next_host}
+                        raw, truncated = _read_bounded(response, max_bytes)
+                        return {
+                            "status": status, "headers": response_headers,
+                            "final_url": current_url, "body": raw,
+                            "truncated": truncated,
+                            "blocked_redirect": blocked_redirect,
+                        }
+                    # Browser-like method/body transitions on redirects.
+                    if status == 303 or (
+                            status in {301, 302} and current_method == "POST"):
+                        if current_method != "HEAD":
+                            current_method = "GET"
+                        payload = None
+                    # Drop operator credentials when leaving the original host.
+                    if (urlsplit(next_url).hostname or "").lower() != (
+                            urlsplit(url).hostname or "").lower():
+                        current_headers = {
+                            key: value for key, value in current_headers.items()
+                            if key.lower() not in SENSITIVE_REDIRECT_HEADERS}
+                    current_url = next_url
+                    redirected += 1
+                    continue
+                raw, truncated = _read_bounded(response, max_bytes)
+                return {
+                    "status": status, "headers": response_headers,
+                    "final_url": current_url, "body": raw,
+                    "truncated": truncated,
+                    "blocked_redirect": blocked_redirect,
+                }
+            finally:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass

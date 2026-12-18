@@ -597,3 +597,26 @@ def test_cli_skills_and_trace_search(tmp_path):
     assert result["run_id"] == "r1"
     assert result["count"] == 1
     assert result["matches"][0]["kind"] == "finding"
+
+
+def test_skill_playbook_known_misjudgments_and_preconditions(tmp_path):
+    directory = tmp_path / "skills"
+    directory.mkdir()
+    (directory / "waf-aware.json").write_text(json.dumps({
+        "name": "waf-aware",
+        "title": "WAF-aware checks",
+        "description": "Separate WAF blocking from application behavior.",
+        "classes": ["misconfig"],
+        "preconditions": ["Confirm the response is not a cached proxy reply."],
+        "steps": ["Send a baseline request and quote the status line."],
+        "evidence": ["Quote the block page marker."],
+        "pitfalls": ["A 403/429 from a WAF is not proof the endpoint is secure."],
+    }), encoding="utf-8")
+    library = SkillLibrary.load(directory)
+    rendered = library.render("waf-aware")
+    assert "Preconditions:" in rendered
+    assert "Known misjudgments:" in rendered
+    assert "not proof the endpoint is secure" in rendered
+    catalog = {item["name"]: item for item in library.catalog()}
+    assert catalog["waf-aware"]["pitfalls"]
+    assert "Known misjudgments:" in library.render("misconfig")

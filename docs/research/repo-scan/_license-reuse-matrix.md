@@ -47,6 +47,22 @@ repo code executed), license files read at the scanned commit SHA
   concept from Decepticon `waf_detector.py`/`waf_profiles.yaml`
   (Apache-2.0, scanned commit above), independently implemented in
   `src/lasr/canary.py`; no upstream code, YAML, or vendor tables copied.
+- Optional TLS transport (`src/lasr/tls_fingerprint.py`, curl_cffi extra):
+  ordered `tls_impersonate_candidates` per vendor are LASR's own advisory
+  ordering, informed by the Decepticon profile-schema concept; no upstream
+  profile tables or fingerprint values copied. curl_cffi itself is an
+  external dependency (`fingerprint` extra), not vendored.
+- WAF evidence reconciliation (`src/lasr/waf_reconcile.py`): verdict
+  vocabulary (`corroborated`/`candidate`/`outside`/`unmatched`/
+  `unresolved`) adapted clean-room from the BaaRai reconciliation model
+  (AGPL-3.0 design concept); no upstream code copied.
+- Skill playbook `preconditions`/`pitfalls` ("known misjudgments") slots:
+  pack-anatomy concept from Plumb (Apache-2.0), independently implemented
+  in `src/lasr/skills.py`; LASR prose is original.
+- Raw HTTP capture: `http.exchange` evidence blobs and canary
+  `raw_headers`/`raw_cookies` are LASR's own local evidence schema;
+  redaction at report/export boundaries reuses LASR's existing
+  `redaction.py` finalizers.
 - API/TTDA/counterdeception concepts from ARTEX lineage (AGPL-3.0),
   independently implemented in Python; no Go/TS/prose copied.
 - OWASP Top 10 2021 / CWE / WSTG taxonomy from LASR's own deterministic

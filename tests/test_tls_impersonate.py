@@ -1,0 +1,215 @@
+"""Hermetic tests for optional curl_cffi TLS fingerprint impersonation."""
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from lasr import tls_fingerprint
+from lasr.identities import IdentityJar
+from lasr.store import EventStore
+from lasr.tools import HuntScope, ToolExecutor
+
+
+class _Lab:
+    def __init__(self):
+        self.seen: list[dict] = []
+        lab = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                lab.seen.append({"path": self.path,
+                                 "headers": dict(self.headers)})
+                if self.path == "/login":
+                    payload = b'{"ok": true}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header(
+                        "Set-Cookie",
+                        "sid=session-tls-secret; Path=/; HttpOnly")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                if self.path == "/out":
+                    self.send_response(302)
+                    self.send_header("Location", "http://evil.example.test/x")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/echo")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                payload = json.dumps({
+                    "cookie": self.headers.get("Cookie", ""),
+                    "xbb": self.headers.get("X-Bug-Bounty", ""),
+                    "ua": self.headers.get("User-Agent", ""),
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _tools(tmp_path, target, jar=None):
+    store = EventStore(tmp_path / "lasr.db")
+    tools = ToolExecutor(store=store, run_id="tls", workspace=tmp_path / "ws",
+                         scope=HuntScope.build(target), identities=jar)
+    return tools, store
+
+
+def test_tls_impersonate_uses_browser_profile_and_keeps_identify_header(tmp_path):
+    lab = _Lab()
+    try:
+        tools, store = _tools(tmp_path, lab.base)
+        result = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/echo",
+            "tls_impersonate": "chrome"}, {"role": "worker"})
+        assert result.get("error") is None, result
+        assert result["status"] == 200
+        info = result["tls_impersonation"]
+        assert info["profile"] == "chrome"
+        assert info["applied"] is True
+        assert info["backend"] == "curl_cffi"
+        seen = lab.seen[-1]["headers"]
+        assert seen["X-Bug-Bounty"] == "Ini-Amin"
+        lower = {str(key).lower(): value for key, value in seen.items()}
+        assert lower["user-agent"].startswith("Mozilla/5.0")
+        lower_names = set(lower)
+        assert "sec-ch-ua" in lower_names
+        store.close()
+    finally:
+        lab.close()
+
+
+def test_tls_impersonate_keeps_explicit_operator_user_agent(tmp_path):
+    lab = _Lab()
+    try:
+        tools, store = _tools(tmp_path, lab.base)
+        result = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/echo",
+            "headers": {"User-Agent": "OperatorAgent/1.0"},
+            "tls_impersonate": "firefox"}, {"role": "worker"})
+        assert result.get("error") is None, result
+        assert lab.seen[-1]["headers"]["User-Agent"] == "OperatorAgent/1.0"
+        assert result["tls_impersonation"]["profile"] == "firefox"
+        store.close()
+    finally:
+        lab.close()
+
+
+def test_tls_impersonate_rejects_unknown_profile_at_gate(tmp_path):
+    lab = _Lab()
+    try:
+        tools, store = _tools(tmp_path, lab.base)
+        result = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/echo",
+            "tls_impersonate": "chrome; rm -rf /"}, {"role": "worker"})
+        assert result["error"] == "unsupported_tls_impersonate", result
+        assert not lab.seen
+        store.close()
+    finally:
+        lab.close()
+
+
+def test_tls_impersonate_reports_unavailable_backend(tmp_path, monkeypatch):
+    lab = _Lab()
+    try:
+        monkeypatch.setattr(tls_fingerprint, "is_available", lambda: False)
+        tools, store = _tools(tmp_path, lab.base)
+        result = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/echo",
+            "tls_impersonate": "chrome"}, {"role": "worker"})
+        assert result["error"] == "tls_impersonation_unavailable", result
+        assert "curl_cffi" in result["message"]
+        assert not lab.seen
+        store.close()
+    finally:
+        lab.close()
+
+
+def test_tls_impersonate_session_cookie_jar_persists_and_follows_in_scope_redirect(tmp_path):
+    lab = _Lab()
+    try:
+        identities_path = tmp_path / "identities.json"
+        identities_path.write_text(json.dumps({"identities": {
+            "alice": {"headers": {"Authorization": "Bearer alice-tls-token"}}}}),
+            encoding="utf-8")
+        jar = IdentityJar.load(identities_path, jar_path=tmp_path / "jars.json")
+        tools, store = _tools(tmp_path, lab.base, jar)
+        login = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/login", "identity": "alice",
+            "tls_impersonate": "chrome"}, {"role": "worker"})
+        assert login.get("status") == 200, login
+        assert login["headers"]["Set-Cookie"] == "[REDACTED]"
+        exchange = json.loads(
+            store.get_evidence(login["exchange_evidence_sha256"]))
+        assert "session-tls-secret" in exchange["raw_cookies"]["set-cookie"]
+        who = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/echo", "identity": "alice",
+            "tls_impersonate": "chrome"}, {"role": "worker"})
+        assert "session-tls-secret" in lab.seen[-1]["headers"].get("Cookie", "")
+        assert json.loads(who["body"])["xbb"] == "Ini-Amin"
+
+        redirect = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/redirect",
+            "tls_impersonate": "chrome"}, {"role": "worker"})
+        assert redirect.get("status") == 200, redirect
+        assert redirect["url"].endswith("/echo")
+        store.close()
+    finally:
+        lab.close()
+
+
+def test_tls_impersonate_stops_out_of_scope_redirect(tmp_path):
+    lab = _Lab()
+    try:
+        tools, store = _tools(tmp_path, lab.base)
+        result = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/out",
+            "follow_redirects": True, "tls_impersonate": "chrome"},
+            {"role": "worker"})
+        assert result.get("status") == 302, result
+        assert result["url"] == lab.base + "/out"
+        events = [e for e in store.list_events(limit=100)
+                  if e.event_type == "hunt.scope_denied"]
+        assert events and events[-1].payload["error"] == "out_of_scope_redirect"
+        store.close()
+    finally:
+        lab.close()
+
+
+def test_codemode_http_request_passes_tls_impersonate(tmp_path):
+    lab = _Lab()
+    try:
+        tools, store = _tools(tmp_path, lab.base)
+        code = (
+            "import json\n"
+            "r = http_request('GET', %r, tls_impersonate='safari')\n"
+            "result = {'status': r.get('status'), 'profile': "
+            "(r.get('tls_impersonation') or {}).get('profile'), "
+            "'ua': json.loads(r['body'])['ua'] if r.get('body') else ''}\n"
+            % (lab.base + "/echo",)
+        )
+        out = tools.execute("execute_code", {"code": code}, {"role": "worker"})
+        assert out.get("result", {}).get("status") == 200, out
+        assert out["result"]["profile"] == "safari"
+        assert out["result"]["ua"].startswith("Mozilla/5.0")
+        store.close()
+    finally:
+        lab.close()
