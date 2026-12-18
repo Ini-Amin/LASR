@@ -44,7 +44,7 @@ from .observability import RunManifest
 from .leases import MutationLeaseManager
 from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
 from .policy import PolicyGate
-from .llm import LLMError
+from .llm import LLMError, is_refusal_finish_reason
 from .dashboard import ControlPlane, SteeringController
 from .proxy import RecordingProxy
 from .runtime_security import NeverList, SandboxLimits
@@ -782,8 +782,21 @@ class TeamEngine:
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
             "usage_estimated": response.usage_estimated})
+        self._note_provider_refusal(role, provider, response, intent_id)
         self._write_status()
         return response
+
+    def _note_provider_refusal(self, role: str, provider: Any, response: Any,
+                               intent_id: str | None = None) -> bool:
+        if not is_refusal_finish_reason(response.finish_reason):
+            return False
+        self.store.append("hunt.provider_refusal", {
+            "run_id": self.run_id, "role": role, "intent_id": intent_id,
+            "model": response.model or getattr(provider, "model", ""),
+            "finish_reason": response.finish_reason,
+            "content_chars": len(response.content or ""),
+            "tool_call_count": len(response.tool_calls)})
+        return True
 
     def _record_aux_call(self, role: str, provider: Any, response: Any,
                          messages: list[dict[str, Any]]) -> None:
@@ -802,6 +815,7 @@ class TeamEngine:
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
             "usage_estimated": response.usage_estimated})
+        self._note_provider_refusal(role, provider, response)
         self._write_status()
 
     def _run_reviewer(self, budget: _SharedBudget) -> None:
@@ -889,13 +903,22 @@ class TeamEngine:
             self.degrade.record("settlement_failed", "skip_settlement",
                                 result["error"])
         else:
-            content = (response.content or "").strip()
-            result = settlement_record(
-                attempted=True, status="ok" if content else "empty",
-                model=response.model or getattr(self.planner, "model", ""),
-                content=content, llm_calls=1)
-            if content:
-                summary.final_message = content[:4000]
+            if is_refusal_finish_reason(response.finish_reason):
+                result = settlement_record(
+                    attempted=True, status="refused",
+                    reason="provider_refusal",
+                    model=response.model or getattr(self.planner, "model", ""),
+                    error=("provider refused the turn "
+                           f"(finish_reason={response.finish_reason})"),
+                    llm_calls=1)
+            else:
+                content = (response.content or "").strip()
+                result = settlement_record(
+                    attempted=True, status="ok" if content else "empty",
+                    model=response.model or getattr(self.planner, "model", ""),
+                    content=content, llm_calls=1)
+                if content:
+                    summary.final_message = content[:4000]
         if result.get("attempted"):
             self._safe_append("hunt.settlement", {
                 "run_id": self.run_id, **result})
@@ -1105,13 +1128,18 @@ class TeamEngine:
                 + operator_block},
         ]
         outcome = {"added": 0, "rejected": 0, "concluded": False,
-                   "goal_proven": False, "summary": ""}
+                   "goal_proven": False, "summary": "",
+                   "provider_refused": False, "provider_refusal": ""}
         # Planner may need a few turns to emit all intents; cap at 5 per round.
         for _ in range(5):
             messages = compact_messages(messages, config.context_char_budget)
             response = self._chat("planner", self.planner, messages,
                                   PLANNER_TOOLS + self.extra_planner_tools, budget)
             messages.append(response.to_message())
+            if is_refusal_finish_reason(response.finish_reason):
+                outcome["provider_refused"] = True
+                outcome["provider_refusal"] = response.finish_reason
+                break
             if not response.tool_calls:
                 if response.content.strip() and not outcome["summary"]:
                     outcome["summary"] = response.content.strip()
@@ -1463,6 +1491,22 @@ class TeamEngine:
                 response = self._chat("worker", self.worker, messages,
                                       worker_schemas, budget, intent_id=intent.id)
                 messages.append(response.to_message())
+                if is_refusal_finish_reason(response.finish_reason):
+                    reason = ("paused: provider refused the worker turn "
+                              f"(finish_reason={response.finish_reason}); "
+                              "intent not completed")
+                    intent.status = "blocked"
+                    intent.blocked_reason = reason
+                    intent.result_summary = reason
+                    self.alerts.append(
+                        f"OPERATOR ALERT: intent '{intent.title}' {reason}")
+                    self.store.append("hunt.intent_blocked", {
+                        "run_id": self.run_id, "intent_id": intent.id,
+                        "title": intent.title, "blocked_reason": reason,
+                        "provider_refusal": response.finish_reason})
+                    intent.facts_written = self.tools.count_for_intent(intent.id)
+                    self._write_status()
+                    return
                 if not response.tool_calls:
                     intent.result_summary = response.content.strip()[:4000]
                     break
@@ -1689,6 +1733,17 @@ class TeamEngine:
                     break
                 progress_before = self._progress_count()
                 outcome = self._planner_round(budget, round_number)
+                if outcome.get("provider_refused"):
+                    finish = str(outcome.get("provider_refusal") or "")
+                    summary.status = "provider_refused"
+                    summary.error = (
+                        "provider refused the planner turn (finish_reason="
+                        f"{finish}); the run is not complete")
+                    self.alerts.append(
+                        "OPERATOR ALERT: provider refused the planner turn "
+                        f"(finish_reason={finish}); resending the same request "
+                        "unchanged is expected to be refused again")
+                    break
                 if outcome["summary"]:
                     summary.final_message = outcome["summary"]
                 summary.goal_proven = summary.goal_proven or outcome["goal_proven"]

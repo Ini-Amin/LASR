@@ -61,6 +61,19 @@ class LLMResponse:
         return message
 
 
+REFUSAL_FINISH_REASONS = frozenset({"refusal", "content_filter"})
+
+
+def is_refusal_finish_reason(reason: str | None) -> bool:
+    """True when a provider safety system declined the turn.
+
+    Anthropic-compatible endpoints return stop_reason "refusal"; OpenAI-compatible
+    endpoints return finish_reason "content_filter". A refused turn has no text
+    or tool calls, so callers must not mistake it for a normal completion.
+    """
+    return str(reason or "").strip().lower() in REFUSAL_FINISH_REASONS
+
+
 def _estimate_tokens(text: str) -> int:
     return max(1, (len(text) + 3) // 4) if text else 0
 
