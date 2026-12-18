@@ -79,6 +79,9 @@ Borrow Ultra's detector structure and Pojun's artifact traps as **input signals*
 
 ## 5. License boundaries (summary)
 
+Consolidated verified matrix across all scanned repos:
+`_license-reuse-matrix.md`.
+
 | Asset | License | Reuse rule for LASR |
 |---|---|---|
 | All Go/TS code, docs, `SKILL.md`, prompt text in the three repos | AGPL-3.0 | Re-implement clean-room in Python, or adopt AGPL/compatible boundary. Do not paste prose/code into Apache-2.0 files. |

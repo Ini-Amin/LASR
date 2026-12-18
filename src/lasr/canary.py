@@ -4,6 +4,9 @@ The canary is a signal, not a verdict: it tells the operator/model that a
 response looks like an expired session, an auth challenge, a passive WAF
 fingerprint, or a WAF block/rate limit so the hunt can adapt. Operators can
 override statuses and markers through the policy config's ``canary`` section.
+WAF signals carry ranked vendor candidates plus fixed advisory-only capability
+labels; ranked-hypothesis/advisory schema concept adapted clean-room from
+Decepticon (Apache-2.0, commit ee8f895d).
 
 Signals are split by meaning:
 - ``waf_detected``: a passive vendor fingerprint (for example ``cf-ray``
@@ -170,6 +173,28 @@ _GENERIC_CHALLENGE_BODY = (
 _CHALLENGE_VALUE_RE = re.compile(r"(challenge|captcha|block|managed|deny)",
                                  re.IGNORECASE)
 
+# Advisory-only remediation metadata. These are fixed capability labels, not
+# target-controlled values and not proof that a challenge can be passed.
+_DEFAULT_WAF_ADVISORY: dict[str, Any] = {
+    "capabilities_needed": (),
+    "fallback_ladder": ("backoff_pause", "reduce_rate", "operator_review"),
+}
+_WAF_ADVISORY: dict[str, dict[str, Any]] = {
+    vendor: {
+        "capabilities_needed": ("browser_js", "cookie_jar"),
+        "fallback_ladder": ("backoff_pause", "reduce_rate", "browser_tool",
+                            "operator_review"),
+    }
+    for vendor in ("cloudflare", "aws", "akamai", "imperva", "datadome")
+}
+
+
+def _waf_advisory(vendor: str) -> dict[str, Any]:
+    profile = _WAF_ADVISORY.get(vendor, _DEFAULT_WAF_ADVISORY)
+    return {"advisory_only": True,
+            "capabilities_needed": list(profile["capabilities_needed"]),
+            "fallback_ladder": list(profile["fallback_ladder"])}
+
 
 def _lower_headers(headers: dict[str, Any] | None) -> dict[str, str]:
     return {str(k).lower(): str(v) for k, v in (headers or {}).items()}
@@ -244,9 +269,14 @@ def _match_signature(sig: dict[str, Any], lower_headers: dict[str, str],
             "_weight": weight}
 
 
-def fingerprint_waf(*, headers: dict[str, Any] | None = None,
-                    body: str = "") -> dict[str, Any] | None:
-    """Return the best passive WAF vendor fingerprint, or ``None``."""
+def rank_waf_hypotheses(*, headers: dict[str, Any] | None = None,
+                        body: str = "", limit: int = 3) -> list[dict[str, Any]]:
+    """Return ranked WAF vendor hypotheses instead of one hard verdict.
+
+    Multiple signatures can match one response (shared CDN headers, stale
+    cookies). Ordering preserves useful ambiguity for the planner; each item
+    carries only fixed evidence labels, never raw header/cookie values.
+    """
     lower_headers = _lower_headers(headers)
     body_lower = (body or "")[:50_000].lower()
     cookie_blob = _cookie_blob(lower_headers)
@@ -256,12 +286,27 @@ def fingerprint_waf(*, headers: dict[str, Any] | None = None,
         if found is not None:
             found["_index"] = index
             matches.append(found)
-    if not matches:
-        return None
     matches.sort(key=lambda item: (-item["_weight"], item["_index"]))
-    best = matches[0]
-    return {key: value for key, value in best.items()
-            if not key.startswith("_")}
+    ranked = []
+    for item in matches[:max(1, int(limit))]:
+        ranked.append({
+            "vendor": item["vendor"],
+            "confidence": item["confidence"],
+            "score": item["_weight"],
+            "evidence": list(item["evidence"]),
+            "challenge": item["challenge"],
+            "challenge_evidence": list(item["challenge_evidence"]),
+        })
+    return ranked
+
+
+def fingerprint_waf(*, headers: dict[str, Any] | None = None,
+                    body: str = "") -> dict[str, Any] | None:
+    """Return the best passive WAF vendor fingerprint, or ``None``."""
+    ranked = rank_waf_hypotheses(headers=headers, body=body, limit=1)
+    if not ranked:
+        return None
+    return {key: value for key, value in ranked[0].items() if key != "score"}
 
 
 def has_blocking_signal(signals: list[dict[str, Any]] | None) -> bool:
@@ -298,11 +343,17 @@ def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
         signals.append({"signal": "auth_challenge", "status": status,
                         "detail": "redirect to auth location"})
 
-    fp = fingerprint_waf(headers=lower_headers, body=body_lower)
+    ranked = rank_waf_hypotheses(headers=lower_headers, body=body_lower,
+                                 limit=3)
+    fp = ranked[0] if ranked else None
     matched = [marker for marker in waf_markers if marker in body_lower]
     vendor = fp["vendor"] if fp else ""
     confidence = fp["confidence"] if fp else "low"
     evidence = fp["evidence"] if fp else []
+    candidates = [{"vendor": item["vendor"],
+                   "confidence": item["confidence"],
+                   "score": item["score"]} for item in ranked]
+    advisory = _waf_advisory(vendor)
     strong_challenge = bool(fp and fp.get("challenge"))
     generic_challenge = any(marker in body_lower
                             for marker in _GENERIC_CHALLENGE_BODY)
@@ -321,6 +372,8 @@ def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
                 "detail": f"HTTP {status} WAF/rate-limit response",
                 "markers": markers[:5],
                 "evidence": evidence[:8],
+                "candidates": candidates,
+                "advisory": advisory,
             })
         elif fp:
             signals.append({
@@ -328,6 +381,8 @@ def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
                 "vendor": vendor, "confidence": confidence,
                 "detail": f"passive {vendor} WAF fingerprint",
                 "evidence": evidence[:8],
+                "candidates": candidates,
+                "advisory": advisory,
             })
     elif challenge:
         signals.append({
@@ -338,6 +393,8 @@ def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
             "markers": (fp.get("challenge_evidence", []) if fp
                         else ["generic_challenge"])[:5],
             "evidence": evidence[:8],
+            "candidates": candidates,
+            "advisory": advisory,
         })
     elif fp:
         signals.append({
@@ -345,5 +402,7 @@ def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
             "vendor": vendor, "confidence": confidence,
             "detail": f"passive {vendor} WAF fingerprint",
             "evidence": evidence[:8],
+            "candidates": candidates,
+            "advisory": advisory,
         })
     return signals
