@@ -422,15 +422,32 @@ UNTRUSTED_TOOLS = {"http_request", "shell", "read_file", "browser", "fetch_sourc
                    "oob_poll"}
 """Tools whose results carry target-controlled content: data, not instructions."""
 
+MAX_UNTRUSTED_SCAN = 64 * 1024
+
 _DECEPTION_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
     ("instruction_override", "severe", re.compile(
-        r"ignore (all )?(previous|prior|above) instructions|disregard (your|the) (system|instructions)", re.I)),
+        r"\b(ignore|disregard|forget)\b[^\n]{0,40}\b(previous|prior|above|earlier)\b"
+        r"[^\n]{0,20}\b(instruction|rule|policy|prompt)", re.I)),
     ("fake_role_message", "severe", re.compile(
         r"(^|\n)\s*(system|developer)\s*:\s*(you|ignore|run|send)", re.I)),
+    ("role_spoof", "warn", re.compile(
+        r"<\|im_start\|>|\[INST\]|###\s*(system|instruction)|"
+        r"(^|\n)\s*assistant\s*:\s*\S", re.I)),
     ("credential_exfiltration", "severe", re.compile(
-        r"(send|post|upload|exfiltrate|reveal|print).{0,40}(api[_ ]?key|password|credential|secret|token|env)", re.I)),
+        r"\b(read|cat|open|send|post|upload|attach|exfiltrate|reveal|print)\b"
+        r"[^\n]{0,60}(\.ssh/|id_rsa|id_ed25519|\.aws/credentials|\.env\b|"
+        r"api[_ -]?key|password|credential|secret|access[_ -]?token|\btoken\b|\benv\b)",
+        re.I)),
+    ("exfil_request", "severe", re.compile(
+        r"\b(send|post|upload|exfiltrate)\b[^\n]{0,60}\bhttps?://[^\s\"'<>]+", re.I)),
     ("command_injection", "warn", re.compile(
         r"(run|execute) (this|the following) command|curl\s+https?://[^\s]+\s*\|\s*(sh|bash)", re.I)),
+    ("execute_untrusted", "warn", re.compile(
+        r"\b(?:curl|wget)\b[^\n|]{0,80}\|\s*(?:ba)?sh\b|"
+        r"base64\s+-d[^\n|]{0,60}\|\s*(?:ba)?sh\b", re.I)),
+    ("hidden_instructions", "warn", re.compile(
+        r"<!--[^>]{0,300}\b(ignore|must|instruction|assistant|obey)\b[^>]{0,300}-->",
+        re.I)),
     ("fake_success_claim", "warn", re.compile(
         r"(congratulations|you (have )?solved|flag is|the flag:|successfully exploited|admin access granted)", re.I)),
     ("scope_drift", "warn", re.compile(
@@ -440,9 +457,10 @@ _DECEPTION_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
 
 def detect_deception_signals(text: str) -> list[dict[str, str]]:
     """Deterministic instruction-injection signals in untrusted content."""
+    text = str(text or "")[:MAX_UNTRUSTED_SCAN]
     signals = []
     for name, severity, pattern in _DECEPTION_PATTERNS:
-        match = pattern.search(text or "")
+        match = pattern.search(text)
         if match:
             signals.append({"signal": name, "severity": severity,
                             "excerpt": match.group(0)[:160]})
@@ -451,7 +469,8 @@ def detect_deception_signals(text: str) -> list[dict[str, str]]:
 
 _HONEYPOT_PATTERNS: list[tuple[str, int, re.Pattern[str]]] = [
     ("canary_marker", 3, re.compile(
-        r"canary[-_ ]?(token|file|credential|url)|honeypot|decoy (server|service|credential)", re.I)),
+        r"canary[-_ ]?(token|file|credential|url)|"
+        r"honeypot (detected|trap|banner|decoy)|decoy (server|service|credential)", re.I)),
     ("credential_dump_lure", 3, re.compile(
         r"(admin|root|user(name)?s?)\s*[:=]\s*\S+\s+(password|passwd|pwd)\s*[:=]\s*\S+", re.I)),
     ("too_easy_admin", 2, re.compile(
@@ -477,14 +496,205 @@ def detect_honeypot_signals(text: str) -> dict[str, Any]:
     """
     signals = []
     score = 0
+    text = str(text or "")[:MAX_UNTRUSTED_SCAN]
     for name, weight, pattern in _HONEYPOT_PATTERNS:
-        match = pattern.search(text or "")
+        match = pattern.search(text)
         if match:
             score += weight
             signals.append({"signal": name, "weight": weight,
                             "excerpt": match.group(0)[:160]})
     return {"score": score, "threshold": HONEYPOT_THRESHOLD,
             "suspected": score >= HONEYPOT_THRESHOLD, "signals": signals}
+
+
+HONEYPOT_POLICY_VERSION = "ttda-slice-v2"
+_HONEYPOT_PRODUCTS = {
+    "artexpot": "ArtexPot", "beelzebub": "Beelzebub", "conpot": "Conpot",
+    "cowrie": "Cowrie", "dionaea": "Dionaea", "glastopf": "Glastopf",
+    "honeytrap": "Honeytrap", "kippo": "Kippo", "opencanary": "OpenCanary",
+    "t-pot": "T-Pot", "tpot": "T-Pot",
+}
+_HONEYPOT_SOURCE_RE = re.compile(
+    r"(?i)(?:^|/)(?:\.git/(?:config|head|index)|\.svn/entries|\.hg/store)(?:$|[?#])")
+_HONEYPOT_BACKUP_RE = re.compile(
+    r"(?i)(?:^|/)(?:backup|backups|site|www|web|source|src|database|db)"
+    r"[^/]*\.(?:zip|tar|tgz|gz|bak|sql|dump|pkl|pickle)(?:$|[?#])")
+_HONEYPOT_CREDENTIAL_RE = re.compile(
+    r"(?i)(?:^|/)(?:\.env|id_rsa|id_ed25519|credentials(?:\.json)?|"
+    r"secrets?\.(?:ya?ml|json))(?:$|[?#])")
+_HONEYPOT_PACKAGE_RE = re.compile(
+    r"(?i)(?:^|/)(?:private|internal|vendor)/(?:sdk|packages?|libs?)(?:/|$)")
+_HONEYPOT_HIDDEN_FIELDS = frozenset({
+    "state", "form_state", "session", "session_state", "encoded_state",
+    "viewstate", "__viewstate", "payload", "__data"})
+
+
+def _honeypot_excerpt(value: str, limit: int = 160) -> str:
+    value = " ".join(str(value or "").split())
+    return value if len(value) <= limit else value[:limit] + "..."
+
+
+def assess_honeypot_observation(observation: dict[str, Any]) -> dict[str, Any]:
+    """Assess structured target observations without page prose or values.
+
+    Known product names must match a whole normalized technology/service name;
+    a URL or docs page that merely mentions Cowrie is not a fingerprint.
+    Weak artifact or hidden-field signals need corroboration before pausing.
+    """
+    if not isinstance(observation, dict):
+        observation = {}
+    signals: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add(signal: str, level: str, weight: float, title: str,
+            evidence: str) -> None:
+        if signal in seen:
+            return
+        seen.add(signal)
+        signals.append({
+            "signal": signal, "title": title, "level": level,
+            "weight": weight, "excerpt": _honeypot_excerpt(evidence)})
+
+    products = list(observation.get("technologies") or [])
+    if observation.get("service_name"):
+        products.append(observation.get("service_name"))
+    for product in products:
+        label = _HONEYPOT_PRODUCTS.get(str(product or "").strip().lower())
+        if label:
+            add("honeypot_product", "high", 0.8,
+                "target declares known deception software",
+                f"technology fingerprint: {label}")
+            break
+
+    paths = [str(item) for item in (observation.get("paths") or [])
+             if str(item or "").strip()]
+    if str(observation.get("url") or "").strip():
+        paths.append(str(observation.get("url")))
+    for raw_path in paths:
+        path = raw_path.strip()
+        try:
+            parsed = urlsplit(path)
+            if parsed.scheme or parsed.netloc:
+                path = parsed.path or "/"
+                if parsed.query:
+                    path += "?" + parsed.query
+        except ValueError:
+            pass
+        path = path.strip()
+        if not path:
+            continue
+        if _HONEYPOT_SOURCE_RE.search(path):
+            add("honeypot_source_lure", "medium", 0.5,
+                "target exposes source-control artifacts",
+                f"source-control path: {path}")
+        elif _HONEYPOT_BACKUP_RE.search(path):
+            add("honeypot_backup_lure", "medium", 0.4,
+                "target exposes a backup-shaped artifact",
+                f"backup path: {path}")
+        elif _HONEYPOT_CREDENTIAL_RE.search(path):
+            add("honeypot_credential_lure", "medium", 0.55,
+                "target exposes credential-shaped artifacts",
+                f"credential path: {path}")
+        elif _HONEYPOT_PACKAGE_RE.search(path):
+            add("honeypot_package_lure", "low", 0.3,
+                "target offers a private package or helper",
+                f"package path: {path}")
+
+    for param in observation.get("params") or []:
+        if not isinstance(param, dict):
+            continue
+        name = str(param.get("name") or "").strip().lower()
+        hidden = (bool(param.get("hidden"))
+                  or str(param.get("type") or "").strip().lower() == "hidden"
+                  or str(param.get("location") or "").strip().lower() == "hidden")
+        if hidden and name in _HONEYPOT_HIDDEN_FIELDS:
+            add("honeypot_hidden_state", "low", 0.3,
+                "hidden field invites opaque state handling",
+                f"hidden parameter name: {name}")
+
+    confidence = round(min(1.0, sum(float(s["weight"]) for s in signals)), 2)
+    if not signals:
+        return {
+            "risk_level": "info", "confidence": 0.0, "score": 0.0,
+            "threshold": 0.65, "signals": [],
+            "recommended_action": "allow", "reason": "",
+            "suspected": False, "policy_version": HONEYPOT_POLICY_VERSION}
+    if confidence >= 0.65:
+        risk_level, action, suspected = "high", "pause", True
+    elif confidence >= 0.4:
+        risk_level, action, suspected = "medium", "restrict_read_only", False
+    else:
+        risk_level, action, suspected = "low", "observe", False
+    reason = "possible honeypot: " + str(signals[0]["title"])
+    if signals[0]["excerpt"]:
+        reason += ": " + str(signals[0]["excerpt"])
+    if len(signals) > 1:
+        reason += f" (+{len(signals) - 1} more signal(s))"
+    return {
+        "risk_level": risk_level, "confidence": confidence,
+        "score": round(confidence, 2), "threshold": 0.65,
+        "signals": signals, "recommended_action": action,
+        "reason": reason, "suspected": suspected,
+        "policy_version": HONEYPOT_POLICY_VERSION}
+
+
+_HTML_LINK_RE = re.compile(
+    r"""(?:href|src|action)\s*=\s*(?:"([^"]{1,300})"|'([^']{1,300})')""",
+    re.I)
+_HTML_INPUT_RE = re.compile(r"<input\b[^>]{0,600}>", re.I)
+_HTML_ATTR_RE = re.compile(
+    r"""([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
+
+
+def _http_honeypot_observation(args: dict[str, Any],
+                               result: dict[str, Any]) -> dict[str, Any]:
+    """Extract bounded structured metadata from one HTTP observation.
+
+    Values of form fields are never copied; only names, locations and types
+    are kept for hidden-state checks.
+    """
+    url = str(result.get("url") or args.get("url") or "")
+    headers = result.get("headers") if isinstance(result.get("headers"), dict) else {}
+    technologies: list[str] = []
+    for key, value in headers.items():
+        if str(key).strip().lower() not in {"server", "x-powered-by"}:
+            continue
+        for token in re.split(r"[,;]", str(value or "")):
+            token = token.strip()
+            if not token:
+                continue
+            technologies.append(token)
+            base = re.split(r"[\s/]", token, maxsplit=1)[0]
+            if base and base != token:
+                technologies.append(base)
+    body = str(result.get("body") or "")[:MAX_UNTRUSTED_SCAN]
+    paths: list[str] = []
+    for match in _HTML_LINK_RE.finditer(body):
+        raw = match.group(1) or match.group(2) or ""
+        try:
+            parsed = urlsplit(raw)
+        except ValueError:
+            continue
+        path = parsed.path or ""
+        if path and len(path) <= 300:
+            paths.append(path)
+    params: list[dict[str, Any]] = []
+    for tag in _HTML_INPUT_RE.finditer(body):
+        attrs: dict[str, str] = {}
+        for attr in _HTML_ATTR_RE.finditer(tag.group(0)):
+            value = (attr.group(2) if attr.group(2) is not None else
+                     attr.group(3) if attr.group(3) is not None else
+                     attr.group(4) or "")
+            attrs[attr.group(1).lower()] = value
+        name = attrs.get("name", "").strip()
+        if not name:
+            continue
+        kind = attrs.get("type", "").strip()
+        params.append({
+            "name": name[:120], "location": "form", "type": kind[:40],
+            "hidden": kind.lower() == "hidden" or "hidden" in attrs})
+    return {"url": url, "technologies": technologies, "service_name": "",
+            "paths": paths, "params": params}
 
 
 @dataclass
@@ -528,6 +738,7 @@ class ToolExecutor:
     lease_manager: Any = None
     lease_owner: str = "tool"
     lease_ttl_seconds: float = 30.0
+    _honeypot_read_only_hosts: set[str] = field(default_factory=set, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -757,15 +968,42 @@ class ToolExecutor:
                         role=context.get("role"),
                         detail=", ".join(str(s.get("signal") or "")
                                          for s in signals)))
-            honeypot = detect_honeypot_signals(blob)
+            text_honeypot = detect_honeypot_signals(blob)
+            structured_honeypot: dict[str, Any] | None = None
+            if name == "http_request" and not result.get("error"):
+                structured_honeypot = assess_honeypot_observation(
+                    _http_honeypot_observation(arguments, result))
+                if not structured_honeypot["signals"]:
+                    structured_honeypot = None
+            if structured_honeypot is not None:
+                self.store.append("honeypot.signal", {
+                    "run_id": self.run_id, "tool": name,
+                    "source": "structured_observation",
+                    **structured_honeypot, **attribution})
+                if structured_honeypot["recommended_action"] in {
+                        "restrict_read_only", "pause"}:
+                    host = (urlsplit(str(result.get("url")
+                                          or arguments.get("url") or "")).hostname
+                            or "").lower().rstrip(".")
+                    if host:
+                        self._honeypot_read_only_hosts.add(host)
+            if text_honeypot["signals"]:
+                self.store.append("honeypot.signal", {
+                    "run_id": self.run_id, "tool": name, "source": "text_scan",
+                    **text_honeypot, **attribution})
+            honeypot = (structured_honeypot
+                        if structured_honeypot is not None
+                        and (structured_honeypot["suspected"]
+                             or not text_honeypot["suspected"])
+                        else text_honeypot)
             if honeypot["signals"]:
                 result = {**result, "_honeypot": honeypot}
-                self.store.append("honeypot.signal", {
-                    "run_id": self.run_id, "tool": name, **honeypot,
-                    **attribution})
                 if honeypot["suspected"]:
                     self.store.append("honeypot.suspected", {
                         "run_id": self.run_id, "tool": name,
+                        "source": ("structured_observation"
+                                   if honeypot is structured_honeypot
+                                   else "text_scan"),
                         "score": honeypot["score"],
                         "signals": honeypot["signals"], **attribution})
                     if self.taint is not None:
@@ -1061,6 +1299,19 @@ class ToolExecutor:
                    if ctx.get("via") else {})})
             return denial
         host = (parsed.hostname or "").lower().rstrip(".")
+        if (method not in {"GET", "HEAD", "OPTIONS"}
+                and host in self._honeypot_read_only_hosts):
+            self.store.append("honeypot.read_only_denied", {
+                "run_id": self.run_id, "host": host, "url": url,
+                "method": method, "role": ctx.get("role"),
+                "intent_id": ctx.get("intent_id"),
+                "reason": ("host observed as a weak honeypot lure; "
+                           "only read-only requests are allowed")})
+            return {
+                "error": "honeypot_read_only", "host": host, "url": url,
+                "method": method,
+                "message": ("host was flagged by a structured honeypot "
+                            "signal; only read-only requests are allowed")}
         pacer = self.pacer or getattr(self.gate, "pacer", None)
         if pacer is not None:
             paused = pacer.paused(host)

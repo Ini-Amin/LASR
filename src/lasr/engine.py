@@ -24,7 +24,7 @@ from .delivery import finalize_delivery
 from .identities import IdentityJar
 from .knowledge import SourceIndex
 from .leases import MutationLeaseManager
-from .llm import LLMError
+from .llm import LLMError, is_refusal_finish_reason
 from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           DiskBudget, PriceTable, UsageTracker,
                           UsageTrackingProvider, provider_health,
@@ -722,6 +722,13 @@ class HuntEngine:
         response = provider.chat(messages, tools)
         self._record_call(role, provider, response, step=step,
                           tool_calls=tool_calls)
+        if is_refusal_finish_reason(response.finish_reason):
+            self.store.append("hunt.provider_refusal", {
+                "run_id": self.run_id, "role": role, "step": step,
+                "model": response.model or getattr(provider, "model", ""),
+                "finish_reason": response.finish_reason,
+                "content_chars": len(response.content or ""),
+                "tool_call_count": len(response.tool_calls)})
         return response
 
     def _aux_on_call(self, summary: HuntSummary, role: str, provider: Any,
@@ -811,13 +818,22 @@ class HuntEngine:
             summary.output_tokens += response.output_tokens
             summary.usage_estimated = (summary.usage_estimated
                                        or response.usage_estimated)
-            content = (response.content or "").strip()
-            result = settlement_record(
-                attempted=True, status="ok" if content else "empty",
-                model=response.model or getattr(self.provider, "model", ""),
-                content=content, llm_calls=1)
-            if content:
-                summary.final_message = content[:4000]
+            if is_refusal_finish_reason(response.finish_reason):
+                result = settlement_record(
+                    attempted=True, status="refused",
+                    reason="provider_refusal",
+                    model=response.model or getattr(self.provider, "model", ""),
+                    error=("provider refused the turn "
+                           f"(finish_reason={response.finish_reason})"),
+                    llm_calls=1)
+            else:
+                content = (response.content or "").strip()
+                result = settlement_record(
+                    attempted=True, status="ok" if content else "empty",
+                    model=response.model or getattr(self.provider, "model", ""),
+                    content=content, llm_calls=1)
+                if content:
+                    summary.final_message = content[:4000]
         self._safe_append("hunt.settlement", {"run_id": self.run_id, **result})
         return result
 
@@ -950,6 +966,18 @@ class HuntEngine:
                 self._safe_append("hunt.message", {
                     "run_id": self.run_id,
                     "message": redact_value(response.to_message())})
+                if is_refusal_finish_reason(response.finish_reason):
+                    summary.status = "provider_refused"
+                    summary.error = (
+                        "provider refused the turn (finish_reason="
+                        f"{response.finish_reason}); the run is not complete")
+                    summary.final_message = response.content or ""
+                    self.alerts.append(
+                        "OPERATOR ALERT: provider refused the model turn "
+                        f"(finish_reason={response.finish_reason}); resending "
+                        "the same request unchanged is expected to be refused "
+                        "again")
+                    break
                 if not response.tool_calls:
                     summary.status = "finished"
                     summary.final_message = response.content

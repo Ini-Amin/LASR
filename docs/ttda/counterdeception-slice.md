@@ -14,9 +14,11 @@ scope. Uncertainty pauses the intent.
   `_untrusted` and are wrapped in model context as target-controlled data,
   not instructions. Planner and worker prompts state the rule.
 - Instruction-injection signals (`deception.signal` events): instruction
-  override, fake system/developer messages, credential exfiltration asks
-  (severe), command injection, fake success/flag claims, scope drift
-  (warn). Severe signals pause the intent (`blocked` + blocked_reason).
+  override, fake system/developer messages, credential exfiltration asks,
+  exfiltration-to-URL asks (severe), role spoofing, command injection,
+  untrusted `curl | bash` execution, hidden HTML comments, fake
+  success/flag claims, scope drift (warn). Severe signals pause the intent
+  (`blocked` + blocked_reason). Scans are bounded to the first 64 KiB.
 - Honeypot/decoy detector (`honeypot.signal`, `honeypot.suspected`):
   scored indicators over each observation: canary markers, credential
   dump lures, too-easy unauthenticated admin, planted flags, credential
@@ -24,6 +26,23 @@ scope. Uncertainty pauses the intent.
   On suspected: intent paused, findings from that intent quarantined as
   `suspected_decoy`, operator alert in summary and live status, no further
   interaction with the asset from that intent.
+- Structured observation assessment (ARTEX-Ultra policy concept): each
+  HTTP observation yields normalized `Server`/`X-Powered-By` product
+  names, link/redirect paths, and form parameter names/types (never
+  hidden-field values). Known deception products (Cowrie, OpenCanary,
+  T-Pot, etc.) pause as high confidence; weak in-path lures (source
+  control, backup/credential/package paths) and hidden-state field names
+  are scored separately. Medium signals restrict the host to read-only
+  requests (`honeypot.read_only_denied`); low signals are observe-only.
+  Page prose that merely mentions "honeypot" or "Cowrie" is not a
+  fingerprint.
+- Provider refusal handling: `finish_reason` values `refusal` and
+  `content_filter` are recorded as `hunt.provider_refusal` events and are
+  never mistaken for a normal empty completion. Single mode ends with
+  `provider_refused` and a `refused` settlement; a planner refusal stops
+  the team run, and a worker refusal blocks that intent instead of marking
+  it done. An operator alert warns that resending the same request is
+  likely to be refused again.
 - Credential isolation: shell subprocess env strips `*_KEY`, `*_TOKEN`,
   `*_SECRET`, `*_PASSWORD`, `*_CREDENTIAL*`, and `LASR_LLM_API_KEY`.
   Tool arguments containing an operator secret value verbatim are blocked
