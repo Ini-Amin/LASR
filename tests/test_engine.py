@@ -219,6 +219,18 @@ def test_provider_reasoning_effort_from_env_and_param(monkeypatch):
     assert "reasoning" not in bodies[-1]
 
 
+def test_provider_requests_non_streaming_json():
+    bodies = []
+
+    def transport(url, headers, body, timeout):
+        bodies.append(json.loads(body))
+        return 200, {}, _ok_payload()
+
+    provider = OpenAICompatibleProvider(model="m", transport=transport)
+    provider.chat([{"role": "user", "content": "hi"}])
+    assert bodies[-1]["stream"] is False
+
+
 def test_provider_retries_429_honoring_retry_after():
     attempts, sleeps = [], []
 
