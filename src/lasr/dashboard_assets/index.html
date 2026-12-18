@@ -345,29 +345,61 @@
         </div>
       </div>
     </div>
-    <dialog id="sessions-dialog" aria-labelledby="sessions-title">
-      <div class="dialog-head">
+    <dialog id="sessions-dialog" class="archive" aria-labelledby="sessions-title">
+      <div class="archive-title">
         <div>
-          <span class="eyebrow">PICK UP WHERE YOU LEFT OFF</span>
+          <span class="archive-kicker">LASR / Library</span>
           <h2 id="sessions-title">Session history</h2>
         </div>
-        <button
-          class="icon-button"
-          data-close
-          aria-label="Close session history"
-        >
-          ×
-        </button>
+        <button class="icon-button" data-close aria-label="Close session history">×</button>
       </div>
-      <label class="search dialog-search"
-        ><span data-icon="search"></span
-        ><input
-          id="session-search"
-          type="search"
-          placeholder="Find a session…"
-          aria-label="Search session history"
-      /></label>
-      <div id="sessions-list"></div>
+      <div class="archive-tools">
+        <label class="search">
+          <span data-icon="search"></span>
+          <input id="session-search" type="search" placeholder="Search…"
+            aria-label="Search session history" maxlength="200" autofocus />
+        </label>
+        <select id="history-size" aria-label="Sessions per page">
+          <option value="5">5 per page</option>
+          <option value="10">10 per page</option>
+          <option value="20">20 per page</option>
+        </select>
+      </div>
+      <div id="history-range" class="archive-meta" role="status"></div>
+      <div id="sessions-list" tabindex="0" aria-label="Saved sessions" role="region"></div>
+      <nav class="archive-pager" aria-label="History pages">
+        <button id="history-prev" class="arc-action">Previous</button>
+        <span id="history-page"></span>
+        <button id="history-next" class="arc-action">Next</button>
+      </nav>
+      <div class="archive-footer">
+        <div class="arc-selection">
+          <span id="history-selection" role="status">Select two saved reports</span>
+          <button class="text-button" id="history-clear" hidden>Clear</button>
+        </div>
+        <button class="arc-action arc-primary" id="history-compare" disabled>Compare</button>
+      </div>
+    </dialog>
+    <dialog id="report-dialog" class="archive" aria-labelledby="report-title">
+      <div class="archive-title">
+        <div>
+          <span class="archive-kicker">LASR / Saved reports</span>
+          <h2 id="report-title" tabindex="-1">Report summary</h2>
+        </div>
+        <button class="icon-button" data-close aria-label="Close report">×</button>
+      </div>
+      <div id="report-body" role="region" aria-label="Saved report details" tabindex="0"></div>
+      <div class="archive-footer" id="report-download" hidden>
+        <button class="arc-action" id="report-swap">Swap A / B</button>
+        <div class="arc-download">
+          <select id="report-format" aria-label="Export format">
+            <option value="txt">Text (.txt)</option>
+            <option value="json">JSON (.json)</option>
+          </select>
+          <button class="arc-action arc-primary" id="report-export">Export</button>
+        </div>
+      </div>
+      <div id="export-result" role="status"></div>
     </dialog>
     <dialog id="team-dialog" aria-labelledby="team-title">
       <div class="dialog-head">
