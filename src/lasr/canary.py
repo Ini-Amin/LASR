@@ -1,23 +1,274 @@
 """Deterministic auth-challenge and WAF/rate-limit canary detection.
 
 The canary is a signal, not a verdict: it tells the operator/model that a
-response looks like an expired session, an auth challenge, or a WAF/rate
-limit so the hunt can adapt. Operators can override statuses and markers
-through the policy config's ``canary`` section.
+response looks like an expired session, an auth challenge, a passive WAF
+fingerprint, or a WAF block/rate limit so the hunt can adapt. Operators can
+override statuses and markers through the policy config's ``canary`` section.
+
+Signals are split by meaning:
+- ``waf_detected``: a passive vendor fingerprint (for example ``cf-ray``
+  on a 200 page). Recorded as metadata; it never pauses a host.
+- ``waf_blocking``: a challenge/block/rate-limit response, including
+  vendor challenge pages served with 200. This feeds pacing backoff/pause
+  and marks the frontier cell as WAF-blocked instead of app-403-blocked.
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 DEFAULT_AUTH_STATUSES = (401, 407)
 DEFAULT_WAF_STATUSES = (403, 429, 503)
 DEFAULT_WAF_MARKERS = (
     "captcha", "cloudflare", "web application firewall", "request blocked",
-    "access denied", "rate limit", "too many requests", "challenge required",
-    "attention required",
+    "rate limit", "too many requests", "challenge required",
+    "attention required", "just a moment...", "checking your browser",
+    "incapsula incident", "sucuri website firewall", "modsecurity",
+    "requested url was rejected", "verify you are human",
 )
 AUTH_REDIRECT_MARKERS = ("login", "signin", "sign-in", "auth")
-WAF_HEADERS = ("cf-mitigated", "x-waf", "x-sucuri-id", "x-cdn")
+WAF_HEADERS = ("cf-mitigated", "x-waf", "x-sucuri-id", "x-cdn",
+               "x-amzn-waf-action", "x-iinfo", "x-wa-info", "x-datadome",
+               "x-azure-ref")
+
+# Vendor signature table. Header/cookie names and static marker strings are
+# recorded as evidence; cookie values and header values are never stored.
+_WAF_SIGNATURES: tuple[dict[str, Any], ...] = (
+    {
+        "vendor": "cloudflare",
+        "headers": ("cf-ray", "cf-mitigated"),
+        "header_values": (("server", "cloudflare"),),
+        "cookies": ("__cf_bm", "cf_clearance", "__cf_chl_", "cf_chl_"),
+        "body": ("just a moment...", "attention required! | cloudflare",
+                 "checking your browser before accessing",
+                 "cf-browser-verification", "challenge-platform",
+                 "cloudflare ray id"),
+        "challenge_headers": ("cf-mitigated",),
+        "challenge_header_values": (("cf-mitigated", ("challenge", "block")),),
+        "challenge_body": ("just a moment...", "checking your browser before accessing",
+                           "cf-browser-verification", "__cf_chl",
+                           "challenge-platform", "attention required! | cloudflare",
+                           "attention required"),
+    },
+    {
+        "vendor": "aws",
+        "headers": ("x-amzn-waf-action", "x-amz-cf-id", "x-amz-cf-pop"),
+        "header_values": (("server", "cloudfront"), ("via", "cloudfront")),
+        "cookies": ("aws-waf-token",),
+        "body": ("aws-waf-token", "verify you are human",
+                 "request could not be satisfied"),
+        "challenge_headers": ("x-amzn-waf-action",),
+        "challenge_header_values": (
+            ("x-amzn-waf-action", ("challenge", "captcha", "block")),),
+        "challenge_body": ("aws-waf-token", "verify you are human"),
+    },
+    {
+        "vendor": "akamai",
+        "headers": ("akamai-grn", "x-akamai-request-id",
+                    "x-akamai-transformed", "x-akamai-session-id"),
+        "header_values": (("server", "akamaighost"),),
+        "cookies": ("_abck", "bm_sz", "ak_bmsc"),
+        "body": ("akamai bot manager", "reference #18."),
+        "challenge_headers": (),
+        "challenge_header_values": (),
+        "challenge_body": ("akamai bot manager",),
+    },
+    {
+        "vendor": "imperva",
+        "headers": ("x-iinfo",),
+        "header_values": (("x-cdn", "imperva"), ("server", "imperva")),
+        "cookies": ("visid_incap_", "incap_ses_", "nlbi_", "___utmvc"),
+        "body": ("incapsula incident", "_incapsula_resource",
+                 "request unsuccessful. incapsula"),
+        "challenge_headers": (),
+        "challenge_header_values": (),
+        "challenge_body": ("incapsula incident", "_incapsula_resource",
+                           "request unsuccessful. incapsula"),
+    },
+    {
+        "vendor": "sucuri",
+        "headers": ("x-sucuri-id", "x-sucuri-cache", "x-sucuri-block"),
+        "header_values": (("server", "sucuri"),),
+        "cookies": (),
+        "body": ("sucuri website firewall", "access denied - sucuri",
+                 "sucuri cloudproxy"),
+        "challenge_headers": ("x-sucuri-block",),
+        "challenge_header_values": (),
+        "challenge_body": ("sucuri website firewall",),
+    },
+    {
+        "vendor": "f5_bigip",
+        "headers": ("x-wa-info",),
+        "header_values": (("server", "big-ip"), ("server", "bigip")),
+        "cookies": ("bigipserver",),
+        "body": ("the requested url was rejected",
+                 "please consult with your administrator", "big-ip asm"),
+        "challenge_headers": (),
+        "challenge_header_values": (),
+        "challenge_body": ("the requested url was rejected",
+                           "please consult with your administrator"),
+    },
+    {
+        "vendor": "fastly",
+        "headers": ("x-fastly-request-id", "fastly-debug-digest"),
+        "header_values": (("x-served-by", "cache-"), ("x-cache", "fastly")),
+        "cookies": (),
+        "body": ("fastly error", "fastly.com"),
+        "challenge_headers": (),
+        "challenge_header_values": (),
+        "challenge_body": (),
+    },
+    {
+        "vendor": "modsecurity",
+        "headers": ("x-mod-security",),
+        "header_values": (("server", "mod_security"),),
+        "cookies": (),
+        "body": ("modsecurity", "mod_security"),
+        "challenge_headers": (),
+        "challenge_header_values": (),
+        "challenge_body": ("modsecurity", "mod_security"),
+    },
+    {
+        "vendor": "azure_front_door",
+        "headers": ("x-azure-ref", "x-azure-fdid", "x-fd-healthprobe",
+                    "x-azure-clientip"),
+        "header_values": (),
+        "cookies": (),
+        "body": ("azure front door",),
+        "challenge_headers": (),
+        "challenge_header_values": (),
+        "challenge_body": (),
+    },
+    {
+        "vendor": "datadome",
+        "headers": ("x-datadome", "x-dd-b", "x-datadome-cid",
+                    "x-datadome-captcha"),
+        "header_values": (),
+        "cookies": ("datadome", "dd_s", "dd_cookie_test_"),
+        "body": ("captcha-delivery.com", "datadome"),
+        "challenge_headers": ("x-datadome-captcha",),
+        "challenge_header_values": (("x-datadome", ("block", "captcha")),),
+        "challenge_body": ("captcha-delivery.com",),
+    },
+    {
+        "vendor": "wordfence",
+        "headers": (),
+        "header_values": (),
+        "cookies": ("wfvt_",),
+        "body": ("wordfence", "generated by wordfence"),
+        "challenge_headers": (),
+        "challenge_header_values": (),
+        "challenge_body": ("generated by wordfence",),
+    },
+)
+
+_GENERIC_CHALLENGE_BODY = (
+    "verify you are human", "checking your browser before accessing",
+    "please stand by, while we are checking your browser",
+    "enable javascript and cookies to continue",
+)
+_CHALLENGE_VALUE_RE = re.compile(r"(challenge|captcha|block|managed|deny)",
+                                 re.IGNORECASE)
+
+
+def _lower_headers(headers: dict[str, Any] | None) -> dict[str, str]:
+    return {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+
+
+def _cookie_blob(lower_headers: dict[str, str]) -> str:
+    return " ; ".join(lower_headers.get(name, "")
+                      for name in ("set-cookie", "cookie")).lower()
+
+
+def _cookie_present(blob: str, prefix: str) -> bool:
+    if not blob:
+        return False
+    for part in re.split(r"[;,]\s*", blob):
+        name = part.split("=", 1)[0].strip()
+        if name.startswith(prefix.lower()):
+            return True
+    return False
+
+
+def _match_signature(sig: dict[str, Any], lower_headers: dict[str, str],
+                     body_lower: str, cookie_blob: str) -> dict[str, Any] | None:
+    evidence: list[str] = []
+    weight = 0
+    challenge_evidence: list[str] = []
+    for name in sig.get("headers", ()):
+        if name in lower_headers:
+            evidence.append(f"header:{name}")
+            weight += 3
+    for name, needle in sig.get("header_values", ()):
+        value = lower_headers.get(name, "").lower()
+        if needle in value:
+            evidence.append(f"header:{name}={needle}")
+            weight += 3
+    for prefix in sig.get("cookies", ()):
+        if _cookie_present(cookie_blob, prefix):
+            evidence.append(f"cookie:{prefix}")
+            weight += 2
+    for marker in sig.get("body", ()):
+        if marker in body_lower:
+            evidence.append(f"body:{marker}")
+            weight += 1
+    if not evidence:
+        return None
+    for name in sig.get("challenge_headers", ()):
+        value = lower_headers.get(name, "")
+        matched = _CHALLENGE_VALUE_RE.search(value) if value else None
+        if matched:
+            # Record only the matched keyword category (a fixed alternation
+            # word), never the raw target-controlled header value.
+            challenge_evidence.append(
+                f"header:{name}={matched.group(1).lower()}")
+        elif name in {"x-sucuri-block", "x-datadome-captcha"} and name in lower_headers:
+            challenge_evidence.append(f"header:{name}")
+    for name, values in sig.get("challenge_header_values", ()):
+        value = lower_headers.get(name, "").lower()
+        if any(item in value for item in values):
+            challenge_evidence.append(f"header:{name}")
+    for marker in sig.get("challenge_body", ()):
+        if marker in body_lower:
+            challenge_evidence.append(f"body:{marker}")
+    if weight >= 4:
+        confidence = "high"
+    elif weight >= 2:
+        confidence = "medium"
+    else:
+        confidence = "low"
+    return {"vendor": sig["vendor"], "confidence": confidence,
+            "evidence": evidence[:10],
+            "challenge": bool(challenge_evidence),
+            "challenge_evidence": challenge_evidence[:6],
+            "_weight": weight}
+
+
+def fingerprint_waf(*, headers: dict[str, Any] | None = None,
+                    body: str = "") -> dict[str, Any] | None:
+    """Return the best passive WAF vendor fingerprint, or ``None``."""
+    lower_headers = _lower_headers(headers)
+    body_lower = (body or "")[:50_000].lower()
+    cookie_blob = _cookie_blob(lower_headers)
+    matches = []
+    for index, sig in enumerate(_WAF_SIGNATURES):
+        found = _match_signature(sig, lower_headers, body_lower, cookie_blob)
+        if found is not None:
+            found["_index"] = index
+            matches.append(found)
+    if not matches:
+        return None
+    matches.sort(key=lambda item: (-item["_weight"], item["_index"]))
+    best = matches[0]
+    return {key: value for key, value in best.items()
+            if not key.startswith("_")}
+
+
+def has_blocking_signal(signals: list[dict[str, Any]] | None) -> bool:
+    """True when a canary signal should feed backoff/pause or block dedupe."""
+    return any(str(item.get("signal") or "")
+               in {"waf_blocking", "waf_or_rate_limit", "auth_challenge"}
+               for item in (signals or []))
 
 
 def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
@@ -30,7 +281,7 @@ def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
         "waf_statuses", DEFAULT_WAF_STATUSES)}
     waf_markers = [str(m).lower() for m in cfg.get(
         "waf_markers", DEFAULT_WAF_MARKERS)]
-    lower_headers = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    lower_headers = _lower_headers(headers)
     location = lower_headers.get("location", "")
     body_lower = (body or "")[:20_000].lower()
     signals: list[dict[str, Any]] = []
@@ -42,19 +293,57 @@ def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
                         "detail": "WWW-Authenticate header present"})
     elif status in {301, 302, 303, 307, 308} and any(
             marker in location.lower() for marker in AUTH_REDIRECT_MARKERS):
+        # Never copy the Location value into signal metadata: redirect
+        # targets routinely carry tokens/codes in the query string.
         signals.append({"signal": "auth_challenge", "status": status,
-                        "detail": f"redirect to auth location {location[:200]}"})
+                        "detail": "redirect to auth location"})
+
+    fp = fingerprint_waf(headers=lower_headers, body=body_lower)
+    matched = [marker for marker in waf_markers if marker in body_lower]
+    vendor = fp["vendor"] if fp else ""
+    confidence = fp["confidence"] if fp else "low"
+    evidence = fp["evidence"] if fp else []
+    strong_challenge = bool(fp and fp.get("challenge"))
+    generic_challenge = any(marker in body_lower
+                            for marker in _GENERIC_CHALLENGE_BODY)
+    challenge = strong_challenge or generic_challenge
     if status in waf_statuses:
-        matched = [marker for marker in waf_markers if marker in body_lower]
-        waf_header = any(key in lower_headers for key in WAF_HEADERS)
-        if status == 429 or matched or waf_header:
-            signals.append({"signal": "waf_or_rate_limit", "status": status,
-                            "detail": f"HTTP {status} WAF/rate-limit response",
-                            "markers": matched[:5]})
-    elif status == 200 and any(marker in body_lower for marker in (
-            "captcha", "cloudflare", "challenge required")):
-        signals.append({"signal": "waf_or_rate_limit", "status": status,
-                        "detail": "WAF challenge markers in body",
-                        "markers": [marker for marker in waf_markers
-                                    if marker in body_lower][:5]})
+        blocking = (status == 429 or challenge or bool(matched))
+        if blocking:
+            markers = list(matched)
+            if challenge and not markers:
+                markers = list(fp.get("challenge_evidence", [])
+                               if fp else ["challenge"])
+            signals.append({
+                "signal": "waf_blocking", "status": status,
+                "vendor": vendor,
+                "confidence": confidence if vendor else "low",
+                "detail": f"HTTP {status} WAF/rate-limit response",
+                "markers": markers[:5],
+                "evidence": evidence[:8],
+            })
+        elif fp:
+            signals.append({
+                "signal": "waf_detected", "status": status,
+                "vendor": vendor, "confidence": confidence,
+                "detail": f"passive {vendor} WAF fingerprint",
+                "evidence": evidence[:8],
+            })
+    elif challenge:
+        signals.append({
+            "signal": "waf_blocking", "status": status,
+            "vendor": vendor,
+            "confidence": confidence if vendor else "low",
+            "detail": "WAF challenge page served without a block status",
+            "markers": (fp.get("challenge_evidence", []) if fp
+                        else ["generic_challenge"])[:5],
+            "evidence": evidence[:8],
+        })
+    elif fp:
+        signals.append({
+            "signal": "waf_detected", "status": status,
+            "vendor": vendor, "confidence": confidence,
+            "detail": f"passive {vendor} WAF fingerprint",
+            "evidence": evidence[:8],
+        })
     return signals

@@ -177,13 +177,15 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
             found = {"endpoint": row, "identity": identity,
                      "vuln_class": vuln_class, "verdict": "untested",
                      "evidence_sha256": "", "intent_ids": [],
-                     "finding_ids": []}
+                     "finding_ids": [], "blocked_by": "",
+                     "waf_vendor": ""}
             cells[key] = found
         return found
 
     def mark(row: str, identity: str, vuln_class: str, verdict: str, *,
              intent_id: str = "", finding_id: str = "",
-             evidence_sha256: str = "") -> None:
+             evidence_sha256: str = "", blocked_by: str = "",
+             waf_vendor: str = "") -> None:
         if not row or vuln_class not in TEST_CLASSES:
             return
         target = cell(row, identity, vuln_class)
@@ -193,6 +195,13 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
             pass
         else:
             target["verdict"] = verdict
+        if verdict == "blocked":
+            target["blocked_by"] = blocked_by or target.get("blocked_by", "")
+            if waf_vendor:
+                target["waf_vendor"] = waf_vendor
+        elif verdict == "tested":
+            target["blocked_by"] = ""
+            target["waf_vendor"] = ""
         if evidence_sha256 and not target["evidence_sha256"]:
             target["evidence_sha256"] = evidence_sha256
         if intent_id and intent_id not in target["intent_ids"]:
@@ -268,10 +277,25 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
                 call_identities = ["anonymous"]
             error = str(result.get("error") or "")
             status_value = result.get("status")
+            canary = result.get("_canary") or []
+            waf_blocking = any(
+                isinstance(signal, dict)
+                and str(signal.get("signal") or "")
+                in {"waf_blocking", "waf_or_rate_limit"}
+                for signal in canary)
+            waf_vendor = next((str(signal.get("vendor") or "")
+                               for signal in canary
+                               if isinstance(signal, dict)
+                               and str(signal.get("signal") or "")
+                               in {"waf_blocking", "waf_or_rate_limit"}
+                               and signal.get("vendor")), "")
+            blocked_by = ""
             if error in _DENIED_ERRORS or (
                     isinstance(status_value, int)
                     and status_value in _BLOCKED_STATUSES):
                 verdict = "blocked"
+                blocked_by = ("waf" if waf_blocking else
+                              ("policy" if error in _DENIED_ERRORS else "app"))
             elif error:
                 # A timeout or transport error observed no endpoint verdict;
                 # leave the cell untested instead of closing it as covered.
@@ -301,7 +325,9 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
                         mark(row, identity, vuln_class, verdict,
                              intent_id=intent_id,
                              evidence_sha256=str(
-                                 result.get("evidence_sha256") or ""))
+                                 result.get("evidence_sha256") or ""),
+                             blocked_by=blocked_by,
+                             waf_vendor=waf_vendor if blocked_by == "waf" else "")
         elif etype in {"hunt.finding", "hunt.finding_upgraded"}:
             identity = str(payload.get("identity")
                            or payload.get("caller_privilege")
@@ -350,7 +376,10 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
         "classes": list(TEST_CLASSES),
         "counts": {**counts, "total": total, "covered": covered,
                    "coverage_ratio": round(covered / total, 4) if total else 0.0,
-                   "actionable": len(actionable)},
+                   "actionable": len(actionable),
+                   "waf_blocked": sum(
+                       1 for data in cells.values()
+                       if data.get("blocked_by") == "waf")},
         "saturated": bool(total and not actionable),
         "universal_coverage": bool(total and not actionable),
         "open": bool(actionable),

@@ -209,15 +209,15 @@ def test_canary_detects_auth_and_waf_responses(tmp_path):
                    for s in redirect.get("_canary", [])), redirect
         waf = tools.execute("http_request", {
             "method": "GET", "url": lab.base + "/waf"}, {"role": "worker"})
-        assert any(s["signal"] == "waf_or_rate_limit"
+        assert any(s["signal"] == "waf_blocking"
                    for s in waf.get("_canary", [])), waf
         rate = tools.execute("http_request", {
             "method": "GET", "url": lab.base + "/429"}, {"role": "worker"})
-        assert any(s["signal"] == "waf_or_rate_limit"
+        assert any(s["signal"] == "waf_blocking"
                    for s in rate.get("_canary", [])), rate
         teapot = tools.execute("http_request", {
             "method": "GET", "url": lab.base + "/teapot"}, {"role": "worker"})
-        assert any(s["signal"] == "waf_or_rate_limit"
+        assert any(s["signal"] == "waf_blocking"
                    for s in teapot.get("_canary", [])), teapot
         ok = tools.execute("http_request", {
             "method": "GET", "url": lab.base + "/ok"}, {"role": "worker"})
@@ -226,7 +226,7 @@ def test_canary_detects_auth_and_waf_responses(tmp_path):
                   if e.event_type == "canary.detected"]
         assert len(events) == 5
         kinds = {sig["signal"] for e in events for sig in e.payload["signals"]}
-        assert kinds == {"auth_challenge", "waf_or_rate_limit"}
+        assert kinds == {"auth_challenge", "waf_blocking"}
         store.close()
     finally:
         lab.close()

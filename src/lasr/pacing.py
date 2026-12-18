@@ -527,7 +527,8 @@ class HostPacer:
                          for k, v in (headers or {}).items()}
         retry_after = parse_retry_after(lower_headers.get("retry-after"))
         signals = list(canary_signals or [])
-        waf_signal = any(str(s.get("signal") or "") == "waf_or_rate_limit"
+        waf_signal = any(str(s.get("signal") or "")
+                         in {"waf_blocking", "waf_or_rate_limit"}
                          for s in signals)
         blocked = (status in guidelines.block_statuses) or waf_signal
         alert: dict[str, Any] | None = None

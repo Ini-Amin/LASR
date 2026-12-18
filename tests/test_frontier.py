@@ -220,6 +220,47 @@ def test_frontier_tool_error_does_not_close_cell(tmp_path):
     store.close()
 
 
+def test_frontier_marks_waf_blocks_distinct_from_app_403(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    store.append("hunt.started", {
+        "run_id": "run-1", "goal": "check admin", "target": "https://lab.test/",
+        "scope": ["lab.test"]})
+    store.append("hunt.intent_created", {
+        "run_id": "run-1",
+        "id": "i1", "title": "access control check on /admin",
+        "instruction": "GET /admin as alice", "reason": "idor hypothesis",
+        "skill": "", "specialist": "", "depends_on": [], "status": "pending"})
+    for path, canary in (
+            ("/admin", [{"signal": "waf_blocking", "vendor": "cloudflare",
+                         "confidence": "high"}]),
+            ("/account", [])):
+        store.append("hunt.tool_call", {
+            "run_id": "run-1", "role": "worker", "intent_id": "i1",
+            "tool": "http_request",
+            "arguments": {"method": "GET",
+                          "url": f"https://lab.test{path}",
+                          "identity": "alice"}})
+        result = {"status": 403, "evidence_sha256": "a" * 64}
+        if canary:
+            result["_canary"] = canary
+        store.append("hunt.tool_result", {
+            "run_id": "run-1", "role": "worker", "intent_id": "i1",
+            "tool": "http_request", "status": "completed", "result": result})
+    view = build_frontier(store, "run-1", identities=["alice"],
+                          frontier_limit=500)
+    cells = {(c["endpoint"], c["vuln_class"]): c for c in view["frontier"]}
+    waf_cell = cells[("GET lab.test/admin", "access_control")]
+    app_cell = cells[("GET lab.test/account", "access_control")]
+    assert waf_cell["verdict"] == "blocked"
+    assert waf_cell["blocked_by"] == "waf"
+    assert waf_cell["waf_vendor"] == "cloudflare"
+    assert app_cell["verdict"] == "blocked"
+    assert app_cell["blocked_by"] == "app"
+    assert app_cell["waf_vendor"] == ""
+    assert view["counts"]["waf_blocked"] == 1
+    store.close()
+
+
 def test_frontier_reachability_distinguishes_partial_from_universal(tmp_path):
     store = _store_with_admin_run(tmp_path)
     view = build_frontier(store, "run-1", identities=["alice", "bob"],
