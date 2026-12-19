@@ -86,6 +86,10 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="team mode: LLM calls one worker may spend on one intent")
     hunt.add_argument("--max-tokens-per-intent", type=int, default=None,
                       help="team mode: input+output token cap for one intent")
+    hunt.add_argument("--max-seconds-per-intent", type=float, default=None,
+                      help="per-intent wall-clock budget seconds")
+    hunt.add_argument("--max-tokens", type=int, default=None,
+                      help="engagement-wide token budget")
     hunt.add_argument("--max-cost-usd-per-intent", type=float, default=None,
                       help="team mode: estimated USD cap for one intent")
     hunt.add_argument("--provider-budgets", default="",
@@ -211,6 +215,26 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                            "index, or LASR_SOURCE_INDEX)")
     hunt.add_argument("--no-source-index", action="store_true",
                       help="disable the bundled curated source index and fetch_source routing")
+    hunt.add_argument("--code-repo",
+                      help="read-only local Git repository to index into the "
+                           "CodeGraph for graph-aware prompt context "
+                           "(default LASR_CODE_REPO)")
+    hunt.add_argument("--no-codegraph", action="store_true",
+                      help="disable CodeGraph indexing even when --code-repo is set")
+    hunt.add_argument("--codegraph-limit", type=int, default=20,
+                      help="maximum CodeGraph items selected per role prompt (default 20)")
+    hunt.add_argument("--tokenizer", default=None,
+                      help="tokenizer selection: char/4-approx (default), auto, "
+                           "tiktoken:<model|encoding>, or transformers:<model>")
+    hunt.add_argument("--no-ttda", action="store_true",
+                      help="disable the default-in-hunt TTDA policy guard")
+    hunt.add_argument("--ttda-policy",
+                      help="TTDA policy JSON override (default built-in policy)")
+    hunt.add_argument("--disposable-writes", action="store_true",
+                      help="route write_file through an explicit disposable "
+                           "workspace guard inside the run workspace")
+    hunt.add_argument("--ttda-target-id",
+                      help="TTDA target id override (default target URL)")
     hunt.add_argument("--identities",
                       help="operator JSON identity config (headers/cookies per "
                            "identity, mode 600) for http_request(identity=...) "
@@ -1445,6 +1469,8 @@ def main() -> None:
                 max_llm_calls_per_intent=args.max_llm_calls_per_intent,
                 max_tokens_per_intent=args.max_tokens_per_intent,
                 max_cost_usd_per_intent=args.max_cost_usd_per_intent,
+                max_seconds_per_intent=args.max_seconds_per_intent,
+                max_tokens=args.max_tokens,
                 provider_budgets=(
                     json.loads(args.provider_budgets)
                     if args.provider_budgets else {}),
@@ -1479,6 +1505,14 @@ def main() -> None:
                 skills_dir=args.skills_dir,
                 source_index_path=args.source_index,
                 disable_source_index=args.no_source_index,
+                code_repo_path=args.code_repo,
+                codegraph_enabled=(False if args.no_codegraph else None),
+                codegraph_limit=args.codegraph_limit,
+                ttda_enabled=not args.no_ttda,
+                ttda_policy_path=args.ttda_policy,
+                ttda_target_id=args.ttda_target_id or "",
+                tokenizer=args.tokenizer,
+                disposable_writes=args.disposable_writes,
                 identities_path=args.identities,
                 policy_path=args.policy,
                 program_name=args.program_name,

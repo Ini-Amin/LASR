@@ -95,7 +95,7 @@ def _parse_tool_call(raw: Any, index: int) -> ToolCall:
 
 
 def parse_chat_response(payload: Mapping[str, Any], messages: Sequence[Mapping[str, Any]],
-                        model: str = "") -> LLMResponse:
+                        model: str = "", *, tokenizer: Any = None) -> LLMResponse:
     choices = payload.get("choices")
     if not isinstance(choices, list) or not choices:
         raise LLMError("provider response has no choices")
@@ -114,8 +114,15 @@ def parse_chat_response(payload: Mapping[str, Any], messages: Sequence[Mapping[s
         cached = int(details.get("cached_tokens", usage.get("cached_input_tokens", 0)) or 0)
         estimated = False
     else:
-        input_tokens = _estimate_tokens(json.dumps(list(messages)))
-        output_tokens = _estimate_tokens(str(content) + json.dumps([c.arguments for c in tool_calls]))
+        input_payload = json.dumps(list(messages))
+        output_payload = (str(content)
+                          + json.dumps([c.arguments for c in tool_calls]))
+        if tokenizer is not None:
+            input_tokens = max(1, int(tokenizer.count(input_payload)))
+            output_tokens = int(tokenizer.count(output_payload))
+        else:
+            input_tokens = _estimate_tokens(input_payload)
+            output_tokens = _estimate_tokens(output_payload)
         cached = 0
         estimated = True
     return LLMResponse(
@@ -154,7 +161,8 @@ class OpenAICompatibleProvider:
                  transport: Transport | None = None,
                  sleep: Callable[[float], None] = time.sleep,
                  extra_headers: Mapping[str, str] | None = None,
-                 reasoning_effort: str | None = None):
+                 reasoning_effort: str | None = None,
+                 tokenizer: Any = None):
         if not model:
             raise ValueError("LLM model is required (LASR_LLM_MODEL or --model)")
         if timeout <= 0:
@@ -174,6 +182,7 @@ class OpenAICompatibleProvider:
         if reasoning_effort is None:
             reasoning_effort = os.environ.get("LASR_LLM_REASONING_EFFORT", "")
         self.reasoning_effort = reasoning_effort.strip()
+        self.tokenizer = tokenizer
 
     @classmethod
     def from_env(cls, *, model: str | None = None, base_url: str | None = None,
@@ -234,7 +243,8 @@ class OpenAICompatibleProvider:
                 raise LLMError(f"LLM provider returned non-JSON body: {raw[:200]!r}") from exc
             if not isinstance(parsed, Mapping):
                 raise LLMError("LLM provider returned a non-object JSON body")
-            return parse_chat_response(parsed, messages, self.model)
+            return parse_chat_response(parsed, messages, self.model,
+                                       tokenizer=self.tokenizer)
         raise last_error or LLMError("LLM call failed")  # pragma: no cover
 
     @staticmethod
@@ -260,6 +270,7 @@ class ScriptedProvider:
     model: str = "scripted"
     name: str = "scripted"
     calls: list[dict[str, Any]] = field(default_factory=list)
+    tokenizer: Any = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def chat(self, messages: Sequence[Mapping[str, Any]],
@@ -275,7 +286,8 @@ class ScriptedProvider:
         if isinstance(item, LLMResponse):
             return item
         if isinstance(item, Mapping):
-            return parse_chat_response(item, messages, self.model)
+            return parse_chat_response(item, messages, self.model,
+                                       tokenizer=self.tokenizer)
         raise LLMError(f"unsupported scripted response: {type(item).__name__}")
 
 

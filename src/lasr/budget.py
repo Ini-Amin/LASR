@@ -233,6 +233,8 @@ class BudgetLedger:
             f"SELECT metadata_json FROM usage_ledger{where}", params).fetchall()
         estimated_calls = provider_reported_calls = 0
         delta_in = abs_in = delta_out = abs_out = max_abs = 0
+        tokenizers: set[str] = set()
+        exact_flags: list[bool] = []
         for metadata_row in rows:
             try:
                 meta = json.loads(metadata_row["metadata_json"] or "{}")
@@ -244,6 +246,10 @@ class BudgetLedger:
                 estimated_calls += 1
             elif "usage_estimated" in meta:
                 provider_reported_calls += 1
+            if meta.get("tokenizer"):
+                tokenizers.add(str(meta["tokenizer"]))
+            if "tokenizer_exact" in meta:
+                exact_flags.append(bool(meta.get("tokenizer_exact")))
             try:
                 di = int(meta.get("estimate_delta_input", 0) or 0)
                 do = int(meta.get("estimate_delta_output", 0) or 0)
@@ -263,9 +269,17 @@ class BudgetLedger:
             status = "estimated"
         else:
             status = "mixed_estimated"
+        if len(tokenizers) == 1:
+            default_tokenizer = next(iter(tokenizers))
+        elif tokenizers:
+            default_tokenizer = "mixed"
+        else:
+            default_tokenizer = "char/4-approx"
+        exact = bool(exact_flags) and len(tokenizers) == 1 and all(exact_flags)
         summary["token_accounting"] = {
-            "default_tokenizer": "char/4-approx",
-            "exact": False,
+            "default_tokenizer": default_tokenizer,
+            "exact": exact,
+            "tokenizers": sorted(tokenizers),
             "status": status,
             "calls": calls,
             "estimated_calls": estimated_calls,

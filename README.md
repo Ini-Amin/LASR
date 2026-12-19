@@ -19,13 +19,13 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 | Phase | Status | Focus |
 |---|---|---|
 | P0 — Runtime foundation | **SHIPPED** | Event history, evidence, graph projection |
-| P1 — Context quality | **SHIPPED** | Runtime ContextCompiler state selection, extractive history digests, BM25 retrieval, optional exact tokenizers (not default) |
+| P1 — Context quality | **SHIPPED** | Runtime ContextCompiler state selection, extractive history digests, BM25 retrieval, selectable exact tokenizers (default stays char/4-approx) |
 | P2 — Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph (multi-language lexical frontends added later) |
 | P3 — Runtime reliability | **SHIPPED** | Snapshots, usage accounting, manifests |
 | P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
-| P5 — Target Trust & Deception Intelligence | **SHIPPED** | TTDA engine, offline fingerprint pack, deterministic policy guard and synthetic benchmark; guard integration is opt-in |
-| P6 — Advanced Code & Context Intelligence | **PLANNED** | Lexical multi-language CodeGraph frontends and context foundation; phase incomplete |
-| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 available (`lasr hunt`, planner/worker team + Camoufox browser tool, resumable sessions); phase incomplete, not acceptance-tested as a release |
+| P5 — Target Trust & Deception Intelligence | **SHIPPED** | TTDA engine, offline fingerprint pack, deterministic policy guard and synthetic benchmark; guard attached automatically by default (disable with `--no-ttda` or `LASR_TTDA=0`) |
+| P6 — Advanced Code & Context Intelligence | **PLANNED** | Lexical multi-language CodeGraph frontends, incremental invalidation, CodeGraph and state-graph context retrieval, provenance-preserving compaction, synthetic offline context benchmark; phase incomplete |
+| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 (`lasr hunt`, planner/worker team + Camoufox browser tool, resumable sessions), capability registry, TaskDAG, per-intent/engagement budgets, approval gates, disposable workspaces and acceptance tests; phase incomplete pending Discriminator Review |
 | P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
 
 PLANNED includes partial implementation. A green CI run is not a phase release.
@@ -85,7 +85,7 @@ validation, and remaining limitations. This UI increment does not close P6–P8.
 
 ## 03 / Planned and not yet shipped
 
-- Default hunt-runtime integration of the opt-in P5 TTDA guard (automatic assessment and guard attachment), operator-credential protection expansion, and correlation-aware honeypot quarantine. TTDA detection itself stays passive (no interaction with suspected decoys); the opt-in TLS transport profile below is a separate authorized-engagement transport choice and does not change trust assessment.
+- Correlation-aware honeypot quarantine. TTDA detection itself stays passive (no interaction with suspected decoys); the P5 TTDAGuard is attached automatically by the default hunt runtime when TTDA is enabled (disable with `--no-ttda` or `LASR_TTDA=0`) and policy configuration errors fail closed. The opt-in TLS transport profile below is a separate authorized-engagement transport choice and does not change trust assessment.
 - HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits, optionally wrapped in bubblewrap (`--sandbox-backend`); its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
 - Semantic multi-language CodeGraph analysis (imports, cross-file symbols, conservative call resolution) beyond the shipped lexical frontends.
 - A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
@@ -346,6 +346,8 @@ does not assume the call failed to run. `hunt.tool_call` and
 
 ### Benchmark records, diff identity, mutation leases, and multi-language CodeGraph
 
+- P6 synthetic offline context measurement lives in `src/lasr/p6_benchmark.py` and is summarized in [docs/benchmarks/p6-synthetic.md](docs/benchmarks/p6-synthetic.md); it is labelled synthetic/offline and is not an official benchmark score.
+- A bounded live OWASP Juice Shop smoke run with knowledge and model evaluation metrics is summarized in [docs/benchmarks/owasp-live-eval.md](docs/benchmarks/owasp-live-eval.md); it is a local integration smoke, not a Sec-ACE or vulnerability benchmark.
 - `lasr benchmark --record PATH [--label synthetic|offline|external] [--notes TEXT]`
   appends the offline context benchmark result to a local JSONL ledger with
   `prev_hash`/`record_hash` chaining and a `result_sha256` digest;
@@ -1119,7 +1121,7 @@ Optional tokenizer and embedding dependencies:
 python -m pip install -e ".[tokenizers,embeddings]"
 ```
 
-The default runtime tokenizer is the honest `char/4-approx` heuristic (`CharacterHeuristicTokenizer`); `TiktokenTokenizer` and `HuggingFaceTokenizer` remain optional and are not wired into the default runtime. `UsageTracker` records the pre-call estimate and the delta against provider-reported usage in the usage ledger metadata, and exposes a `token_accounting` status in run diagnostics, status JSON, and `lasr usage`. See [docs/runtime-context.md](docs/runtime-context.md) for the runtime context wiring and optional-component list.
+The default runtime tokenizer remains the honest `char/4-approx` heuristic (`CharacterHeuristicTokenizer`, `exact = false`). Exact tokenizers are opt-in through `--tokenizer` or `LASR_TOKENIZER` (`tiktoken:<name>`, `transformers:<name>`, or `auto`); explicit specs fail loudly when dependencies are unavailable, while `auto` falls back to `char/4-approx` and labels the fallback reason. `UsageTracker` records the pre-call estimate and the delta against provider-reported usage in the usage ledger metadata, and exposes a `token_accounting` status in run diagnostics, status JSON, and `lasr usage`. See [docs/runtime-context.md](docs/runtime-context.md) for the runtime context wiring, [docs/benchmarks/p6-synthetic.md](docs/benchmarks/p6-synthetic.md) for the synthetic offline P6 measurement, and the optional-component list.
 
 ## 06 / Inspect a report
 

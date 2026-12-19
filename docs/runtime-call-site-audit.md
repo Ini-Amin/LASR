@@ -1,6 +1,7 @@
 # Runtime call-site audit
 
 - Date: 2026-12-19
+- Updated: 2026-12-20 for P6/P7 runtime wiring and the live OWASP evaluation.
 - Repository: `/home/amen/Downloads/opencodejb/LASR`
 - Base commit: `79787a7` (`feat: add offline packs with original LASR-authored content`, equal to `origin/main` at audit start)
 - Method: AST import scan over `src/lasr/*.py`, symbol grep over `src/lasr`, `tests`, `docs`, and `README.md`, then manual inspection of each cited line.
@@ -236,6 +237,6 @@ Task E (model-independent contracts):
 
 Remaining gaps after Tasks D/E:
 
-- Graph-aware retrieval (`graph_context_items` and `CodeGraphIndexer`) is still exercised by tests and offline benchmarks, not wired into the default team/engine state snapshot path. P6 remains PLANNED.
-- P6/P7 acceptance tests, Discriminator Review and a CI run URL are still required before any status change. README and `docs/roadmap.md` keep P6/P7 as PLANNED.
-- A live single-model OWASP Juice Shop smoke run completed on 2026-12-19 with a bounded budget; see `docs/benchmarks/live-smoke.md`. Live provider cross-model runs remain pending operator-run evidence.
+- Graph-aware retrieval (`graph_context_items`, `state_graph.retrieve_state_graph_context`, and `CodeGraphIndexer`) is now wired into the default team/engine prompt path through `runtime_context.graph_context_block` and `state_graph_context_block`, with `context.graph` events. P6 remains PLANNED for semantic resolution, CFG/data-flow/taint adapters, full dependency-closure compaction, and a real live-model benchmark.
+- P6/P7 acceptance tests now cover graph retrieval, provenance-preserving compaction, duplicate actions, budgets, approvals, injection separation, evidence tampering, and dangling tool-call resume. A Discriminator Review and CI run URL are still required before any status change. README and `docs/roadmap.md` keep P6/P7 as PLANNED.
+- A live single-model OWASP Juice Shop smoke run completed on 2026-12-19 with a bounded budget; see `docs/benchmarks/live-smoke.md`. A second bounded run with live evaluation metrics completed on 2026-12-20; see `docs/benchmarks/owasp-live-eval.md`. Live provider cross-model runs remain pending operator-run evidence.

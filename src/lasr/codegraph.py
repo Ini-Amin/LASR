@@ -933,6 +933,46 @@ def graph_context_items(graph: CodeGraphProjection, seed_node_ids: list[str] | t
     return items
 
 
+_IDENTIFIER_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+_SEED_TYPE_PRIORITY = {
+    "function": 0, "method": 0, "class": 0,
+    "file": 1, "module": 1,
+    "callsite": 2, "source": 2, "sink": 2,
+    "parameter": 3, "variable": 3,
+}
+
+
+def seed_node_ids(graph: CodeGraphProjection, root: str | Path,
+                  query_text: str, *, limit: int = 8) -> list[str]:
+    """Pick code-graph node seeds for a query within one repository root."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    tokens = {token.lower() for token in _IDENTIFIER_TOKEN.findall(query_text or "")}
+    if not tokens:
+        return []
+    resolved = str(Path(root).expanduser().resolve())
+    ranked: list[tuple[int, int, str]] = []
+    for node in graph.list_nodes():
+        attrs = node.attributes
+        if str(attrs.get("repository_root") or "") != resolved:
+            continue
+        haystack_parts = [
+            node.label,
+            str(attrs.get("qualified_name") or ""),
+            str(attrs.get("name") or ""),
+            str(attrs.get("path") or ""),
+            str(attrs.get("callee") or ""),
+        ]
+        haystack = " ".join(haystack_parts).lower()
+        matched = sum(1 for token in tokens if token in haystack)
+        if not matched:
+            continue
+        priority = _SEED_TYPE_PRIORITY.get(node.node_type, 4)
+        ranked.append((-matched, priority, node.node_id))
+    ranked.sort()
+    return [node_id for _, _, node_id in ranked[:limit]]
+
+
 class CodeGraphProjection(GraphProjection):
     allowed_node_types = frozenset({"repository", "file", "module", "class", "function", "method",
                                     "callsite", "parameter", "variable", "source", "sink"})
@@ -1257,6 +1297,39 @@ class CodeGraphIndexer:
                 self.graph.add_edge(call.node_id, target, "resolves_to",
                                     {"resolution": resolution,
                                      "conservative": True})
+
+    def derived_references(self, references: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Mark derived findings/evidence references stale after a re-index.
+
+        Each reference may carry ``path`` or ``paths`` (repository-relative).
+        A reference is stale when any referenced path changed, was removed, or
+        is a dependent of a changed file. Unrelated references are not
+        returned; callers decide how to quarantine or re-verify stale items.
+        """
+        invalidation = self.last_invalidation
+        affected = set(invalidation.get("changed") or [])
+        affected.update(invalidation.get("removed") or [])
+        affected.update(invalidation.get("dependent_files") or [])
+        for entry in self.invalidated.values():
+            affected.update(entry.get("dependent_files") or [])
+        stale: list[dict[str, Any]] = []
+        for reference in references or []:
+            if not isinstance(reference, dict):
+                continue
+            paths = reference.get("paths")
+            if not paths:
+                single = reference.get("path")
+                paths = [single] if single else []
+            hits = sorted({str(path) for path in paths if str(path) in affected})
+            if not hits:
+                continue
+            stale.append({
+                **reference,
+                "stale": True,
+                "reason": "code_changed_or_dependent",
+                "affected_paths": hits,
+            })
+        return stale
 
     def index_repository(self, repository: str | Path) -> GitSnapshot:
         root = Path(repository).expanduser().resolve(strict=True)

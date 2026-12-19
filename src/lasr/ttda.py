@@ -78,6 +78,10 @@ TOOL_CAPABILITY_CLASSES = {
     "oob_issue": "active_probe",
     "oob_poll": "passive_observation",
     "shell": "shell_exec",
+    "search_packs": "local_analysis",
+    "read_pack": "source_read",
+    "knowledge_retrieve": "local_analysis",
+    "abstain": "local_analysis",
 }
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")

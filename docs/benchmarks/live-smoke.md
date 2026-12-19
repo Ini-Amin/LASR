@@ -41,3 +41,5 @@ The run summary initially reported `citation_correctness: 1.0` and `unique_cited
 - No live provider cross-model capability matrix was run; `verification/cross_model_regression.py` remains a synthetic offline harness fixture labeled as such.
 - No official Sec-ACE sweep was started or resumed.
 - P6 and P7 remain PLANNED; this smoke run is not release evidence for a phase status change.
+
+A second bounded run with live knowledge and model evaluation metrics is documented in [owasp-live-eval.md](owasp-live-eval.md).

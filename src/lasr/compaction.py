@@ -19,7 +19,7 @@ class ExtractiveCompactor:
         if any(item.stale for item in source_items):
             raise ValueError("stale items must be revalidated or excluded before compaction")
         header = "DERIVED DIGEST — summary only; not original evidence. Sources are listed by ID."
-        lines, refs = [header], []
+        lines, refs, extra_refs = [header], [], []
         remaining = max_chars - len(header) - 1
         ordered = sorted(source_items, key=lambda x: (x.relevance * x.confidence, x.freshness, x.item_id), reverse=True)
         for item in ordered:
@@ -31,6 +31,10 @@ class ExtractiveCompactor:
                 line = line[:remaining - 1].rstrip() + "…"
             lines.append(line)
             refs.append(item.item_id)
+            for ref in item.provenance_refs:
+                if ref and ref != item.item_id and ref not in refs \
+                        and ref not in extra_refs and len(extra_refs) < 32:
+                    extra_refs.append(ref)
             remaining -= len(line) + 1
             if remaining <= 0:
                 break
@@ -40,4 +44,5 @@ class ExtractiveCompactor:
                            relevance=sum(x.relevance for x in source_items) / len(source_items),
                            freshness=min(x.freshness for x in source_items),
                            confidence=min(x.confidence for x in source_items),
-                           trust="derived_digest", provenance_refs=tuple(refs))
+                           trust="derived_digest",
+                           provenance_refs=tuple(refs + extra_refs))

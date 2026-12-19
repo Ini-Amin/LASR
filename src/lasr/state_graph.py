@@ -361,3 +361,70 @@ def build_state_graph(store: Any, run_id: str | None = None,
             graph.add_node(finding_node, "finding", "",
                            last_verdict=payload.get("verdict"))
     return graph
+
+
+def retrieve_state_graph_context(store: Any, query_text: str, *,
+                                 run_id: str | None = None,
+                                 limit: int = 20) -> list[Any]:
+    """Rank StateGraph nodes by query tokens and expand one-hop neighbors.
+
+    Covers facts, findings, evidence, assets/intents, identities and OOB
+    nodes recorded in the event ledger. Returned ContextItems keep provenance
+    references so derived context never masquerades as proof.
+    """
+    import re
+
+    from .models import ContextItem
+
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    tokens = {token.lower() for token in
+              re.findall(r"[A-Za-z_][A-Za-z0-9_.:/-]{2,}", query_text or "")}
+    graph = build_state_graph(store, run_id=run_id)
+    if not tokens:
+        return []
+    adjacency: dict[str, set[str]] = {}
+    for edge in graph.edges.values():
+        adjacency.setdefault(edge["source"], set()).add(edge["target"])
+        adjacency.setdefault(edge["target"], set()).add(edge["source"])
+    scores: dict[str, float] = {}
+    for node_id, node in graph.nodes.items():
+        haystack = " ".join([
+            str(node.get("label") or ""), str(node.get("type") or ""),
+            str((node.get("attributes") or {}).get("text") or ""),
+            str((node.get("attributes") or {}).get("title") or ""),
+            str((node.get("attributes") or {}).get("url") or ""),
+        ]).lower()
+        matched = sum(1 for token in tokens if token in haystack)
+        if matched:
+            scores[node_id] = float(matched)
+    if not scores:
+        return []
+    expanded = dict(scores)
+    for seed_id, score in list(scores.items()):
+        for neighbor in adjacency.get(seed_id, ()):
+            expanded.setdefault(neighbor, max(0.25, score * 0.5))
+    ordered = sorted(expanded.items(), key=lambda item: (-item[1], item[0]))[:limit]
+    items: list[Any] = []
+    for node_id, score in ordered:
+        node = graph.nodes.get(node_id) or {}
+        attrs = node.get("attributes") or {}
+        parts = [str(node.get("label") or node_id), str(node.get("type") or "")]
+        if attrs.get("text"):
+            parts.append(str(attrs["text"])[:300])
+        if attrs.get("evidence_sha256"):
+            parts.append(f"evidence_sha256={attrs['evidence_sha256']}")
+        refs = [node_id]
+        if attrs.get("evidence_sha256"):
+            refs.append(f"evidence:{attrs['evidence_sha256']}")
+        items.append(ContextItem(
+            item_id=node_id,
+            category=str(node.get("type") or "state"),
+            content=" | ".join(part for part in parts if part),
+            relevance=round(min(1.0, score / max(1, len(tokens))), 4),
+            confidence=0.8 if score >= 1 else 0.5,
+            freshness=1.0,
+            trust="derived_state_graph",
+            provenance_refs=tuple(refs),
+        ))
+    return items

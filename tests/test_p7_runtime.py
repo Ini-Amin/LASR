@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from lasr.engine import HuntConfig
+from lasr.engine import HuntConfig, HuntEngine
 from lasr.llm import ScriptedProvider, text_response, tool_call_response
 from lasr.store import EventStore
 from lasr.task_runtime import (
@@ -245,4 +245,44 @@ def test_team_run_stops_when_provider_request_budget_is_exhausted(
     provider_summary = summary.runtime["provider_budgets"]["worker-model"]
     assert provider_summary["requests"] == 1
     assert provider_summary["limits"]["max_requests"] == 1
+    store.close()
+
+def test_team_wires_task_dag_and_capability_registry(tmp_path, target_server):
+    planner = ScriptedProvider(responses=[
+        tool_call_response("add_intent", {
+            "title": "Dependent task", "instruction": "record a fact",
+            "reason": "exercise task dag", "depends_on": []}, call_id="p1"),
+        text_response("queued"),
+    ], model="planner-model")
+    worker = ScriptedProvider(responses=[
+        tool_call_response("add_note", {"text": "FACT dag fact"},
+                           call_id="w1"),
+        text_response("done"),
+    ], model="worker-model")
+    engine, store = _team(tmp_path, planner, worker, target_server,
+                          workers=1, max_rounds=1)
+    assert "add_intent" not in engine.capabilities.names()
+    summary = engine.run()
+    assert summary.intents
+    dag_events = [e for e in store.list_events(limit=300)
+                  if e.event_type == "hunt.task_dag"]
+    assert dag_events and dag_events[-1].payload["nodes"] >= 1
+    assert "record_finding" in engine.capabilities.names()
+    assert "add_note" in engine.capabilities.names()
+    store.close()
+
+
+def test_disposable_writes_flag_routes_write_file_through_guard(tmp_path,
+                                                                target_server):
+    store = EventStore(tmp_path / "lasr.db")
+    config = HuntConfig(goal="g", target=target_server,
+                        workspace=tmp_path / "ws", mode="single",
+                        disposable_writes=True, max_steps=1)
+    provider = ScriptedProvider(responses=[text_response("done")])
+    engine = HuntEngine(provider, store, config)
+    assert engine.tools.disposable_workspace is not None
+    result = engine.tools.execute("write_file",
+                                  {"path": "notes/a.txt", "content": "hi"}, {})
+    assert result["path"] == "notes/a.txt"
+    assert (tmp_path / "ws" / "notes" / "a.txt").read_text() == "hi"
     store.close()

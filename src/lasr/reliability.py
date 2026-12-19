@@ -19,6 +19,7 @@ from typing import Any, Callable, Mapping
 
 from .budget import BudgetExceeded
 from .llm import LLMError
+from .tokenizers import CharacterHeuristicTokenizer, Tokenizer
 
 # Approximate list prices in USD per million tokens. They are defaults only:
 # override with --prices-file or LASR_PRICES_FILE when a gateway has
@@ -164,7 +165,8 @@ DEFAULT_PRICES_MAPPING: dict[str, ModelPrice] = {
 }
 
 
-def estimate_input_tokens(messages: Any, tools: Any = None) -> int:
+def estimate_input_tokens(messages: Any, tools: Any = None, *,
+                          tokenizer: Tokenizer | None = None) -> int:
     try:
         payload = json.dumps(messages, default=str)
     except (TypeError, ValueError):
@@ -174,6 +176,8 @@ def estimate_input_tokens(messages: Any, tools: Any = None) -> int:
             payload += json.dumps(tools, default=str)
         except (TypeError, ValueError):
             payload += str(tools)
+    if tokenizer is not None:
+        return max(1, int(tokenizer.count(payload)))
     return max(1, (len(payload) + 3) // 4)
 
 
@@ -188,7 +192,8 @@ class UsageTracker:
     def __init__(self, ledger: Any, run_id: str, prices: PriceTable, *,
                  max_cost_usd: float | None = None, store: Any = None,
                  estimated_output_tokens: int = 512,
-                 lock: threading.Lock | None = None):
+                 lock: threading.Lock | None = None,
+                 tokenizer: Tokenizer | None = None):
         if max_cost_usd is not None:
             max_cost_usd = _finite_non_negative(max_cost_usd, "max_cost_usd")
         self.ledger = ledger
@@ -197,6 +202,7 @@ class UsageTracker:
         self.max_cost_usd = max_cost_usd
         self.store = store
         self.estimated_output_tokens = max(1, int(estimated_output_tokens))
+        self.tokenizer = tokenizer or CharacterHeuristicTokenizer()
         self._lock = lock or threading.Lock()
         self.cost_usd = 0.0
         self.calls = 0
@@ -223,7 +229,8 @@ class UsageTracker:
     def begin(self, provider: Any, messages: Any, tools: Any = None) -> str:
         model = getattr(provider, "model", "") or "unknown"
         provider_name = getattr(provider, "name", "llm") or "llm"
-        est_input = estimate_input_tokens(messages, tools)
+        est_input = estimate_input_tokens(messages, tools,
+                                          tokenizer=self.tokenizer)
         est_cost, _priced = self.prices.cost(
             model, est_input, self.estimated_output_tokens)
         try:
@@ -255,7 +262,8 @@ class UsageTracker:
         usage_estimated = bool(response.usage_estimated)
         meta = {"usage_estimated": usage_estimated,
                 "role": role, "priced": priced,
-                "tokenizer": "char/4-approx",
+                "tokenizer": self.tokenizer.name,
+                "tokenizer_exact": bool(self.tokenizer.exact),
                 "estimated_input_tokens": int(est_input),
                 "estimated_output_tokens": int(est_output),
                 "estimate_delta_input": input_delta,
@@ -364,8 +372,8 @@ class UsageTracker:
         else:
             status = "mixed_estimated"
         return {
-            "default_tokenizer": "char/4-approx",
-            "exact": False,
+            "default_tokenizer": self.tokenizer.name,
+            "exact": bool(self.tokenizer.exact),
             "status": status,
             "calls": self.calls,
             "estimated_calls": self.estimated_calls,

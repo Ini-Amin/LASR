@@ -158,3 +158,22 @@ def test_state_graph_cli_json_and_text(tmp_path):
          "--run-id", "stategraph01"],
         capture_output=True, text=True, check=True)
     assert "Nodes:" in text.stdout and "Node types:" in text.stdout
+
+def test_state_graph_context_retrieval_spans_findings_evidence_and_assets(tmp_path):
+    from lasr.state_graph import retrieve_state_graph_context
+
+    lab, store, tools, digest = _build_run(tmp_path)
+    try:
+        items = retrieve_state_graph_context(
+            store, "Reflected text hello endpoint", run_id="stategraph01",
+            limit=20)
+        assert items
+        categories = {item.category for item in items}
+        assert "finding" in categories and "evidence" in categories
+        evidence_item = next(i for i in items if i.category == "evidence")
+        assert evidence_item.provenance_refs
+        assert any(item.item_id.startswith("finding:") for item in items)
+        assert all(item.trust == "derived_state_graph" for item in items)
+    finally:
+        store.close()
+        lab.close()

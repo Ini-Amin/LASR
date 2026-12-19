@@ -222,3 +222,38 @@ def test_offline_benchmark_reports_stale_mandatory_size_latency_and_recall():
         assert row["mandatory_context_retained"] is True
         assert "lexical_recall_at_5" in row
         assert "hybrid_recall_at_5" in row
+
+def test_indexer_marks_dependent_findings_and_evidence_references_stale(tmp_path):
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    (repo / "app.py").write_text(
+        "def helper():\n    return 1\n\ndef main():\n    return helper()\n",
+        encoding="utf-8")
+    (repo / "other.py").write_text(
+        "from app import helper\n\ndef run():\n    return helper()\n",
+        encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "initial")
+    store = EventStore(tmp_path / "code.db")
+    graph = CodeGraphProjection(store)
+    indexer = CodeGraphIndexer(graph)
+    indexer.index_repository(repo)
+    (repo / "app.py").write_text(
+        "def helper():\n    return 2\n\ndef main():\n    return helper()\n",
+        encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "change helper")
+    indexer.index_repository(repo)
+    references = [
+        {"kind": "finding", "id": "f1", "path": "app.py"},
+        {"kind": "finding", "id": "f2", "paths": ["other.py"]},
+        {"kind": "evidence", "id": "e1", "path": "unrelated.txt"},
+    ]
+    stale = indexer.derived_references(references)
+    by_id = {item["id"]: item for item in stale}
+    assert by_id["f1"]["stale"] is True
+    assert by_id["f1"]["affected_paths"] == ["app.py"]
+    assert by_id["f2"]["stale"] is True
+    assert "unrelated.txt" not in {p for item in stale for p in item["affected_paths"]}
+    assert stale and all(item["reason"] == "code_changed_or_dependent" for item in stale)
+    store.close()

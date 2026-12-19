@@ -52,7 +52,8 @@ from .policy import PolicyGate
 from .llm import LLMError, is_refusal_finish_reason
 from .dashboard import ControlPlane, SteeringController
 from .proxy import RecordingProxy
-from .runtime_context import compile_state_buckets
+from .runtime_context import (compile_state_buckets, graph_context_block,
+                              prepare_code_graph, state_graph_context_block)
 from .runtime_security import NeverList, SandboxLimits
 from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           DiskBudget, PriceTable, UsageTracker,
@@ -62,8 +63,12 @@ from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
 from .skills import (SkillLibrary, SpecialistRegistry, filter_tool_schemas,
                      resolve_specialist)
 from .store import EventStore
-from .task_runtime import (BudgetLimits, ScopedBudget, ScopedBudgetBook,
-                           ScopedBudgetExceeded, TaskStateTracker,
+from .trust_runtime import TrustRuntime
+from .tokenizers import resolve_tokenizer, tokenizer_info
+from .task_runtime import (BudgetLimits, CapabilityRegistry, CapabilitySpec,
+                           DisposableWorkspace, ScopedBudget,
+                           ScopedBudgetBook, ScopedBudgetExceeded,
+                           TaskDAG, TaskNode, TaskStateTracker,
                            can_transition)
 from .tools import HuntScope, ToolExecutor, _schema, parse_identify_header, worker_tool_schemas as _worker_schemas
 
@@ -231,7 +236,8 @@ class _SharedBudget:
     """Thread-safe global counters shared by planner and workers."""
 
     def __init__(self, *, max_llm_calls: int, max_tool_calls: int, deadline: float,
-                 provider_budgets: dict[str, dict[str, Any]] | None = None):
+                 provider_budgets: dict[str, dict[str, Any]] | None = None,
+                 engagement: BudgetLimits | None = None):
         self.max_llm_calls = max_llm_calls
         self.max_tool_calls = max_tool_calls
         self.deadline = deadline
@@ -239,7 +245,8 @@ class _SharedBudget:
         self.tool_calls = 0
         self.stop_reason = ""
         self.error = ""
-        self.book = ScopedBudgetBook(providers=provider_budgets or {})
+        self.book = ScopedBudgetBook(
+            engagement=engagement, providers=provider_budgets or {})
         self._lock = threading.Lock()
 
     def _check_locked(self) -> None:
@@ -255,19 +262,40 @@ class _SharedBudget:
             if self.llm_calls >= self.max_llm_calls:
                 self.stop_reason = "budget_llm_calls"
                 raise _BudgetStop("budget_llm_calls")
-            if provider_key:
-                provider_budget = self.book.providers.get(provider_key)
+            provider_budget = (self.book.providers.get(provider_key)
+                               if provider_key else None)
+            if provider_budget is not None:
+                try:
+                    provider_budget.reserve(requests=1)
+                except ScopedBudgetExceeded as exc:
+                    self.stop_reason = "budget_provider"
+                    self.error = str(exc)
+                    raise _BudgetStop("budget_provider") from exc
+            try:
+                self.book.engagement.reserve(requests=1)
+            except ScopedBudgetExceeded as exc:
                 if provider_budget is not None:
-                    try:
-                        provider_budget.reserve(requests=1)
-                    except ScopedBudgetExceeded as exc:
-                        self.stop_reason = "budget_provider"
-                        self.error = str(exc)
-                        raise _BudgetStop("budget_provider") from exc
+                    provider_budget.refund(requests=1)
+                reason = ("budget_llm_calls" if exc.limit == "requests"
+                          else "budget_engagement")
+                self.stop_reason = reason
+                self.error = str(exc)
+                raise _BudgetStop(reason) from exc
             self.llm_calls += 1
 
     def record_provider_usage(self, provider_key: str, *, tokens: int,
                               cost_usd: float) -> None:
+        try:
+            self.book.engagement.record(tokens=tokens, cost_usd=cost_usd)
+            self.book.engagement.check()
+        except ScopedBudgetExceeded as exc:
+            with self._lock:
+                if not self.stop_reason:
+                    self.stop_reason = ("budget_cost_usd"
+                                        if exc.limit == "cost_usd"
+                                        else "budget_tokens")
+                    self.error = str(exc)
+            raise _BudgetStop(self.stop_reason) from exc
         if not provider_key:
             return
         provider_budget = self.book.providers.get(provider_key)
@@ -518,11 +546,21 @@ class TeamEngine:
                      else (Path(self.resume_state["workspace"])
                            if self.resume_state and self.resume_state.get("workspace")
                            else Path("lasr-runs") / self.run_id))
+        self.tokenizer = resolve_tokenizer(
+            config.tokenizer, model=getattr(worker_provider, "model", ""))
+        for candidate in (planner_provider, worker_provider, reviewer_provider,
+                          repair_provider, fallback_provider):
+            if candidate is not None:
+                try:
+                    candidate.tokenizer = self.tokenizer
+                except Exception:
+                    pass
         self.ledger = BudgetLedger(store)
         self._ledger_lock = threading.Lock()
         self.prices = PriceTable.load(config.prices_file)
         self.usage = UsageTracker(self.ledger, self.run_id, self.prices,
-                                  max_cost_usd=config.max_cost_usd, store=store)
+                                  max_cost_usd=config.max_cost_usd, store=store,
+                                  tokenizer=self.tokenizer)
         self.disk = DiskBudget(workspace, db_path=store.path,
                                max_workspace_bytes=config.max_workspace_bytes,
                                max_db_bytes=config.max_db_bytes,
@@ -591,6 +629,35 @@ class TeamEngine:
                 self.pacer = self.tools.pacer
                 self.guidelines = self.pacer.guidelines
                 self.pacer.notify = self._on_traffic_alert
+        self.trust = TrustRuntime(
+            store, self.run_id, self.scope.allowed_hosts,
+            target=config.target, enabled=config.ttda_enabled,
+            policy_path=config.ttda_policy_path,
+            target_id=config.ttda_target_id or None,
+            degrade=self.degrade)
+        if hasattr(self.tools, "ttda_guard"):
+            if getattr(self.tools, "ttda_guard", None) is None:
+                self.tools.ttda_guard = (self.trust
+                                         if self.trust.enabled else None)
+        if config.disposable_writes and hasattr(self.tools, "disposable_workspace"):
+            self.tools.disposable_workspace = DisposableWorkspace(
+                self.tools.workspace, authorized=True)
+        self.capabilities = CapabilityRegistry(self.tools)
+        read_only_tools = {
+            "read_file", "search_trace", "trace_search", "search_packs",
+            "read_pack", "fetch_source", "knowledge_retrieve",
+            "identity_diff", "oob_poll", "browser",
+        }
+        for schema in _worker_schemas(codemode=False):
+            function = schema.get("function") or {}
+            name = str(function.get("name") or "")
+            if not name:
+                continue
+            self.capabilities.register(CapabilitySpec(
+                name=name,
+                description=str(function.get("description") or f"runtime tool {name}"),
+                read_only=name in read_only_tools,
+                requires_policy=True, tool=name))
         if getattr(self.browser, "pacer", None) is None:
             self.browser.pacer = self.pacer
         if self.resume_state:
@@ -636,7 +703,7 @@ class TeamEngine:
                     estimated_cost=float(raw.get("estimated_cost") or 0.0),
                     result_summary=str(raw.get("result_summary") or ""),
                     error=str(raw.get("error") or "")))
-        self._intents_lock = threading.Lock()
+        self._intents_lock = threading.RLock()
         self._stats_lock = threading.Lock()
         self._role_stats = {
             "planner": _RoleStats(model=getattr(self.planner, "model", "")),
@@ -662,6 +729,64 @@ class TeamEngine:
         self._frontier_conclude_vetoes = 0
         self._last_frontier: dict[str, Any] = {}
         self.task_state = TaskStateTracker(self.run_id, emit=self._safe_append)
+        self._code_graph = None
+        self._code_root = None
+        self._code_graph_store = None
+        self._code_graph_info: dict[str, Any] = {
+            "enabled": bool(config.code_repo_path) if config.codegraph_enabled is None
+            else bool(config.codegraph_enabled),
+            "repo_configured": bool(config.code_repo_path),
+            "indexed": False, "nodes": 0, "skipped": 0,
+            "commit": "", "error": ""}
+
+    def _prepare_code_graph(self) -> None:
+        graph, root, graph_store, info = prepare_code_graph(
+            self.config, self.tools.workspace, self.degrade, self.run_id)
+        self._code_graph = graph
+        self._code_root = root
+        self._code_graph_store = graph_store
+        self._code_graph_info = info
+        self._safe_append("hunt.codegraph", {
+            "run_id": self.run_id, **info})
+
+    def _graph_context(self, query: str, *, role: str,
+                       intent_id: str | None = None) -> str:
+        blocks: list[str] = []
+        stats: dict[str, Any] = {}
+        char_budget = min(6000, max(1200, int(
+            self.config.snapshot_char_cap * 0.5)))
+        if self._code_graph is not None and self._code_root is not None:
+            try:
+                block, code_stats = graph_context_block(
+                    self._code_graph, self._code_root, query,
+                    limit=self.config.codegraph_limit,
+                    char_budget=char_budget,
+                    tokenizer=self.tokenizer)
+                if block:
+                    blocks.append(block)
+                stats.update({
+                    **code_stats,
+                    "commit": self._code_graph_info.get("commit", "")})
+            except Exception as exc:
+                self.degrade.record("codegraph_context_failed", "degrade",
+                                    f"{type(exc).__name__}: {exc}")
+        try:
+            state_block, state_stats = state_graph_context_block(
+                self.store, query, run_id=self.run_id,
+                limit=self.config.codegraph_limit,
+                char_budget=char_budget, tokenizer=self.tokenizer)
+            if state_block:
+                blocks.append(state_block)
+            stats["state_graph"] = state_stats
+        except Exception as exc:
+            self.degrade.record("state_graph_context_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+        if not blocks:
+            return ""
+        self._safe_append("context.graph", {
+            "run_id": self.run_id, "role": role, "intent_id": intent_id,
+            **stats})
+        return "\n\n".join(blocks)
 
     def _frontier_view(self, limit: int | None = None) -> dict[str, Any]:
         identities = None
@@ -701,8 +826,14 @@ class TeamEngine:
             "knowledge_evaluation": citation_metrics(self.store, self.run_id),
             "model_evaluation": calibration_report(self.store, self.run_id),
             "abstention": abstention_summary(self.store, self.run_id),
+            "codegraph": dict(self._code_graph_info),
+            "trust": self.trust.summary(),
+            "tokenizer": tokenizer_info(self.tokenizer),
             "provider_budgets": (
                 self._budget_ref.book.summary().get("providers", {})
+                if self._budget_ref is not None else {}),
+            "engagement_budget": (
+                self._budget_ref.book.summary().get("engagement", {})
                 if self._budget_ref is not None else {}),
         }
         if self.proxy is not None:
@@ -745,7 +876,8 @@ class TeamEngine:
         try:
             info = prepare_run_manifest(
                 self.tools.workspace, self.run_id, safe_config,
-                resume=bool(self.resume_state))
+                resume=bool(self.resume_state),
+                tokenizer_name=self.tokenizer.name)
         except Exception as exc:
             info = {
                 "path": str(self.tools.workspace / "run-manifest.json"),
@@ -1083,7 +1215,40 @@ class TeamEngine:
     def _execute_tool(self, name: str, arguments: dict[str, Any], budget: _SharedBudget,
                       context: dict[str, Any]) -> dict[str, Any]:
         budget.reserve_tool()
-        return self.tools.execute(name, arguments, context)
+        if name not in self.capabilities.names():
+            self.capabilities.register(CapabilitySpec(
+                name=name, description=f"runtime tool {name}",
+                read_only=name in {
+                    "read_file", "search_trace", "trace_search",
+                    "search_packs", "read_pack", "fetch_source",
+                    "knowledge_retrieve", "add_note", "record_finding"},
+                requires_policy=True, tool=name))
+        return self.capabilities.invoke(name, arguments, context=context)
+
+    def _task_dag(self) -> TaskDAG:
+        with self._intents_lock:
+            by_id = {intent.id: intent for intent in self.intents}
+            dag = TaskDAG()
+            for intent in self.intents:
+                deps = tuple(dep for dep in intent.depends_on if dep in by_id)
+                state = "done" if intent.status == "done" else "pending"
+                dag.add(TaskNode(
+                    id=intent.id, title=intent.title, depends_on=deps,
+                    expected_value=float(intent.priority),
+                    estimated_cost=float(intent.estimated_cost),
+                    specialist=intent.specialist, state=state))
+            return dag
+
+    def _task_dag_snapshot(self) -> dict[str, Any]:
+        try:
+            dag = self._task_dag()
+            return {
+                "order": dag.topological_order(),
+                "ready": [node.id for node in dag.next_ready()],
+                "nodes": len(dag.nodes),
+            }
+        except Exception as exc:
+            return {"error": f"{type(exc).__name__}: {exc}"}
 
     # -- planner ---------------------------------------------------------------
     def _state_snapshot(self, intent: Intent | None = None, *,
@@ -1162,7 +1327,8 @@ class TeamEngine:
              "delta": delta},
             findings,
             char_budget=max(1, int(self.config.snapshot_char_cap * 0.75)),
-            mandatory_buckets={"delta"} if intent is None else set())
+            mandatory_buckets={"delta"} if intent is None else set(),
+            tokenizer=self.tokenizer)
         facts = selected["facts"]
         hints = selected["hints"]
         reasons = selected["reasons"]
@@ -1241,6 +1407,8 @@ class TeamEngine:
             operator_block = (
                 "\n\nOperator steering messages (follow within scope):\n"
                 + "\n".join(f"- {item['text']}" for item in operator_messages[-5:]))
+        planner_graph_line = self._graph_context(
+            config.goal, role="planner", intent_id=None)
         messages = [
             {"role": "system", "content": self.planner_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
@@ -1248,7 +1416,8 @@ class TeamEngine:
                 program_block=self.guidelines.prompt_block(),
                 skill_catalog=self.skills.prompt_catalog(),
                 specialist_catalog=self.specialists.prompt_catalog(),
-                pack_catalog=default_prompt_block())},
+                pack_catalog=default_prompt_block())
+                + (("\n\n" + planner_graph_line) if planner_graph_line else "")},
             {"role": "user", "content":
                 f"Round {round_number} of {config.max_rounds}. "
                 f"Workers this round: {config.workers}. Remaining budget: "
@@ -1409,6 +1578,9 @@ class TeamEngine:
             self._round_added += 1
             self.store.append("hunt.intent_created",
                               {"run_id": self.run_id, "role": "planner", **intent.to_dict()})
+            self.store.append("hunt.task_dag", {
+                "run_id": self.run_id, "role": "planner",
+                **self._task_dag_snapshot()})
             self._blackboard().add_reason(reason, intent_id=intent.id,
                                           role="planner", refs=[intent.id])
             self._write_status()
@@ -1459,9 +1631,14 @@ class TeamEngine:
     def _claim_next(self) -> Intent | None:
         with self._intents_lock:
             by_id = {i.id: i for i in self.intents}
+            try:
+                dag_ready = set(node.id for node in self._task_dag().next_ready())
+            except Exception:
+                dag_ready = set(i.id for i in self.intents)
             ready = [
                 intent for intent in self.intents
-                if intent.status == "pending"
+                if intent.id in dag_ready
+                and intent.status == "pending"
                 and all(by_id.get(d) is not None and by_id[d].status == "done"
                         for d in intent.depends_on)]
             if not ready:
@@ -1615,6 +1792,9 @@ class TeamEngine:
             "tools": [str((schema.get("function") or {}).get("name") or "")
                       for schema in worker_schemas]})
         pack_block = default_prompt_block()
+        worker_graph_line = self._graph_context(
+            f"{intent.title} {intent.instruction}",
+            role="worker", intent_id=intent.id)
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.worker_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
@@ -1626,6 +1806,7 @@ class TeamEngine:
                 specialist_block=specialist_block, max_steps=config.max_steps,
                 max_tool_calls=config.max_tool_calls_per_intent)
                 + source_line
+                + (("\n\n" + worker_graph_line) if worker_graph_line else "")
                 + (("\n\n" + pack_block) if pack_block else "")
                 + (CODEMODE_GUIDANCE if config.codemode
                    and self.worker_prompt_template is WORKER_PROMPT else "")},
@@ -1645,6 +1826,7 @@ class TeamEngine:
             BudgetLimits(
                 max_requests=config.max_llm_calls_per_intent,
                 max_tokens=config.max_tokens_per_intent,
+                max_seconds=config.max_seconds_per_intent,
                 max_cost_usd=config.max_cost_usd_per_intent))
 
         def reserve_inner(tool: str) -> dict[str, Any] | None:
@@ -1905,11 +2087,20 @@ class TeamEngine:
             run_id=self.run_id, status="error", goal=config.goal, target=config.target,
             scope=list(self.scope.allowed_hosts), workspace=str(self.tools.workspace))
         started = time.monotonic()
+        engagement_limits = BudgetLimits(
+            max_requests=float(config.max_llm_calls or config.max_steps),
+            max_tokens=(float(config.max_tokens)
+                        if config.max_tokens is not None else None),
+            max_seconds=float(config.timeout_seconds),
+            max_cost_usd=(float(config.max_cost_usd)
+                          if config.max_cost_usd is not None
+                          and float(config.max_cost_usd) > 0 else None))
         budget = _SharedBudget(
             max_llm_calls=config.max_llm_calls or config.max_steps,
             max_tool_calls=config.max_tool_calls,
             deadline=started + config.timeout_seconds,
-            provider_budgets=config.provider_budgets)
+            provider_budgets=config.provider_budgets,
+            engagement=engagement_limits)
         prior_rounds = 0
         if self.resume_state:
             counters = self.resume_state["counters"]
@@ -1965,7 +2156,9 @@ class TeamEngine:
                         "max_llm_calls_per_intent": config.max_llm_calls_per_intent,
                         "max_tokens_per_intent": config.max_tokens_per_intent,
                         "max_cost_usd_per_intent": config.max_cost_usd_per_intent,
+                        "max_seconds_per_intent": config.max_seconds_per_intent,
                         "provider_budgets": config.provider_budgets,
+                        "max_tokens": config.max_tokens,
                         "max_cost_usd": config.max_cost_usd},
             "workspace": str(self.tools.workspace)})
         if self.resume_state:
@@ -1978,6 +2171,7 @@ class TeamEngine:
                 "held_findings": len(self.resume_state["held_findings"]),
                 "notes": len(self.resume_state["notes"])})
         self._disk_event("start")
+        self._prepare_code_graph()
         no_progress_rounds = 0
         try:
             for round_number in range(prior_rounds + 1, config.max_rounds + 1):

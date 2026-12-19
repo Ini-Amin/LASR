@@ -74,3 +74,51 @@ class HuggingFaceTokenizer:
 
     def count(self, text: str) -> int:
         return len(self._tokenizer.encode(text, add_special_tokens=False))
+
+
+def resolve_tokenizer(spec: str | None = None, *, model: str = "") -> Tokenizer:
+    """Resolve a tokenizer specification without silently claiming exactness.
+
+    ``None``/``char/4-approx`` keeps the historical heuristic. Explicit
+    ``tiktoken:`` and ``transformers:`` specs fail loudly when unavailable.
+    ``auto`` uses tiktoken when the package and encoding are available and
+    otherwise falls back to the heuristic with a visible ``fallback_reason``.
+    """
+    value = str(spec or "").strip()
+    if not value or value == "char/4-approx":
+        return CharacterHeuristicTokenizer()
+    if value == "auto":
+        candidates = [candidate for candidate in (model, "cl100k_base") if candidate]
+        reason = "tiktoken unavailable"
+        for candidate in candidates:
+            try:
+                return TiktokenTokenizer(candidate)
+            except Exception as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+        tokenizer = CharacterHeuristicTokenizer()
+        tokenizer.fallback_reason = reason  # type: ignore[attr-defined]
+        return tokenizer
+    if value.startswith("tiktoken:"):
+        target = value.split(":", 1)[1].strip()
+        if not target:
+            raise ValueError("tiktoken tokenizer needs a model or encoding name")
+        return TiktokenTokenizer(target)
+    if value.startswith("transformers:"):
+        target = value.split(":", 1)[1].strip()
+        if not target:
+            raise ValueError("transformers tokenizer needs a model name")
+        return HuggingFaceTokenizer(target)
+    raise ValueError(
+        "unsupported tokenizer spec; use char/4-approx, auto, "
+        "tiktoken:<model|encoding>, or transformers:<model>")
+
+
+def tokenizer_info(tokenizer: Tokenizer) -> dict[str, object]:
+    info: dict[str, object] = {
+        "name": getattr(tokenizer, "name", "unknown"),
+        "exact": bool(getattr(tokenizer, "exact", False)),
+    }
+    reason = getattr(tokenizer, "fallback_reason", "")
+    if reason:
+        info["fallback_reason"] = str(reason)
+    return info

@@ -41,11 +41,14 @@ from .packs import default_prompt_block
 from .policy import PolicyGate
 from .proxy import RecordingProxy
 from .runtime_context import (COMPILED_STATE_PREFIX, compile_state_buckets,
-                              history_digest)
+                              graph_context_block, history_digest,
+                              prepare_code_graph, state_graph_context_block)
 from .runtime_security import NeverList, SandboxLimits
 from .secret_hygiene import redact_value
 from .store import EventStore
 from .tools import HuntScope, ToolExecutor, parse_identify_header, single_tool_schemas
+from .trust_runtime import TrustRuntime
+from .tokenizers import resolve_tokenizer, tokenizer_info
 
 SYSTEM_PROMPT = """You are LASR, an autonomous security researcher running a bug bounty hunt.
 
@@ -199,6 +202,7 @@ class HuntConfig:
     context_char_budget: int = 48_000
     tool_result_char_cap: int = 4_000
     snapshot_char_cap: int = 12_000
+    tokenizer: str | None = None
     frontier_limit: int = 10  # top blind-spot cells shown to planner/workers
     frontier_gate_conclude: bool = True  # veto first planner conclude while frontier open
     status_path: str | Path | None = None  # team mode live status JSON
@@ -209,6 +213,8 @@ class HuntConfig:
     max_llm_calls_per_intent: int | None = None
     max_tokens_per_intent: int | None = None
     max_cost_usd_per_intent: float | None = None
+    max_seconds_per_intent: float | None = None
+    max_tokens: int | None = None
     provider_budgets: dict[str, dict[str, Any]] = field(default_factory=dict)
     max_browser_tabs: int = 8
     codemode: bool | None = None  # None: LASR_CODEMODE env, default on
@@ -238,6 +244,13 @@ class HuntConfig:
     skills_dir: str | Path | None = None
     source_index_path: str | Path | None = None
     disable_source_index: bool = False
+    code_repo_path: str | Path | None = None
+    codegraph_enabled: bool | None = None
+    codegraph_limit: int = 20
+    ttda_enabled: bool = True
+    ttda_policy_path: str | Path | None = None
+    ttda_target_id: str = ""
+    disposable_writes: bool = False
     identities_path: str | Path | None = None
     policy_path: str | Path | None = None
     program_name: str = ""
@@ -286,6 +299,12 @@ class HuntConfig:
                 not math.isfinite(float(self.max_cost_usd_per_intent))
                 or float(self.max_cost_usd_per_intent) < 0):
             raise ValueError("per-intent cost cap must be finite and non-negative")
+        if self.max_seconds_per_intent is not None and (
+                not math.isfinite(float(self.max_seconds_per_intent))
+                or float(self.max_seconds_per_intent) <= 0):
+            raise ValueError("per-intent time cap must be finite and positive")
+        if self.max_tokens is not None and self.max_tokens < 1:
+            raise ValueError("engagement token cap must be positive")
         if not isinstance(self.provider_budgets, dict):
             raise ValueError("provider_budgets must be a mapping")
         for provider_name, limits in self.provider_budgets.items():
@@ -336,6 +355,16 @@ class HuntConfig:
                 return False
             return None
 
+        if self.tokenizer is None:
+            env_tokenizer = os.environ.get("LASR_TOKENIZER", "").strip()
+            if env_tokenizer:
+                self.tokenizer = env_tokenizer
+        if self.code_repo_path is None:
+            env_repo = os.environ.get("LASR_CODE_REPO", "").strip()
+            if env_repo:
+                self.code_repo_path = env_repo
+        if self.codegraph_enabled is None:
+            self.codegraph_enabled = _env_bool("LASR_CODEGRAPH")
         if self.max_rps is None:
             raw = _env_opt("LASR_MAX_RPS")
             if raw is not None:
@@ -373,6 +402,17 @@ class HuntConfig:
             raise ValueError("max_no_progress_rounds must be positive")
         if self.frontier_limit < 0:
             raise ValueError("frontier_limit must be >= 0")
+        if self.codegraph_limit < 1:
+            raise ValueError("codegraph_limit must be positive")
+        if self.ttda_policy_path is None:
+            env_ttda_policy = os.environ.get("LASR_TTDA_POLICY", "").strip()
+            if env_ttda_policy:
+                self.ttda_policy_path = env_ttda_policy
+        raw_ttda = os.environ.get("LASR_TTDA", "").strip().lower()
+        if raw_ttda in {"0", "false", "no", "off"}:
+            self.ttda_enabled = False
+        if not self.ttda_target_id:
+            self.ttda_target_id = os.environ.get("LASR_TTDA_TARGET", "").strip()
         if self.max_rabbit_hole_calls < 0:
             raise ValueError("max_rabbit_hole_calls must be >= 0")
         if self.reviewer_max_calls < 0:
@@ -426,6 +466,8 @@ _MANIFEST_CONFIG_FIELDS = (
     "max_rps", "burst", "max_concurrency", "min_delay_ms", "max_retries",
     "backoff_base_seconds", "backoff_max_seconds", "block_threshold",
     "pause_on_block", "pause_seconds", "dedupe_window_seconds",
+    "codegraph_enabled", "codegraph_limit", "ttda_enabled",
+    "disposable_writes", "max_tokens", "max_seconds_per_intent",
 )
 
 _MANIFEST_WARNING_MESSAGES = {
@@ -457,7 +499,8 @@ def manifest_warning_messages(codes: list[str]) -> list[str]:
 
 
 def prepare_run_manifest(workspace: str | Path, run_id: str,
-                         safe_config: dict[str, Any], *, resume: bool) -> dict[str, Any]:
+                         safe_config: dict[str, Any], *, resume: bool,
+                         tokenizer_name: str | None = None) -> dict[str, Any]:
     """Create an immutable manifest on first run, or verify an existing one."""
     path = Path(workspace) / "run-manifest.json"
     record: dict[str, Any] | None = None
@@ -474,7 +517,8 @@ def prepare_run_manifest(workspace: str | Path, run_id: str,
         warnings = ["manifest_missing"]
     else:
         try:
-            record = RunManifest.create(path, run_id=run_id, safe_config=safe_config)
+            record = RunManifest.create(path, run_id=run_id, safe_config=safe_config,
+                                        tokenizer_name=tokenizer_name)
             created = True
         except FileExistsError:
             warnings = RunManifest.check(path, run_id=run_id, safe_config=safe_config)
@@ -593,10 +637,20 @@ class HuntEngine:
                      else (Path(self.resume_state["workspace"])
                            if self.resume_state and self.resume_state.get("workspace")
                            else Path("lasr-runs") / self.run_id))
+        self.tokenizer = resolve_tokenizer(
+            config.tokenizer, model=getattr(provider, "model", ""))
+        for candidate in (provider, reviewer_provider, repair_provider,
+                          fallback_provider):
+            if candidate is not None:
+                try:
+                    candidate.tokenizer = self.tokenizer
+                except Exception:
+                    pass
         self.ledger = BudgetLedger(store)
         self.prices = PriceTable.load(config.prices_file)
         self.usage = UsageTracker(self.ledger, self.run_id, self.prices,
-                                  max_cost_usd=config.max_cost_usd, store=store)
+                                  max_cost_usd=config.max_cost_usd, store=store,
+                                  tokenizer=self.tokenizer)
         self.disk = DiskBudget(workspace, db_path=store.path,
                                max_workspace_bytes=config.max_workspace_bytes,
                                max_db_bytes=config.max_db_bytes,
@@ -653,10 +707,33 @@ class HuntEngine:
                                   source_index=self.source_index,
                                   lease_manager=MutationLeaseManager(store.path),
                                   lease_owner="single")
+        self.trust = TrustRuntime(
+            store, self.run_id, self.scope.allowed_hosts,
+            target=config.target, enabled=config.ttda_enabled,
+            policy_path=config.ttda_policy_path,
+            target_id=config.ttda_target_id or None,
+            degrade=self.degrade)
+        if hasattr(self.tools, "ttda_guard"):
+            if getattr(self.tools, "ttda_guard", None) is None:
+                self.tools.ttda_guard = (self.trust
+                                         if self.trust.enabled else None)
+        if config.disposable_writes and hasattr(self.tools, "disposable_workspace"):
+            from .task_runtime import DisposableWorkspace
+            self.tools.disposable_workspace = DisposableWorkspace(
+                self.tools.workspace, authorized=True)
         if self.resume_state:
             self.tools.findings = [dict(f) for f in self.resume_state["findings"]]
             self.tools.held_findings = [dict(f) for f in self.resume_state["held_findings"]]
             self.tools.notes[:] = [dict(n) for n in self.resume_state["notes"]]
+        self._code_graph = None
+        self._code_root = None
+        self._code_graph_store = None
+        self._code_graph_info: dict[str, Any] = {
+            "enabled": bool(config.code_repo_path) if config.codegraph_enabled is None
+            else bool(config.codegraph_enabled),
+            "repo_configured": bool(config.code_repo_path),
+            "indexed": False, "nodes": 0, "skipped": 0,
+            "commit": "", "error": ""}
         self.proxy: RecordingProxy | None = None
         if config.record_proxy:
             self.proxy = RecordingProxy(
@@ -666,6 +743,55 @@ class HuntEngine:
                                       "host_registry", None),
                 never_list=self.never_list, port=config.proxy_port).start()
             self.tools.proxy_url = self.proxy.url
+
+    def _prepare_code_graph(self) -> None:
+        graph, root, graph_store, info = prepare_code_graph(
+            self.config, self.tools.workspace, self.degrade, self.run_id)
+        self._code_graph = graph
+        self._code_root = root
+        self._code_graph_store = graph_store
+        self._code_graph_info = info
+        self._safe_append("hunt.codegraph", {
+            "run_id": self.run_id, **info})
+
+    def _graph_context(self, query: str, *, role: str,
+                       intent_id: str | None = None) -> str:
+        blocks: list[str] = []
+        stats: dict[str, Any] = {}
+        char_budget = min(6000, max(1200, int(
+            self.config.snapshot_char_cap * 0.5)))
+        if self._code_graph is not None and self._code_root is not None:
+            try:
+                block, code_stats = graph_context_block(
+                    self._code_graph, self._code_root, query,
+                    limit=self.config.codegraph_limit,
+                    char_budget=char_budget,
+                    tokenizer=self.tokenizer)
+                if block:
+                    blocks.append(block)
+                stats.update({
+                    **code_stats,
+                    "commit": self._code_graph_info.get("commit", "")})
+            except Exception as exc:
+                self.degrade.record("codegraph_context_failed", "degrade",
+                                    f"{type(exc).__name__}: {exc}")
+        try:
+            state_block, state_stats = state_graph_context_block(
+                self.store, query, run_id=self.run_id,
+                limit=self.config.codegraph_limit,
+                char_budget=char_budget, tokenizer=self.tokenizer)
+            if state_block:
+                blocks.append(state_block)
+            stats["state_graph"] = state_stats
+        except Exception as exc:
+            self.degrade.record("state_graph_context_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+        if not blocks:
+            return ""
+        self._safe_append("context.graph", {
+            "run_id": self.run_id, "role": role, "intent_id": intent_id,
+            **stats})
+        return "\n\n".join(blocks)
 
     def _on_traffic_alert(self, alert: dict[str, Any]) -> None:
         message = (
@@ -687,6 +813,9 @@ class HuntEngine:
             "knowledge_evaluation": citation_metrics(self.store, self.run_id),
             "model_evaluation": calibration_report(self.store, self.run_id),
             "abstention": abstention_summary(self.store, self.run_id),
+            "codegraph": dict(self._code_graph_info),
+            "trust": self.trust.summary(),
+            "tokenizer": tokenizer_info(self.tokenizer),
         }
         if self.proxy is not None:
             runtime["proxy"] = {"url": self.proxy.url, "stats": self.proxy.stats()}
@@ -743,7 +872,8 @@ class HuntEngine:
         try:
             info = prepare_run_manifest(
                 self.tools.workspace, self.run_id, safe_config,
-                resume=bool(self.resume_state))
+                resume=bool(self.resume_state),
+                tokenizer_name=self.tokenizer.name)
         except Exception as exc:
             info = {
                 "path": str(self.tools.workspace / "run-manifest.json"),
@@ -788,7 +918,8 @@ class HuntEngine:
             return "", {}
         selected, selected_findings, stats = compile_state_buckets(
             {"notes": entries}, findings,
-            char_budget=max(1, int(self.config.snapshot_char_cap * 0.75)))
+            char_budget=max(1, int(self.config.snapshot_char_cap * 0.75)),
+            tokenizer=self.tokenizer)
         chosen = selected.get("notes", [])
         if not chosen and not selected_findings:
             return "", stats
@@ -1023,6 +1154,7 @@ class HuntEngine:
                 "held_findings": len(self.resume_state["held_findings"]),
                 "notes": len(self.resume_state["notes"])})
         self._disk_event("start")
+        self._prepare_code_graph()
         source_line = ""
         if self.source_index is not None and self.source_index.entries:
             selected_source = self.source_index.select(config.goal)
@@ -1039,6 +1171,8 @@ class HuntEngine:
                     "candidates": len(self.source_index.entries),
                     "intent_id": None, "role": "single",
                     "model": getattr(self.provider, "model", "")})
+        graph_line = self._graph_context(
+            config.goal, role="single", intent_id=None)
         system_message = {"role": "system", "content": SYSTEM_PROMPT.format(
             goal=config.goal, target=config.target or "(see scope)",
             scope=", ".join(self.scope.allowed_hosts),
@@ -1047,6 +1181,7 @@ class HuntEngine:
             timeout_seconds=int(config.timeout_seconds))
             + "\n\n" + self.guidelines.prompt_block()
             + source_line
+            + (("\n\n" + graph_line) if graph_line else "")
             + (("\n\n" + default_prompt_block()) if default_prompt_block() else "")
             + (CODEMODE_GUIDANCE if config.codemode else "")}
         restored_messages = (self.resume_state or {}).get("messages") or []
@@ -1114,6 +1249,15 @@ class HuntEngine:
                 self._safe_append("hunt.message", {
                     "run_id": self.run_id,
                     "message": redact_value(response.to_message())})
+                if config.max_tokens is not None and (
+                        summary.input_tokens + summary.output_tokens
+                        > config.max_tokens):
+                    summary.status = "budget_tokens"
+                    summary.error = (
+                        f"engagement token budget exceeded: "
+                        f"{summary.input_tokens + summary.output_tokens} > "
+                        f"{config.max_tokens}")
+                    break
                 if is_refusal_finish_reason(response.finish_reason):
                     summary.status = "provider_refused"
                     summary.error = (

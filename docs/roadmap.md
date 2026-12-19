@@ -88,11 +88,11 @@ Goal: improve source understanding and context efficiency before building the au
 - [~] Add multi-language parsing frontends, prioritized by supported benchmark/task demand. (Lexical Tree-sitter frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby ship when optional grammars are installed; semantic resolution remains open.)
 - [ ] Extend CodeGraph with module/import resolution, cross-file symbol relationships and conservative call resolution.
 - [ ] Add optional CFG, data-flow and taint-analysis integrations behind isolated, auditable adapters.
-- [ ] Add incremental invalidation for changed files, dependent symbols, derived findings and evidence references.
-- [ ] Improve graph-aware retrieval across code, assets, findings and evidence.
-- [ ] Add adaptive context cut and auto-compaction based on relevance, freshness, dependency closure and real tokenizer budgets.
-- [ ] Preserve mandatory constraints, provenance dependencies and original evidence during compaction; summaries remain navigation aids, never proof.
-- [ ] Benchmark retrieval recall, stale-context exclusion, mandatory-context retention, context size, latency and exact token/cost usage.
+- [x] Add incremental invalidation for changed files, dependent symbols, derived findings and evidence references. (`CodeGraphIndexer.derived_references` marks unchanged references stale after re-index.)
+- [x] Improve graph-aware retrieval across code, assets, findings and evidence. (Bounded token-ranked CodeGraph and state-graph context blocks are wired into single and team planner/worker prompts with `context.graph` events.)
+- [~] Add adaptive context cut and auto-compaction based on relevance, freshness, dependency closure and real tokenizer budgets. (ContextCompiler budgets and selectable exact tokenizers ship; history compaction is extractive and provenance-preserving; full dependency-closure compaction remains open.)
+- [x] Preserve mandatory constraints, provenance dependencies and original evidence during compaction; summaries remain navigation aids, never proof. (Mandatory buckets are retained with warnings; digests keep provenance references and evidence hashes and stay labelled `derived_digest`.)
+- [~] Benchmark retrieval recall, stale-context exclusion, mandatory-context retention, context size, latency and exact token/cost usage. (Synthetic offline harness reports recall, stale exclusion, mandatory retention, size, latency and synthetic exact tokenizer comparison; no live-model cost measurement is claimed. See `docs/benchmarks/p6-synthetic.md`.)
 - [ ] Complete acceptance tests and Discriminator Review before marking P6 SHIPPED.
 
 ## P7 — Autonomous Research Runtime · PLANNED
@@ -100,15 +100,15 @@ Goal: improve source understanding and context efficiency before building the au
 Goal: turn the runtime and intelligence layers into a bounded, evidence-first research agent.
 
 - [ ] Add an agent orchestration loop with explicit task states, checkpoints, stop conditions and bounded retries.
-- [ ] Use a cost-aware planner and task DAG; default to one orchestrator and invoke specialized workers only when their expected value justifies their token and runtime cost.
-- [ ] Add typed capability/tool interfaces; all consequential operations pass through authorization and policy enforcement outside the LLM.
-- [ ] Keep source analysis read-only by default; isolate any permitted writes or patch validation in disposable, explicitly authorized workspaces.
-- [ ] Enforce per-task, per-provider and per-engagement request, token, time and monetary budgets.
-- [~] Connect planning, context retrieval, CodeGraph, SurfaceGraph, EvidenceGraph and CoverageGraph. (Planner/worker snapshots now carry scoped/delta blackboard views and the deterministic blind-spot frontier as priority input and a conclude gate for identity-isolation and attempted all-untested surfaces; partial tested-plus-untested frontiers remain planner judgment, and the summary separates finished from universal coverage.)
+- [~] Use a cost-aware planner and task DAG; default to one orchestrator and invoke specialized workers only when their expected value justifies their token and runtime cost. (Team intents are projected into a `TaskDAG`; ready-set claiming and `hunt.task_dag` events ship; full cost-aware skipping remains open.)
+- [~] Add typed capability/tool interfaces; all consequential operations pass through authorization and policy enforcement outside the LLM. (Team worker calls route through `CapabilityRegistry` into the single `ToolExecutor` gate; single mode still calls the executor directly.)
+- [~] Keep source analysis read-only by default; isolate any permitted writes or patch validation in disposable, explicitly authorized workspaces. (`--disposable-writes` routes `write_file` through an authorized `DisposableWorkspace`; patch validation is separate and opt-in.)
+- [x] Enforce per-task, per-provider and per-engagement request, token, time and monetary budgets. (Per-intent and engagement request/token/time/cost budgets are enforced and acceptance-tested.)
+- [~] Connect planning, context retrieval, CodeGraph, SurfaceGraph, EvidenceGraph and CoverageGraph. (Planner/worker snapshots now carry scoped/delta blackboard views, the deterministic blind-spot frontier as priority input, and bounded CodeGraph plus state-graph context blocks; partial tested-plus-untested frontiers remain planner judgment, and the summary separates finished from universal coverage.)
 - [ ] Require immutable evidence references and independent verification before a candidate finding can become verified.
-- [ ] Add human approval gates for actions outside the default read-only policy.
+- [~] Add human approval gates for actions outside the default read-only policy. (Approval queue, `ask`/`block` modes and fail-closed timeout are wired through the control plane and covered by acceptance tests; operator protection work remains out of scope.)
 - [ ] Generate report drafts from verified findings and apply redaction only at explicit finalization.
-- [~] Test interruption recovery, duplicate actions, scope violations, prompt injection, budget exhaustion and evidence integrity. (Event-store session resume for single and team modes ships with hermetic tests; full interruption recovery and duplicate-action coverage remain open.)
+- [~] Test interruption recovery, duplicate actions, scope violations, prompt injection, budget exhaustion and evidence integrity. (Event-store session resume for single and team modes and acceptance tests cover duplicate actions beyond `read_file`, time/token/cost budget exhaustion, approval decisions, tool-output prompt-injection separation, tampered evidence blobs and dangling tool-call resume without replay; crash-point coverage beyond recorded event-store boundaries remains open.)
 - [ ] Complete acceptance tests and Discriminator Review before marking P7 SHIPPED.
 
 ## P8 — Sec-ACE Integration & Evaluation · PLANNED

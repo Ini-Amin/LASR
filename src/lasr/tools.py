@@ -928,6 +928,7 @@ class ToolExecutor:
     lease_owner: str = "tool"
     lease_ttl_seconds: float = 30.0
     ttda_guard: Any = None
+    disposable_workspace: Any = None
     _honeypot_read_only_hosts: set[str] = field(default_factory=set, repr=False)
     duplicate_actions: DuplicateActionCache = field(default_factory=DuplicateActionCache, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -1189,6 +1190,16 @@ class ToolExecutor:
                 result = handler(arguments or {}, handler_context)
             except Exception as exc:  # tool errors go back to the model, loop continues
                 result = {"error": "tool_error", "tool": name, "message": str(exc)}
+        if self.ttda_guard is not None \
+                and hasattr(self.ttda_guard, "observe_result"):
+            try:
+                self.ttda_guard.observe_result(name, arguments or {}, result)
+            except Exception as exc:
+                if hasattr(self.ttda_guard, "_error"):
+                    self.ttda_guard._error = f"{type(exc).__name__}: {exc}"
+                self.store.append("trust.observer_failed", {
+                    "run_id": self.run_id, "tool": name,
+                    "error": f"{type(exc).__name__}: {exc}", **attribution})
         if name in UNTRUSTED_TOOLS:
             blob = " ".join(str(v) for v in result.values()
                             if isinstance(v, str))
@@ -2135,19 +2146,22 @@ class ToolExecutor:
                         "holder": exc.owner, "expires_at": exc.expires_at,
                         "message": f"resource {relative} is leased by {exc.owner}"}
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(content)
-                os.replace(tmp_name, path)
-            except Exception:
+            if self.disposable_workspace is not None:
+                self.disposable_workspace.write_text(relative, content)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
                 try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
+                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                        handle.write(content)
+                    os.replace(tmp_name, path)
+                except Exception:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
         finally:
             if lease is not None:
                 self.lease_manager.release(relative, lease["token"])
