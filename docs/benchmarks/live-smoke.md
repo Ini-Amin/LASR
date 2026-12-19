@@ -42,4 +42,4 @@ The run summary initially reported `citation_correctness: 1.0` and `unique_cited
 - No official Sec-ACE sweep was started or resumed.
 - P6 and P7 remain PLANNED; this smoke run is not release evidence for a phase status change.
 
-A second bounded run with live knowledge and model evaluation metrics is documented in [owasp-live-eval.md](owasp-live-eval.md).
+A second bounded run with live knowledge and model evaluation metrics is documented in [owasp-live-eval.md](owasp-live-eval.md). A five-target bounded read-only single-mode smoke (DVWA, bWAPP, Mutillidae, Juice Shop, WebGoat) on commit `a2a5fcd` is documented in [live-smoke-lab-targets.md](live-smoke-lab-targets.md).
