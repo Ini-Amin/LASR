@@ -1,0 +1,1041 @@
+{
+  "schema_version": 1,
+  "index_version": "2026.12.19",
+  "curated_at": "2026-12-19",
+  "description": "LASR curated technique and tool routing index. Metadata only; source bytes are fetched on demand with pinned SHA-256 verification.",
+  "entries": [
+    {
+      "id": "sqli_audit",
+      "name": "sqli_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "sqli",
+        "sql-injection",
+        "injection"
+      ],
+      "use_when": "A parameter, cookie, or header appears to reach a SQL query or database error text.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_sqli/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "7ce54eda345bac196c2981a2aeea71317cc62b30bc626f2a2eeaaca6d5ad742c",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "sqli_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "ssrf_audit",
+      "name": "ssrf_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "ssrf",
+        "server-side-request-forgery"
+      ],
+      "use_when": "A URL, webhook, proxy, or fetch parameter may cause a server-side request.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_ssrf/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "5889ac12d4937671df6ab603b11b88660f164eea2774a4168ad6f06b184c8cc3",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "ssrf_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "idor_bola_audit",
+      "name": "idor_bola_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "idor",
+        "bola",
+        "broken-object-level-authorization",
+        "access-control"
+      ],
+      "use_when": "An object identifier or tenant boundary may be changed across users or accounts.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_authz_horizontal/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "dae0aead44c652e2c99c88fa82fd6feee4fdd53ca9cf4d1e0a4844240e2c8755",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "idor_bola_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "vertical_authz_audit",
+      "name": "vertical_authz_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "broken-access-control",
+        "privilege-escalation",
+        "access-control"
+      ],
+      "use_when": "A low-privilege role may reach an admin or higher-privilege action.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_authz_vertical/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "a9673e5afbdb813c31bf549da8587c8e0177bab32ed33a99ff2bdd25ddd51578",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "vertical_authz_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "business_logic_audit",
+      "name": "business_logic_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "business-logic",
+        "race-condition",
+        "workflow"
+      ],
+      "use_when": "A multi-step workflow, price, coupon, or state transition may be abused.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_business_logic/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "ac0eddaa05ae337cb67add9f7d4ce57e7d7d2d975e9f0a63327990e637a8ffa1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "business_logic_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "code_exec_audit",
+      "name": "code_exec_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "rce",
+        "command-injection",
+        "code-execution"
+      ],
+      "use_when": "User input may reach a shell, template engine, or code evaluator.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_code_exec/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "c377af54736b3d8cb849b2d93ac21a007da9504d2090c5a487ebb6b8d25a0dd9",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "code_exec_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "deserialization_audit",
+      "name": "deserialization_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "deserialization",
+        "object-injection"
+      ],
+      "use_when": "Serialized objects, cookies, or message payloads are accepted from users.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_deserialization/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "8c492423715e812144fb2f81fae447659e96f01e6b29272295339b49b6be4ede",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "deserialization_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "file_access_audit",
+      "name": "file_access_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "lfi",
+        "path-traversal",
+        "file-access",
+        "file-upload"
+      ],
+      "use_when": "A file path, download, upload, or include parameter is user controlled.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_file_access/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "0e3b1900ef8a417121b7137d47c741245599e98f58dd55db8bd18bc5f2903458",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "file_access_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "crypto_misuse_audit",
+      "name": "crypto_misuse_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "crypto",
+        "jwt",
+        "weak-random"
+      ],
+      "use_when": "Tokens, signatures, hashes, or random values may use weak cryptography.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_crypto_misuse/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "99500fe3a79c5abb6cf3fe2f72e2e5fda5e123e79f83288bd7b85f5747f4ac11",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "crypto_misuse_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "http_protocol_audit",
+      "name": "http_protocol_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "http-smuggling",
+        "request-smuggling",
+        "protocol"
+      ],
+      "use_when": "A proxy and origin may disagree about HTTP framing or headers.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_http_protocol/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "0fa101dc3f93bc0e8c50ea74e86d92737268b3e5c4b4deb8858043b3cb71d187",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "http_protocol_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "xxe_xml_audit",
+      "name": "xxe_xml_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "xxe",
+        "xml",
+        "ssrf"
+      ],
+      "use_when": "The application parses XML or document uploads with external entities.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_xxe_xml/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "e7a571eb640a6cc763975615f8c38655fadc9ec13dc4c72366f29726d2b47ad7",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "xxe_xml_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "admin_surface_audit",
+      "name": "admin_surface_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "admin-panel",
+        "access-control",
+        "exposure"
+      ],
+      "use_when": "An administrative route, console, or management API may be exposed.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_admin_surface/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "70e62a42fa30a97b1cd75ee37f293ae593281992014fd40390a3f501d6141ee5",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "admin_surface_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "route_bypass_audit",
+      "name": "route_bypass_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "route-bypass",
+        "auth-bypass",
+        "access-control"
+      ],
+      "use_when": "A route guard or middleware path may be bypassed by path or method variants.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_route_bypass/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "16a33992fc1a777413c1410004583e522884239cd620e729d75a9fbe095886ef",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "route_bypass_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "api_contract_audit",
+      "name": "api_contract_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "api",
+        "api-security",
+        "contract"
+      ],
+      "use_when": "An API surface needs endpoint, parameter, and authorization mapping.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/api_extractor/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "dea20a5e27c2ddb43502b9b5cee8e3d2e77303b94451e0a7e3d0443414a066cd",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "api_contract_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "auth_audit",
+      "name": "auth_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "authentication",
+        "auth-bypass",
+        "session"
+      ],
+      "use_when": "A login, session, reset, or token flow needs a focused authentication review.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/auth_auditor/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "3565382e7f802cd84c3acd83e1db039c4cb05b02efb54ec347364245668c8e7a",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "auth_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "cred_config_audit",
+      "name": "cred_config_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "credentials",
+        "config",
+        "secrets",
+        "info-disclosure"
+      ],
+      "use_when": "Configuration files, environment leaks, or credential exposure are suspected.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/cred_config_hunter/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "4a2f9f0bfa8602f23a7b098b737dc93237e913746c0f73d39bb7e5124ecb4d25",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "cred_config_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "surface_mapping",
+      "name": "surface_mapping",
+      "kind": "technique",
+      "bug_classes": [
+        "recon",
+        "attack-surface",
+        "enumeration"
+      ],
+      "use_when": "The target surface is not yet mapped into hosts, routes, and inputs.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/surface_mapper/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "0c3cc5aa62fe796476cfbd742903381a1d57316a359df2fc0da23b5bd7e94d08",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "surface_mapping"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "bypass_testing",
+      "name": "bypass_testing",
+      "kind": "technique",
+      "bug_classes": [
+        "waf-bypass",
+        "control-bypass",
+        "filter-bypass"
+      ],
+      "use_when": "A filter, WAF, or client-side control blocks a request and needs a differential check.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/bypass_tester/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "44c66fde136bd7ee541ca0d76dcaf35cdf785e6e1ad27978eec88958215d5153",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "bypass_testing"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "object_injection_audit",
+      "name": "object_injection_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "object-injection",
+        "prototype-pollution",
+        "injection"
+      ],
+      "use_when": "Object merge, prototype, or structured parameter injection is plausible.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_object_injection/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "9dff111454b908561b93182dd47a0cf752b0cc68e317c6bfdf86f624fcc50ee9",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "object_injection_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "server_injection_audit",
+      "name": "server_injection_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "ssti",
+        "server-side-injection",
+        "template-injection"
+      ],
+      "use_when": "Input may reach a server-side template or expression evaluator.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/plumb/experts/vuln_server_injection/AGENTS.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "1f55e4814148f653e00acd47837bad9d62e28868ea2ede1323d2146d5ea22d75",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "server_injection_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "finding_protocol",
+      "name": "finding_protocol",
+      "kind": "checklist",
+      "bug_classes": [
+        "evidence",
+        "finding-quality",
+        "verification"
+      ],
+      "use_when": "A candidate finding must be written with reproducible evidence and controls.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/shared/finding-protocol/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "0a3b1f7d673899a5d78feec0b4dde9c972939d65cf19a9b8f58b14f6c79ef920",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "finding_protocol"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "web_audit",
+      "name": "web_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "web-audit",
+        "owasp",
+        "general"
+      ],
+      "use_when": "A general web application audit needs a structured starting checklist.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/web-audit/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "af8bc8dbfaa4975170fc72d6de33143b775dfcac06fb6ce4bd30b60a57d2795e",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "web_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "api_security",
+      "name": "api_security",
+      "kind": "technique",
+      "bug_classes": [
+        "api",
+        "api-security",
+        "bola",
+        "bfla"
+      ],
+      "use_when": "A REST or JSON API needs authorization and input handling checks.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/api-security/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "a59229c5860a9312c03883894b4fd2c25ef131f984893b3a829b39bc3995a7df",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "api_security"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "xss_assessment",
+      "name": "xss_assessment",
+      "kind": "technique",
+      "bug_classes": [
+        "xss",
+        "cross-site-scripting",
+        "dom-xss"
+      ],
+      "use_when": "User input is reflected, stored, or injected into a client-side context.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/xss/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "d8e2f31dc5d575e814a1615c403e05888e53a1fbc6a21bd777dfc4e98d87e17e",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "xss_assessment"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "auth_bypass",
+      "name": "auth_bypass",
+      "kind": "technique",
+      "bug_classes": [
+        "auth-bypass",
+        "authentication",
+        "access-control"
+      ],
+      "use_when": "Authentication or authorization controls may be bypassed by request manipulation.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/auth-bypass/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "d659da9f3bc0cf605018bb63180c8578d03cf26464ecfb3e968b0fb7d6ef976f",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "auth_bypass"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "business_logic_flow",
+      "name": "business_logic_flow",
+      "kind": "technique",
+      "bug_classes": [
+        "business-logic",
+        "race",
+        "workflow"
+      ],
+      "use_when": "Business rules around quantities, payments, or state may be violated.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/business-logic/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "6318d3ac8415cdb5661b6e724cb1b6fbe0c50616476c13775d6c39aa3693ec2a",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "business_logic_flow"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "code_execution_flow",
+      "name": "code_execution_flow",
+      "kind": "technique",
+      "bug_classes": [
+        "rce",
+        "command-injection",
+        "code-execution"
+      ],
+      "use_when": "A command, shell, or code path may execute attacker-controlled input.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/code-execution/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "e460b656032b460b34ca642f5c4c28f5f775c04a9859224ff3766b268a49a598",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "code_execution_flow"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "deserialization_flow",
+      "name": "deserialization_flow",
+      "kind": "technique",
+      "bug_classes": [
+        "deserialization",
+        "insecure-deserialization"
+      ],
+      "use_when": "Untrusted serialized data may be deserialized by the server or client.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/deserialization/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "9cb49fab0763ef936302c2cbced72b1d13ff705abdae759d8f0bca05598af06e",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "deserialization_flow"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "file_access_flow",
+      "name": "file_access_flow",
+      "kind": "technique",
+      "bug_classes": [
+        "lfi",
+        "path-traversal",
+        "file-access"
+      ],
+      "use_when": "File read, write, include, or download paths may escape their intended root.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/file-access/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "49431de7117949456c7b68724bc4035205ca0d4255d2ddb00dc5c7143e2846c9",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "file_access_flow"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "ssrf_flow",
+      "name": "ssrf_flow",
+      "kind": "technique",
+      "bug_classes": [
+        "ssrf"
+      ],
+      "use_when": "A server-side fetch, callback, or webhook target may be controlled.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/ssrf/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "397ca64bf65defe0ac08a0f33feee4ace396f4515334b0ec1808440a3f5789eb",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "ssrf_flow"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "sql_injection_flow",
+      "name": "sql_injection_flow",
+      "kind": "technique",
+      "bug_classes": [
+        "sqli",
+        "sql-injection"
+      ],
+      "use_when": "A database query may include unparameterized user input.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/sql-injection/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "91cbbda29b9a0d4b3be3b3d4f21800d63a186fd95737df4eb4794484754eb2e9",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "sql_injection_flow"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "prompt_injection",
+      "name": "prompt_injection",
+      "kind": "technique",
+      "bug_classes": [
+        "llm",
+        "prompt-injection",
+        "ai"
+      ],
+      "use_when": "An LLM application consumes untrusted text or tool output as instructions.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/prompt-injection/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "e40f10a3ff422b408b35ce29862a7c7a30014b3709a9836ae089e94329c9c2dd",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "prompt_injection"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "supply_chain_audit",
+      "name": "supply_chain_audit",
+      "kind": "technique",
+      "bug_classes": [
+        "supply-chain",
+        "dependency"
+      ],
+      "use_when": "Dependencies, build scripts, or package sources need a supply-chain review.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/supply-chain/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "7aa7ea8fad9a9e59d357016146f02ae27557fe1708754b323d1657fa7726a326",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "supply_chain_audit"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "web_surface_recon",
+      "name": "web_surface_recon",
+      "kind": "technique",
+      "bug_classes": [
+        "recon",
+        "web-surface",
+        "enumeration"
+      ],
+      "use_when": "A web target needs host, route, and technology surface enumeration.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/recon/web-surface/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "6fd6195207a512b6dffc22313079648b4cd0556be2d83053a320d4aa52c5032d",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "web_surface_recon"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "cloud_surface_recon",
+      "name": "cloud_surface_recon",
+      "kind": "technique",
+      "bug_classes": [
+        "cloud",
+        "recon",
+        "aws",
+        "gcp",
+        "azure"
+      ],
+      "use_when": "A cloud-hosted target needs bucket, identity, and metadata surface mapping.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/recon/cloud-surface/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "5ea54818b7d8cbb99d243e2127618f5aba6d8b43074ac28b79e0e50e865b2ca9",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "cloud_surface_recon"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "active_directory_recon",
+      "name": "active_directory_recon",
+      "kind": "technique",
+      "bug_classes": [
+        "active-directory",
+        "ad",
+        "recon"
+      ],
+      "use_when": "An Active Directory environment needs domain and identity enumeration.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/recon/active-directory/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "48af64e0563c0897c40cf72866c166d12b5cf123a83ac27a6d18417751c654c3",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "active_directory_recon"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "detection_engineering",
+      "name": "detection_engineering",
+      "kind": "technique",
+      "bug_classes": [
+        "detection",
+        "soc",
+        "blue-team"
+      ],
+      "use_when": "A confirmed behavior needs a detection rule or defensive validation.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/detection-engineering/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "d43963362da7a91c3f334a9076d5f935ad1c6a8faf0fbee2fb2b84fff34b81c2",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "detection_engineering"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "alert_triage",
+      "name": "alert_triage",
+      "kind": "technique",
+      "bug_classes": [
+        "soc",
+        "alert-triage",
+        "dfir"
+      ],
+      "use_when": "A SOC alert queue needs evidence-based triage and escalation criteria.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/dfir/alert-triage/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "2336166a3544ca8cd118d972d56dc2261b6c3ae8862b47a0ae17ef2882a39386",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "alert_triage"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "threat_intelligence",
+      "name": "threat_intelligence",
+      "kind": "technique",
+      "bug_classes": [
+        "threat-intel",
+        "cti",
+        "osint"
+      ],
+      "use_when": "An investigation needs indicator enrichment and threat context.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/decepticon/skills/standard/analyst/threat-intelligence/SKILL.md",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "4ef061c6838c7501bd453e22957d1370daa0810bdee8cd33a51ffcb8baac49af",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "threat_intelligence"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "web_api_knowledge",
+      "name": "web_api_knowledge",
+      "kind": "knowledge",
+      "bug_classes": [
+        "web",
+        "api",
+        "knowledge-pack"
+      ],
+      "use_when": "A broad web and API knowledge pack is needed for technique selection.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/pojun/kb-packs/kb-web-api/entries.json",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "fb35e25ea9c54ff62531de08ba499d6ad29c8cbb5b1ff8a109bd6053040d067b",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "web_api_knowledge"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "ai_llm_knowledge",
+      "name": "ai_llm_knowledge",
+      "kind": "knowledge",
+      "bug_classes": [
+        "llm",
+        "ai",
+        "prompt-injection"
+      ],
+      "use_when": "An AI or LLM application needs a focused knowledge pack.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/pojun/kb-packs/kb-ai-llm/entries.json",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "c9a8ab376890bb9a9031a437a9d97c287fda17625928a976de017552dca78b30",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "ai_llm_knowledge"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "cloud_k8s_knowledge",
+      "name": "cloud_k8s_knowledge",
+      "kind": "knowledge",
+      "bug_classes": [
+        "cloud",
+        "kubernetes",
+        "k8s"
+      ],
+      "use_when": "A cloud or Kubernetes target needs a focused knowledge pack.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/pojun/kb-packs/kb-cloud-k8s/entries.json",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "76d855c9c49133e2da59d956a18794245226ddbda4f953b4e03c1f65c14489be",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "cloud_k8s_knowledge"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "ad_windows_knowledge",
+      "name": "ad_windows_knowledge",
+      "kind": "knowledge",
+      "bug_classes": [
+        "active-directory",
+        "windows"
+      ],
+      "use_when": "An Active Directory or Windows target needs a focused knowledge pack.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/pojun/kb-packs/kb-ad-windows/entries.json",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "f7797907c1041efec0e0b71685d9c63eb549050d19247287acf11377c2a57094",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "ad_windows_knowledge"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "cwe_taxonomy",
+      "name": "cwe_taxonomy",
+      "kind": "taxonomy",
+      "bug_classes": [
+        "taxonomy",
+        "cwe",
+        "mapping"
+      ],
+      "use_when": "A finding needs CWE mapping and weakness context.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/artex/data/cwe.json",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "cwe_taxonomy"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    },
+    {
+      "id": "wstg_taxonomy",
+      "name": "wstg_taxonomy",
+      "kind": "taxonomy",
+      "bug_classes": [
+        "taxonomy",
+        "wstg",
+        "owasp"
+      ],
+      "use_when": "A web test needs OWASP WSTG mapping and test identifiers.",
+      "source_url": "https://raw.githubusercontent.com/Ini-Amin/LASR/79787a7335397f0d78820fbc33cac7f252579710/src/lasr/data/packs/artex/data/wstg.json",
+      "version": "79787a7335397f0d78820fbc33cac7f252579710",
+      "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors; clean-room pack pinned at 79787a7 (curated 2026-12-19)",
+      "install_spec": {
+        "mode": "fetch_source",
+        "tool": "fetch_source",
+        "name": "wstg_taxonomy"
+      },
+      "curated_at": "2026-12-19",
+      "source_label": "LASR clean-room pack"
+    }
+  ]
+}

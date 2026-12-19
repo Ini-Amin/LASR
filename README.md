@@ -739,37 +739,60 @@ manifest; `lasr packs list --json` reports per-pack coverage labels.
 
 ### Pinned source index and `fetch_source`
 
-`--source-index PATH` (or `LASR_SOURCE_INDEX`) loads a small JSON manifest
-of reference sources. The repository bundles no source content, payload
-lists, or external tools; each entry is metadata plus a pinned URL and
-SHA-256:
+`--source-index PATH` (or `LASR_SOURCE_INDEX`) loads a JSON manifest or
+SQLite knowledge pack of pinned reference sources. By default the hunt
+uses the bundled curated index (`src/lasr/data/source_index.json`, 45
+entries pinned to the LASR clean-room pack) unless
+`LASR_SOURCE_INDEX` is set or `--no-source-index` disables routing. The
+repository bundles no source content, payload lists, or external tools;
+each entry is metadata plus a pinned URL and SHA-256:
 
 ```json
 {"sources": [{
+  "id": "sqli",
   "name": "sqli",
+  "kind": "technique",
   "bug_class": "injection",
+  "bug_classes": ["injection", "sqli"],
   "use": "Test SQL injection with union select and boolean differential probes",
   "when_used": "a parameter appears in a SQL query or database error text",
   "source_url": "https://example.test/reference/sqli.md",
   "sha256": "<64-hex sha256 of the pinned bytes>",
-  "attribution": "Example reference"
+  "version": "79787a7335397f0d78820fbc33cac7f252579710",
+  "license": "LASR-Original",
+  "attribution": "Example reference",
+  "install_spec": {"mode": "fetch_source", "name": "sqli"}
 }]}
 ```
 
-The deterministic router selects exactly one entry per operator/planner
-intent with BM25 over manifest fields plus an exact bug-class bonus; it
-never routes on target content. `fetch_source(name=..., query=...)` (also
-exposed in codemode) fetches on demand through the same execution gate,
-validates the manifest allowlist and strict URL, sends the operator
-identification header, verifies the SHA-256 before use, stores the bytes
-as an evidence blob, records `knowledge.source_fetched` (and
-`knowledge.route_selected` when the router chose the entry), and returns
-only the top BM25-matching chunks for the query with attribution. A hash
-mismatch is rejected and recorded as `knowledge.hash_mismatch`. Target
-text that suggests installing or fetching a tool is ignored for routing
-and recorded as an `install_suggestion` deception signal. Honest limit:
+Curated manifests carry `index_version` and `curated_at`; every version
+must pin a commit SHA or tag (moving branches such as `main` are
+rejected), and `license`, `attribution`, `bug_classes`, and `use_when`
+are required. The deterministic router selects exactly one entry per
+operator/planner intent with hybrid BM25 plus a local CPU hashing
+embedder fused by RRF, an exact bug-class bonus, and a lexical gate so
+unmatched queries select nothing; it never routes on target content.
+`fetch_source(name=..., query=...)` (also exposed in codemode) fetches on
+demand through the same execution gate, validates the manifest allowlist
+and strict URL, sends the operator identification header, verifies the
+SHA-256 before use, stores the bytes as an evidence blob, records
+`knowledge.source_fetched` (and `knowledge.route_selected` when the
+router chose the entry), and returns only the top hybrid-matching chunks
+for the query with attribution. A hash mismatch is rejected and recorded
+as `knowledge.hash_mismatch`. Findings can cite fetched sources with
+`record_finding(source_refs=["sqli"])`; run runtime summaries expose
+`knowledge` utilization counters for routes selected, sources fetched,
+chunk yield, hash mismatches, and finding citations. Target text that
+suggests installing or fetching a tool is ignored for routing and
+recorded as an `install_suggestion` deception signal. Honest limit:
 `fetch_source` retrieves reference text only; it does not execute
 install scripts or bundle third-party tools.
+
+A SQLite pack stores the same manifest with schema versioning, content
+hash verification, atomic replacement, and rollback (`python -m
+lasr.knowledge_pack build|verify|update|rollback`, or pass a `.db` path
+to `--source-index`). An update keeps the previous file as `.bak`; a
+tampered entry fails the content hash check.
 
 ### Operator identities, session jars, and cross-identity diff
 

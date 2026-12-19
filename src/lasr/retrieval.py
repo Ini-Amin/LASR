@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections import Counter, defaultdict
@@ -56,6 +57,38 @@ class SentenceTransformerBackend:
         vectors = self._model.encode(list(texts), convert_to_numpy=True, normalize_embeddings=True,
                                      show_progress_bar=False)
         return vectors.tolist()
+
+
+class LocalHashingEmbeddingBackend:
+    """Deterministic CPU-only hashing embedder; no network or API quota."""
+
+    def __init__(self, dim: int = 256):
+        if dim < 16:
+            raise ValueError("hashing embedding dimension must be at least 16")
+        self.dim = int(dim)
+        self.name = f"local-hashing-{self.dim}"
+
+    def _embed(self, text: str) -> list[float]:
+        vector = [0.0] * self.dim
+        features: list[str] = []
+        for token in _tokens(text or ""):
+            features.append(token)
+            padded = f"^{token}$"
+            for index in range(max(0, len(padded) - 2)):
+                features.append(padded[index:index + 3])
+        for feature in features:
+            digest = hashlib.blake2b(feature.encode("utf-8"),
+                                     digest_size=8).digest()
+            value = int.from_bytes(digest, "big")
+            bucket = value % self.dim
+            vector[bucket] += 1.0 if (value & 1) else -1.0
+        norm = math.sqrt(sum(item * item for item in vector))
+        if norm:
+            vector = [item / norm for item in vector]
+        return vector
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        return [self._embed(text) for text in texts]
 
 
 class BM25Index:

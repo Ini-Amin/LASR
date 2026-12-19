@@ -7,7 +7,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from lasr.knowledge import (SourceEntry, SourceIndex, chunk_text,
-                            detect_install_suggestion, select_chunks)
+                            detect_install_suggestion,
+                            knowledge_utilization, select_chunks)
 from lasr.store import EventStore
 from lasr.tools import HuntScope, ToolExecutor
 
@@ -258,6 +259,41 @@ def test_target_install_suggestion_is_ignored_and_recorded(tmp_path):
         assert any(item["signal"] == "install_suggestion" for item in recorded)
         assert _events(store, "knowledge.source_fetched") == []
         assert detect_install_suggestion("pip install super-scanner")
+        store.close()
+    finally:
+        lab.close()
+
+
+def test_knowledge_utilization_counts_route_fetch_and_citation(tmp_path):
+    lab = _lab()
+    try:
+        index = _index(lab)
+        store = EventStore(tmp_path / "lasr.db")
+        tools = ToolExecutor(
+            store=store, run_id="util-run", workspace=tmp_path / "ws",
+            scope=HuntScope.build("http://127.0.0.1:9"),
+            approval_mode="allow", source_index=index)
+        result = tools.execute("fetch_source", {
+            "query": "test reflected XSS in the search page"},
+            {"role": "worker", "intent_id": "i1"})
+        assert result["name"] == "xss"
+        tools.execute("record_finding", {
+            "title": "Reflected XSS", "severity": "low",
+            "description": "reflected marker", "source_refs": ["xss"]},
+            {"role": "worker", "intent_id": "i1"})
+        metrics = knowledge_utilization(store, "util-run")
+        assert metrics["routes_selected"] == 1
+        assert metrics["selected_sources"] == ["xss"]
+        assert metrics["sources_fetched"] == 1
+        assert metrics["fetched_sources"] == ["xss"]
+        assert metrics["fetched_by_router"] == 1
+        assert metrics["fetched_explicit"] == 0
+        assert metrics["chunks_returned"] >= 1
+        assert metrics["findings_citing_sources"] == 1
+        assert metrics["cited_sources"] == ["xss"]
+        assert metrics["route_to_fetch_rate"] == 1.0
+        assert metrics["fetch_to_citation_rate"] == 1.0
+        assert knowledge_utilization(store, "other-run")["routes_selected"] == 0
         store.close()
     finally:
         lab.close()

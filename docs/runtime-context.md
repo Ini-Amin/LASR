@@ -23,14 +23,14 @@
 - `UsageTracker.settle` writes these fields into the usage ledger metadata: `tokenizer`, `usage_estimated`, `provider_usage_reported`, `estimated_input_tokens`, `estimated_output_tokens`, `estimate_delta_input`, `estimate_delta_output`.
 - `UsageTracker.summary()` exposes `token_accounting` with `status` (`no_calls`, `provider_reported`, `estimated`, `mixed_estimated`), estimated/provider-reported call counts, deltas, and max absolute input delta.
 - `BudgetLedger.summary()` aggregates the same status from ledger metadata for `lasr usage`; the text output prints a `token_accounting:` line and `--json` includes the object. Run runtime summaries and team status JSON also include `token_accounting`.
-- `TiktokenTokenizer` and `HuggingFaceTokenizer` remain optional extras and are not called by the default runtime. `HybridRetriever` and `SentenceTransformerBackend` remain optional/benchmark-only.
+- `TiktokenTokenizer` and `HuggingFaceTokenizer` remain optional extras and are not called by the default runtime. `SentenceTransformerBackend` remains optional; `HybridRetriever` is used by the offline benchmark and by `knowledge.select`/`select_chunks` through `LocalHashingEmbeddingBackend`.
 
 ## Optional or unwired components
 
 These modules are not part of the default hunt path and are documented as optional, benchmark-only, or auxiliary entry points:
 
 - `TiktokenTokenizer`, `HuggingFaceTokenizer` (`src/lasr/tokenizers.py`) and `SentenceTransformerBackend` (`src/lasr/retrieval.py`): optional extras, no default call site.
-- `HybridRetriever` (`src/lasr/retrieval.py`): used by the offline benchmark (`src/lasr/benchmark.py`), not by the default runtime; runtime retrieval uses BM25 through `knowledge.py`.
+- `HybridRetriever` (`src/lasr/retrieval.py`): used by the offline benchmark and by runtime knowledge routing/chunk selection through `knowledge.py` with the local CPU hashing embedder; `BM25` remains the lexical gate.
 - `artifact_safety.py`, `capabilities.py`, `defensive_results.py`, `snapshots.py`, `report_inspection.py`, `waf_reconcile.py`: library APIs exercised by tests or documented for offline use.
 - `release_gate.py` and `ttda_benchmark.py`: auxiliary module entry points (`python -m ...`).
 - `lab.py`: superseded by `local_lab.py` and `safety_lab.py`; not imported by `src/`.

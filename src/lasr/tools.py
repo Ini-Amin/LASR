@@ -255,7 +255,10 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "negative_control_sha256": {"type": "string",
                                          "description": "SHA-256 of a baseline/negative-control evidence blob from a prior tool result"},
              "replay_request": {"type": "object",
-                                "description": "Optional clean replay request (method, url, headers, body) executed by the active reviewer"}},
+                                "description": "Optional clean replay request (method, url, headers, body) executed by the active reviewer"},
+             "source_refs": {"type": "array", "items": {"type": "string"},
+                             "default": [],
+                             "description": "Source names from fetch_source that informed this finding"}},
             ["title", "severity"]),
     _schema("add_note",
             "Record a typed blackboard entry. kind=fact is a qualified "
@@ -2107,6 +2110,14 @@ class ToolExecutor:
         severity = str(args.get("severity") or "info").lower()
         if severity not in SEVERITIES:
             return {"error": "invalid_severity", "allowed": list(SEVERITIES)}
+        raw_source_refs = args.get("source_refs")
+        if isinstance(raw_source_refs, str):
+            raw_source_refs = [raw_source_refs]
+        elif not isinstance(raw_source_refs, (list, tuple)):
+            raw_source_refs = []
+        source_refs = list(dict.fromkeys(
+            str(item).strip() for item in raw_source_refs
+            if str(item).strip()))
         finding = {
             "id": uuid.uuid4().hex[:12],
             "title": str(args.get("title") or "").strip(),
@@ -2122,6 +2133,7 @@ class ToolExecutor:
             "stubbed_components": normalize_stubbed(args.get("stubbed_components")),
             "negative_control_sha256": str(
                 args.get("negative_control_sha256") or "").strip(),
+            "source_refs": source_refs,
             "duplicate_count": 0,
         }
         from .taxonomy import classify_finding
@@ -2215,7 +2227,8 @@ class ToolExecutor:
                               "caller_privilege", "upstream_verified",
                               "stubbed_components", "negative_control_sha256",
                               "replay_request", "proof_event_id",
-                              "owasp_top10", "cwe", "wstg") if k in finding})
+                              "source_refs", "owasp_top10", "cwe", "wstg")
+                             if k in finding})
             existing["status"] = "confirmed"
             existing.pop("held_reason", None)
             self.findings.append(existing)

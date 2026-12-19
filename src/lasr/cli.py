@@ -197,8 +197,11 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="custom skill playbooks and specialists directory "
                            "(default LASR_SKILLS_DIR or ~/.config/lasr/skills)")
     hunt.add_argument("--source-index",
-                      help="JSON manifest of pinned reference sources for "
-                           "fetch_source (default LASR_SOURCE_INDEX)")
+                      help="JSON manifest or SQLite pack of pinned reference "
+                           "sources for fetch_source (default bundled curated "
+                           "index, or LASR_SOURCE_INDEX)")
+    hunt.add_argument("--no-source-index", action="store_true",
+                      help="disable the bundled curated source index and fetch_source routing")
     hunt.add_argument("--identities",
                       help="operator JSON identity config (headers/cookies per "
                            "identity, mode 600) for http_request(identity=...) "
@@ -1415,6 +1418,7 @@ def main() -> None:
                 circuit_cooldown_seconds=args.circuit_cooldown,
                 skills_dir=args.skills_dir,
                 source_index_path=args.source_index,
+                disable_source_index=args.no_source_index,
                 identities_path=args.identities,
                 policy_path=args.policy,
                 program_name=args.program_name,

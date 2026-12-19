@@ -203,3 +203,12 @@ The baseline findings above describe commit `79787a7`. After Task B:
 - `ExtractiveCompactor` is wired through `src/lasr/runtime_context.py` (`history_digest`) into `src/lasr/engine.py` (`compact_messages`), used by single mode and both team compaction sites.
 - `UsageTracker` and `BudgetLedger` now record and expose `token_accounting`; see `docs/runtime-context.md` for details and the optional-component list.
 - `src/lasr/runtime_context.py` is imported by both engines, so `compaction.py` is no longer test-only.
+
+## Post-Task C knowledge update
+
+- `SourceEntry` and `SourceIndex` carry richer manifest fields (`id`, `kind`, `bug_classes`, `use_when`, pinned `version`, `license`, `attribution`, `install_spec`) and validate the curated contract on load (`src/lasr/knowledge.py`).
+- `src/lasr/data/source_index.json` is the bundled 45-entry curated index pinned to the LASR clean-room pack at `79787a7`, with SHA-256 hashes matching the checked-in pack files. `HuntConfig` selects it by default; `LASR_SOURCE_INDEX=off` or `--no-source-index` disables routing.
+- `src/lasr/knowledge_pack.py` adds an external versioned SQLite pack with schema checks, content hash verification, atomic update, and rollback; `SourceIndex.load` detects `.db`/`.sqlite` paths automatically.
+- `LocalHashingEmbeddingBackend` in `src/lasr/retrieval.py` is a deterministic CPU-only embedding channel. `knowledge.select` and `select_chunks` now run hybrid BM25 plus local semantic RRF while keeping the lexical gate; `SentenceTransformerBackend` stays optional.
+- `record_finding` accepts optional `source_refs`, and `knowledge_utilization(store, run_id)` aggregates selected routes, fetched sources, chunk yield, hash mismatches, and finding citations. Both engines include the `knowledge` object in their runtime summary.
+- Tests: `tests/test_knowledge.py`, `tests/test_knowledge_pack.py`, `tests/test_retrieval.py`.
