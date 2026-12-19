@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import posixpath
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any
 
 from .git_adapter import GitRevisionAdapter, GitSnapshot
 from .graph import GraphProjection
+from .models import ContextItem
 from .store import EventStore
 
 LANGUAGE_EXTENSIONS: dict[str, str] = {
@@ -95,9 +97,24 @@ class ParsedCall:
 
 
 @dataclass(frozen=True)
+class ParsedImport:
+    module: str
+    names: tuple[str, ...] = ()
+    alias: str | None = None
+    line: int = 0
+    column: int = 0
+    kind: str = "import"
+
+    @property
+    def imported_names(self) -> tuple[str, ...]:
+        return self.names
+
+
+@dataclass(frozen=True)
 class ParsedPythonFile:
     symbols: tuple[ParsedSymbol, ...]
     calls: tuple[ParsedCall, ...]
+    imports: tuple[ParsedImport, ...] = ()
 
 
 ParsedFile = ParsedPythonFile
@@ -123,6 +140,7 @@ class TaintHint:
             "owner_qualified_name": self.owner_qualified_name,
             "excerpt": self.excerpt, "heuristic": self.heuristic,
             "confidence": self.confidence,
+            "label": "heuristic, not proof",
         }
 
 # Lexical source/sink patterns for heuristic taint hints. These are
@@ -254,6 +272,285 @@ def extract_taint_hints(source: bytes, language: str = "python",
                                                  hint.kind, hint.name)))
 
 
+def _line_imports_python(lines: list[str]) -> list[ParsedImport]:
+    imports: list[ParsedImport] = []
+    index = 0
+    from_re = re.compile(r"^(\s*)from\s+([.\w]+)\s+import\s+(.+)$")
+    import_re = re.compile(r"^(\s*)import\s+(.+)$")
+    while index < len(lines):
+        line = lines[index]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            index += 1
+            continue
+        match = from_re.match(line)
+        if match:
+            indent, module, rest = match.groups()
+            line_number = index + 1
+            while "(" in rest and ")" not in rest and index + 1 < len(lines):
+                index += 1
+                rest += " " + lines[index].strip()
+            if "#" in rest:
+                rest = rest.split("#", 1)[0]
+            body = rest.strip().strip("()")
+            names: list[str] = []
+            alias: str | None = None
+            for piece in body.split(","):
+                item = piece.strip()
+                if not item:
+                    continue
+                alias_match = re.match(r"([A-Za-z_]\w*|\*)\s+as\s+([A-Za-z_]\w*)$", item)
+                if alias_match:
+                    names.append(alias_match.group(1))
+                    if len(body.split(",")) == 1:
+                        alias = alias_match.group(2)
+                elif re.match(r"^[A-Za-z_]\w*$|^\*$", item):
+                    names.append(item)
+            if names:
+                imports.append(ParsedImport(
+                    module=module, names=tuple(names), alias=alias,
+                    line=line_number, column=len(indent) + 1, kind="from"))
+            index += 1
+            continue
+        match = import_re.match(line)
+        if match:
+            indent, rest = match.groups()
+            if "#" in rest:
+                rest = rest.split("#", 1)[0]
+            for piece in rest.split(","):
+                item = piece.strip()
+                alias_match = re.match(
+                    r"([A-Za-z_][\w.]*)\s+as\s+([A-Za-z_]\w*)$", item)
+                if alias_match:
+                    imports.append(ParsedImport(
+                        module=alias_match.group(1), alias=alias_match.group(2),
+                        line=index + 1, column=len(indent) + 1, kind="import"))
+                elif re.match(r"^[A-Za-z_][\w.]*$", item):
+                    imports.append(ParsedImport(
+                        module=item, line=index + 1,
+                        column=len(indent) + 1, kind="import"))
+        index += 1
+    return imports
+
+
+def _clause_names(clause: str) -> tuple[tuple[str, ...], str | None]:
+    names: list[str] = []
+    alias: str | None = None
+    star = re.search(r"\*\s+as\s+([A-Za-z_$][\w$]*)", clause)
+    if star:
+        names.append("*")
+        alias = star.group(1)
+    brace = re.search(r"\{([^}]*)\}", clause)
+    if brace:
+        for piece in brace.group(1).split(","):
+            item = piece.strip()
+            if not item:
+                continue
+            pair = re.match(
+                r"([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$", item)
+            if pair:
+                names.append(pair.group(1))
+                if alias is None and len(brace.group(1).split(",")) == 1:
+                    alias = pair.group(2)
+            elif re.match(r"^[A-Za-z_$][\w$]*$", item):
+                names.append(item)
+    if not brace and not star:
+        default = re.match(r"^\s*([A-Za-z_$][\w$]*)", clause)
+        if default:
+            names.append(default.group(1))
+    return tuple(names), alias
+
+
+def _line_imports_javascript(lines: list[str]) -> list[ParsedImport]:
+    imports: list[ParsedImport] = []
+    from_re = re.compile(
+        r"^(\s*)import\s+(?!\()(.+?)\s+from\s+['\"]([^'\"]+)['\"]")
+    side_effect_re = re.compile(r"^(\s*)import\s+['\"]([^'\"]+)['\"]")
+    require_re = re.compile(
+        r"^\s*(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)?"
+        r"require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)")
+    dynamic_re = re.compile(r"import\s*\(\s*['\"]([^'\"]+)['\"]\s*\)")
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("//", "/*", "*")):
+            continue
+        match = from_re.match(line)
+        if match:
+            indent, clause, module = match.groups()
+            names, alias = _clause_names(clause)
+            imports.append(ParsedImport(
+                module=module, names=names, alias=alias, line=number,
+                column=len(indent) + 1, kind="import"))
+            continue
+        match = side_effect_re.match(line)
+        if match:
+            indent, module = match.groups()
+            imports.append(ParsedImport(
+                module=module, line=number, column=len(indent) + 1,
+                kind="import"))
+            continue
+        match = require_re.search(line)
+        if match:
+            alias, module = match.groups()
+            imports.append(ParsedImport(
+                module=module, alias=alias, line=number,
+                column=match.start() + 1, kind="require"))
+            continue
+        match = dynamic_re.search(line)
+        if match:
+            imports.append(ParsedImport(
+                module=match.group(1), line=number, column=match.start() + 1,
+                kind="import"))
+    return imports
+
+
+def _line_imports_go(lines: list[str]) -> list[ParsedImport]:
+    imports: list[ParsedImport] = []
+    in_block = False
+    single_re = re.compile(
+        r"^(\s*)import\s+(?:(\.|[A-Za-z_]\w*)\s+)?\"([^\"]+)\"")
+    block_item_re = re.compile(
+        r"^(\s*)(?:(\.|[A-Za-z_]\w*)\s+)?\"([^\"]+)\"")
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        if in_block:
+            if stripped.startswith(")"):
+                in_block = False
+                continue
+            match = block_item_re.match(line)
+            if match:
+                indent, alias, module = match.groups()
+                imports.append(ParsedImport(
+                    module=module, alias=alias if alias != "." else None,
+                    line=number, column=len(indent) + 1, kind="import"))
+            continue
+        match = single_re.match(line)
+        if match:
+            indent, alias, module = match.groups()
+            imports.append(ParsedImport(
+                module=module, alias=alias if alias != "." else None,
+                line=number, column=len(indent) + 1, kind="import"))
+            continue
+        if re.match(r"^\s*import\s*\($", line):
+            in_block = True
+    return imports
+
+
+def _line_imports_rust(lines: list[str]) -> list[ParsedImport]:
+    imports: list[ParsedImport] = []
+    use_re = re.compile(r"^(\s*)(?:pub\s+)?use\s+([^;]+);")
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        match = use_re.match(line)
+        if not match:
+            continue
+        indent, body = match.groups()
+        body = body.strip()
+        alias: str | None = None
+        alias_match = re.match(r"(.+?)\s+as\s+([A-Za-z_]\w*)$", body)
+        if alias_match:
+            body, alias = alias_match.groups()
+        names: list[str] = []
+        module = body
+        brace = re.match(r"^(.*?)::\{([^}]*)\}$", body)
+        if brace:
+            module = brace.group(1).strip()
+            for piece in brace.group(2).split(","):
+                item = piece.strip()
+                if not item:
+                    continue
+                if " as " in item:
+                    raw, _ = item.split(" as ", 1)
+                    names.append(raw.strip())
+                else:
+                    names.append(item)
+        else:
+            names.append(body.split("::")[-1])
+        imports.append(ParsedImport(
+            module=module, names=tuple(names), alias=alias, line=number,
+            column=len(indent) + 1, kind="use"))
+    return imports
+
+
+def _line_imports_java(lines: list[str]) -> list[ParsedImport]:
+    imports: list[ParsedImport] = []
+    pattern = re.compile(
+        r"^(\s*)import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;")
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("//", "/*", "*")):
+            continue
+        match = pattern.match(line)
+        if not match:
+            continue
+        indent, module = match.groups()
+        names = ("*",) if module.endswith(".*") else (module.split(".")[-1],)
+        imports.append(ParsedImport(
+            module=module, names=names, line=number,
+            column=len(indent) + 1, kind="import"))
+    return imports
+
+
+def _line_imports_c(lines: list[str]) -> list[ParsedImport]:
+    imports: list[ParsedImport] = []
+    pattern = re.compile(r"^\s*#\s*include\s*([<\"])([^>\"]+)[>\"]")
+    for number, line in enumerate(lines, 1):
+        match = pattern.match(line)
+        if not match:
+            continue
+        delimiter, module = match.groups()
+        imports.append(ParsedImport(
+            module=module, line=number, column=match.start() + 1,
+            kind="include" if delimiter == '"' else "include_system"))
+    return imports
+
+
+def _line_imports_ruby(lines: list[str]) -> list[ParsedImport]:
+    imports: list[ParsedImport] = []
+    pattern = re.compile(
+        r"^(\s*)require(?:_relative)?\s+['\"]([^'\"]+)['\"]")
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = pattern.match(line)
+        if not match:
+            continue
+        indent, module = match.groups()
+        kind = "require_relative" if "require_relative" in stripped else "require"
+        imports.append(ParsedImport(
+            module=module, line=number, column=len(indent) + 1, kind=kind))
+    return imports
+
+
+def extract_imports(source: bytes, language: str = "python") -> tuple[ParsedImport, ...]:
+    """Extract import statements lexically; resolution is a separate graph step."""
+    text = source.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    if language == "python":
+        result = _line_imports_python(lines)
+    elif language in {"javascript", "typescript"}:
+        result = _line_imports_javascript(lines)
+    elif language == "go":
+        result = _line_imports_go(lines)
+    elif language == "rust":
+        result = _line_imports_rust(lines)
+    elif language == "java":
+        result = _line_imports_java(lines)
+    elif language in {"c", "cpp"}:
+        result = _line_imports_c(lines)
+    elif language == "ruby":
+        result = _line_imports_ruby(lines)
+    else:
+        result = []
+    return tuple(sorted(result, key=lambda item: (
+        item.line, item.column, item.module, item.names, item.alias or "")))
+
+
 class TreeSitterPythonParser:
     """Extract Python declarations and lexical call sites; not a full semantic CPG."""
 
@@ -299,7 +596,8 @@ class TreeSitterPythonParser:
                 visit(child, next_scopes, next_owner)
 
         visit(tree.root_node, (), None)
-        return ParsedPythonFile(tuple(symbols), tuple(calls))
+        return ParsedPythonFile(tuple(symbols), tuple(calls),
+                                extract_imports(source, "python"))
 
 
 class TreeSitterMultiParser:
@@ -421,7 +719,218 @@ class TreeSitterMultiParser:
                 visit(child, next_scopes, next_owner)
 
         visit(tree.root_node, (), None)
-        return ParsedPythonFile(tuple(symbols), tuple(calls))
+        return ParsedPythonFile(tuple(symbols), tuple(calls),
+                                extract_imports(source, language))
+
+
+def _module_name_for_path(relative: str, language: str) -> str:
+    path = posixpath.normpath(relative.replace("\\", "/"))
+    if language == "python":
+        if path.endswith(".py"):
+            path = path[:-3]
+        parts = path.split("/")
+        if parts and parts[-1] == "__init__":
+            parts = parts[:-1]
+        return ".".join(part for part in parts if part)
+    if language == "java":
+        if path.endswith(".java"):
+            path = path[:-5]
+        return path.replace("/", ".")
+    suffix = posixpath.splitext(path)[1]
+    return path[:-len(suffix)] if suffix else path
+
+
+def _resolve_import_target(importer_path: str, language: str, imp: ParsedImport,
+                           records: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Resolve one import conservatively to a unique local module/file record."""
+    by_path = {record["path"]: record for record in records}
+
+    def unique(matches: list[dict[str, Any]]) -> dict[str, Any] | None:
+        distinct = {match["module_id"]: match for match in matches}
+        if len(distinct) == 1:
+            return next(iter(distinct.values()))
+        return None
+
+    if language == "python":
+        py_by_name: dict[str, list[dict[str, Any]]] = {}
+        for record in records:
+            if record["language"] == "python":
+                py_by_name.setdefault(record["module_name"], []).append(record)
+        module = imp.module
+        if module.startswith("."):
+            dots = len(module) - len(module.lstrip("."))
+            rest = module[dots:]
+            parts = [part for part in posixpath.dirname(importer_path).split("/") if part]
+            up = max(0, dots - 1)
+            if up:
+                parts = parts[:-up]
+            tail = [part for part in rest.split(".") if part]
+            target = ".".join((*parts, *tail))
+        else:
+            target = module
+        candidates = []
+        for name in imp.names:
+            if name and name != "*" and target:
+                candidates.append(f"{target}.{name}")
+            elif name and name != "*":
+                candidates.append(name)
+        if target:
+            candidates.append(target)
+        for candidate in candidates:
+            matches = py_by_name.get(candidate, [])
+            if matches:
+                return unique(matches)
+        return None
+
+    if language in {"javascript", "typescript"}:
+        module = imp.module
+        if module.startswith("."):
+            target = posixpath.normpath(
+                posixpath.join(posixpath.dirname(importer_path), module))
+        else:
+            target = posixpath.normpath(module.lstrip("./"))
+        extensions = (".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs")
+        candidates = [target]
+        candidates.extend(target + ext for ext in extensions)
+        candidates.extend(posixpath.join(target, "index" + ext)
+                          for ext in extensions)
+        for candidate in candidates:
+            if candidate in by_path:
+                return by_path[candidate]
+        matches = [record for record in records
+                   if record["language"] in {"javascript", "typescript"}
+                   and record["module_name"] == target]
+        return unique(matches)
+
+    if language == "go":
+        module = imp.module
+        matches = []
+        for record in records:
+            if record["language"] != "go":
+                continue
+            directory = posixpath.dirname(record["path"])
+            if (directory == module
+                    or (directory and module.endswith("/" + directory))
+                    or (directory and directory.endswith("/" + module))):
+                matches.append(record)
+        if not matches:
+            return None
+        distinct_dirs = {posixpath.dirname(match["path"]) for match in matches}
+        if len(distinct_dirs) == 1:
+            return sorted(matches, key=lambda item: item["path"])[0]
+        return unique(matches)
+
+    if language == "rust":
+        module = imp.module
+        for prefix in ("crate::", "self::", "super::"):
+            if module.startswith(prefix):
+                module = module[len(prefix):]
+        path = module.replace("::", "/")
+        candidates = [path + ".rs", posixpath.join(path, "mod.rs")]
+        for candidate in candidates:
+            if candidate in by_path:
+                return by_path[candidate]
+        matches = [record for record in records
+                   if record["language"] == "rust"
+                   and record["module_name"] == module]
+        return unique(matches)
+
+    if language == "java":
+        module = imp.module
+        if module.endswith(".*"):
+            module = module[:-2]
+        path = module.replace(".", "/") + ".java"
+        for record in records:
+            if record["language"] == "java" and (
+                    record["path"] == path or record["path"].endswith("/" + path)):
+                return record
+        return None
+
+    if language in {"c", "cpp"}:
+        module = imp.module.replace("\\", "/")
+        relative_target = posixpath.normpath(
+            posixpath.join(posixpath.dirname(importer_path), module))
+        for candidate in (relative_target, posixpath.normpath(module)):
+            if candidate in by_path:
+                return by_path[candidate]
+        matches = [record for record in records
+                   if record["language"] in {"c", "cpp"}
+                   and record["path"].endswith("/" + module)]
+        return unique(matches)
+
+    if language == "ruby":
+        module = imp.module
+        if imp.kind == "require_relative":
+            base = posixpath.normpath(
+                posixpath.join(posixpath.dirname(importer_path), module))
+        else:
+            base = module
+        candidates = [base, base + ".rb",
+                      posixpath.normpath(posixpath.join(
+                          posixpath.dirname(importer_path), base + ".rb"))]
+        for candidate in candidates:
+            if candidate in by_path:
+                return by_path[candidate]
+        matches = [record for record in records
+                   if record["language"] == "ruby"
+                   and record["module_name"] == base]
+        return unique(matches)
+
+    return None
+
+
+def graph_context_items(graph: CodeGraphProjection, seed_node_ids: list[str] | tuple[str, ...],
+                        limit: int = 40) -> list[ContextItem]:
+    """Build ContextItem objects from graph nodes and neighbors for retrieval."""
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    distances: dict[str, int] = {}
+    for seed in seed_node_ids:
+        for node_id, distance in graph.distance_map([seed], max_depth=2).items():
+            if node_id not in distances or distance < distances[node_id]:
+                distances[node_id] = distance
+    ordered = sorted(((distance, node_id) for node_id, distance in distances.items()))[:limit]
+    selected_ids = {node_id for _, node_id in ordered}
+    adjacency: dict[str, set[str]] = {}
+    rows = graph.store._db.execute(
+        "SELECT source_id,target_id FROM graph_edges WHERE graph_kind=?",
+        (graph.graph_kind,)).fetchall()
+    for row in rows:
+        adjacency.setdefault(row["source_id"], set()).add(row["target_id"])
+        adjacency.setdefault(row["target_id"], set()).add(row["source_id"])
+    items: list[ContextItem] = []
+    for distance, node_id in ordered:
+        node = graph.get_node(node_id)
+        if node is None:
+            continue
+        attrs = node.attributes
+        parts = [node.label]
+        location = attrs.get("path")
+        line = attrs.get("line", attrs.get("start_line"))
+        if location:
+            parts.append(f"{location}:{line}" if line else str(location))
+        if attrs.get("callee"):
+            parts.append(f"calls {attrs['callee']}")
+        if attrs.get("excerpt"):
+            parts.append(str(attrs["excerpt"]))
+        refs = [node.node_id]
+        if location:
+            refs.append(str(location))
+        depends = tuple(sorted(
+            other for other in adjacency.get(node_id, ())
+            if other in selected_ids and distances.get(other, distance) < distance))
+        items.append(ContextItem(
+            item_id=node.node_id,
+            category=node.node_type,
+            content=" | ".join(parts),
+            relevance=round(1.0 / (1.0 + distance), 4),
+            confidence=0.8 if distance == 0 else 0.6,
+            source_revision=node.source_revision,
+            current_revision=node.source_revision,
+            depends_on=depends,
+            provenance_refs=tuple(refs),
+        ))
+    return items
 
 
 class CodeGraphProjection(GraphProjection):
@@ -454,6 +963,8 @@ class CodeGraphIndexer:
         self.parser = parser or TreeSitterMultiParser()
         self.git_adapter = git_adapter or GitRevisionAdapter()
         self.skipped: dict[str, str] = {}
+        self.invalidated: dict[str, dict[str, Any]] = {}
+        self.last_invalidation: dict[str, Any] = {}
 
     @staticmethod
     def _repo_key(root: Path) -> str:
@@ -515,11 +1026,27 @@ class CodeGraphIndexer:
                                 "content_sha256": digest, "repository_revision": revision,
                                 "language": language},
                                source_revision=digest)
-        symbol_ids: dict[str, list[str]] = {}
+        imports = parsed.imports or extract_imports(source, language)
+        module_name = _module_name_for_path(relative, language)
+        module_id = f"code:module:{repo_key}:{relative}"
+        import_records = [
+            {"module": imp.module, "names": list(imp.names),
+             "alias": imp.alias, "line": imp.line, "column": imp.column,
+             "kind": imp.kind}
+            for imp in imports
+        ]
+        self.graph.upsert_node(
+            module_id, "module", module_name,
+            {"path": relative, "repository_root": str(root),
+             "content_sha256": digest, "language": language,
+             "module_name": module_name, "import_modules": sorted(
+                 {imp.module for imp in imports}),
+             "imports_metadata": import_records, "unresolved_imports": []},
+            source_revision=digest)
+        self.graph.add_edge(file_id, module_id, "defines_module")
         qualified_ids: dict[str, str] = {}
         for symbol in parsed.symbols:
             symbol_id = f"code:symbol:{repo_key}:{relative}:{symbol.qualified_name}"
-            symbol_ids.setdefault(symbol.name, []).append(symbol_id)
             qualified_ids[symbol.qualified_name] = symbol_id
             self.graph.upsert_node(
                 symbol_id, symbol.kind, symbol.qualified_name,
@@ -539,10 +1066,6 @@ class CodeGraphIndexer:
                 source_revision=digest)
             owner_id = qualified_ids.get(call.owner_qualified_name or "", file_id)
             self.graph.add_edge(owner_id, call_id, "contains_call")
-            short_name = call.callee.split(".")[-1]
-            targets = symbol_ids.get(short_name, [])
-            if len(targets) == 1:
-                self.graph.add_edge(call_id, targets[0], "resolves_to")
         self._index_taint_hints(root, relative, digest, language, repo_key,
                                 file_id, qualified_ids, source, parsed.symbols)
         return 1
@@ -592,10 +1115,167 @@ class CodeGraphIndexer:
                                     "only, not data-flow proof")})
                     pairs += 1
 
+    def _collect_dependents(self, root: Path, affected: list[str], *,
+                            match_names: bool = False) -> tuple[list[str], list[str]]:
+        repo_root = str(root)
+        affected_paths = set(affected)
+        nodes = {node.node_id: node for node in self.graph.list_nodes()
+                 if node.attributes.get("repository_root") == repo_root}
+        affected_symbols = {
+            node_id for node_id, node in nodes.items()
+            if node.node_type in {"function", "method", "class"}
+            and node.attributes.get("path") in affected_paths}
+        affected_modules = {
+            node_id for node_id, node in nodes.items()
+            if node.node_type in {"file", "module"}
+            and node.attributes.get("path") in affected_paths}
+        affected_names = {
+            str(node.attributes.get("name", node.label))
+            for node in nodes.values()
+            if node.node_type in {"function", "method", "class"}
+            and node.attributes.get("path") in affected_paths}
+        dependent_files: set[str] = set()
+        dependent_nodes: set[str] = set()
+        for edge in self.graph.export_state()["edges"]:
+            relation = edge["relation"]
+            source_id = edge["source_id"]
+            target_id = edge["target_id"]
+            if relation == "resolves_to" and target_id in affected_symbols:
+                pass
+            elif relation == "imports" and target_id in affected_modules:
+                pass
+            else:
+                continue
+            source = nodes.get(source_id)
+            if source is None:
+                continue
+            path = str(source.attributes.get("path", ""))
+            if path and path not in affected_paths:
+                dependent_files.add(path)
+                dependent_nodes.add(source_id)
+        if match_names and affected_names:
+            for node in nodes.values():
+                if node.node_type != "callsite":
+                    continue
+                path = str(node.attributes.get("path", ""))
+                if not path or path in affected_paths:
+                    continue
+                callee = str(node.attributes.get("callee", ""))
+                if callee.split(".")[-1] in affected_names:
+                    dependent_files.add(path)
+                    dependent_nodes.add(node.node_id)
+        return sorted(dependent_files), sorted(dependent_nodes)
+
+    def _resolve_repository(self, root: Path) -> None:
+        repo_root = str(root)
+        repo_key = self._repo_key(root)
+        module_nodes = [node for node in self.graph.list_nodes("module")
+                        if node.attributes.get("repository_root") == repo_root]
+        records = [{
+            "module_id": node.node_id,
+            "file_id": f"code:file:{repo_key}:{node.attributes.get('path', '')}",
+            "path": str(node.attributes.get("path", "")),
+            "language": str(node.attributes.get("language", "")),
+            "module_name": str(node.attributes.get(
+                "module_name", _module_name_for_path(
+                    str(node.attributes.get("path", "")),
+                    str(node.attributes.get("language", ""))))),
+        } for node in module_nodes]
+        with self.graph.store._db:
+            self.graph.store._db.execute(
+                "DELETE FROM graph_edges WHERE graph_kind=? AND relation='imports' "
+                "AND (source_id LIKE ? OR source_id LIKE ?)",
+                (self.graph.graph_kind, f"code:module:{repo_key}:%",
+                 f"code:file:{repo_key}:%"))
+        for node in module_nodes:
+            attrs = node.attributes
+            path = str(attrs.get("path", ""))
+            language = str(attrs.get("language", ""))
+            unresolved: list[dict[str, Any]] = []
+            for item in attrs.get("imports_metadata", []):
+                if not isinstance(item, dict) or not item.get("module"):
+                    continue
+                imp = ParsedImport(
+                    module=str(item["module"]),
+                    names=tuple(str(name) for name in item.get("names", [])),
+                    alias=item.get("alias"),
+                    line=int(item.get("line", 0)),
+                    column=int(item.get("column", 0)),
+                    kind=str(item.get("kind", "import")))
+                target = _resolve_import_target(path, language, imp, records)
+                if target is None:
+                    unresolved.append({
+                        "module": imp.module, "line": imp.line,
+                        "column": imp.column, "kind": imp.kind})
+                    continue
+                self.graph.add_edge(
+                    node.node_id, target["module_id"], "imports",
+                    {"module": imp.module, "names": list(imp.names),
+                     "alias": imp.alias, "line": imp.line,
+                     "column": imp.column, "resolved_file": target["path"],
+                     "resolved_module": target["module_name"]})
+            if attrs.get("unresolved_imports", []) != unresolved:
+                new_attrs = dict(attrs)
+                new_attrs["unresolved_imports"] = unresolved
+                self.graph.upsert_node(
+                    node.node_id, "module", node.label, new_attrs,
+                    source_revision=node.source_revision)
+        with self.graph.store._db:
+            self.graph.store._db.execute(
+                "DELETE FROM graph_edges WHERE graph_kind=? AND relation='resolves_to' "
+                "AND source_id LIKE ?",
+                (self.graph.graph_kind, f"code:call:{repo_key}:%"))
+        symbols = [node for node in self.graph.list_nodes()
+                   if node.attributes.get("repository_root") == repo_root
+                   and node.node_type in {"function", "method", "class"}]
+        by_short: dict[str, list[str]] = {}
+        by_qualified: dict[str, list[str]] = {}
+        for symbol in symbols:
+            name = str(symbol.attributes.get("name", symbol.label))
+            qualified = str(symbol.attributes.get("qualified_name", symbol.label))
+            by_short.setdefault(name, []).append(symbol.node_id)
+            by_qualified.setdefault(qualified, []).append(symbol.node_id)
+        for call in self.graph.list_nodes("callsite"):
+            if call.attributes.get("repository_root") != repo_root:
+                continue
+            callee = str(call.attributes.get("callee", "")).strip()
+            if not callee:
+                continue
+            short_name = callee.split(".")[-1]
+            target: str | None = None
+            resolution = ""
+            qualified_matches = by_qualified.get(callee, [])
+            if len(qualified_matches) == 1:
+                target = qualified_matches[0]
+                resolution = "qualified_unique"
+            else:
+                short_matches = by_short.get(short_name, [])
+                if len(short_matches) == 1:
+                    target = short_matches[0]
+                    resolution = "unique_short_name"
+            if target is not None:
+                self.graph.add_edge(call.node_id, target, "resolves_to",
+                                    {"resolution": resolution,
+                                     "conservative": True})
+
     def index_repository(self, repository: str | Path) -> GitSnapshot:
         root = Path(repository).expanduser().resolve(strict=True)
         previous = self._existing_hashes(root)
         snapshot = self.git_adapter.snapshot(root, previous)
+        self.invalidated = {}
+        affected = list(snapshot.changed) + list(snapshot.removed)
+        dependent_files: set[str] = set()
+        dependent_nodes: set[str] = set()
+        for relative in affected:
+            files, nodes = self._collect_dependents(root, [relative])
+            change = "removed" if relative in snapshot.removed else "changed"
+            self.invalidated[relative] = {
+                "change": change,
+                "dependent_files": files,
+                "dependent_nodes": nodes,
+            }
+            dependent_files.update(files)
+            dependent_nodes.update(nodes)
         for relative in snapshot.removed:
             self._delete_file_nodes(root, relative)
         for relative in snapshot.changed:
@@ -603,4 +1283,28 @@ class CodeGraphIndexer:
                 self.index_file(root, relative, snapshot.files[relative], snapshot.commit)
             else:
                 self._delete_file_nodes(root, relative)
+        for relative in affected:
+            files, nodes = self._collect_dependents(
+                root, [relative], match_names=True)
+            entry = self.invalidated[relative]
+            entry["dependent_files"] = sorted(
+                set(entry["dependent_files"]) | set(files))
+            entry["dependent_nodes"] = sorted(
+                set(entry["dependent_nodes"]) | set(nodes))
+            dependent_files.update(files)
+            dependent_nodes.update(nodes)
+        self._resolve_repository(root)
+        for relative in sorted(dependent_files):
+            if relative not in affected:
+                self.invalidated[relative] = {
+                    "change": "dependent",
+                    "dependent_files": [],
+                    "dependent_nodes": sorted(dependent_nodes),
+                }
+        self.last_invalidation = {
+            "changed": list(snapshot.changed),
+            "removed": list(snapshot.removed),
+            "dependent_files": sorted(dependent_files),
+            "dependent_nodes": sorted(dependent_nodes),
+        }
         return snapshot

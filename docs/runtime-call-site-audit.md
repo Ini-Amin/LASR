@@ -204,6 +204,8 @@ The baseline findings above describe commit `79787a7`. After Task B:
 - `UsageTracker` and `BudgetLedger` now record and expose `token_accounting`; see `docs/runtime-context.md` for details and the optional-component list.
 - `src/lasr/runtime_context.py` is imported by both engines, so `compaction.py` is no longer test-only.
 
+> Note: the summary table and line citations in the baseline audit above describe commit `79787a7`. The post-Task B, C and D/E sections below record later runtime wiring. Statuses in the baseline table remain historical, not current claims.
+
 ## Post-Task C knowledge update
 
 - `SourceEntry` and `SourceIndex` carry richer manifest fields (`id`, `kind`, `bug_classes`, `use_when`, pinned `version`, `license`, `attribution`, `install_spec`) and validate the curated contract on load (`src/lasr/knowledge.py`).
@@ -212,3 +214,28 @@ The baseline findings above describe commit `79787a7`. After Task B:
 - `LocalHashingEmbeddingBackend` in `src/lasr/retrieval.py` is a deterministic CPU-only embedding channel. `knowledge.select` and `select_chunks` now run hybrid BM25 plus local semantic RRF while keeping the lexical gate; `SentenceTransformerBackend` stays optional.
 - `record_finding` accepts optional `source_refs`, and `knowledge_utilization(store, run_id)` aggregates selected routes, fetched sources, chunk yield, hash mismatches, and finding citations. Both engines include the `knowledge` object in their runtime summary.
 - Tests: `tests/test_knowledge.py`, `tests/test_knowledge_pack.py`, `tests/test_retrieval.py`.
+
+## Post-Task D and E evaluation update
+
+Task D (measure utilization, not existence):
+
+- `src/lasr/knowledge_evaluation.py` defines `retrieval_metrics` (Hit Rate@K, Precision@K, MRR), `citation_metrics` (citation coverage, citation correctness, knowledge utilization rate, unsupported claim rate), and `knowledge_ablation` (offline retrieval context coverage on/off).
+- `src/lasr/tools.py` exposes `knowledge_retrieve` with explicit result labels (`source_chunks_hash_verified`, `retrieval_failed_no_chunks_verified`, `no_manifest_entry_matched`, `no_source_index_configured`, `missing_query`) and appends `knowledge.retrieval_result`, `knowledge.route_selected` and `knowledge.source_fetched` events with intent, role and model attribution plus chunk hashes and sizes.
+- `src/lasr/sec_ace_adapter.py` exposes `knowledge_retrieve` to adapter models through `sec_ace_worker_tool_schemas` and labels results honestly through `normalize_retrieval_result`. The external Sec-ACE harness is not vendored; no full sweep was resumed.
+- `src/lasr/team.py` and `src/lasr/engine.py` include `knowledge_evaluation` in their runtime summaries.
+- `lasr evaluate` (`src/lasr/cli.py`) reports event-based citation metrics, model calibration and abstention, and optional retrieval/ablation JSON case files. The ablation is an offline deterministic retrieval-context coverage fixture, not an LLM answer-quality benchmark; no claim that knowledge improves finding quality is made without measured runs.
+
+Task E (model-independent contracts):
+
+- `src/lasr/model_evaluation.py` adds deterministic `finding_schema_errors` and `intent_schema_errors` validators, per-model `calibration_report` and `abstention_summary`.
+- Finding schema validation runs at the `record_finding` gate (`src/lasr/tools.py`); explicit `claimed_status=verified` without complete evidence is rejected at record time and logged as `hunt.claim_rejected`. Legacy callers without an explicit claim still reach the hash-bound verifier and are held, with the rejected claim logged.
+- Intent schema validation runs at planner admission (`src/lasr/team.py`) and records `hunt.claim_rejected` plus `hunt.intent_rejected`.
+- `abstain` is an official worker tool and `hunt.abstention` events are summarized per model, status and intent.
+- Calibration compares claimed confidence and claimed verified status against recorded finding status and reviewer verdicts per model. Fixtures are deterministic; no live provider calibration claim is made yet.
+- `src/lasr/cross_model.py` builds a per-dimension capability matrix with no composite score. `verification/cross_model_regression.py` runs the same bounded task slice against two synthetic offline models and is invoked by `verification/verify_p0_p7.bend`. Its label is `synthetic_offline_fixture_not_real_model_evidence`; it validates the harness and matrix, not real model comparison.
+
+Remaining gaps after Tasks D/E:
+
+- Graph-aware retrieval (`graph_context_items` and `CodeGraphIndexer`) is still exercised by tests and offline benchmarks, not wired into the default team/engine state snapshot path. P6 remains PLANNED.
+- P6/P7 acceptance tests, Discriminator Review and a CI run URL are still required before any status change. README and `docs/roadmap.md` keep P6/P7 as PLANNED.
+- A live single-model OWASP Juice Shop smoke run completed on 2026-12-19 with a bounded budget; see `docs/benchmarks/live-smoke.md`. Live provider cross-model runs remain pending operator-run evidence.

@@ -259,10 +259,19 @@ def main() -> IO(Unit):
       40000,
       180000)
 
+    s5 : U32 <- run_step(
+      "cross-model capability matrix slice",
+      "python3",
+      ["verification/cross_model_regression.py",
+       "--out", ".bend-verify/cross-model.json"],
+      40000,
+      120000)
+
     ok0 : Bool = dc_ok(dc)
     ok1 : Bool = Bool.and(ok0, U32.is_zero(s0))
     ok2 : Bool = Bool.and(ok1, U32.is_zero(s1))
     ok3 : Bool = Bool.and(ok2, U32.is_zero(s2))
     ok4 : Bool = Bool.and(ok3, U32.is_zero(s3))
     ok5 : Bool = Bool.and(ok4, U32.is_zero(s4))
-    finish(ok5)
+    ok6 : Bool = Bool.and(ok5, U32.is_zero(s5))
+    finish(ok6)

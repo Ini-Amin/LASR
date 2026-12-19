@@ -1,6 +1,6 @@
 # Sec-ACE Benchmark Integration Plan
 
-- Roadmap phase: **P8 — PLANNED**
+- Roadmap phase: **P8 - PLANNED**
 - Target: https://github.com/cisco-foundation-ai/Sec-ACE
 - Initial family: GHSA / secure-code remediation
 - Follow-on family: Defense / SOC-DFIR
@@ -81,3 +81,11 @@ Never claim a LASR improvement from one task or a synthetic retrieval fixture. R
 ## Scope and safety boundary
 
 The first experiment is GHSA defensive remediation in Sec-ACE's own isolated task containers. CTF and Exploit are separate later experiments and must remain inside their official isolated environments and published rules. Do not point LASR's local-lab HTTP gateway at public targets or use Sec-ACE challenge infrastructure outside its official harness.
+
+## LASR adapter surface and local evaluation
+
+- `src/lasr/sec_ace_adapter.py` exposes the `knowledge_retrieve` tool to benchmark adapter models in both normal and codemode worker schema lists. It adds no benchmark-specific privilege and keeps official task semantics unchanged because the external harness is not vendored here.
+- Retrieval results carry explicit honesty labels: `source_chunks_hash_verified` only when hash verification succeeded and chunks were returned, `manifest_metadata_only` when only manifest routing metadata exists, and failure labels for no index, missing query, no manifest match, or hash/fetch failure.
+- `src/lasr/knowledge_evaluation.py` computes Hit Rate@K, Precision@K, citation coverage, citation correctness, knowledge utilization rate and unsupported claim rate from events and case files. `lasr evaluate` prints these reports plus per-model calibration and abstention summaries.
+- The ablation command compares offline routed context coverage with knowledge on and off over supplied cases. It is a deterministic retrieval fixture, not an LLM answer-quality or finding-rate experiment.
+- No official Sec-ACE sweep was resumed. Run a small pinned smoke subset only after the harness commit, dataset version, model configuration and task limits are recorded.

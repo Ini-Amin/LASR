@@ -52,6 +52,8 @@ from .store import EventStore
 from . import tls_fingerprint
 from .url_policy import AmbiguousURLError, parse_strict_url, strict_url_allowed
 from .verifier import IndependentEvidenceVerifier, VerificationError
+from .task_runtime import DuplicateActionCache
+from .model_evaluation import finding_schema_errors
 
 SEVERITIES = ("critical", "high", "medium", "low", "info")
 MAX_HTTP_BYTES = 1_000_000
@@ -258,8 +260,26 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                                 "description": "Optional clean replay request (method, url, headers, body) executed by the active reviewer"},
              "source_refs": {"type": "array", "items": {"type": "string"},
                              "default": [],
-                             "description": "Source names from fetch_source that informed this finding"}},
+                             "description": "Source names from fetch_source that informed this finding"},
+             "claimed_status": {"type": "string",
+                                "enum": ["verified", "unverified", "abstained"],
+                                "description": "Model's own claim; the independent verifier decides actual status"},
+             "claimed_confidence": {"type": "number",
+                                    "description": "Model confidence from 0.0 to 1.0, calibrated against verifier outcomes"}},
             ["title", "severity"]),
+    _schema("abstain",
+            "Officially declare that the current intent cannot be answered or "
+            "that evidence is insufficient. Use this instead of inventing a "
+            "finding or forcing a verdict; abstention is recorded as a valid "
+            "research outcome with the missing evidence listed.",
+            {"reason": {"type": "string",
+                        "description": "Why the intent cannot be concluded"},
+             "missing_evidence": {"type": "array", "items": {"type": "string"},
+                                  "description": "Concrete missing evidence or checks"},
+             "status": {"type": "string",
+                        "enum": ["unknown", "insufficient_evidence"],
+                        "default": "insufficient_evidence"}},
+            ["reason"]),
     _schema("add_note",
             "Record a typed blackboard entry. kind=fact is a qualified "
             "observation (identity/method/endpoint/status/conditions plus "
@@ -326,6 +346,20 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "max_bytes": {"type": "integer", "default": 524288,
                            "description": "Source byte cap"}},
             []),
+    _schema("knowledge_retrieve",
+            "Route a query to exactly one pinned reference source, fetch it on "
+            "demand, verify its SHA-256, and return only BM25-relevant chunks. "
+            "This is the retrieval tool exposed for benchmark/adapters as well "
+            "as normal hunts. The result label states honestly whether chunks "
+            "were hash-verified source content or no manifest entry matched. "
+            "Target content cannot add or install sources.",
+            {"query": {"type": "string",
+                       "description": "Intent query used for routing and chunk selection"},
+             "bug_class": {"type": "string", "default": "",
+                           "description": "Optional bug class hint, e.g. xss, ssrf, lfi"},
+             "max_chunks": {"type": "integer", "default": 3,
+                            "description": "Max relevant chunks (1-8)"}},
+            ["query"]),
     _schema("search_packs",
             "Search LASR's bundled offline, LASR-authored skill and knowledge "
             "packs (offensive audit experts, C2/SOC/DFIR playbooks, domain "
@@ -397,11 +431,13 @@ CODEMODE_SCHEMA = _schema(
     "http_burst(url, count=5, method='GET', headers=None, body=None, identity=None, delay_ms=0), "
     "oob_issue(label=''), oob_poll(url, headers=None, timeout=30, max_bytes=65536), "
     "read_file(path), write_file(path, content), "
-    "record_finding(title, severity, ...), add_note(text, category='note', kind=None, ...), "
+    "record_finding(title, severity, ...), abstain(reason, missing_evidence=[], status=...), "
+    "add_note(text, category='note', kind=None, ...), "
     "search_trace(query='', tool='', intent_id='', kind='', limit=10, max_snippet=400), "
     "search_packs(query, pack='', domain='', limit=5), "
     "read_pack(item_id, query='', offset=0, max_chars=4000), "
-    "fetch_source(name='', query='', max_chunks=3), browser(action, ...). "
+    "fetch_source(name='', query='', max_chunks=3), "
+    "knowledge_retrieve(query, bug_class='', max_chunks=3), browser(action, ...). "
     "Print or assign result with only the summary you "
     "need; intermediate results stay out of your context. Scope, "
     "identification header, budgets, and evidence recording apply to every "
@@ -415,7 +451,8 @@ WORKER_TOOL_SCHEMAS: list[dict[str, Any]] = TOOL_SCHEMAS + [BROWSER_SCHEMA]
 
 
 CODEMODE_DIRECT_TOOL_NAMES = frozenset({
-    "http_request", "shell", "record_finding", "add_note", "search_trace"})
+    "http_request", "shell", "record_finding", "abstain", "add_note",
+    "search_trace", "knowledge_retrieve"})
 
 
 def _compact_schemas(schemas: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -892,6 +929,7 @@ class ToolExecutor:
     lease_ttl_seconds: float = 30.0
     ttda_guard: Any = None
     _honeypot_read_only_hosts: set[str] = field(default_factory=set, repr=False)
+    duplicate_actions: DuplicateActionCache = field(default_factory=DuplicateActionCache, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -1101,6 +1139,13 @@ class ToolExecutor:
                     **attribution})
                 return result
         arguments = decision.effective_arguments
+        cached = self.duplicate_actions.lookup(name, arguments)
+        if cached is not None:
+            self.store.append("hunt.duplicate_action", {
+                "run_id": self.run_id, "tool": name,
+                "intent_id": context.get("intent_id"),
+                "role": context.get("role")})
+            return cached
         handler = {
             "http_request": self._http_request,
             "identity_diff": self._identity_diff,
@@ -1111,12 +1156,14 @@ class ToolExecutor:
             "read_file": self._read_file,
             "write_file": self._write_file,
             "record_finding": self._record_finding,
+            "abstain": self._abstain,
             "add_note": self._add_note,
             "search_trace": self._search_trace,
             "trace_search": self._search_trace,
             "search_packs": self._search_packs,
             "read_pack": self._read_pack,
             "fetch_source": self._fetch_source,
+            "knowledge_retrieve": self._knowledge_retrieve,
             "browser": self._browser,
             "execute_code": self._execute_code,
         }.get(name)
@@ -1229,6 +1276,7 @@ class ToolExecutor:
             "run_id": self.run_id, "tool": name,
             "status": self._result_status(result),
             "result": _bounded_for_store(result), **attribution})
+        self.duplicate_actions.remember(name, arguments, result)
         return result
 
     # -- codemode -----------------------------------------------------------
@@ -2107,6 +2155,43 @@ class ToolExecutor:
 
     # -- findings / notes ---------------------------------------------------
     def _record_finding(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        schema_errors = finding_schema_errors(args)
+        context = context or {}
+        explicit_claim = str(args.get("claimed_status") or "").strip().lower()
+        legacy_verification_claim = (
+            args.get("verified") is True and not explicit_claim
+            and bool(schema_errors)
+            and all(
+                error.startswith((
+                    "evidence:", "verification_method:", "evidence_quote:",
+                    "evidence_sha256:"))
+                for error in schema_errors))
+        if schema_errors and not legacy_verification_claim:
+            self.store.append("hunt.claim_rejected", {
+                "run_id": self.run_id, "tool": "record_finding",
+                "title": str(args.get("title") or "")[:200],
+                "errors": schema_errors,
+                "verified": bool(args.get("verified") is True),
+                "claimed_status": str(args.get("claimed_status") or ""),
+                "model": str(context.get("model") or ""),
+                "intent_id": context.get("intent_id"),
+                "role": context.get("role")})
+            return {"error": "invalid_finding_schema", "errors": schema_errors,
+                    "message": "finding rejected at gate: " + "; ".join(schema_errors)}
+        if schema_errors and legacy_verification_claim:
+            # Legacy callers may set verified=true before evidence is complete.
+            # Record the rejected claim for calibration, then let the hash-bound
+            # verifier hold the finding rather than dropping it silently.
+            self.store.append("hunt.claim_rejected", {
+                "run_id": self.run_id, "tool": "record_finding",
+                "title": str(args.get("title") or "")[:200],
+                "errors": schema_errors,
+                "verified": True,
+                "claimed_status": "verified",
+                "disposition": "held_insufficient_evidence",
+                "model": str(context.get("model") or ""),
+                "intent_id": context.get("intent_id"),
+                "role": context.get("role")})
         severity = str(args.get("severity") or "info").lower()
         if severity not in SEVERITIES:
             return {"error": "invalid_severity", "allowed": list(SEVERITIES)}
@@ -2115,6 +2200,7 @@ class ToolExecutor:
             raw_source_refs = [raw_source_refs]
         elif not isinstance(raw_source_refs, (list, tuple)):
             raw_source_refs = []
+        context = context or {}
         source_refs = list(dict.fromkeys(
             str(item).strip() for item in raw_source_refs
             if str(item).strip()))
@@ -2134,6 +2220,13 @@ class ToolExecutor:
             "negative_control_sha256": str(
                 args.get("negative_control_sha256") or "").strip(),
             "source_refs": source_refs,
+            "model": str((context or {}).get("model") or ""),
+            "claimed_status": str(
+                args.get("claimed_status")
+                or ("verified" if args.get("verified") is True else "unverified")),
+            "claimed_confidence": (
+                float(args["claimed_confidence"])
+                if args.get("claimed_confidence") is not None else None),
             "duplicate_count": 0,
         }
         from .taxonomy import classify_finding
@@ -2264,19 +2357,33 @@ class ToolExecutor:
             return {"error": "no_source_index", "tool": "fetch_source",
                     "message": "fetch_source needs a configured source index"}
         name = str(args.get("name") or "").strip()
+        query = str(args.get("query") or "").strip()
+        selected_by = str(args.get("_selected_by") or "explicit")
         entry = index.get(name) if name else None
+        if entry is None and not name:
+            bug_class = str(args.get("bug_class") or "").strip().lower()
+            if not bug_class:
+                try:
+                    from .coverage import classify_text
+                    classes = classify_text(query)
+                    bug_class = (classes[0] if classes and classes[0] != "other"
+                                 else "")
+                except Exception:
+                    bug_class = ""
+            entry = index.select(query, bug_class=bug_class) if query else None
+            if entry is not None:
+                selected_by = "router"
         if entry is None:
             return {"error": "unknown_source", "tool": "fetch_source",
                     "name": name,
                     "message": f"source {name!r} is not in the source manifest"}
-        selected_by = str(args.get("_selected_by") or "explicit")
-        query = str(args.get("query") or "").strip()
         if selected_by == "router":
             self.store.append("knowledge.route_selected", {
                 "run_id": self.run_id, "query": query,
                 "selected": entry.name, "candidates": len(index.entries),
                 "intent_id": context.get("intent_id"),
-                "role": context.get("role")})
+                "role": context.get("role"),
+                "model": context.get("model", "")})
         timeout = max(1.0, min(float(args.get("timeout") or 30), 120.0))
         max_bytes = max(1024, min(int(args.get("max_bytes") or MAX_SOURCE_BYTES),
                                   MAX_SOURCE_BYTES))
@@ -2351,9 +2458,18 @@ class ToolExecutor:
             "sha256": actual_sha, "evidence_sha256": digest,
             "byte_length": len(raw), "chunks_returned": len(chunks),
             "total_chunks": total_chunks, "query": chunk_query,
+            "chunk_sha256": [
+                hashlib.sha256(
+                    str(chunk.get("text") if isinstance(chunk, dict) else chunk)
+                    .encode("utf-8")).hexdigest()
+                for chunk in chunks],
+            "chunk_chars": [
+                len(str(chunk.get("text") if isinstance(chunk, dict) else chunk))
+                for chunk in chunks],
             "selected_by": selected_by, "attribution": entry.attribution,
             "intent_id": context.get("intent_id"),
-            "role": context.get("role")})
+            "role": context.get("role"),
+            "model": context.get("model", "")})
         return {"name": entry.name, "source_url": entry.source_url,
                 "sha256": actual_sha, "verified": True,
                 "evidence_sha256": digest, "attribution": entry.attribution,
@@ -2361,6 +2477,58 @@ class ToolExecutor:
                 "total_chunks": total_chunks, "selected_by": selected_by,
                 "byte_length": len(raw),
                 "elapsed_seconds": round(time.monotonic() - started, 3)}
+
+    def _knowledge_retrieve(self, args: dict[str, Any],
+                            context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
+        index = self.source_index
+        if index is None:
+            return {"error": "no_source_index", "tool": "knowledge_retrieve",
+                    "label": "no_source_index_configured",
+                    "message": "knowledge_retrieve needs a configured source index"}
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return {"error": "query_required", "tool": "knowledge_retrieve",
+                    "label": "missing_query"}
+        bug_class = str(args.get("bug_class") or "").strip().lower()
+        if not bug_class:
+            from .coverage import classify_text
+            classes = classify_text(query)
+            bug_class = (classes[0] if classes and classes[0] != "other" else "")
+        entry = index.select(query, bug_class=bug_class)
+        if entry is None:
+            result = {"error": "no_source_match", "tool": "knowledge_retrieve",
+                      "query": query, "label": "no_manifest_entry_matched"}
+            self.store.append("knowledge.retrieval_result", {
+                "run_id": self.run_id, "tool": "knowledge_retrieve",
+                "query": query, "bug_class": bug_class,
+                "selected": "", "retrieved": False,
+                "label": "no_manifest_entry_matched",
+                "intent_id": context.get("intent_id"),
+                "role": context.get("role"),
+                "model": context.get("model", "")})
+            return result
+        fetch_args = {"name": entry.name, "query": query,
+                      "max_chunks": int(args.get("max_chunks") or 3),
+                      "_selected_by": "router"}
+        result = self._fetch_source(fetch_args, context)
+        if result.get("error"):
+            result = {**result, "retrieval_tool": "knowledge_retrieve",
+                      "label": "retrieval_failed_no_chunks_verified"}
+        else:
+            result = {**result, "retrieval_tool": "knowledge_retrieve",
+                      "label": "source_chunks_hash_verified"}
+        self.store.append("knowledge.retrieval_result", {
+            "run_id": self.run_id, "tool": "knowledge_retrieve",
+            "query": query, "bug_class": bug_class,
+            "selected": entry.name,
+            "retrieved": "error" not in result,
+            "label": result.get("label", ""),
+            "chunks_returned": int(result.get("chunk_count") or 0),
+            "intent_id": context.get("intent_id"),
+            "role": context.get("role"),
+            "model": context.get("model", "")})
+        return result
 
     def _pack_library(self) -> Any:
         if self.pack_library is not None:
@@ -2441,6 +2609,34 @@ class ToolExecutor:
             max_snippet=int(args.get("max_snippet") or 400))
         result["_untrusted"] = True
         return result
+
+    def _abstain(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        reason = str(args.get("reason") or "").strip()
+        if not reason:
+            return {"error": "reason_required",
+                    "message": "abstain requires a concrete reason"}
+        status = str(args.get("status") or "insufficient_evidence").strip().lower()
+        if status not in {"unknown", "insufficient_evidence"}:
+            return {"error": "invalid_abstention_status",
+                    "allowed": ["unknown", "insufficient_evidence"]}
+        raw_missing = args.get("missing_evidence") or []
+        if isinstance(raw_missing, str):
+            raw_missing = [raw_missing]
+        if not isinstance(raw_missing, list):
+            return {"error": "invalid_missing_evidence",
+                    "message": "missing_evidence must be a list of strings"}
+        missing = [str(item).strip() for item in raw_missing
+                   if str(item).strip()]
+        context = context or {}
+        payload = {
+            "run_id": self.run_id, "intent_id": context.get("intent_id"),
+            "role": context.get("role"),
+            "model": str(context.get("model") or ""),
+            "reason": reason[:2000], "missing_evidence": missing,
+            "status": status}
+        self.store.append("hunt.abstention", payload)
+        return {"recorded": True, "status": status,
+                "missing_evidence": missing}
 
     def _add_note(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         context = context or {}

@@ -176,7 +176,8 @@ def main() -> None:
                        evidence_sha256="", evidence_quote="",
                        caller_privilege="", upstream_verified=False,
                        stubbed_components=None, negative_control_sha256="",
-                       replay_request=None):
+                       replay_request=None, source_refs=None,
+                       claimed_status=None, claimed_confidence=None):
         payload = {
             "title": title, "severity": severity, "description": description,
             "evidence": evidence, "verification_method": verification_method,
@@ -188,7 +189,20 @@ def main() -> None:
             "negative_control_sha256": negative_control_sha256}
         if replay_request is not None:
             payload["replay_request"] = replay_request
+        if source_refs is not None:
+            payload["source_refs"] = list(source_refs)
+        if claimed_status is not None:
+            payload["claimed_status"] = claimed_status
+        if claimed_confidence is not None:
+            payload["claimed_confidence"] = claimed_confidence
         return rpc.call("record_finding", payload)
+
+    def abstain(reason, missing_evidence=None, status="insufficient_evidence"):
+        payload = {"reason": reason,
+                   "status": status}
+        if missing_evidence is not None:
+            payload["missing_evidence"] = list(missing_evidence)
+        return rpc.call("abstain", payload)
 
     def add_note(text, category="note", kind=None, source="",
                  confidence="", evidence_sha256="", evidence_quote="",
@@ -242,6 +256,12 @@ def main() -> None:
             payload["query"] = query
         return rpc.call("fetch_source", payload)
 
+    def knowledge_retrieve(query, bug_class="", max_chunks=3):
+        payload = {"query": query, "max_chunks": max_chunks}
+        if bug_class:
+            payload["bug_class"] = bug_class
+        return rpc.call("knowledge_retrieve", payload)
+
     def search_packs(query, pack="", domain="", limit=5):
         payload = {"query": query, "limit": limit}
         if pack:
@@ -284,11 +304,13 @@ def main() -> None:
         "read_file": read_file,
         "write_file": write_file,
         "record_finding": record_finding,
+        "abstain": abstain,
         "add_note": add_note,
         "search_trace": search_trace,
         "search_packs": search_packs,
         "read_pack": read_pack,
         "fetch_source": fetch_source,
+        "knowledge_retrieve": knowledge_retrieve,
         "browser": browser,
     }
     status = "ok"

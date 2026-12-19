@@ -82,6 +82,15 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--max-tool-calls-per-intent", type=int, default=25,
                       help="team mode: tool calls one worker may spend on one intent "
                            "before it must wrap up and report back")
+    hunt.add_argument("--max-llm-calls-per-intent", type=int, default=None,
+                      help="team mode: LLM calls one worker may spend on one intent")
+    hunt.add_argument("--max-tokens-per-intent", type=int, default=None,
+                      help="team mode: input+output token cap for one intent")
+    hunt.add_argument("--max-cost-usd-per-intent", type=float, default=None,
+                      help="team mode: estimated USD cap for one intent")
+    hunt.add_argument("--provider-budgets", default="",
+                      help="JSON mapping of model/provider name to scoped limits "
+                           "(max_requests, max_tokens, max_seconds, max_cost_usd)")
     hunt.add_argument("--max-browser-tabs", type=int, default=8,
                       help="cap on open tabs in the one shared Camoufox browser")
     hunt.add_argument("--timeout", type=float, default=1800.0, help="wall-clock budget seconds")
@@ -1154,6 +1163,19 @@ def main() -> None:
                            help="record label; synthetic/offline are not official scores")
     benchmark.add_argument("--notes", default="", help="free-form note stored with the record")
 
+    evaluate = sub.add_parser(
+        "evaluate",
+        help="deterministic knowledge utilization, retrieval, and model "
+             "calibration reports from an event database and/or JSON cases")
+    evaluate.add_argument("--db", help="SQLite event database path")
+    evaluate.add_argument("--run-id", help="filter event-based metrics to one run")
+    evaluate.add_argument("--retrieval-cases",
+                          help="JSON file with a list of {query, bug_class, expected} cases")
+    evaluate.add_argument("--ablation-cases",
+                          help="JSON file with a list of ablation cases (expected, optional baseline_context)")
+    evaluate.add_argument("--k", type=int, default=3, help="top-k for retrieval metrics")
+    evaluate.add_argument("--out", help="write the JSON report to this path")
+
     records = sub.add_parser("benchmark-records",
                              help="verify or list local benchmark record files")
     rsub = records.add_subparsers(dest="records_command", required=True)
@@ -1248,6 +1270,38 @@ def main() -> None:
                                       notes=args.notes)
             print(f"Recorded benchmark: {args.record} "
                   f"(record_hash={record['record_hash']})", file=sys.stderr)
+    elif args.command == "evaluate":
+        from .knowledge import SourceIndex
+        from .knowledge_evaluation import (citation_metrics, knowledge_ablation,
+                                           retrieval_metrics)
+        from .model_evaluation import abstention_summary, calibration_report
+        if not (args.db or args.retrieval_cases or args.ablation_cases):
+            print("lasr evaluate: pass --db and/or --retrieval-cases/--ablation-cases",
+                  file=sys.stderr)
+            raise SystemExit(2)
+        report: dict[str, object] = {"run_id": args.run_id or ""}
+        if args.db:
+            store = EventStore(args.db)
+            try:
+                report["knowledge_evaluation"] = citation_metrics(
+                    store, args.run_id)
+                report["model_evaluation"] = calibration_report(
+                    store, args.run_id)
+                report["abstention"] = abstention_summary(store, args.run_id)
+            finally:
+                store.close()
+        if args.retrieval_cases:
+            cases = json.loads(Path(args.retrieval_cases).read_text(encoding="utf-8"))
+            report["retrieval"] = retrieval_metrics(
+                SourceIndex.load_curated(), cases, k=args.k)
+        if args.ablation_cases:
+            cases = json.loads(Path(args.ablation_cases).read_text(encoding="utf-8"))
+            report["ablation"] = knowledge_ablation(
+                cases, index=SourceIndex.load_curated())
+        payload = json.dumps(report, indent=2, sort_keys=True)
+        if args.out:
+            Path(args.out).write_text(payload + "\n", encoding="utf-8")
+        print(payload)
     elif args.command == "benchmark-records":
         from .benchmark_records import load_records, verify_records
         if args.records_command == "verify":
@@ -1388,6 +1442,12 @@ def main() -> None:
                 timeout_seconds=args.timeout, workspace=args.workspace,
                 mode=args.mode, workers=args.workers, max_rounds=args.max_rounds,
                 max_tool_calls_per_intent=args.max_tool_calls_per_intent,
+                max_llm_calls_per_intent=args.max_llm_calls_per_intent,
+                max_tokens_per_intent=args.max_tokens_per_intent,
+                max_cost_usd_per_intent=args.max_cost_usd_per_intent,
+                provider_budgets=(
+                    json.loads(args.provider_budgets)
+                    if args.provider_budgets else {}),
                 max_browser_tabs=args.max_browser_tabs,
                 status_path=args.status_file,
                 codemode=None if args.codemode is None else args.codemode == "on",

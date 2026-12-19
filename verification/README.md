@@ -18,6 +18,12 @@ It performs these checks and exits non-zero if any fails:
    consistency.
 5. Runs the offline report privacy evaluation.
 6. Runs the P5 TTDA synthetic benchmark and checks its acceptance exit code.
+7. Runs `verification/cross_model_regression.py` on the same bounded task
+   slice with two synthetic offline models, writes
+   `.bend-verify/cross-model.json`, and checks the per-dimension capability
+   matrix has expected dimensions and no composite score. The output is
+   labeled `synthetic_offline_fixture_not_real_model_evidence`; it tests the
+   harness and matrix, not real model quality.
 
 Outputs from this harness go to the ignored `.bend-verify/` directory.
 
