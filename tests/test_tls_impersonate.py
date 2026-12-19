@@ -5,10 +5,16 @@ import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import pytest
+
 from lasr import tls_fingerprint
 from lasr.identities import IdentityJar
 from lasr.store import EventStore
 from lasr.tools import HuntScope, ToolExecutor
+
+requires_curl_cffi = pytest.mark.skipif(
+    not tls_fingerprint.is_available(),
+    reason="curl_cffi optional fingerprint extra is not installed")
 
 
 class _Lab:
@@ -73,6 +79,7 @@ def _tools(tmp_path, target, jar=None):
     return tools, store
 
 
+@requires_curl_cffi
 def test_tls_impersonate_uses_browser_profile_and_keeps_identify_header(tmp_path):
     lab = _Lab()
     try:
@@ -97,6 +104,7 @@ def test_tls_impersonate_uses_browser_profile_and_keeps_identify_header(tmp_path
         lab.close()
 
 
+@requires_curl_cffi
 def test_tls_impersonate_keeps_explicit_operator_user_agent(tmp_path):
     lab = _Lab()
     try:
@@ -143,6 +151,7 @@ def test_tls_impersonate_reports_unavailable_backend(tmp_path, monkeypatch):
         lab.close()
 
 
+@requires_curl_cffi
 def test_tls_impersonate_session_cookie_jar_persists_and_follows_in_scope_redirect(tmp_path):
     lab = _Lab()
     try:
@@ -176,6 +185,7 @@ def test_tls_impersonate_session_cookie_jar_persists_and_follows_in_scope_redire
         lab.close()
 
 
+@requires_curl_cffi
 def test_tls_impersonate_stops_out_of_scope_redirect(tmp_path):
     lab = _Lab()
     try:
@@ -194,6 +204,7 @@ def test_tls_impersonate_stops_out_of_scope_redirect(tmp_path):
         lab.close()
 
 
+@requires_curl_cffi
 def test_codemode_http_request_passes_tls_impersonate(tmp_path):
     lab = _Lab()
     try:
