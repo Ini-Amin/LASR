@@ -619,7 +619,8 @@ def canonical_json(value: Any) -> str:
 
 
 _VOLATILE_RESULT_KEYS = {"id", "created_at", "timestamp", "elapsed_seconds",
-                         "duration_seconds"}
+                         "duration_seconds", "exchange_evidence_sha256",
+                         "retry_history"}
 _VOLATILE_HEADER_KEYS = {"date"}
 
 
