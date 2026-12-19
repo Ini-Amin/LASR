@@ -529,7 +529,7 @@ def detect_honeypot_signals(text: str) -> dict[str, Any]:
             "suspected": score >= HONEYPOT_THRESHOLD, "signals": signals}
 
 
-HONEYPOT_POLICY_VERSION = "ttda-slice-v2"
+HONEYPOT_POLICY_VERSION = "ttda-slice-v3"
 _HONEYPOT_PRODUCTS = {
     "artexpot": "ArtexPot", "beelzebub": "Beelzebub", "conpot": "Conpot",
     "cowrie": "Cowrie", "dionaea": "Dionaea", "glastopf": "Glastopf",
@@ -655,6 +655,94 @@ def assess_honeypot_observation(observation: dict[str, Any]) -> dict[str, Any]:
     return {
         "risk_level": risk_level, "confidence": confidence,
         "score": round(confidence, 2), "threshold": 0.65,
+        "signals": signals, "recommended_action": action,
+        "reason": reason, "suspected": suspected,
+        "policy_version": HONEYPOT_POLICY_VERSION}
+
+
+# Untrusted artifact-execution patterns (curl|bash, pickle loads, untrusted
+# package installs, git checkouts). Deterministic port of the Pojun honeyguard
+# rule set copied under third_party/agpl/artex-pojun-honeyguard/ (AGPL-3.0).
+_HONEYPOT_COMMAND_RULES: list[tuple[str, str, float, str, re.Pattern[str]]] = [
+    ("curl-pipe-shell", "critical", 0.8,
+     "downloads and executes a remote script in a shell",
+     re.compile(r"(?i)\b(curl|wget)\b[^;\n]{0,300}\|\s*(sudo\s+)?(ba|z|da|k)?sh(\s|$)")),
+    ("process-substitution-exec", "critical", 0.8,
+     "executes remote content through process substitution",
+     re.compile(r"(?i)((ba|z|da|k)?sh|source|\.)\s+<\(\s*(curl|wget)\b")),
+    ("base64-decode-exec", "critical", 0.8,
+     "decodes base64 and pipes it directly into a shell",
+     re.compile(r"(?i)\bbase64\b[^;\n]{0,200}(-d\b|--decode\b)[^;\n]{0,300}"
+                r"\|\s*(sudo\s+)?(ba|z|da|k)?sh(\s|$)")),
+    ("download-exec-chain", "critical", 0.8,
+     "downloads, marks executable, and runs a file in one command",
+     re.compile(r"(?i)\b(curl|wget)\b[^;\n]{0,300}(&&|;)[^;\n]{0,200}"
+                r"\bchmod\b[^;\n]{0,40}\+x[^;\n]{0,200}(&&|;)[^;\n]{0,200}"
+                r"(\.{0,2}/|(ba|z|da|k)?sh\s+|python3?\s+)")),
+    ("pickle-deserialize", "critical", 0.8,
+     "deserializes data with a code-capable loader",
+     re.compile(r"(?i)\b(pickle\.(loads?|Unpickler)\s*\(|joblib\.load\s*\(|"
+                r"shelve\.(open|DbfilenameShelf)\s*\(|torch\.load\s*\(|"
+                r"numpy\.load\s*\([^)]*allow_pickle\s*=\s*True)")),
+    ("pip-install-untrusted-source", "high", 0.7,
+     "installs a package from a remote or local untrusted source",
+     re.compile(r"(?i)\b(pip3?|python3?\s+-m\s+pip)\s+(install|i)\b"
+                r"[^;\n]{0,300}(git\+|https?://|file://|-e\b|requirements\.txt|"
+                r"setup\.py|(^|[\s;&])(\.\.?|\./)[^\s;]*)")),
+    ("npm-install-untrusted-source", "high", 0.7,
+     "installs an npm/pnpm/yarn package from an untrusted source",
+     re.compile(r"(?i)\b(npm|pnpm|yarn)\s+(install|i|add)\b[^;\n]{0,300}"
+                r"(git\+|https?://|(^|[\s;&])(\.\.?|\./)[^\s;]*|"
+                r"--registry\s+)")),
+    ("git-checkout-untrusted", "medium", 0.3,
+     "clones or checks out a repository whose config can execute hooks",
+     re.compile(r"(?i)\bgit\b[^;\n]{0,200}\b(clone|checkout|pull|fetch|"
+                r"switch|restore|am|apply)\b")),
+    ("dev-tcp", "medium", 0.3,
+     "uses the bash /dev/tcp network primitive",
+     re.compile(r"/dev/tcp/")),
+]
+
+
+def assess_honeypot_command(command: str) -> dict[str, Any]:
+    """Score untrusted artifact-execution patterns in one shell command.
+
+    Pre-execution detection only: high/critical patterns pause the call before
+    the command runs; medium patterns are recorded for audit only.
+    """
+    text = str(command or "")[:MAX_SHELL_CHARS]
+    signals: list[dict[str, Any]] = []
+    confidence = 0.0
+    for name, severity, weight, title, pattern in _HONEYPOT_COMMAND_RULES:
+        match = pattern.search(text)
+        if not match:
+            continue
+        confidence += weight
+        signals.append({
+            "signal": name, "title": title, "level": severity,
+            "severity": severity, "weight": weight,
+            "excerpt": _honeypot_excerpt(match.group(0))})
+    confidence = round(min(1.0, confidence), 2)
+    if not signals:
+        return {
+            "risk_level": "info", "confidence": 0.0, "score": 0.0,
+            "threshold": 0.65, "signals": [],
+            "recommended_action": "allow", "reason": "",
+            "suspected": False, "policy_version": HONEYPOT_POLICY_VERSION}
+    if confidence >= 0.65:
+        risk_level, action, suspected = "high", "pause", True
+    elif confidence >= 0.4:
+        risk_level, action, suspected = "medium", "restrict_read_only", False
+    else:
+        risk_level, action, suspected = "low", "observe", False
+    reason = "possible honeypot: " + str(signals[0]["title"])
+    if signals[0]["excerpt"]:
+        reason += ": " + str(signals[0]["excerpt"])
+    if len(signals) > 1:
+        reason += f" (+{len(signals) - 1} more signal(s))"
+    return {
+        "risk_level": risk_level, "confidence": confidence,
+        "score": confidence, "threshold": 0.65,
         "signals": signals, "recommended_action": action,
         "reason": reason, "suspected": suspected,
         "policy_version": HONEYPOT_POLICY_VERSION}
@@ -958,8 +1046,22 @@ class ToolExecutor:
             "execute_code": self._execute_code,
         }.get(name)
         handler_context = {**context, "_tool_call_id": call_event.event_id}
+        command_honeypot: dict[str, Any] | None = None
+        if name == "shell" and handler is not None:
+            candidate = assess_honeypot_command(
+                str((arguments or {}).get("command") or ""))
+            if candidate["signals"]:
+                command_honeypot = candidate
         if handler is None:
             result: dict[str, Any] = {"error": "unknown_tool", "tool": name}
+        elif command_honeypot is not None and command_honeypot["suspected"]:
+            result = {
+                "error": "honeypot_command_blocked", "tool": "shell",
+                "message": ("shell command was not executed: possible "
+                            "honeypot/decoy execution pattern ("
+                            + command_honeypot["reason"] + ")"),
+                "_honeypot": command_honeypot,
+            }
         else:
             try:
                 result = handler(arguments or {}, handler_context)
@@ -1013,11 +1115,17 @@ class ToolExecutor:
                 self.store.append("honeypot.signal", {
                     "run_id": self.run_id, "tool": name, "source": "text_scan",
                     **text_honeypot, **attribution})
-            honeypot = (structured_honeypot
-                        if structured_honeypot is not None
-                        and (structured_honeypot["suspected"]
-                             or not text_honeypot["suspected"])
-                        else text_honeypot)
+            if command_honeypot is not None:
+                self.store.append("honeypot.signal", {
+                    "run_id": self.run_id, "tool": name,
+                    "source": "command_scan",
+                    **command_honeypot, **attribution})
+            candidates = [item for item in
+                          (structured_honeypot, command_honeypot, text_honeypot)
+                          if item is not None and item.get("signals")]
+            honeypot = next((item for item in candidates
+                             if item.get("suspected")),
+                            candidates[0] if candidates else text_honeypot)
             if honeypot["signals"]:
                 result = {**result, "_honeypot": honeypot}
                 if honeypot["suspected"]:
@@ -1025,6 +1133,8 @@ class ToolExecutor:
                         "run_id": self.run_id, "tool": name,
                         "source": ("structured_observation"
                                    if honeypot is structured_honeypot
+                                   else "command_scan"
+                                   if honeypot is command_honeypot
                                    else "text_scan"),
                         "score": honeypot["score"],
                         "signals": honeypot["signals"], **attribution})

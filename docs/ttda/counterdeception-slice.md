@@ -1,7 +1,9 @@
 # Counterdeception deterministic slice (shipped 16 Dec 2026, P5 partial)
 
 Concept reference: ARTEX-Ultra self-defending runtime
-(github.com/markmini1234/ARTEX-Ultra, AGPL). Concept only; no code copied.
+(github.com/markmini1234/ARTEX-Ultra, AGPL). Runtime Python remains LASR's
+own; upstream AGPL reference copies now live under `third_party/agpl/`
+(see `third_party/README.md` for commit SHAs and license boundaries).
 Motivation: an operator was deceived by target content / a honeypot and
 lost credentials. This slice is detection, withdrawal, and credential
 protection. It is not stealth, anti-detection, honeypot evasion, or
@@ -26,6 +28,20 @@ scope. Uncertainty pauses the intent.
   On suspected: intent paused, findings from that intent quarantined as
   `suspected_decoy`, operator alert in summary and live status, no further
   interaction with the asset from that intent.
+- Pre-execution shell command assessment (activated 18 Dec 2026,
+  policy `ttda-slice-v3`): deterministic patterns ported from the Pojun
+  honeyguard reference (`third_party/agpl/artex-pojun-honeyguard/detect.go`)
+  flag untrusted artifact execution before `shell` runs. High/critical
+  patterns pause the call and return `honeypot_command_blocked` without
+  executing the command: `curl|wget` piped to a shell, process substitution
+  execution, `base64 -d | sh`, download-chmod-exec chains, code-capable
+  deserialization (`pickle.loads`, `joblib.load`, `shelve.open`,
+  `torch.load`, `numpy.load(allow_pickle=True)`), and `pip`/`npm` installs
+  from remote or relative paths. Medium patterns (`git` clone/checkout/
+  pull/fetch/switch/restore/am/apply, `/dev/tcp`) are recorded as
+  `honeypot.signal` with source `command_scan` but still run. Blocked calls
+  carry `_honeypot` so the worker pauses the intent; the command never
+  reaches the shell handler.
 - Structured observation assessment (ARTEX-Ultra policy concept): each
   HTTP observation yields normalized `Server`/`X-Powered-By` product
   names, link/redirect paths, and form parameter names/types (never

@@ -46,7 +46,10 @@ repo code executed), license files read at the scanned commit SHA
 - Canary ranked multi-hypothesis + advisory-only remediation metadata:
   concept from Decepticon `waf_detector.py`/`waf_profiles.yaml`
   (Apache-2.0, scanned commit above), independently implemented in
-  `src/lasr/canary.py`; no upstream code, YAML, or vendor tables copied.
+  `src/lasr/canary.py`. On 18 Dec 2026 the upstream `waf_profiles.yaml` and
+  `waf_detector.py` were copied to `third_party/apache-2.0/decepticon-waf/`
+  (and `src/lasr/data/waf_profiles.yaml`) with `LICENSE` and `NOTICE.md`;
+  `canary.py` keeps its own LASR vendor table unless wired later.
 - Optional TLS transport (`src/lasr/tls_fingerprint.py`, curl_cffi extra):
   ordered `tls_impersonate_candidates` per vendor are LASR's own advisory
   ordering, informed by the Decepticon profile-schema concept; no upstream
@@ -64,7 +67,17 @@ repo code executed), license files read at the scanned commit SHA
   redaction at report/export boundaries reuses LASR's existing
   `redaction.py` finalizers.
 - API/TTDA/counterdeception concepts from ARTEX lineage (AGPL-3.0),
-  independently implemented in Python; no Go/TS/prose copied.
+  independently implemented in Python. On 18 Dec 2026 the previously
+  uncopied AGPL sources were copied verbatim under `third_party/agpl/`
+  (Pojun honeyguard, ARTEX-Ultra honeypot policy, BaaRai/Ultra skills,
+  Cairn specs, redcat WAF skills) plus Pojun mixed-license skills and the
+  BaaRai knowledge pack with its notices; see `third_party/README.md` for
+  commit SHAs, per-entry license limits and the AGPL boundary.
+- Shell command pre-execution detector (`assess_honeypot_command` in
+  `src/lasr/tools.py`, policy `ttda-slice-v3`) ports the Pojun honeyguard
+  rule patterns; the AGPL reference stays under
+  `third_party/agpl/artex-pojun-honeyguard/`. High/critical patterns block
+  the command before execution; medium patterns are audit-only.
 - OWASP Top 10 2021 / CWE / WSTG taxonomy from LASR's own deterministic
   mapper (`src/lasr/taxonomy.py`), not copied from a scanned repo.
 
