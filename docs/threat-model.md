@@ -49,7 +49,7 @@ Local evidence previews verify the complete SHA-256 digest and escape nonliteral
 
 ## Planned P5 — Target Trust & Deception Assessment (deterministic slice shipped, full phase not implemented)
 
-P5 design is documented in docs/ttda/spec.md and reviewed in docs/reviews/p5-ttda-design-discriminator-review.md. A deterministic counterdeception slice shipped 16 Dec 2026 (see docs/ttda/counterdeception-slice.md). The following are design requirements for the full phase, not all currently implemented controls:
+P5 design is documented in docs/ttda/spec.md and reviewed in docs/reviews/p5-ttda-design-discriminator-review.md. A deterministic counterdeception slice shipped 16 Dec 2026 and pre-execution shell command assessment was activated 18 Dec 2026 (see docs/ttda/counterdeception-slice.md). The following are design requirements for the full phase, not all currently implemented controls:
 
 - Assess only observations already collected under an explicit authorization scope.
 - Keep risk score, evidence coverage, evidence confidence, trust state and policy action separate.
