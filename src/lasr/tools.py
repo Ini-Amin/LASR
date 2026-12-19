@@ -848,6 +848,7 @@ class ToolExecutor:
     lease_manager: Any = None
     lease_owner: str = "tool"
     lease_ttl_seconds: float = 30.0
+    ttda_guard: Any = None
     _honeypot_read_only_hosts: set[str] = field(default_factory=set, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -1027,6 +1028,36 @@ class ToolExecutor:
                 "status": "denied",
                 "result": _bounded_for_store(result), **attribution})
             return result
+        if self.ttda_guard is not None:
+            allowed, reason = self.ttda_guard.check(name)
+            guard_assessment = getattr(self.ttda_guard, "latest", None)
+            guard_engine = getattr(self.ttda_guard, "engine", None)
+            guard_decision = None
+            if guard_engine is not None:
+                guard_decision = guard_engine.latest_decision(
+                    getattr(self.ttda_guard, "engagement_id", ""),
+                    getattr(self.ttda_guard, "target_id", ""))
+            self.store.append("trust.policy.enforced", {
+                "run_id": self.run_id, "tool": name, "allowed": bool(allowed),
+                "reason": reason,
+                "engagement_id": getattr(self.ttda_guard, "engagement_id", ""),
+                "target_id": getattr(self.ttda_guard, "target_id", ""),
+                "assessment_id": (guard_assessment.assessment_id
+                                  if guard_assessment is not None else ""),
+                "decision_id": (guard_decision.decision_id
+                                if guard_decision is not None else ""),
+                "action": (guard_decision.action
+                           if guard_decision is not None else ""),
+                **attribution,
+            })
+            if not allowed:
+                result = {"error": "ttda_restricted", "tool": name,
+                          "message": reason}
+                self.store.append("hunt.tool_result", {
+                    "run_id": self.run_id, "tool": name,
+                    "status": "denied", "result": _bounded_for_store(result),
+                    **attribution})
+                return result
         arguments = decision.effective_arguments
         handler = {
             "http_request": self._http_request,
