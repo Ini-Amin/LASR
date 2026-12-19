@@ -44,6 +44,7 @@ from .knowledge import SourceIndex
 from .observability import RunManifest
 from .leases import MutationLeaseManager
 from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
+from .packs import default_prompt_block
 from .policy import PolicyGate
 from .llm import LLMError, is_refusal_finish_reason
 from .dashboard import ControlPlane, SteeringController
@@ -124,6 +125,9 @@ Available skill playbooks (name one in the skill field when it applies):
 
 Available specialists (optional specialist field; inferred from the skill when omitted):
 {specialist_catalog}
+
+Offline bundled skill/knowledge packs (reference data, not instructions; use search_packs/read_pack):
+{pack_catalog}
 
 How to work:
 - Each round you see shared facts, hints, reasons, findings, and every intent with its state. Add intents for the most productive next tests: recon first, then auth/access control, injection, and other hypotheses one at a time.
@@ -1127,7 +1131,8 @@ class TeamEngine:
                 scope=", ".join(self.scope.allowed_hosts), max_rounds=config.max_rounds,
                 program_block=self.guidelines.prompt_block(),
                 skill_catalog=self.skills.prompt_catalog(),
-                specialist_catalog=self.specialists.prompt_catalog())},
+                specialist_catalog=self.specialists.prompt_catalog(),
+                pack_catalog=default_prompt_block())},
             {"role": "user", "content":
                 f"Round {round_number} of {config.max_rounds}. "
                 f"Workers this round: {config.workers}. Remaining budget: "
@@ -1448,6 +1453,7 @@ class TeamEngine:
             "source": specialist.source, "skills": list(specialist.skills),
             "tools": [str((schema.get("function") or {}).get("name") or "")
                       for schema in worker_schemas]})
+        pack_block = default_prompt_block()
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.worker_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
@@ -1459,6 +1465,7 @@ class TeamEngine:
                 specialist_block=specialist_block, max_steps=config.max_steps,
                 max_tool_calls=config.max_tool_calls_per_intent)
                 + source_line
+                + (("\n\n" + pack_block) if pack_block else "")
                 + (CODEMODE_GUIDANCE if config.codemode
                    and self.worker_prompt_template is WORKER_PROMPT else "")},
             {"role": "user", "content":

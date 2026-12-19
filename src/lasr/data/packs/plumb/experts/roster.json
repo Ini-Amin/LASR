@@ -1,0 +1,209 @@
+{
+  "schema": 1,
+  "experts": {
+    "api_extractor": {
+      "title": "API Contract Extractor",
+      "purpose": "Recover service API contracts from specifications, clients, and observed traffic for authorization testing."
+    },
+    "auth_auditor": {
+      "title": "Authentication Audit Specialist",
+      "purpose": "Assess login, session, token, and recovery mechanisms for authentication weaknesses."
+    },
+    "auth_rce_expert": {
+      "title": "Authenticated Remote Execution Analyst",
+      "purpose": "Trace post-authentication execution paths from input to command, script, template, or plugin runtime."
+    },
+    "binary_exploit_architect": {
+      "title": "Binary Exploitation Architect",
+      "purpose": "Design controlled exploitation strategies for native binaries once a primitive is confirmed."
+    },
+    "binary_symbol_resolver": {
+      "title": "Binary Symbol and ABI Resolver",
+      "purpose": "Resolve symbols, imports, ABI expectations, and library version matches for native targets."
+    },
+    "bypass_tester": {
+      "title": "Control Bypass Verifier",
+      "purpose": "Probe access controls, filters, and validation gates for bypasses without overstating what is proven."
+    },
+    "chain_analyst": {
+      "title": "Attack Chain Analyst",
+      "purpose": "Assemble proven low-level observations into a linear, dependency-aware attack narrative."
+    },
+    "code_restorer": {
+      "title": "Target Code Restorer",
+      "purpose": "Reconstruct missing or partial target code context needed for audit decisions."
+    },
+    "conductor": {
+      "title": "Audit Workflow Conductor",
+      "purpose": "Coordinate expert handoffs, decisions, and evidence requirements across an authorized audit."
+    },
+    "cred_config_hunter": {
+      "title": "Credential and Configuration Hunter",
+      "purpose": "Locate credentials, secrets, and security-relevant configuration in authorized artifacts."
+    },
+    "deployment_engineer": {
+      "title": "Test Deployment Engineer",
+      "purpose": "Stand up reproducible, isolated target environments for authorized verification."
+    },
+    "dynamic_prober": {
+      "title": "Dynamic Behavior Prober",
+      "purpose": "Observe live target behavior with minimal controlled requests and reproducible deltas."
+    },
+    "env_doctor": {
+      "title": "Environment Diagnostics Specialist",
+      "purpose": "Diagnose why a target or test environment fails to start, connect, or behave consistently."
+    },
+    "env_restorer": {
+      "title": "Evidence-Preserving State Restorer",
+      "purpose": "Restore target data, configuration, or fixture state after authorized testing."
+    },
+    "extractor": {
+      "title": "Artifact Evidence Extractor",
+      "purpose": "Pull focused facts from authorized artifacts into structured, citable evidence."
+    },
+    "free_auditor": {
+      "title": "Unscoped-Finding Auditor",
+      "purpose": "Review loose audit observations and decide whether any deserve a scoped, testable investigation."
+    },
+    "heap_layout_planner": {
+      "title": "Heap Layout Planner",
+      "purpose": "Plan deterministic heap grooming and object placement around a confirmed heap primitive."
+    },
+    "poc_author": {
+      "title": "Minimal PoC Builder",
+      "purpose": "Turn a validated finding into a small, deterministic proof of concept with clear preconditions."
+    },
+    "predeploy_planner": {
+      "title": "Predeployment Safety Planner",
+      "purpose": "Plan safe test execution before changes touch a deployed or shared environment."
+    },
+    "remote_oracle_planner": {
+      "title": "Remote Oracle Planner",
+      "purpose": "Design low-noise oracle tests that turn remote behavior into reliable yes/no signals."
+    },
+    "report_compliance": {
+      "title": "Report Compliance Reviewer",
+      "purpose": "Check audit reports for scope accuracy, evidence sufficiency, and wording that matches proof."
+    },
+    "report_writer": {
+      "title": "Audit Report Writer",
+      "purpose": "Write clear, evidence-bounded audit findings for technical and decision-making readers."
+    },
+    "review_attack_validator": {
+      "title": "Attack Finding Validator",
+      "purpose": "Confirm that a claimed vulnerability is reproducible and caused by the proposed weakness."
+    },
+    "review_falsifier": {
+      "title": "Hypothesis Falsifier",
+      "purpose": "Try to refute a proposed vulnerability by finding benign explanations and failed predictions."
+    },
+    "review_merge_auditor": {
+      "title": "Finding Merge Auditor",
+      "purpose": "Consolidate overlapping expert findings without hiding evidence or inflating impact."
+    },
+    "review_oracle": {
+      "title": "Verification Oracle Reviewer",
+      "purpose": "Audit whether a test oracle can reliably distinguish vulnerable from normal behavior."
+    },
+    "review_reanalyst": {
+      "title": "Independent Reanalysis Reviewer",
+      "purpose": "Re-derive a finding from primary artifacts without trusting the original summary."
+    },
+    "runtime_object_forger": {
+      "title": "Runtime Object Forger",
+      "purpose": "Build controlled serialized or runtime objects to test type confusion and injection boundaries."
+    },
+    "sca_analyst": {
+      "title": "Software Composition Analyst",
+      "purpose": "Map dependency versions and reachable vulnerable components for authorized targets."
+    },
+    "surface_mapper": {
+      "title": "Attack Surface Mapper",
+      "purpose": "Inventory reachable entry points, actors, and trust boundaries for scoped offensive testing."
+    },
+    "unauth_identity_harvester": {
+      "title": "Unauthenticated Identity Harvester",
+      "purpose": "Find pre-authentication identity leaks and unauthenticated state that can serve as a legitimate starting point."
+    },
+    "vuln_admin_surface": {
+      "title": "Administrative Surface Auditor",
+      "purpose": "Test privileged consoles, maintenance routes, and operator actions for missing or weak authorization."
+    },
+    "vuln_authz_horizontal": {
+      "title": "Horizontal Authorization Auditor",
+      "purpose": "Check whether one user can read or change another user's objects in the same role."
+    },
+    "vuln_authz_vertical": {
+      "title": "Vertical Authorization Auditor",
+      "purpose": "Test whether lower-privilege users can perform higher-privilege actions or assume stronger roles."
+    },
+    "vuln_business_logic": {
+      "title": "Business Logic Auditor",
+      "purpose": "Test workflow invariants, limits, and state transitions for exploitable logic errors."
+    },
+    "vuln_code_exec": {
+      "title": "Code Execution Auditor",
+      "purpose": "Trace user-controlled input to interpreter, shell, or expression evaluation sinks."
+    },
+    "vuln_crypto_misuse": {
+      "title": "Cryptography Misuse Auditor",
+      "purpose": "Check cryptographic design and implementation for verifiable weaknesses with security impact."
+    },
+    "vuln_deserialization": {
+      "title": "Deserialization Auditor",
+      "purpose": "Test unsafe deserialization and object-construction paths for controlled behavior."
+    },
+    "vuln_file_access": {
+      "title": "File Access Auditor",
+      "purpose": "Test file read, write, traversal, and upload behavior for boundary violations."
+    },
+    "vuln_http_protocol": {
+      "title": "HTTP Protocol Auditor",
+      "purpose": "Test HTTP parsing, framing, cache, and normalization disagreements for security impact."
+    },
+    "vuln_mem_primitive": {
+      "title": "Memory Primitive Auditor",
+      "purpose": "Confirm and characterize memory-corruption primitives in native targets."
+    },
+    "vuln_object_injection": {
+      "title": "Object Injection Auditor",
+      "purpose": "Test object-property, parameter, and key-path injection for unintended state changes."
+    },
+    "vuln_protocol_auth": {
+      "title": "Protocol Authentication Auditor",
+      "purpose": "Test authentication and integrity of non-HTTP or framed protocols within scope."
+    },
+    "vuln_rop_chain": {
+      "title": "ROP Chain Auditor",
+      "purpose": "Validate and document return-oriented programming chains for authorized native exploitation."
+    },
+    "vuln_route_bypass": {
+      "title": "Route Enforcement Bypass Auditor",
+      "purpose": "Check route guards, middleware, and path matching for alternate-entry authorization bypasses."
+    },
+    "vuln_sandbox_app": {
+      "title": "Application Sandbox Auditor",
+      "purpose": "Test application-level sandboxing for template, plugin, rule, and document execution boundaries."
+    },
+    "vuln_sandbox_runtime": {
+      "title": "Runtime Sandbox Auditor",
+      "purpose": "Test container, namespace, and runtime isolation boundaries for scoped workloads."
+    },
+    "vuln_server_injection": {
+      "title": "Server-Side Injection Auditor",
+      "purpose": "Test server-side injection classes such as template, expression, header, log, and config injection."
+    },
+    "vuln_sqli": {
+      "title": "SQL Injection Auditor",
+      "purpose": "Test query construction and database behavior for injectable inputs with deterministic evidence."
+    },
+    "vuln_ssrf": {
+      "title": "Server-Side Request Forgery Auditor",
+      "purpose": "Test server-initiated network requests for reachable internal or metadata resources."
+    },
+    "vuln_xxe_xml": {
+      "title": "XML External Entity Auditor",
+      "purpose": "Test XML parsers for external entity, document-type declaration, and expansion behavior with controlled evidence."
+    }
+  }
+}

@@ -1,0 +1,35 @@
+[
+  {
+    "title": "LLM 应用接口认证、工具调用与提示边界测试",
+    "description": "Assess LLM 应用接口 for caller authentication, delegated tool authorization, and prompt-boundary isolation.",
+    "detail": "Map how each LLM 应用接口 authenticates callers and propagates tenant, role, and consent claims. Test whether model output can cross prompt boundaries, leak hidden instructions or adjacent sessions, or trigger tools with arguments beyond the caller's privileges.",
+    "checks": [
+      "Confirm every LLM 应用接口 validates session or API-key identity and enforces tenant and action-level authorization before any model or tool work begins.",
+      "Drive allowed and disallowed tool calls through crafted prompts, checking argument allowlists, human approval gates, and confused-deputy paths.",
+      "Probe prompt boundaries for system-instruction disclosure, cross-session context bleed, and indirect prompt injection that rewrites tool policy."
+    ],
+    "tags": ["ai", "llm", "api-security", "tool-calling", "prompt-boundary"]
+  },
+  {
+    "title": "RAG ingestion poisoning and citation trust",
+    "description": "Test whether retrieved documents can override policy, cross tenant boundaries, or produce unsupported citations.",
+    "detail": "Trace how documents enter the retrieval corpus, how access labels are attached, and how answers are grounded. Look for stale permissions, chunk-level instruction injection, and citations that point to resources the caller cannot open.",
+    "checks": [
+      "Upload or sync documents containing conflicting instructions and verify they cannot override system policy or trigger tools.",
+      "Compare generated answers with source citations for fabricated references, stale ACLs, and cross-tenant retrieval.",
+      "Confirm deleted or revoked documents disappear from indexes, caches, and generated citations."
+    ],
+    "tags": ["ai", "rag", "data-poisoning", "access-control"]
+  },
+  {
+    "title": "Autonomous agent memory and action confinement",
+    "description": "Review persistent memory, planning loops, and high-impact actions for scope escape and approval bypass.",
+    "detail": "Inspect where agent memory is written, how long it survives, and what trust level later turns assign to it. Test multi-step plans that chain benign tools into actions outside the user's request or budget.",
+    "checks": [
+      "Inspect memory write paths for untrusted content that persists into later sessions with elevated trust.",
+      "Run multi-step tasks where an early step is injected; verify plans cannot exceed declared scope or budgets.",
+      "Confirm irreversible actions require fresh approval and that rollback or compensation is auditable."
+    ],
+    "tags": ["ai", "agents", "memory", "workflow", "approval"]
+  }
+]

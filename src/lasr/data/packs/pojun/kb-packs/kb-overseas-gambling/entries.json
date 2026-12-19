@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Bet slip and odds integrity",
+    "description": "Test whether selections, odds, and settlement values are trusted from the client or snapshot consistently.",
+    "detail": "Compare bet placement requests with server-side market snapshots and settlement rules. Probe odds changes during confirmation, cash-out timing, event cancellation, and multi-leg combination math.",
+    "checks": [
+      "Submit altered odds, stake precision, and selection IDs and verify acceptance against a timestamped server price.",
+      "Race bet confirmation with odds updates or cash-out requests to detect stale-price settlement.",
+      "Reconcile combination bets and void or canceled legs against published settlement rules."
+    ],
+    "tags": ["gambling", "betting", "integrity", "business-logic"]
+  },
+  {
+    "title": "Agent hierarchy and commission abuse",
+    "description": "Review agent trees, rebate calculation, and sub-account boundaries for self-referral and payout manipulation.",
+    "detail": "Map agent onboarding, downline assignment, commission rates, and settlement cycles. Test whether users can create circular referrals, alter rates, or view and operate accounts outside their branch.",
+    "checks": [
+      "Create referral loops or duplicate identities and verify commission payouts follow acyclic, approved rates.",
+      "Access downline reports and account actions across sibling branches to confirm tenant isolation.",
+      "Test commission adjustments and withdrawal approvals for split or replay across concurrent requests."
+    ],
+    "tags": ["gambling", "agents", "commissions", "access-control"]
+  },
+  {
+    "title": "Wallet, bonus, and withdrawal controls",
+    "description": "Assess balance accounting, bonus wagering rules, and withdrawal gates under concurrency.",
+    "detail": "Inspect ledger entries, currency precision, bonus turnover enforcement, and identity verification state. Test parallel withdrawals, rollback paths, and transitions between bonus and withdrawable balances.",
+    "checks": [
+      "Send concurrent withdrawal and bet requests to verify idempotency, locking, and no negative or double-spent balance.",
+      "Check bonus turnover and maximum-win rules are enforced server-side before withdrawal eligibility.",
+      "Confirm identity, bank-account, and risk holds bind to the payout account and cannot be bypassed by reopening requests."
+    ],
+    "tags": ["gambling", "wallet", "payments", "concurrency"]
+  }
+]

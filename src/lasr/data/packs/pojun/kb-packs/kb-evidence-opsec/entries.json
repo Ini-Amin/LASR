@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Evidence chain with hashes and timestamps",
+    "description": "Preserve reproducible proof while keeping raw captures intact and traceable.",
+    "detail": "Record each finding with exact request, response, timestamp, and tool output, then hash the raw artifact before any redaction. Store derived redacted copies separately and log who handled each version.",
+    "checks": [
+      "Hash raw evidence at capture time and record UTC timestamp, target, account context, and command line.",
+      "Keep original unredacted files separate from shareable redacted copies with a mapping log.",
+      "Re-verify hashes before packaging and note any transformed or truncated artifact."
+    ],
+    "tags": ["evidence", "integrity", "hashing", "reporting"]
+  },
+  {
+    "title": "Secret redaction and privacy minimization",
+    "description": "Remove credentials and unnecessary personal data without destroying finding context.",
+    "detail": "Mask cookies, authorization headers, tokens, and session identifiers using stable labels. Minimize personal data to fields required to prove impact and strip metadata from screenshots and archives.",
+    "checks": [
+      "Mask full cookie, bearer, API-key, and password values while retaining header names and length hints.",
+      "Replace unrelated personal data with consistent pseudonyms before sharing screenshots or exports.",
+      "Strip image metadata, hidden sheet data, and archive paths from evidence packages."
+    ],
+    "tags": ["redaction", "privacy", "evidence", "secrets"]
+  },
+  {
+    "title": "Operator identity and session isolation",
+    "description": "Separate assessment identities, browser sessions, and network egress from personal accounts.",
+    "detail": "Use dedicated browser profiles, test identities, and isolated egress for each engagement. Rotate sessions after risky tests, avoid reusing personal accounts, and remove temporary credentials and artifacts when work ends.",
+    "checks": [
+      "Verify test accounts, mailboxes, and browser profiles are dedicated to the engagement.",
+      "Confirm egress and DNS behavior match the approved testing path and do not expose unrelated networks.",
+      "Invalidate test sessions and delete temporary credentials, downloads, and captured tokens after completion."
+    ],
+    "tags": ["opsec", "session-hygiene", "isolation", "cleanup"]
+  }
+]

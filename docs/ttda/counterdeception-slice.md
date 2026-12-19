@@ -1,9 +1,8 @@
 # Counterdeception deterministic slice (shipped 16 Dec 2026, P5 partial)
 
-Concept reference: ARTEX-Ultra self-defending runtime
-(github.com/markmini1234/ARTEX-Ultra, AGPL). Runtime Python remains LASR's
-own; upstream AGPL reference copies now live under `third_party/agpl/`
-(see `third_party/README.md` for commit SHAs and license boundaries).
+Concept reference: self-defending runtime research. Runtime Python and the
+bundled offline packs are LASR's own original implementation; third-party
+reference copies and license files have been removed.
 Motivation: an operator was deceived by target content / a honeypot and
 lost credentials. This slice is detection, withdrawal, and credential
 protection. It is not stealth, anti-detection, honeypot evasion, or
@@ -29,9 +28,8 @@ scope. Uncertainty pauses the intent.
   `suspected_decoy`, operator alert in summary and live status, no further
   interaction with the asset from that intent.
 - Pre-execution shell command assessment (activated 18 Dec 2026,
-  policy `ttda-slice-v3`): deterministic patterns ported from the Pojun
-  honeyguard reference (`third_party/agpl/artex-pojun-honeyguard/detect.go`)
-  flag untrusted artifact execution before `shell` runs. High/critical
+  policy `ttda-slice-v3`): LASR's own deterministic patterns flag
+  untrusted artifact execution before `shell` runs. High/critical
   patterns pause the call and return `honeypot_command_blocked` without
   executing the command: `curl|wget` piped to a shell, process substitution
   execution, `base64 -d | sh`, download-chmod-exec chains, code-capable

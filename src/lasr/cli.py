@@ -838,6 +838,117 @@ def _cmd_skills(args: argparse.Namespace) -> None:
     print(f"lasr skills: unknown skill or specialist {args.name!r}", file=sys.stderr)
     raise SystemExit(2)
 
+def _add_packs(sub: argparse._SubParsersAction) -> None:
+    packs = sub.add_parser(
+        "packs", help="search, read, and verify bundled offline skill/knowledge packs")
+    psub = packs.add_subparsers(dest="packs_command", required=True)
+    lst = psub.add_parser("list", help="list bundled packs with coverage labels")
+    lst.add_argument("--json", action="store_true")
+    show = psub.add_parser("show", help="show one bundled pack manifest entry")
+    show.add_argument("pack")
+    show.add_argument("--json", action="store_true")
+    search = psub.add_parser("search", help="search bundled packs offline")
+    search.add_argument("query")
+    search.add_argument("--pack", default="", help="pack id filter")
+    search.add_argument("--domain", default="", help="domain filter")
+    search.add_argument("--limit", type=int, default=5, help="max matches (1-50)")
+    search.add_argument("--json", action="store_true")
+    read = psub.add_parser("read", help="read one bundled pack item")
+    read.add_argument("item_id")
+    read.add_argument("--query", default="", help="select query-relevant chunks")
+    read.add_argument("--offset", type=int, default=0, help="character offset")
+    read.add_argument("--max-chars", type=int, default=4000, help="max content chars")
+    read.add_argument("--json", action="store_true")
+    verify = psub.add_parser("verify", help="verify pack manifest checksums")
+    verify.add_argument("--json", action="store_true")
+
+def _cmd_packs(args: argparse.Namespace) -> None:
+    from .packs import PackError, PackLibrary
+
+    try:
+        library = PackLibrary.load()
+    except PackError as exc:
+        print(f"lasr packs: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    try:
+        if args.packs_command == "list":
+            packs = library.packs()
+            if args.json:
+                print(json.dumps({"packs": packs}, indent=2))
+                return
+            print("Bundled offline packs:")
+            for pack in packs:
+                coverage = pack["coverage"]
+                print(
+                    f"  {pack['id']}: {pack['title']} ({pack['item_count']} items; "
+                    f"c2={'yes' if coverage.get('c2') else 'no'}, "
+                    f"soc={'yes' if coverage.get('soc') else 'no'}, "
+                    f"dfir={'yes' if coverage.get('dfir') else 'no'}; "
+                    f"license={pack['license']})")
+            return
+        if args.packs_command == "show":
+            pack = library.get_pack(args.pack)
+            if args.json:
+                print(json.dumps(pack, indent=2))
+                return
+            coverage = pack["coverage"]
+            print(f"Pack: {pack['id']} - {pack['title']}")
+            print(f"Items: {pack['item_count']}  License: {pack['license']}")
+            print("Coverage: " + ", ".join(
+                f"{key}={'yes' if value else 'no'}"
+                for key, value in coverage.items()))
+            print(f"Coverage note: {pack['coverage_note']}")
+            print(f"Source: {pack['source_repo']} @ {pack['source_commit']}")
+            print(f"Attribution: {pack['attribution']}")
+            print("License files: " + ", ".join(pack["license_files"] or ["-"]))
+            print("Notice files: " + ", ".join(pack["notice_files"] or ["-"]))
+            return
+        if args.packs_command == "search":
+            results = library.search(
+                args.query, pack=args.pack, domain=args.domain, limit=args.limit)
+            if args.json:
+                print(json.dumps({
+                    "query": args.query, "pack": args.pack,
+                    "domain": args.domain, "limit": args.limit,
+                    "count": len(results), "results": results}, indent=2))
+                return
+            if not results:
+                print("No pack matches.")
+                return
+            for hit in results:
+                print(f"{hit['score']:>6} {hit['pack']} {hit['id']} - {hit['title']}")
+                if hit.get("snippet"):
+                    print(f"       {hit['snippet'][:200]}")
+            return
+        if args.packs_command == "read":
+            result = library.read(
+                args.item_id, query=args.query, offset=args.offset,
+                max_chars=args.max_chars)
+            if args.json:
+                print(json.dumps(result, indent=2))
+                return
+            print(f"Item: {result['item_id']} ({result['kind']})")
+            print(f"Pack: {result['pack']}  License: {result['license']}")
+            print(f"Source: {result['source_url']} @ {result['source_commit']}")
+            print(f"Attribution: {result['attribution']}")
+            print("-----")
+            print(result["content"])
+            if result.get("truncated"):
+                print(f"\n[truncated; total_chars={result['total_chars']} "
+                      f"offset={result['offset']}]")
+            return
+        if args.packs_command == "verify":
+            report = library.verify()
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(f"ok: {report['packs']} packs, {report['items']} items, "
+                      f"{report['bytes']} bytes verified")
+            return
+    except PackError as exc:
+        print(f"lasr packs: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
 def _add_trace_search(sub: argparse._SubParsersAction) -> None:
     trace = sub.add_parser(
         "trace-search", help="search a hunt run's event trace")
@@ -1085,6 +1196,7 @@ def main() -> None:
     _add_usage(sub)
     _add_cleanup(sub)
     _add_skills(sub)
+    _add_packs(sub)
     _add_trace_search(sub)
     _add_dashboard(sub)
     _add_steer(sub)
@@ -1225,6 +1337,8 @@ def main() -> None:
         _cmd_cleanup(args)
     elif args.command == "skills":
         _cmd_skills(args)
+    elif args.command == "packs":
+        _cmd_packs(args)
     elif args.command == "trace-search":
         _cmd_trace_search(args)
     elif args.command == "dashboard":

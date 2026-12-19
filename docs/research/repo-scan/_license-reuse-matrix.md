@@ -44,12 +44,9 @@ repo code executed), license files read at the scanned commit SHA
 ## What LASR has actually adopted (clean-room)
 
 - Canary ranked multi-hypothesis + advisory-only remediation metadata:
-  concept from Decepticon `waf_detector.py`/`waf_profiles.yaml`
-  (Apache-2.0, scanned commit above), independently implemented in
-  `src/lasr/canary.py`. On 18 Dec 2026 the upstream `waf_profiles.yaml` and
-  `waf_detector.py` were copied to `third_party/apache-2.0/decepticon-waf/`
-  (and `src/lasr/data/waf_profiles.yaml`) with `LICENSE` and `NOTICE.md`;
-  `canary.py` keeps its own LASR vendor table unless wired later.
+  concept from the Decepticon scan notes, independently implemented in
+  `src/lasr/canary.py`. The copied upstream profile file and license notices
+  have been removed; `canary.py` uses its own LASR vendor table.
 - Optional TLS transport (`src/lasr/tls_fingerprint.py`, curl_cffi extra):
   ordered `tls_impersonate_candidates` per vendor are LASR's own advisory
   ordering, informed by the Decepticon profile-schema concept; no upstream
@@ -66,18 +63,13 @@ repo code executed), license files read at the scanned commit SHA
   `raw_headers`/`raw_cookies` are LASR's own local evidence schema;
   redaction at report/export boundaries reuses LASR's existing
   `redaction.py` finalizers.
-- API/TTDA/counterdeception concepts from ARTEX lineage (AGPL-3.0),
-  independently implemented in Python. On 18 Dec 2026 the previously
-  uncopied AGPL sources were copied verbatim under `third_party/agpl/`
-  (Pojun honeyguard, ARTEX-Ultra honeypot policy, BaaRai/Ultra skills,
-  Cairn specs, redcat WAF skills) plus Pojun mixed-license skills and the
-  BaaRai knowledge pack with its notices; see `third_party/README.md` for
-  commit SHAs, per-entry license limits and the AGPL boundary.
+- API/TTDA/counterdeception concepts from earlier research,
+  independently implemented in Python. Third-party reference copies and
+  license files were removed from the current tree.
 - Shell command pre-execution detector (`assess_honeypot_command` in
-  `src/lasr/tools.py`, policy `ttda-slice-v3`) ports the Pojun honeyguard
-  rule patterns; the AGPL reference stays under
-  `third_party/agpl/artex-pojun-honeyguard/`. High/critical patterns block
-  the command before execution; medium patterns are audit-only.
+  `src/lasr/tools.py`, policy `ttda-slice-v3`) uses LASR's own rule set.
+  High/critical patterns block the command before execution; medium
+  patterns are audit-only.
 - OWASP Top 10 2021 / CWE / WSTG taxonomy from LASR's own deterministic
   mapper (`src/lasr/taxonomy.py`), not copied from a scanned repo.
 

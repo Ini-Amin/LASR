@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Object-level authorization and mass assignment",
+    "description": "Test whether API operations bind resource ownership and writable fields to the authenticated actor.",
+    "detail": "Map endpoints that read or mutate objects by identifier and compare intended roles with accepted fields. Probe tenant boundaries, nested resources, batch operations, and update methods that may accept privileged attributes.",
+    "checks": [
+      "Swap object identifiers across users and tenants on read, update, delete, export, and batch endpoints.",
+      "Submit extra fields such as role, owner, balance, or verification flags and verify server-side allowlists.",
+      "Check nested and bulk routes enforce the same object and tenant checks as single-resource routes."
+    ],
+    "tags": ["web", "api", "authorization", "idor"]
+  },
+  {
+    "title": "Token issuance, validation, and revocation",
+    "description": "Review access and refresh token handling across issuers, gateways, and downstream services.",
+    "detail": "Inspect signing algorithms, audience and issuer checks, expiry, refresh rotation, and logout or revocation behavior. Test whether services trust unverified claims or accept tokens from another environment or client.",
+    "checks": [
+      "Verify each service validates signature, algorithm, issuer, audience, and expiry for tokens it accepts.",
+      "Replay expired, revoked, and rotated refresh tokens and check reuse detection.",
+      "Confirm role or scope changes take effect within the documented session lifetime."
+    ],
+    "tags": ["web", "api", "authentication", "tokens"]
+  },
+  {
+    "title": "GraphQL and batch endpoint abuse",
+    "description": "Test GraphQL and batch APIs for authorization gaps, query-cost abuse, and cross-site request risks.",
+    "detail": "Inspect schema exposure, resolver-level authorization, alias batching, and depth or complexity limits. Check whether GET requests, persisted queries, and batch arrays bypass CSRF or rate controls.",
+    "checks": [
+      "Query fields and nested objects with another user's identifiers to verify resolver-level authorization.",
+      "Send aliased or deeply nested operations to test complexity limits, caching, and rate controls.",
+      "Test batch arrays, GET mutations, and content-type variations for CSRF and partial-failure authorization gaps."
+    ],
+    "tags": ["web", "api", "graphql", "rate-limiting"]
+  }
+]

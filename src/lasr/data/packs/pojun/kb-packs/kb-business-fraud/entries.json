@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Checkout price, currency, and quantity manipulation",
+    "description": "Test whether order totals can be altered through client-supplied fields, currency changes, or fractional quantities.",
+    "detail": "Compare server-calculated prices with values accepted from carts, coupons, and order edits. Probe negative quantities, split rounding, mixed currencies, and parallel updates that change totals after validation.",
+    "checks": [
+      "Submit modified unit price, tax, shipping, and currency fields and verify the server recomputes from trusted catalog data.",
+      "Test negative, fractional, and extreme quantities plus duplicate line items for total or inventory drift.",
+      "Race cart updates against payment intent creation to detect amount substitution before capture."
+    ],
+    "tags": ["business-logic", "ecommerce", "payments", "integrity"]
+  },
+  {
+    "title": "Promotion, referral, and trial-loop abuse",
+    "description": "Find ways to stack discounts, recycle trials, or farm referral rewards without unique eligible users.",
+    "detail": "Review promotion eligibility rules, coupon stacking order, identity signals, and reward settlement. Check whether referral credit and trial eligibility bind to a durable account or payment identity rather than disposable attributes.",
+    "checks": [
+      "Stack multiple coupons, gift credits, and automatic promotions to test precedence, caps, and minimum-spend rules.",
+      "Repeat signup, device reset, email alias, and referral flows to measure reward farming limits.",
+      "Confirm reward payout waits for a verified qualifying event and cannot be triggered by the referee alone."
+    ],
+    "tags": ["business-logic", "promotions", "referral", "abuse"]
+  },
+  {
+    "title": "Refund, cancellation, and chargeback workflow abuse",
+    "description": "Evaluate state transitions around refunds, cancellations, returns, and dispute evidence.",
+    "detail": "Map order and payment states, then test whether refunds can exceed captured value or repeat across support, API, and provider channels. Inspect cancellation timing, returnless refund thresholds, and dispute evidence handling for race windows.",
+    "checks": [
+      "Request partial refunds in parallel across support, API, and payment-provider paths and reconcile against captured amount.",
+      "Cancel or modify orders during fulfillment and verify stock, invoice, and refund states stay consistent.",
+      "Check that chargeback evidence is immutable and staff cannot issue refunds after dispute closure without review."
+    ],
+    "tags": ["business-logic", "refunds", "payments", "workflow"]
+  }
+]

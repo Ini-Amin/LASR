@@ -534,7 +534,8 @@ def _sha256(data: bytes) -> str:
 
 ALL_TOOL_NAMES = ("http_request", "shell", "read_file", "write_file",
                   "record_finding", "add_note", "browser", "execute_code",
-                  "search_trace", "trace_search", "fetch_source")
+                  "search_trace", "trace_search", "fetch_source",
+                  "search_packs", "read_pack")
 WRITE_BACK_TOOLS = {"record_finding", "add_note", "search_trace", "trace_search"}
 
 @dataclass(frozen=True)
@@ -635,7 +636,8 @@ _BUILTIN_SPECIALISTS: tuple[Specialist, ...] = (
                  "ssrf", "misconfig", "business_logic", "info_disclosure"),
         skills=("codeaudit",),
         tools=("read_file", "write_file", "shell", "http_request",
-               "execute_code", "search_trace", "add_note", "record_finding"),
+               "execute_code", "search_trace", "search_packs", "read_pack",
+               "add_note", "record_finding"),
         prompt="Trace untrusted input to sinks, record file references, and verify candidates at runtime.",
     ),
 )

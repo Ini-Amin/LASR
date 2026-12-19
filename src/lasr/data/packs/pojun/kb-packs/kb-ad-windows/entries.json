@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Kerberoasting and service-account hygiene",
+    "description": "Identify service accounts whose SPN-backed tickets expose crackable credentials and stale privilege.",
+    "detail": "Review accounts with registered SPNs, supported encryption types, password age, and interactive logon rights. Correlate ticket encryption downgrade opportunities with the service account's blast radius.",
+    "checks": [
+      "Enumerate SPN accounts, request service tickets, and flag accounts still accepting RC4 or using long-lived weak passwords.",
+      "Check whether service accounts hold interactive logon rights, local admin, or broad delegation beyond their service role.",
+      "Verify monitoring and alerting for unusual service-ticket volume and encryption downgrade events."
+    ],
+    "tags": ["active-directory", "windows", "kerberos", "credentials"]
+  },
+  {
+    "title": "Directory ACL and delegation attack paths",
+    "description": "Trace privilege escalation through writable ACLs, delegation settings, and computer account control.",
+    "detail": "Model control edges such as GenericAll, WriteDACL, WriteOwner, ForceChangePassword, and resource-based constrained delegation across users, groups, OUs, and computers. Validate whether unprivileged principals can reach tier-zero assets through multi-hop paths.",
+    "checks": [
+      "Collect ACLs on high-value users, groups, and computers and rank paths reachable from ordinary domain users.",
+      "Test constrained, unconstrained, and resource-based constrained delegation for unintended impersonation.",
+      "Confirm tier-zero accounts cannot be modified by helpdesk or workstation administration groups."
+    ],
+    "tags": ["active-directory", "acl", "delegation", "privilege-escalation"]
+  },
+  {
+    "title": "SYSVOL, GPO, and logon script secrets",
+    "description": "Locate credentials and execution hooks left in Group Policy content, scripts, and startup tasks.",
+    "detail": "Inspect SYSVOL for legacy policy preferences, embedded passwords, logon scripts, and writable GPO links. Review scheduled tasks and startup actions that execute from user-writable or broadly writable locations.",
+    "checks": [
+      "Scan SYSVOL policy files for cpassword values, embedded secrets, and script paths writable by non-admins.",
+      "Verify GPO edit and link permissions so only delegated administrators can alter computer startup or logon behavior.",
+      "Check endpoint logs for unexpected script or task creation sourced from policy directories."
+    ],
+    "tags": ["active-directory", "group-policy", "sysvol", "windows"]
+  }
+]

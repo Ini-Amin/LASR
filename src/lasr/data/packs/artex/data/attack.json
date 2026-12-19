@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "title": "LASR ATT&CK quick map",
+  "description": "A compact field guide to twelve MITRE ATT&CK tactics, pairing each public technique identifier with an original verification prompt for assessment planning.",
+  "items": [
+    {
+      "id": "T1190",
+      "tactic": "Initial Access",
+      "name": "Exploit Public-Facing Application",
+      "check": "Send malformed and edge-case requests to exposed services; confirm patch level, input handling, and post-exploit segmentation."
+    },
+    {
+      "id": "T1059",
+      "tactic": "Execution",
+      "name": "Command and Scripting Interpreter",
+      "check": "Review script execution policies and process ancestry; test constrained admin shells and signed-script enforcement on hosts."
+    },
+    {
+      "id": "T1547",
+      "tactic": "Persistence",
+      "name": "Boot or Logon Autostart Execution",
+      "check": "Audit autostart registry keys, startup folders, services, and cron entries for unexpected additions by standard users."
+    },
+    {
+      "id": "T1055",
+      "tactic": "Privilege Escalation",
+      "name": "Process Injection",
+      "check": "Compare process memory maps and loaded modules against baselines; verify injection-like behavior generates endpoint telemetry."
+    },
+    {
+      "id": "T1562",
+      "tactic": "Defense Evasion",
+      "name": "Impair Defenses",
+      "check": "Disable or alter logging in a controlled host and confirm alerts, forwarding, and tamper protection still fire."
+    },
+    {
+      "id": "T1552",
+      "tactic": "Credential Access",
+      "name": "Unsecured Credentials",
+      "check": "Search configs, environment files, shell history, and credential stores for plaintext or weakly protected secrets."
+    },
+    {
+      "id": "T1087",
+      "tactic": "Discovery",
+      "name": "Account Discovery",
+      "check": "Query directory and cloud APIs with a low-privilege account; see if excessive account and group enumeration succeeds."
+    },
+    {
+      "id": "T1021",
+      "tactic": "Lateral Movement",
+      "name": "Remote Services",
+      "check": "Validate MFA, source restrictions, and session logging on SSH, RDP, SMB, and WinRM paths."
+    },
+    {
+      "id": "T1560",
+      "tactic": "Collection",
+      "name": "Archive Collected Data",
+      "check": "Stage sample files and verify archive, compression, and temporary paths are monitored for bulk collection."
+    },
+    {
+      "id": "T1071",
+      "tactic": "Command and Control",
+      "name": "Application Layer Protocol",
+      "check": "Inspect egress allowlists and DNS logs for long-lived HTTP, DNS, or web-service channels from servers."
+    },
+    {
+      "id": "T1041",
+      "tactic": "Exfiltration",
+      "name": "Exfiltration Over C2 Channel",
+      "check": "Test whether sensitive data can leave through an established command channel and whether volume thresholds alert."
+    },
+    {
+      "id": "T1486",
+      "tactic": "Impact",
+      "name": "Data Encrypted for Impact",
+      "check": "Check backup immutability, restore drills, and alerts for rapid file renaming or encryption behavior."
+    }
+  ]
+}

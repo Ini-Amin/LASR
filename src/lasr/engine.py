@@ -34,6 +34,7 @@ from .observability import RunManifest
 from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
 from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
+from .packs import default_prompt_block
 from .policy import PolicyGate
 from .proxy import RecordingProxy
 from .runtime_security import NeverList, SandboxLimits
@@ -929,6 +930,7 @@ class HuntEngine:
             timeout_seconds=int(config.timeout_seconds))
             + "\n\n" + self.guidelines.prompt_block()
             + source_line
+            + (("\n\n" + default_prompt_block()) if default_prompt_block() else "")
             + (CODEMODE_GUIDANCE if config.codemode else "")}
         restored_messages = (self.resume_state or {}).get("messages") or []
         if self.resume_state and restored_messages:

@@ -1,0 +1,35 @@
+[
+  {
+    "title": "OA approval chain and state bypass",
+    "description": "Test whether approval workflows can skip nodes, alter approvers, or settle records from unauthorized states.",
+    "detail": "Map leave, expense, procurement, and seal-use workflows across web and mobile clients. Compare server-side state machines with client controls and test draft resubmission, parallel branches, proxy approval, and replayed decisions.",
+    "checks": [
+      "Submit crafted workflow actions that jump stages, approve own requests, or modify approver lists after initiation.",
+      "Compare permissions between web, mobile, and integration endpoints for the same approval action.",
+      "Verify signed or finalized forms cannot be edited, withdrawn, or re-approved without a new audited revision."
+    ],
+    "tags": ["oa", "workflow", "authorization", "business-logic"]
+  },
+  {
+    "title": "OA attachment preview, upload, and download paths",
+    "description": "Inspect document upload, preview, conversion, and download functions for traversal, SSRF, and unauthorized access.",
+    "detail": "Trace attachment identifiers from upload through preview and archive export. Check whether preview services fetch remote files, parse office documents, or resolve paths using user-controlled names, and whether downloads enforce document ACLs.",
+    "checks": [
+      "Request attachments by guessed IDs and verify document-level permissions, tenant isolation, and signed URL expiry.",
+      "Probe file names and preview parameters for path traversal, remote fetch, office external links, and parser abuse.",
+      "Confirm uploaded active content is stored outside executable paths and served with safe content types."
+    ],
+    "tags": ["oa", "file-upload", "access-control", "ssrf"]
+  },
+  {
+    "title": "OA identity sync, SSO, and default accounts",
+    "description": "Review account provisioning, single sign-on trust, and legacy login paths for orphaned or weak identities.",
+    "detail": "Examine HR or directory synchronization for disabled-user propagation and duplicate mappings. Test SSO assertion validation, local login fallbacks, password reset, and default or installer accounts on administrative modules.",
+    "checks": [
+      "Disable a synced user and verify active sessions, pending approvals, and API tokens stop working.",
+      "Test SSO callback or assertion handling for issuer, audience, signature, and redirect trust mismatches.",
+      "Check administrative consoles for default credentials, weak lockout, and alternate login endpoints that bypass SSO."
+    ],
+    "tags": ["oa", "identity", "sso", "account-hygiene"]
+  }
+]
