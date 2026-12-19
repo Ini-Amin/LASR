@@ -209,6 +209,14 @@ class UsageTracker:
         self.by_model: dict[str, dict[str, Any]] = {}
         self.budget_exceeded = False
         self.over_budget = False
+        self._pending_estimates: dict[str, tuple[int, int]] = {}
+        self.estimated_calls = 0
+        self.provider_reported_calls = 0
+        self.input_estimate_delta = 0
+        self.input_estimate_abs_delta = 0
+        self.output_estimate_delta = 0
+        self.output_estimate_abs_delta = 0
+        self.max_input_estimate_abs_delta = 0
         if max_cost_usd is not None:
             self.ledger.set_budget("objective", run_id, max_cost_usd=max_cost_usd)
 
@@ -220,11 +228,14 @@ class UsageTracker:
             model, est_input, self.estimated_output_tokens)
         try:
             with self._lock:
-                return self.ledger.reserve(
+                reservation_id = self.ledger.reserve(
                     self.run_id, provider_name,
                     estimated_cost_usd=est_cost,
                     estimated_input_tokens=est_input,
                     estimated_output_tokens=self.estimated_output_tokens)
+                self._pending_estimates[reservation_id] = (
+                    est_input, self.estimated_output_tokens)
+                return reservation_id
         except BudgetExceeded:
             self.budget_exceeded = True
             raise
@@ -236,8 +247,20 @@ class UsageTracker:
         cost, priced = self.prices.cost(
             model, response.input_tokens, response.output_tokens,
             response.cached_input_tokens)
-        meta = {"usage_estimated": bool(response.usage_estimated),
-                "role": role, "priced": priced}
+        with self._lock:
+            est_input, est_output = self._pending_estimates.pop(
+                reservation_id, (0, 0))
+        input_delta = int(response.input_tokens) - int(est_input)
+        output_delta = int(response.output_tokens) - int(est_output)
+        usage_estimated = bool(response.usage_estimated)
+        meta = {"usage_estimated": usage_estimated,
+                "role": role, "priced": priced,
+                "tokenizer": "char/4-approx",
+                "estimated_input_tokens": int(est_input),
+                "estimated_output_tokens": int(est_output),
+                "estimate_delta_input": input_delta,
+                "estimate_delta_output": output_delta,
+                "provider_usage_reported": not usage_estimated}
         if metadata:
             meta.update(metadata)
         with self._lock:
@@ -263,6 +286,16 @@ class UsageTracker:
             self.input_tokens += int(response.input_tokens)
             self.output_tokens += int(response.output_tokens)
             self.cached_input_tokens += int(response.cached_input_tokens)
+            if usage_estimated:
+                self.estimated_calls += 1
+            else:
+                self.provider_reported_calls += 1
+            self.input_estimate_delta += input_delta
+            self.input_estimate_abs_delta += abs(input_delta)
+            self.output_estimate_delta += output_delta
+            self.output_estimate_abs_delta += abs(output_delta)
+            self.max_input_estimate_abs_delta = max(
+                self.max_input_estimate_abs_delta, abs(input_delta))
             role_bucket = self.by_role.setdefault(
                 role or "unknown", {"calls": 0, "cost_usd": 0.0,
                                     "input_tokens": 0, "output_tokens": 0})
@@ -283,6 +316,7 @@ class UsageTracker:
     def release(self, reservation_id: str, *, reason: str = "",
                 error: str = "") -> bool:
         with self._lock:
+            self._pending_estimates.pop(reservation_id, None)
             try:
                 released = bool(self.ledger.release(reservation_id))
             except Exception:
@@ -316,6 +350,33 @@ class UsageTracker:
             "prices_source": self.prices.source,
             "budget_exceeded": self.budget_exceeded,
             "over_budget": self.over_budget,
+            "token_accounting": self.token_accounting(),
+        }
+
+    def token_accounting(self) -> dict[str, Any]:
+        """Honest status of token counting: char/4 heuristic vs provider usage."""
+        if self.calls == 0:
+            status = "no_calls"
+        elif self.estimated_calls == 0:
+            status = "provider_reported"
+        elif self.provider_reported_calls == 0:
+            status = "estimated"
+        else:
+            status = "mixed_estimated"
+        return {
+            "default_tokenizer": "char/4-approx",
+            "exact": False,
+            "status": status,
+            "calls": self.calls,
+            "estimated_calls": self.estimated_calls,
+            "provider_reported_calls": self.provider_reported_calls,
+            "estimated_share": (round(self.estimated_calls / self.calls, 4)
+                                if self.calls else 0.0),
+            "input_estimate_delta": self.input_estimate_delta,
+            "input_estimate_abs_delta": self.input_estimate_abs_delta,
+            "output_estimate_delta": self.output_estimate_delta,
+            "output_estimate_abs_delta": self.output_estimate_abs_delta,
+            "max_input_estimate_abs_delta": self.max_input_estimate_abs_delta,
         }
 
 

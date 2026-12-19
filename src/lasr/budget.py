@@ -228,7 +228,57 @@ class BudgetLedger:
             "SELECT COUNT(*) AS calls, COALESCE(SUM(input_tokens),0) AS input_tokens, "
             "COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens, "
             f"COALESCE(SUM(cost_usd),0) AS cost_usd FROM usage_ledger{where}", params).fetchone()
-        return dict(row)
+        summary = dict(row)
+        rows = self.store._db.execute(
+            f"SELECT metadata_json FROM usage_ledger{where}", params).fetchall()
+        estimated_calls = provider_reported_calls = 0
+        delta_in = abs_in = delta_out = abs_out = max_abs = 0
+        for metadata_row in rows:
+            try:
+                meta = json.loads(metadata_row["metadata_json"] or "{}")
+            except Exception:
+                continue
+            if not isinstance(meta, dict):
+                continue
+            if meta.get("usage_estimated") is True:
+                estimated_calls += 1
+            elif "usage_estimated" in meta:
+                provider_reported_calls += 1
+            try:
+                di = int(meta.get("estimate_delta_input", 0) or 0)
+                do = int(meta.get("estimate_delta_output", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            delta_in += di
+            abs_in += abs(di)
+            delta_out += do
+            abs_out += abs(do)
+            max_abs = max(max_abs, abs(di))
+        calls = int(summary.get("calls", 0) or 0)
+        if calls == 0:
+            status = "no_calls"
+        elif estimated_calls == 0:
+            status = "provider_reported"
+        elif provider_reported_calls == 0:
+            status = "estimated"
+        else:
+            status = "mixed_estimated"
+        summary["token_accounting"] = {
+            "default_tokenizer": "char/4-approx",
+            "exact": False,
+            "status": status,
+            "calls": calls,
+            "estimated_calls": estimated_calls,
+            "provider_reported_calls": provider_reported_calls,
+            "estimated_share": (round(estimated_calls / calls, 4)
+                                if calls else 0.0),
+            "input_estimate_delta": delta_in,
+            "input_estimate_abs_delta": abs_in,
+            "output_estimate_delta": delta_out,
+            "output_estimate_abs_delta": abs_out,
+            "max_input_estimate_abs_delta": max_abs,
+        }
+        return summary
 
     # Public entry points hold the store lock (RLock; append re-enters).
     def set_budget(self, *args: Any, **kwargs: Any) -> None:

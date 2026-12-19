@@ -37,6 +37,8 @@ from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
 from .packs import default_prompt_block
 from .policy import PolicyGate
 from .proxy import RecordingProxy
+from .runtime_context import (COMPILED_STATE_PREFIX, compile_state_buckets,
+                              history_digest)
 from .runtime_security import NeverList, SandboxLimits
 from .secret_hygiene import redact_value
 from .store import EventStore
@@ -122,11 +124,14 @@ def prompt_composition(messages: list[dict[str, Any]],
             "total_chars": message_chars + schema_chars}
 
 
-def compact_messages(messages: list[dict[str, Any]], budget: int) -> list[dict[str, Any]]:
+def compact_messages(messages: list[dict[str, Any]], budget: int, *,
+                     on_compaction: Callable[[dict[str, Any]], None] | None = None
+                     ) -> list[dict[str, Any]]:
     """Bound history size: shrink old tool results, then drop oldest turns.
 
-    System prompt and the initial goal message are always kept. Full
-    results remain in the event store; only the model view is bounded.
+    System prompt and the initial goal message are always kept. Dropped
+    messages become a provenance-preserving derived digest through
+    ExtractiveCompactor; full results remain in the event store.
     """
     def size() -> int:
         return sum(len(json.dumps(m)) for m in messages)
@@ -139,19 +144,39 @@ def compact_messages(messages: list[dict[str, Any]], budget: int) -> list[dict[s
             message["content"] = compact_framed(content, 800)
         elif message.get("role") == "assistant" and len(content) > 1000:
             message["content"] = truncate_for_context(content, 1000)
-    dropped = 0
+    dropped_messages: list[dict[str, Any]] = []
     while size() > budget and len(messages) > 4:
         removed = messages.pop(2)
-        dropped += 1
+        dropped_messages.append(removed)
         if removed.get("role") == "assistant" and removed.get("tool_calls"):
             while len(messages) > 2 and messages[2].get("role") == "tool":
-                messages.pop(2)
-                dropped += 1
-    if dropped:
-        messages.insert(2, {"role": "user", "content":
-                            f"[context compacted: {dropped} earlier messages dropped; "
-                            "facts, findings, and full tool results are in the event store. "
-                            "Continue from the latest state.]"})
+                dropped_messages.append(messages.pop(2))
+    if dropped_messages:
+        dropped = len(dropped_messages)
+        prefix = (f"[context compacted: {dropped} earlier messages dropped; "
+                  "facts, findings, and full tool results are in the event store. "
+                  "Continue from the latest state.]")
+        retained_text = "\n".join(str(m.get("content") or "") for m in messages)
+        available = max(160, min(1200, budget - size() - len(prefix) - 40))
+        digest_text, info = history_digest(
+            dropped_messages, max_chars=available,
+            digest_id=f"history-{dropped}", retained_text=retained_text)
+        notice = prefix + (("\n" + digest_text) if digest_text else "")
+        messages.insert(2, {"role": "user", "content": notice})
+        while size() > budget and available > 160:
+            available = max(160, available - max(20, size() - budget))
+            digest_text, info = history_digest(
+                dropped_messages, max_chars=available,
+                digest_id=f"history-{dropped}", retained_text=retained_text)
+            notice = prefix + (("\n" + digest_text) if digest_text else "")
+            messages[2]["content"] = notice
+        if on_compaction is not None:
+            info = {**info, "messages_dropped": dropped,
+                    "notice_chars": len(notice)}
+            try:
+                on_compaction(info)
+            except Exception:
+                pass
     return messages
 
 
@@ -624,6 +649,7 @@ class HuntEngine:
             "sandbox": dict(self.tools.sandbox_info),
             "pacing": self.pacer.stats(),
             "proxy": None,
+            "token_accounting": self.usage.summary().get("token_accounting", {}),
         }
         if self.proxy is not None:
             runtime["proxy"] = {"url": self.proxy.url, "stats": self.proxy.stats()}
@@ -711,8 +737,60 @@ class HuntEngine:
         return status
 
     # -- context management -------------------------------------------------
+    def _on_context_compacted(self, info: dict[str, Any]) -> None:
+        self._safe_append("context.compacted", {"run_id": self.run_id, **info})
+
     def _compact(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return compact_messages(messages, self.config.context_char_budget)
+        return compact_messages(messages, self.config.context_char_budget,
+                                on_compaction=self._on_context_compacted)
+
+    def _compiled_state(self) -> tuple[str, dict[str, Any]]:
+        entries = list(self.tools.notes)
+        findings = [*self.tools.findings, *self.tools.held_findings]
+        if not entries and not findings:
+            return "", {}
+        selected, selected_findings, stats = compile_state_buckets(
+            {"notes": entries}, findings,
+            char_budget=max(1, int(self.config.snapshot_char_cap * 0.75)))
+        chosen = selected.get("notes", [])
+        if not chosen and not selected_findings:
+            return "", stats
+        lines = [COMPILED_STATE_PREFIX + " compiled from blackboard notes "
+                 "and findings; original evidence stays in the event store."]
+        for entry in chosen:
+            kind = str(entry.get("kind") or entry.get("category") or "note")
+            text = " ".join(str(entry.get("text") or "").split())[:400]
+            if text:
+                lines.append(f"- [{kind}] {text}")
+        for finding in selected_findings:
+            lines.append(
+                f"- [finding:{finding.get('status', 'held')}] "
+                f"{str(finding.get('title') or '')[:200]} "
+                f"({finding.get('severity', '')})")
+        stats = {**stats,
+                 "omitted_entries": max(0, len(entries) - len(chosen)),
+                 "omitted_findings": max(0, len(findings) - len(selected_findings))}
+        return "\n".join(lines), stats
+
+    def _inject_compiled_state(self, messages: list[dict[str, Any]]) -> bool:
+        text, stats = self._compiled_state()
+        if not text:
+            return False
+        existing = next(
+            (m for m in messages
+             if m.get("role") == "user"
+             and str(m.get("content") or "").startswith(COMPILED_STATE_PREFIX)),
+            None)
+        if existing is not None:
+            if existing.get("content") == text:
+                return False
+            existing["content"] = text
+        else:
+            messages.append({"role": "user", "content": text})
+        self._safe_append("context.compiled", {
+            "run_id": self.run_id, "role": "single", "intent_id": None,
+            **stats})
+        return True
 
     def _aux_reserve(self, summary: HuntSummary) -> None:
         limit = self.config.max_llm_calls or self.config.max_steps
@@ -983,6 +1061,7 @@ class HuntEngine:
                         messages.append({"role": "user",
                                          "content": f"[operator steering] {message['text']}"})
                 messages = self._compact(messages)
+                self._inject_compiled_state(messages)
                 response = self._call_provider(
                     "single", self.provider, messages,
                     single_tool_schemas(bool(config.codemode)),

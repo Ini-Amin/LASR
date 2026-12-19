@@ -194,3 +194,12 @@ AST scan over `src/lasr/*.py` (relative and absolute imports, including imports 
 2. Task C should extend the existing `SourceIndex`/`BM25Index`/`HybridRetriever`/`packs.py` code instead of replacing it: the routing manifest, SHA-256 verification, evidence blob write, and RRF hybrid retriever already exist; the missing parts are the richer manifest fields, SQLite external pack storage, local CPU embeddings as a default-capable path, and utilization metrics.
 3. Task E should tighten the existing `record_finding` gate (`src/lasr/tools.py:2147-2180`) and `reviewer`/`delivery` policy paths rather than creating a parallel validation layer.
 4. Idle modules that can remain idle are documented above; any module claimed as shipped in README must either be wired or labeled optional.
+
+## Post-Task B wiring update
+
+The baseline findings above describe commit `79787a7`. After Task B:
+
+- `ContextCompiler` is wired through `src/lasr/runtime_context.py` (`compile_state_buckets`) into `src/lasr/team.py` (`_state_snapshot`, planner and worker prompts) and `src/lasr/engine.py` (`_compiled_state`, `_inject_compiled_state`).
+- `ExtractiveCompactor` is wired through `src/lasr/runtime_context.py` (`history_digest`) into `src/lasr/engine.py` (`compact_messages`), used by single mode and both team compaction sites.
+- `UsageTracker` and `BudgetLedger` now record and expose `token_accounting`; see `docs/runtime-context.md` for details and the optional-component list.
+- `src/lasr/runtime_context.py` is imported by both engines, so `compaction.py` is no longer test-only.

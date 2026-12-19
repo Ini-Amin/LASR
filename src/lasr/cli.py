@@ -756,6 +756,13 @@ def _cmd_usage(args: argparse.Namespace) -> None:
         print(f"output_tokens: {summary['output_tokens']}")
         print(f"cached_input_tokens: {summary['cached_input_tokens']}")
         print(f"cost_usd: {summary['cost_usd']:.6f}")
+        accounting = summary.get("token_accounting") or {}
+        if accounting:
+            print(f"token_accounting: {accounting.get('status', 'unknown')} "
+                  f"(tokenizer={accounting.get('default_tokenizer', 'char/4-approx')}, "
+                  f"estimated_calls={accounting.get('estimated_calls', 0)}, "
+                  f"provider_reported_calls={accounting.get('provider_reported_calls', 0)}, "
+                  f"input_estimate_abs_delta={accounting.get('input_estimate_abs_delta', 0)})")
     finally:
         store.close()
 

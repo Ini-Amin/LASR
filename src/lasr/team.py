@@ -49,6 +49,7 @@ from .policy import PolicyGate
 from .llm import LLMError, is_refusal_finish_reason
 from .dashboard import ControlPlane, SteeringController
 from .proxy import RecordingProxy
+from .runtime_context import compile_state_buckets
 from .runtime_security import NeverList, SandboxLimits
 from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           DiskBudget, PriceTable, UsageTracker,
@@ -633,6 +634,13 @@ class TeamEngine:
             f"{alert.get('pause_seconds')}s")
         self.alerts.append(message)
 
+    def _on_context_compacted(self, info: dict[str, Any]) -> None:
+        try:
+            self.store.append("context.compacted", {
+                "run_id": self.run_id, **info})
+        except Exception:
+            pass
+
     def _runtime_summary(self) -> dict[str, Any]:
         runtime: dict[str, Any] = {
             "never_list": self.never_list.summary(),
@@ -640,6 +648,7 @@ class TeamEngine:
             "sandbox": dict(self.tools.sandbox_info),
             "pacing": self.pacer.stats(),
             "proxy": None,
+            "token_accounting": self.usage.summary().get("token_accounting", {}),
         }
         if self.proxy is not None:
             runtime["proxy"] = {"url": self.proxy.url, "stats": self.proxy.stats()}
@@ -959,6 +968,7 @@ class TeamEngine:
                 "intents_rejected": len(self.rejected_intents),
                 "loop_guards": list(self.loop_guards),
                 "cost_usd": round(self.usage.cost_usd, 6),
+                "token_accounting": self.usage.summary().get("token_accounting", {}),
                 "degraded": bool(self.degrade.events),
             }
             self.status_path.parent.mkdir(parents=True, exist_ok=True)
@@ -992,7 +1002,8 @@ class TeamEngine:
         return self.tools.execute(name, arguments, context)
 
     # -- planner ---------------------------------------------------------------
-    def _state_snapshot(self, intent: Intent | None = None) -> str:
+    def _state_snapshot(self, intent: Intent | None = None, *,
+                        emit_event: bool = False) -> str:
         """Bounded state view for one turn.
 
         Planner (``intent=None``): recent window plus a delta of entries seen
@@ -1059,8 +1070,19 @@ class TeamEngine:
         findings = [{"id": f.get("id"), "title": f["title"][:200],
                      "severity": f["severity"], "status": f["status"],
                      "duplicate_count": f.get("duplicate_count", 0),
-                     "intent_id": f.get("intent_id")}
+                     "intent_id": f.get("intent_id"),
+                     "evidence_sha256": f.get("evidence_sha256", "")}
                     for f in finding_source]
+        selected, findings, context_plan = compile_state_buckets(
+            {"facts": facts, "hints": hints, "reasons": reasons,
+             "delta": delta},
+            findings,
+            char_budget=max(1, int(self.config.snapshot_char_cap * 0.75)),
+            mandatory_buckets={"delta"} if intent is None else set())
+        facts = selected["facts"]
+        hints = selected["hints"]
+        reasons = selected["reasons"]
+        delta = selected["delta"]
         coverage = analyze_hunt(self.store, self.run_id).summary.get("matrix", {})
         coverage_view = {
             "coverage_ratio": coverage.get("coverage_ratio", 0.0),
@@ -1092,6 +1114,7 @@ class TeamEngine:
             "facts": facts, "hints": hints, "reasons": reasons,
             "findings": findings, "coverage": coverage_view,
             "traffic": traffic, "blackboard_counts": board.counts(),
+            "context_plan": context_plan,
         }
         if intent is not None:
             payload["scope_mode"] = "worker_intent"
@@ -1109,6 +1132,15 @@ class TeamEngine:
             for entry in delta_entries:
                 if str(entry.get("id")) in present:
                     self._planner_seen_ids.add(str(entry["id"]))
+        if emit_event:
+            try:
+                self.store.append("context.compiled", {
+                    "run_id": self.run_id,
+                    "role": "planner" if intent is None else "worker",
+                    "intent_id": intent.id if intent is not None else None,
+                    **context_plan})
+            except Exception:
+                pass
         return text
 
     def _planner_round(self, budget: _SharedBudget, round_number: int) -> dict[str, Any]:
@@ -1140,7 +1172,7 @@ class TeamEngine:
                 f"{max(0, budget.max_llm_calls - budget.llm_calls)} LLM calls. "
                 f"Queue at most {self._round_intent_limit} new intent(s) this "
                 "round; each intent needs roughly 6-10 tool calls. Shared state:\n"
-                f"{self._state_snapshot()}\n\n"
+                f"{self._state_snapshot(emit_event=True)}\n\n"
                 "Add intents for the next productive tests, or conclude."
                 + operator_block},
         ]
@@ -1149,7 +1181,8 @@ class TeamEngine:
                    "provider_refused": False, "provider_refusal": ""}
         # Planner may need a few turns to emit all intents; cap at 5 per round.
         for _ in range(5):
-            messages = compact_messages(messages, config.context_char_budget)
+            messages = compact_messages(messages, config.context_char_budget,
+                                        on_compaction=self._on_context_compacted)
             response = self._chat("planner", self.planner, messages,
                                   PLANNER_TOOLS + self.extra_planner_tools, budget)
             messages.append(response.to_message())
@@ -1470,7 +1503,7 @@ class TeamEngine:
                    and self.worker_prompt_template is WORKER_PROMPT else "")},
             {"role": "user", "content":
                 f"Execute intent: {intent.title}\n\n"
-                f"Shared facts and findings so far:\n{self._state_snapshot(intent)}"},
+                f"Shared facts and findings so far:\n{self._state_snapshot(intent, emit_event=True)}"},
         ]
         tool_calls_used_box = [0]
         probe_calls_since_write = 0
@@ -1522,7 +1555,8 @@ class TeamEngine:
                         f"{config.max_tool_calls_per_intent} tool calls. Stop "
                         "probing. Record your fact or finding with add_note / "
                         "record_finding now, then finish with a summary.]"})
-                messages = compact_messages(messages, config.context_char_budget)
+                messages = compact_messages(messages, config.context_char_budget,
+                                            on_compaction=self._on_context_compacted)
                 response = self._chat("worker", self.worker, messages,
                                       worker_schemas, budget, intent_id=intent.id)
                 messages.append(response.to_message())

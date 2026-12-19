@@ -19,7 +19,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 | Phase | Status | Focus |
 |---|---|---|
 | P0 — Runtime foundation | **SHIPPED** | Event history, evidence, graph projection |
-| P1 — Context quality | **SHIPPED** | Tokenizers, lexical/hybrid retrieval, context compiler |
+| P1 — Context quality | **SHIPPED** | Runtime ContextCompiler state selection, extractive history digests, BM25 retrieval, optional exact tokenizers (not default) |
 | P2 — Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph (multi-language lexical frontends added later) |
 | P3 — Runtime reliability | **SHIPPED** | Snapshots, usage accounting, manifests |
 | P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
@@ -93,7 +93,7 @@ validation, and remaining limitations. This UI increment does not close P6–P8.
 - Advanced multi-agent scheduling and recovery beyond event-store session resume.
 - General state-space search engine.
 - Semantic CodeGraph analysis across languages.
-- Advanced context intelligence and automatic compaction.
+- Advanced context intelligence beyond the runtime state compiler and extractive history digests (for example default local-embedding hybrid retrieval).
 - Complete runtime isolation and enforced egress.
 - Independent reviewer A/B evaluation on Sec-ACE (the reviewer role itself is implemented).
 - Persistent interactive execution and full workspace replay beyond event-store session resume.
@@ -1095,6 +1095,8 @@ Optional tokenizer and embedding dependencies:
 ```bash
 python -m pip install -e ".[tokenizers,embeddings]"
 ```
+
+The default runtime tokenizer is the honest `char/4-approx` heuristic (`CharacterHeuristicTokenizer`); `TiktokenTokenizer` and `HuggingFaceTokenizer` remain optional and are not wired into the default runtime. `UsageTracker` records the pre-call estimate and the delta against provider-reported usage in the usage ledger metadata, and exposes a `token_accounting` status in run diagnostics, status JSON, and `lasr usage`. See [docs/runtime-context.md](docs/runtime-context.md) for the runtime context wiring and optional-component list.
 
 ## 06 / Inspect a report
 
