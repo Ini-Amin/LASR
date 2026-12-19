@@ -242,6 +242,20 @@ def main() -> None:
             payload["query"] = query
         return rpc.call("fetch_source", payload)
 
+    def search_packs(query, pack="", domain="", limit=5):
+        payload = {"query": query, "limit": limit}
+        if pack:
+            payload["pack"] = pack
+        if domain:
+            payload["domain"] = domain
+        return rpc.call("search_packs", payload)
+
+    def read_pack(item_id, query="", offset=0, max_chars=4000):
+        payload = {"item_id": item_id, "offset": offset, "max_chars": max_chars}
+        if query:
+            payload["query"] = query
+        return rpc.call("read_pack", payload)
+
     def browser(action, **kwargs):
         return rpc.call("browser", {"action": action, **kwargs})
 
@@ -272,6 +286,8 @@ def main() -> None:
         "record_finding": record_finding,
         "add_note": add_note,
         "search_trace": search_trace,
+        "search_packs": search_packs,
+        "read_pack": read_pack,
         "fetch_source": fetch_source,
         "browser": browser,
     }

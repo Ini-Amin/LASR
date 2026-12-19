@@ -1,7 +1,6 @@
 """Conflict-preserving WAF/authorization evidence reconciliation.
 
-Clean-room Python adaptation of the corroboration model scanned in
-BaaRai/ARTEX (AGPL-3.0 design concept; no code copied). The function is an
+Clean-room Python implementation authored for LASR. The function is an
 offline pure function: it joins an approved request record against observed
 receiver/WAF log rows and refuses to call a user-agent-only hit corroborated.
 

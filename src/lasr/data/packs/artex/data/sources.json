@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "title": "LASR taxonomy source list",
+  "description": "Four public standards families used to organize and score assessment checks.",
+  "items": [
+    {
+      "name": "MITRE ATT&CK",
+      "kind": "adversary behavior knowledge base",
+      "use": "Organizes observed tactics and techniques so test plans can map checks to realistic adversary behavior."
+    },
+    {
+      "name": "MITRE CWE",
+      "kind": "software weakness taxonomy",
+      "use": "Provides stable weakness identifiers that make root-cause findings comparable across code, design, and configuration reviews."
+    },
+    {
+      "name": "OWASP WSTG",
+      "kind": "web security testing framework",
+      "use": "Structures web application assessment areas from information gathering through business logic and cryptography."
+    },
+    {
+      "name": "CVSS",
+      "kind": "vulnerability severity scoring standard",
+      "use": "Supplies a consistent vector for expressing exploitability and impact when prioritizing findings."
+    }
+  ]
+}

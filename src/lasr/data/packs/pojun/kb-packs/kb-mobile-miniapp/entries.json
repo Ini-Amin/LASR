@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Mini-program backend API authorization",
+    "description": "Test mini-program cloud functions and HTTP APIs outside the reviewed client package.",
+    "detail": "Capture signed requests from the mini-program container, then replay them with modified user, tenant, and action parameters. Verify open-identifier binding, server-side session checks, and cloud function permissions independent of the client UI.",
+    "checks": [
+      "Replay captured openid or session-bound requests with another account context and verify server-side ownership checks.",
+      "Call hidden or privileged backend actions directly, bypassing client page guards and review-only feature flags.",
+      "Confirm request signing or timestamp checks bind to the authenticated user and reject replay."
+    ],
+    "tags": ["miniapp", "mobile", "api-security", "authorization"]
+  },
+  {
+    "title": "Deep links, WebView, and bridge boundaries",
+    "description": "Inspect custom URL schemes, universal links, WebView loading, and JavaScript bridge exposure.",
+    "detail": "Map link handlers and WebView origins that can trigger navigation, file access, or native bridge calls. Test redirects, allowlist parsing, and message validation from untrusted pages.",
+    "checks": [
+      "Open crafted deep links that redirect authenticated WebViews to untrusted origins or internal pages.",
+      "Call bridge methods from a loaded page and verify origin checks, method allowlists, and argument validation.",
+      "Test URL allowlists for suffix, user-info, and scheme confusion that bypass intended domains."
+    ],
+    "tags": ["miniapp", "mobile", "webview", "deeplink"]
+  },
+  {
+    "title": "Mobile local storage and biometric gates",
+    "description": "Check how tokens, cached data, and biometric checks are protected on the device and server.",
+    "detail": "Inspect keystore or keychain use, backup exposure, screenshot or clipboard leakage, and local databases. Verify biometric gates authorize a server action with a non-replayable result rather than only hiding a client screen.",
+    "checks": [
+      "Inspect app-private storage, backups, and logs for bearer tokens, personal data, and cached documents.",
+      "Test whether a biometric prompt can be bypassed by invoking the protected screen or endpoint directly.",
+      "Confirm server-side session and transaction binding prevent replay of biometric-approved actions."
+    ],
+    "tags": ["mobile", "storage", "biometrics", "authentication"]
+  }
+]

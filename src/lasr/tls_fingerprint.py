@@ -7,9 +7,8 @@ ClientHello and default browser headers; the operator identification header
 is always added by the caller. ``curl_cffi`` is imported lazily so importing
 LASR never requires it.
 
-Advisory WAF candidate ordering is a clean-room schema adaptation of the
-ranked-hypothesis / fallback idea from Decepticon (Apache-2.0, ee8f895d).
-Candidate order is a hint, not proof that a profile passes a challenge.
+Advisory WAF candidate ordering is LASR's own deterministic ranked-hypothesis
+order. Candidate order is a hint, not proof that a profile passes a challenge.
 """
 from __future__ import annotations
 

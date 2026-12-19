@@ -38,7 +38,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Graph | Rebuildable typed projections, read-only Git snapshots, Python syntax indexing plus optional Tree-sitter lexical frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby |
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, optional bubblewrap OS sandbox, loopback traffic-recording proxy |
-| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
+| Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, bundled offline skill/knowledge packs (`search_packs`, `read_pack`, `lasr packs`), pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), workspace live controls sharing the same queues, and standalone offline finalized-report reader |
@@ -685,17 +685,57 @@ Specialists are optional worker roles (`generalist`, `recon`, `auth`,
 prompt and narrow the exposed worker tool schemas to relevant tools.
 When codemode is enabled, schemas also omit tools wrapped by
 `execute_code` (`identity_diff`, `http_burst`, `oob_issue`, `oob_poll`,
-`read_file`, `write_file`, `fetch_source`, `browser`), exposing
-`execute_code` plus direct `http_request`, `shell`, `record_finding`,
-`add_note`, and `search_trace`; wrapped tools remain callable inside
-`execute_code` and by name. This cuts worker schema payload from about
-14k to 7.7k characters.
+`read_file`, `write_file`, `search_packs`, `read_pack`, `fetch_source`,
+`browser`), exposing `execute_code` plus direct `http_request`, `shell`,
+`record_finding`, `add_note`, and `search_trace`; wrapped tools remain
+callable inside `execute_code` and by name. This cuts worker schema payload
+from about 14k to 7.7k characters.
 They resolve from an explicit `specialist` field, the intent's skill, or
 keywords in the intent text, falling back to `generalist`; custom
 specialists live in `<skills-dir>/specialists/*.json`. Filtering only
 removes built-in worker tools, so custom adapter tools survive. Every
 worker records `hunt.specialist_used` with the resolved role and exposed
 tool names.
+
+### Bundled offline skill and knowledge packs
+
+LASR bundles its own LASR-authored skill and knowledge packs at
+`src/lasr/data/packs/` and loads them offline through a checksummed
+`manifest.json`. The packs are read-only reference data: search and read
+tools open no network connections, never execute bundled scripts, and
+cannot override scope or policy. See
+[docs/bundled-packs.md](docs/bundled-packs.md) for pack contents, manifest
+integrity rules, and coverage labels.
+
+| Pack | Origin | Contents | Coverage labels |
+|---|---|---|---|
+| `plumb` | `LASR-Original` | 51 offensive web/source/binary audit experts | `c2=false`, `soc=false`, `offensive_audit=true` |
+| `decepticon` | `LASR-Original` | 48 C2, SOC, DFIR, analyst, OPSEC, evasion, reporting skills | `c2=true`, `soc=true`, `dfir=true` |
+| `pojun` | `LASR-Original` | 11 offensive domain knowledge packs | `c2=false`, `soc=false` |
+| `redcat` | `LASR-Original` | 45 C2/SOC/DFIR field playbooks | `c2=true`, `soc=true`, `dfir=true` |
+| `artex` | `LASR-Original` | ATT&CK, CWE, WSTG, and source quick maps | `c2=false`, `soc=false`, `taxonomy=true` |
+
+The `plumb` pack has no dedicated C2 or SOC operations expert; C2/SOC search
+hits in it are evidence-channel labels only. Real C2/SOC material lives in
+the `decepticon` and `redcat` packs. The bundle ships no third-party
+reference copies or license, notice, and provenance files. The planner,
+worker, and single-loop prompts include this coverage-labeled catalog.
+Workers can call `search_packs(query, pack="", domain="", limit=5)` and
+`read_pack(item_id, query="", offset=0, max_chars=4000)`; in codemode both
+are functions inside `execute_code` and pass the same gate and budget
+accounting.
+
+```bash
+lasr packs list
+lasr packs show plumb --json
+lasr packs search "SOC alert triage" --limit 3
+lasr packs search "alert triage" --pack redcat --domain methodology --limit 2
+lasr packs read plumb/experts/api_extractor/AGENTS.md --max-chars 300
+lasr packs verify
+```
+
+`lasr packs verify` checks every file and the bundle readme against the
+manifest; `lasr packs list --json` reports per-pack coverage labels.
 
 ### Pinned source index and `fetch_source`
 

@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Kubernetes service account and RBAC overreach",
+    "description": "Examine pod identity, token mounting, and role bindings for paths to cluster or cloud privileges.",
+    "detail": "Inventory service accounts with automounted tokens, wildcard roles, escalate or bind permissions, and cloud workload identity mappings. Test whether a compromised pod can read secrets, create pods, or assume a stronger cloud role.",
+    "checks": [
+      "List role bindings that grant secrets access, pod creation, impersonation, or wildcard verbs to application namespaces.",
+      "Verify unnecessary automounted tokens and token audience or expiry constraints on workloads.",
+      "Test whether a pod's workload identity can assume cloud roles beyond its namespace or environment."
+    ],
+    "tags": ["kubernetes", "cloud", "rbac", "service-account"]
+  },
+  {
+    "title": "Cluster metadata and internal service reachability",
+    "description": "Test whether workloads and ingress paths can reach cloud metadata or unexposed internal services.",
+    "detail": "Review NetworkPolicy coverage, host networking, ingress routing, and metadata access controls. Probe SSRF-style paths from application pods and edge controllers toward metadata endpoints, DNS, and control-plane services.",
+    "checks": [
+      "Verify pods cannot reach cloud metadata unless explicitly required and that hop limits or proxies are enforced.",
+      "Check default-deny network policy coverage for cross-namespace traffic, DNS, and egress to internal APIs.",
+      "Test ingress host and path rules for routing to admin services or services without their own authentication."
+    ],
+    "tags": ["kubernetes", "cloud", "ssrf", "network-policy"]
+  },
+  {
+    "title": "Admission policy and image supply controls",
+    "description": "Check whether cluster admission controls block privileged workloads and untrusted images.",
+    "detail": "Review admission policies for privileged containers, hostPath, host namespaces, capabilities, and unsigned images. Verify enforcement in all namespaces and whether break-glass exceptions are audited and time-bound.",
+    "checks": [
+      "Attempt to deploy pods with privileged mode, hostPath, hostPID, and added capabilities under a normal tenant identity.",
+      "Verify image registry allowlists, signature or digest checks, and pull-secret scope are enforced at admission.",
+      "Confirm policy violations generate alerts and exceptions expire or require documented approval."
+    ],
+    "tags": ["kubernetes", "admission-control", "containers", "supply-chain"]
+  }
+]

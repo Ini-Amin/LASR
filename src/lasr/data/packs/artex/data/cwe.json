@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "title": "LASR CWE quick map",
+  "description": "Twelve high-frequency MITRE CWE weaknesses with short, original verification prompts for code and application reviews.",
+  "items": [
+    {
+      "id": "CWE-79",
+      "name": "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
+      "check": "Inject markup and script variants into reflected, stored, and DOM insertion points; check output encoding and CSP."
+    },
+    {
+      "id": "CWE-89",
+      "name": "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+      "check": "Compare parameterized and concatenated query paths using boolean, time-based, and error probes."
+    },
+    {
+      "id": "CWE-78",
+      "name": "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')",
+      "check": "Test shell metacharacters, argument injection, and newline handling around commands that include user input."
+    },
+    {
+      "id": "CWE-22",
+      "name": "Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')",
+      "check": "Request traversal sequences, encoded dots, and absolute paths across download, template, and archive endpoints."
+    },
+    {
+      "id": "CWE-434",
+      "name": "Unrestricted Upload of File with Dangerous Type",
+      "check": "Upload mismatched extensions, script-bearing images, and archive payloads; verify storage, type checks, and serving headers."
+    },
+    {
+      "id": "CWE-798",
+      "name": "Use of Hard-coded Credentials",
+      "check": "Search source, images, firmware, and configs for embedded keys, default passwords, and reusable API tokens."
+    },
+    {
+      "id": "CWE-306",
+      "name": "Missing Authentication for Critical Function",
+      "check": "Call each critical function without credentials and verify authentication is enforced server-side, not just by hidden routes."
+    },
+    {
+      "id": "CWE-862",
+      "name": "Missing Authorization",
+      "check": "Switch roles and object IDs to test function-level and data-level authorization on every privileged action."
+    },
+    {
+      "id": "CWE-352",
+      "name": "Cross-Site Request Forgery (CSRF)",
+      "check": "Replay state-changing requests without tokens from another origin and verify SameSite, origin, and token checks."
+    },
+    {
+      "id": "CWE-918",
+      "name": "Server-Side Request Forgery (SSRF)",
+      "check": "Supply internal and metadata URLs to fetch, preview, and webhook features; confirm allowlists and egress filtering."
+    },
+    {
+      "id": "CWE-502",
+      "name": "Deserialization of Untrusted Data",
+      "check": "Send typed payloads to JSON, binary, RPC, and session deserializers; verify class allowlists and gadget exposure."
+    },
+    {
+      "id": "CWE-611",
+      "name": "Improper Restriction of XML External Entity Reference",
+      "check": "Submit external entity declarations in XML, SOAP, and document uploads; confirm resolver hardening and no local file or network fetch."
+    }
+  ]
+}

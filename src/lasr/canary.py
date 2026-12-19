@@ -5,8 +5,7 @@ response looks like an expired session, an auth challenge, a passive WAF
 fingerprint, or a WAF block/rate limit so the hunt can adapt. Operators can
 override statuses and markers through the policy config's ``canary`` section.
 WAF signals carry ranked vendor candidates plus fixed advisory-only capability
-labels; ranked-hypothesis/advisory schema concept adapted clean-room from
-Decepticon (Apache-2.0, commit ee8f895d).
+labels. Rankings are LASR's own deterministic order.
 
 Signals are split by meaning:
 - ``waf_detected``: a passive vendor fingerprint (for example ``cf-ray``

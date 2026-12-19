@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Spring endpoint and management surface review",
+    "description": "Map exposed Spring routes, management endpoints, and gateway normalization behavior.",
+    "detail": "Inspect actuator exposure, route predicates, static resource handling, and error pages for unintended data or forwarding. Check gateway path decoding and header forwarding for authorization bypass and SSRF.",
+    "checks": [
+      "Enumerate actuator endpoints and verify sensitive env, heapdump, loggers, and mappings paths require admin auth.",
+      "Test gateway and controller path normalization for encoded traversal, double slashes, and route predicate confusion.",
+      "Confirm error responses avoid stack traces, internal addresses, and framework versions."
+    ],
+    "tags": ["java", "spring", "api-security", "misconfiguration"]
+  },
+  {
+    "title": "Java deserialization and expression injection",
+    "description": "Trace untrusted data into deserializers, expression engines, and lookup mechanisms.",
+    "detail": "Identify native Java serialization, Hessian, Jackson default typing, JSON auto-type handling, and expression evaluation such as SpEL or OGNL. Test JNDI and template lookups with controlled payloads and out-of-band confirmation.",
+    "checks": [
+      "Send type metadata and serialized streams to endpoints that accept binary, RPC, or polymorphic JSON input.",
+      "Test expression and template inputs for sandbox escape, method invocation, and lookup side effects.",
+      "Verify class allowlists, dependency versions, and a safe default typing policy are enforced."
+    ],
+    "tags": ["java", "deserialization", "injection", "middleware"]
+  },
+  {
+    "title": "Middleware consoles, connectors, and default deployment",
+    "description": "Review application server admin consoles, AJP or RPC connectors, and sample deployments.",
+    "detail": "Check Tomcat Manager, WebLogic consoles and T3/IIOP, JBoss management, and AJP connector exposure. Verify default credentials, sample applications, directory listing, and connector secret handling.",
+    "checks": [
+      "Enumerate management consoles and exposed connectors from untrusted networks and test default or weak credentials.",
+      "Probe AJP and RPC connectors for file read or unauthorized invocation when reachable.",
+      "Remove sample apps, disable directory listing, and restrict manager paths by source and role."
+    ],
+    "tags": ["java", "middleware", "tomcat", "default-config"]
+  }
+]

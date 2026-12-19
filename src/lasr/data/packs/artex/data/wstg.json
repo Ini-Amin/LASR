@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "title": "LASR web test quick map",
+  "description": "Ten common web assessment areas mapped to OWASP WSTG category identifiers with concise original verification prompts.",
+  "items": [
+    {
+      "id": "WSTG-INFO-01",
+      "area": "Information Gathering",
+      "check": "Catalog comments, metadata, backup files, and source maps that reveal hidden routes or internal hosts."
+    },
+    {
+      "id": "WSTG-CONF-01",
+      "area": "Configuration and Deployment Management",
+      "check": "Inspect TLS, security headers, default pages, debug switches, and exposed admin paths."
+    },
+    {
+      "id": "WSTG-IDNT-01",
+      "area": "Identity Management",
+      "check": "Probe registration, profile changes, and account enumeration across verified and unverified states."
+    },
+    {
+      "id": "WSTG-ATHN-01",
+      "area": "Authentication",
+      "check": "Test lockout, MFA flows, password recovery, credential transport, and bypass via alternate login paths."
+    },
+    {
+      "id": "WSTG-ATHZ-01",
+      "area": "Authorization",
+      "check": "Compare horizontal and vertical access with swapped identifiers, forced browsing, and missing role checks."
+    },
+    {
+      "id": "WSTG-SESS-01",
+      "area": "Session Management",
+      "check": "Check cookie attributes, token entropy, rotation on login, logout invalidation, and concurrent session limits."
+    },
+    {
+      "id": "WSTG-INPV-01",
+      "area": "Input Validation",
+      "check": "Exercise reflected, stored, and server-side sinks with context-aware payloads and boundary values."
+    },
+    {
+      "id": "WSTG-ERRH-01",
+      "area": "Error Handling",
+      "check": "Trigger malformed requests and backend timeouts to look for stack traces, secrets, and fail-open behavior."
+    },
+    {
+      "id": "WSTG-CRYP-01",
+      "area": "Cryptography",
+      "check": "Review TLS versions, cipher suites, key storage, randomness, and password hashing parameters."
+    },
+    {
+      "id": "WSTG-BUSL-01",
+      "area": "Business Logic",
+      "check": "Replay, reorder, and parallelize workflow steps to test state machines, limits, pricing, and idempotency."
+    }
+  ]
+}

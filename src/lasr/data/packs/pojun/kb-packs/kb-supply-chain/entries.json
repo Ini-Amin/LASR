@@ -1,0 +1,35 @@
+[
+  {
+    "title": "Dependency confusion and registry scope",
+    "description": "Check whether private packages can be shadowed by public registries or unintended scopes.",
+    "detail": "Review internal package names, scoped registries, resolution order, and lockfile pinning. Test whether the build accepts a public package with the same name or an alternate registry when the private source is unavailable.",
+    "checks": [
+      "List private package names and verify each scope resolves only to the intended registry with integrity hashes.",
+      "Simulate a missing private package and observe whether install falls back to a public package.",
+      "Confirm lockfiles pin resolved URLs and digests and CI rejects unexpected registry hosts."
+    ],
+    "tags": ["supply-chain", "dependencies", "registry", "integrity"]
+  },
+  {
+    "title": "CI/CD trigger and credential trust",
+    "description": "Review pipeline triggers, checkout behavior, token permissions, and artifact promotion gates.",
+    "detail": "Inspect workflows that run on pull requests, forks, tags, or issue comments for untrusted code execution with secrets. Check cloud federation trust policies, environment approvals, and artifact signing or promotion paths.",
+    "checks": [
+      "Trace which events run untrusted pull-request code with repository or cloud credentials and verify least privilege.",
+      "Test OIDC or deployment role trust conditions for repository, branch, and environment restrictions.",
+      "Confirm production artifacts require a verified build and cannot be replaced after approval."
+    ],
+    "tags": ["supply-chain", "cicd", "secrets", "provenance"]
+  },
+  {
+    "title": "Package hooks and build-time downloads",
+    "description": "Inspect install scripts, native builds, and fetched toolchains for hidden execution or mutable sources.",
+    "detail": "Review preinstall and postinstall hooks, binary downloads, git dependencies, and build plugins. Check whether downloads use immutable versions with integrity verification and whether caches can be poisoned across jobs.",
+    "checks": [
+      "Enumerate lifecycle scripts and network fetches executed during clean install and build.",
+      "Verify downloaded tools and binaries are pinned by hash and fetched over authenticated channels.",
+      "Check CI caches for cross-branch poisoning and ensure secrets are not exposed to install hooks."
+    ],
+    "tags": ["supply-chain", "build-system", "hooks", "caching"]
+  }
+]
