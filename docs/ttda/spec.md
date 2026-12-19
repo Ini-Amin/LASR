@@ -1,7 +1,7 @@
 # P5 Technical Specification — Target Trust & Deception Assessment (TTDA)
 
 - Phase: P5
-- Status: DESIGN REVIEW PASSED WITH CONDITIONS — IMPLEMENTATION NOT STARTED
+- Status: IMPLEMENTED — in-session implementation review completed; release record pending CI validation
 - Version: 1.0
 - Scope: authorized, passive/read-only assessment of already-observed target evidence
 - Safety posture: detect uncertainty and constrain activity; never evade or defeat deception systems
