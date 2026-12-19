@@ -448,3 +448,119 @@ def test_single_engagement_token_budget_stops_before_tool_side_effect(
     assert summary.notes == 0
     assert summary.tool_calls == 0
     store.close()
+
+def test_single_mode_routes_tools_through_capability_registry(
+        tmp_path, target_server, monkeypatch):
+    store = EventStore(tmp_path / "lasr.db")
+    provider = ScriptedProvider(responses=[
+        tool_call_response("add_note", {"text": "FACT single registry ok"},
+                           call_id="c1"),
+        text_response("done"),
+    ], model="single-model")
+    engine = HuntEngine(provider, store, HuntConfig(
+        goal="single registry", target=target_server,
+        workspace=tmp_path / "ws", mode="single", max_steps=4,
+        max_tool_calls=10, reviewer_enabled=False,
+        settlement_enabled=False))
+    assert "add_note" in engine.capabilities.names()
+    invoked = []
+    original = engine.capabilities.invoke
+
+    def spy(name, arguments=None, *, context=None):
+        invoked.append(name)
+        return original(name, arguments, context=context)
+
+    monkeypatch.setattr(engine.capabilities, "invoke", spy)
+    summary = engine.run()
+    assert summary.status == "finished"
+    assert summary.notes == 1
+    assert invoked == ["add_note"]
+    store.close()
+
+def test_team_cost_aware_planner_skips_expensive_intent(
+        tmp_path, target_server):
+    planner = ScriptedProvider(responses=[
+        tool_call_response("add_intent", {
+            "title": "Expensive dead end",
+            "instruction": "Try a very costly path",
+            "reason": "low value", "priority": 1,
+            "estimated_cost": 5.0}, call_id="p1"),
+        text_response("queued"),
+        tool_call_response("conclude", {"summary": "done"}, call_id="p2"),
+    ], model="planner-model")
+    worker = ScriptedProvider(responses=[text_response("should not run")],
+                              model="worker-model")
+    engine, store = _team(tmp_path, planner, worker, target_server,
+                          workers=1, max_rounds=2, max_tool_calls=10,
+                          max_llm_calls=10, max_steps=5)
+    summary = engine.run()
+    assert summary.status == "finished"
+    skipped = [e for e in store.list_events(limit=400)
+               if e.event_type == "hunt.intent_skipped"]
+    assert len(skipped) == 1
+    assert skipped[0].payload["title"] == "Expensive dead end"
+    cancelled = [e for e in store.list_events(limit=400)
+                 if e.event_type == "hunt.checkpoint"
+                 and e.payload.get("to_state") == "cancelled"]
+    assert cancelled and cancelled[0].payload["reason"] == "cost_aware_skip"
+    assert len(worker.calls) == 0
+    store.close()
+
+def test_report_draft_is_unredacted_verified_only_and_finalize_redacts():
+    from lasr.delivery import build_report_draft, render_report_draft
+    from lasr.redaction import finalize_report_draft
+
+    delivery = {
+        "run_id": "r1", "goal": "check", "target": "https://example.test",
+        "status": "finished", "summary": "Cookie: sid=draft-secret; Path=/",
+        "findings": [
+            {"id": "v1", "title": "Verified one", "severity": "high",
+             "proof_level": 3, "evidence": "Cookie: sid=v1-secret",
+             "evidence_quote": "sid=v1-secret",
+             "verification_method": "replayed"},
+            {"id": "h1", "title": "Unverified only", "severity": "low",
+             "proof_level": 2, "evidence": "sid=unverified-secret",
+             "evidence_quote": "sid=unverified-secret",
+             "verification_method": "claim"},
+        ],
+        "held_findings": [{"id": "held1", "title": "Held"}],
+        "limitations": [],
+    }
+    draft = build_report_draft(delivery)
+    assert draft["draft"] is True and draft["redacted"] is False
+    assert [f["id"] for f in draft["findings"]] == ["v1"]
+    assert draft["excluded_unverified"] == 1
+    text = render_report_draft(draft)
+    assert "UNREDACTED" in text
+    assert "v1-secret" in text
+    assert "unverified-secret" not in text
+    assert "Held" not in text
+    finalized = finalize_report_draft(draft)
+    assert finalized.redactions_applied >= 1
+    assert "v1-secret" not in json.dumps(finalized.content)
+    assert finalized.verify_output()
+
+def test_state_bucket_compaction_includes_transitive_dependency_closure():
+    from lasr.runtime_context import compile_state_buckets
+
+    buckets = {"facts": [
+        {"id": "a", "kind": "fact", "text": "lead alpha " + "a" * 120,
+         "depends_on": ["b"]},
+        {"id": "b", "kind": "fact", "text": "lead beta " + "b" * 120,
+         "refs": ["c"]},
+        {"id": "c", "kind": "fact", "text": "evidence gamma hash " + "c" * 120},
+        {"id": "d", "kind": "fact", "text": "unrelated delta " + "d" * 200},
+    ]}
+    selected, _findings, stats = compile_state_buckets(
+        buckets, [], char_budget=600)
+    ids = {entry["id"] for entry in selected["facts"]}
+    assert "a" in ids and "b" in ids and "c" in ids
+    assert not stats["over_budget"]
+    # Missing dependency blocks selection rather than silently truncating.
+    broken = {"facts": [
+        {"id": "x", "kind": "fact", "text": "lead x", "depends_on": ["gone"]},
+    ]}
+    selected_broken, _f, broken_stats = compile_state_buckets(
+        broken, [], char_budget=200)
+    assert selected_broken["facts"] == []
+    assert any("missing dependency" in w for w in broken_stats["warnings"])

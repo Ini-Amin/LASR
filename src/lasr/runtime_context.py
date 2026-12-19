@@ -62,6 +62,17 @@ def _entry_item(entry: Mapping[str, Any], *, raw_id: str,
     if entry.get("verdict") or entry.get("status") not in (None, ""):
         relevance = min(1.0, relevance + 0.05)
     evidence = str(entry.get("evidence_sha256") or "")
+    raw_deps = entry.get("depends_on")
+    if isinstance(raw_deps, str):
+        raw_deps = [raw_deps]
+    if not raw_deps:
+        raw_deps = entry.get("refs") or []
+    if isinstance(raw_deps, str):
+        raw_deps = [raw_deps]
+    depends_on = tuple(
+        f"entry:{dep}" for dep in raw_deps
+        if str(dep).strip() and not str(dep).startswith("entry:")) + tuple(
+        str(dep) for dep in raw_deps if str(dep).startswith("entry:"))
     return ContextItem(
         item_id=f"entry:{raw_id}",
         category=kind,
@@ -70,6 +81,7 @@ def _entry_item(entry: Mapping[str, Any], *, raw_id: str,
         freshness=1.0,
         confidence=_confidence(entry.get("confidence")),
         mandatory=mandatory,
+        depends_on=depends_on,
         trust="untrusted_evidence",
         provenance_refs=(evidence,) if evidence else (),
     )
@@ -161,9 +173,20 @@ def compile_state_buckets(
             finding_plans.append((index, finding, item_id))
             continue
         evidence = str(finding.get("evidence_sha256") or "")
-        deps = (evidence_to_item[evidence],) \
-            if evidence and evidence in evidence_to_item else ()
-        item = _finding_item(finding, raw_id=raw_id, depends_on=deps)
+        deps_list: list[str] = []
+        if evidence and evidence in evidence_to_item:
+            deps_list.append(evidence_to_item[evidence])
+        raw_finding_deps = finding.get("depends_on") or finding.get("fact_ids") or []
+        if isinstance(raw_finding_deps, str):
+            raw_finding_deps = [raw_finding_deps]
+        for dep in raw_finding_deps:
+            dep_id = str(dep)
+            if dep_id and not dep_id.startswith("entry:"):
+                dep_id = f"entry:{dep_id}"
+            if dep_id and dep_id not in deps_list:
+                deps_list.append(dep_id)
+        item = _finding_item(finding, raw_id=raw_id,
+                             depends_on=tuple(deps_list))
         seen.add(item_id)
         items.append(item)
         finding_plans.append((index, finding, item_id))

@@ -47,6 +47,7 @@ from .runtime_security import NeverList, SandboxLimits
 from .secret_hygiene import redact_value
 from .store import EventStore
 from .tools import HuntScope, ToolExecutor, parse_identify_header, single_tool_schemas
+from .task_runtime import CapabilityRegistry, CapabilitySpec
 from .trust_runtime import TrustRuntime
 from .tokenizers import resolve_tokenizer, tokenizer_info
 
@@ -721,6 +722,22 @@ class HuntEngine:
             from .task_runtime import DisposableWorkspace
             self.tools.disposable_workspace = DisposableWorkspace(
                 self.tools.workspace, authorized=True)
+        self.capabilities = CapabilityRegistry(self.tools)
+        read_only_tools = self.read_only_tools = {
+            "read_file", "search_trace", "trace_search", "search_packs",
+            "read_pack", "fetch_source", "knowledge_retrieve",
+            "identity_diff", "oob_poll", "browser",
+        }
+        for schema in single_tool_schemas(codemode=bool(config.codemode)):
+            function = schema.get("function") or {}
+            name = str(function.get("name") or "")
+            if not name:
+                continue
+            self.capabilities.register(CapabilitySpec(
+                name=name,
+                description=str(function.get("description") or f"runtime tool {name}"),
+                read_only=name in read_only_tools,
+                requires_policy=True, tool=name))
         if self.resume_state:
             self.tools.findings = [dict(f) for f in self.resume_state["findings"]]
             self.tools.held_findings = [dict(f) for f in self.resume_state["held_findings"]]
@@ -1290,11 +1307,16 @@ class HuntEngine:
                                     "message": "global tool budget reached; wrap up"}
                         summary.tool_calls += 1
                         return None
-                    result = self.tools.execute(
+                    if call.name not in self.capabilities.names():
+                        self.capabilities.register(CapabilitySpec(
+                            name=call.name, description=f"runtime tool {call.name}",
+                            read_only=call.name in self.read_only_tools,
+                            requires_policy=True, tool=call.name))
+                    result = self.capabilities.invoke(
                         call.name, call.arguments,
-                        {"role": "single", "call_id": call.id,
-                         "model": getattr(self.provider, "model", ""),
-                         "_reserve_inner_tool": reserve_inner})
+                        context={"role": "single", "call_id": call.id,
+                                 "model": getattr(self.provider, "model", ""),
+                                 "_reserve_inner_tool": reserve_inner})
                     summary.tool_calls += 1
                     content = tool_result_for_context(
                         result, config.tool_result_char_cap, tool=call.name)

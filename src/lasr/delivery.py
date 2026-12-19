@@ -756,3 +756,69 @@ def render_markdown(delivery: dict[str, Any], *, max_rows: int = 40) -> str:
                      f"({entry.get('size', 0)} bytes, exists={entry.get('exists')}) "
                      f"used by {', '.join(entry.get('used_by') or [])}")
     return "\n".join(lines) + "\n"
+
+def build_report_draft(delivery: dict[str, Any]) -> dict[str, Any]:
+    """Build an unredacted report draft from verified findings only.
+
+    Only confirmed findings with proof level 3 or higher (independent
+    verification) are eligible. Held or unverified findings never enter a
+    draft. Redaction is intentionally not applied here; call
+    ``finalize_report_draft`` at the explicit finalization boundary.
+    """
+    verified = [
+        dict(finding)
+        for finding in (delivery.get("findings") or [])
+        if isinstance(finding, dict)
+        and int(finding.get("proof_level") or 0) >= 3
+    ]
+    return {
+        "schema_version": DELIVERY_SCHEMA_VERSION,
+        "generated_at": _now(),
+        "draft": True,
+        "redacted": False,
+        "run_id": delivery.get("run_id", ""),
+        "goal": delivery.get("goal", ""),
+        "target": delivery.get("target", ""),
+        "status": delivery.get("status", ""),
+        "summary": delivery.get("summary", ""),
+        "findings": verified,
+        "excluded_unverified": max(
+            0, len(delivery.get("findings") or []) - len(verified)),
+        "held_findings": len(delivery.get("held_findings") or []),
+        "limitations": list(delivery.get("limitations") or []),
+    }
+
+
+def render_report_draft(draft: dict[str, Any]) -> str:
+    """Render an unredacted draft report for operator review."""
+    lines = [
+        "# LASR Report Draft (UNREDACTED)",
+        "",
+        "- Status: draft; apply finalization redaction before export or sharing.",
+        f"- Run: {draft.get('run_id', '')}",
+        f"- Target: {draft.get('target', '')}",
+        f"- Goal: {draft.get('goal', '')}",
+        f"- Run status: {draft.get('status', '')}",
+        f"- Verified findings: {len(draft.get('findings') or [])}",
+        f"- Excluded unverified: {draft.get('excluded_unverified', 0)}",
+        f"- Withheld findings (not exported): {draft.get('held_findings', 0)}",
+        "",
+        "## Verified findings",
+        "",
+    ]
+    findings = draft.get("findings") or []
+    if not findings:
+        lines.append("None.")
+    for finding in findings:
+        lines.append(
+            f"### {finding.get('title', '')} ({finding.get('severity', '')})")
+        lines.append("")
+        lines.append(f"- ID: {finding.get('id', '')}")
+        lines.append(f"- Proof level: {finding.get('proof_level', 0)}")
+        lines.append(f"- Verification: {finding.get('verification_method', '')}")
+        lines.append(f"- Evidence SHA-256: {finding.get('evidence_sha256', '')}")
+        lines.append(f"- Evidence quote: {finding.get('evidence_quote', '')}")
+        if finding.get("evidence"):
+            lines.append(f"- Evidence: {finding.get('evidence', '')}")
+        lines.append("")
+    return "\n".join(lines) + "\n"

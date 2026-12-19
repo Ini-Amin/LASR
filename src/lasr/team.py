@@ -1641,6 +1641,32 @@ class TeamEngine:
                 and intent.status == "pending"
                 and all(by_id.get(d) is not None and by_id[d].status == "done"
                         for d in intent.depends_on)]
+            # Cost-aware skip: drop pending intents whose estimated cost
+            # meets or exceeds expected value (planner priority), so work
+            # never starts just because it exists.
+            dag = None
+            try:
+                dag = self._task_dag()
+            except Exception:
+                dag = None
+            viable: list[Intent] = []
+            for candidate in ready:
+                node = dag.nodes.get(candidate.id) if dag is not None else None
+                if node is not None and not TaskDAG.worth_running(node):
+                    previous = candidate.status
+                    candidate.blocked_reason = "skipped: estimated cost >= expected value"
+                    self._transition_intent(
+                        candidate, "cancelled",
+                        reason="cost_aware_skip", from_state=previous)
+                    self._safe_append("hunt.intent_skipped", {
+                        "run_id": self.run_id, "intent_id": candidate.id,
+                        "title": candidate.title,
+                        "expected_value": node.expected_value,
+                        "estimated_cost": node.estimated_cost,
+                        "reason": "estimated cost >= expected value"})
+                    continue
+                viable.append(candidate)
+            ready = viable
             if not ready:
                 return None
             # Cost-aware order among ready intents: higher priority first,

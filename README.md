@@ -25,7 +25,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 | P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
 | P5 — Target Trust & Deception Intelligence | **SHIPPED** | TTDA engine, offline fingerprint pack, deterministic policy guard and synthetic benchmark; guard attached automatically by default (disable with `--no-ttda` or `LASR_TTDA=0`) |
 | P6 — Advanced Code & Context Intelligence | **PLANNED** | Lexical multi-language CodeGraph frontends, incremental invalidation, CodeGraph and state-graph context retrieval, provenance-preserving compaction, synthetic offline context benchmark; phase incomplete |
-| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 (`lasr hunt`, planner/worker team + Camoufox browser tool, resumable sessions), capability registry, TaskDAG, per-intent/engagement budgets, approval gates, disposable workspaces and acceptance tests; phase incomplete pending Discriminator Review |
+| P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 (`lasr hunt`, planner/worker team + Camoufox browser tool, resumable sessions), capability registry (team and single mode), cost-aware TaskDAG, per-intent/engagement budgets, approval gates, disposable workspaces, verified-finding report drafts, and acceptance tests; phase incomplete pending Discriminator Review |
 | P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
 
 PLANNED includes partial implementation. A green CI run is not a phase release.
@@ -87,12 +87,11 @@ validation, and remaining limitations. This UI increment does not close P6–P8.
 
 - Correlation-aware honeypot quarantine. TTDA detection itself stays passive (no interaction with suspected decoys); the P5 TTDAGuard is attached automatically by the default hunt runtime when TTDA is enabled (disable with `--no-ttda` or `LASR_TTDA=0`) and policy configuration errors fail closed. The opt-in TLS transport profile below is a separate authorized-engagement transport choice and does not change trust assessment.
 - HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits, optionally wrapped in bubblewrap (`--sandbox-backend`); its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
-- Semantic multi-language CodeGraph analysis (imports, cross-file symbols, conservative call resolution) beyond the shipped lexical frontends.
+- Type-resolved/semantic multi-language CodeGraph analysis beyond the shipped lexical frontends, import edges, cross-file symbols and unique-call resolution.
 - A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
 - Advanced multi-agent scheduling and recovery beyond event-store session resume.
 - General state-space search engine.
-- Semantic CodeGraph analysis across languages.
 - Advanced context intelligence beyond the runtime state compiler and extractive history digests (for example default local-embedding hybrid retrieval).
 - Complete runtime isolation and enforced egress.
 - Independent reviewer A/B evaluation on Sec-ACE (the reviewer role itself is implemented).

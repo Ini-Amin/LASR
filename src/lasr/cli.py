@@ -15,8 +15,8 @@ from .context import ContextCompiler
 from .dashboard import ControlPlane, serve_dashboard
 from .defensive import (build_defensive_pack, load_traffic_file,
                         write_defensive_pack)
-from .delivery import (CompletenessGate, build_delivery, render_markdown,
-                       repair_delivery)
+from .delivery import (CompletenessGate, build_delivery, build_report_draft,
+                       render_markdown, render_report_draft, repair_delivery)
 from .demo import run_demo
 from .engine import HuntConfig, HuntEngine
 from .llm import OpenAICompatibleProvider
@@ -708,6 +708,13 @@ def _add_delivery(sub: argparse._SubParsersAction) -> None:
                           help="emit delivery, completeness, and repair info as JSON")
     delivery.add_argument("--markdown", action="store_true",
                           help="emit the human-readable Markdown report")
+    draft_group = delivery.add_mutually_exclusive_group()
+    draft_group.add_argument(
+        "--draft", action="store_true",
+        help="emit an UNREDACTED draft built only from verified findings")
+    draft_group.add_argument(
+        "--finalize", action="store_true",
+        help="apply finalization redaction to the report (default for export)")
     delivery.add_argument("--out", help="write the delivery JSON to this path (mode 600)")
     delivery.add_argument("--repair", action="store_true",
                           help="run one bounded LLM repair turn if the completeness gate fails")
@@ -737,9 +744,13 @@ def _cmd_delivery(args: argparse.Namespace) -> None:
             if repair_info.get("attempted"):
                 store.append("hunt.delivery_repair", {
                     "run_id": delivery.get("run_id", ""), **repair_info})
-        # Reports are the sanitization boundary: raw stored values stay in
-        # the local ledger/evidence, exported delivery copies are redacted.
-        delivery = finalize_report_draft(delivery).content
+        # Drafts stay unredacted for local review and contain verified
+        # findings only; finalization is the explicit redaction boundary.
+        draft_mode = bool(getattr(args, "draft", False))
+        if draft_mode:
+            delivery = build_report_draft(delivery)
+        else:
+            delivery = finalize_report_draft(delivery).content
         if args.out:
             path = Path(args.out)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -757,14 +768,16 @@ def _cmd_delivery(args: argparse.Namespace) -> None:
                 except OSError:
                     pass
                 raise
+        render_fn = render_report_draft if draft_mode else render_markdown
         if args.json:
             print(json.dumps({"delivery": delivery,
+                              "draft": draft_mode,
                               "completeness": result.to_dict(),
                               "repair": repair_info}, indent=2))
         elif args.markdown:
-            print(render_markdown(delivery))
+            print(render_fn(delivery))
         else:
-            print(render_markdown(delivery))
+            print(render_fn(delivery))
             print(f"Completeness gate: {'PASS' if result.passed else 'FAIL'} "
                   f"({result.score:.2f})")
             for error in result.errors:
