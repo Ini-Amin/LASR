@@ -1,7 +1,7 @@
 # P5 Technical Specification — Target Trust & Deception Assessment (TTDA)
 
 - Phase: P5
-- Status: IMPLEMENTED — in-session implementation review completed; release record pending CI validation
+- Status: IMPLEMENTED AND SHIPPED — in-session implementation review recorded; P5 release record `docs/reviews/p5-release.json` verified by CI
 - Version: 1.0
 - Scope: authorized, passive/read-only assessment of already-observed target evidence
 - Safety posture: detect uncertainty and constrain activity; never evade or defeat deception systems
@@ -321,4 +321,4 @@ Human approval may resume only actions already inside active authorization. It c
 - Sec-ACE integration; reserved for P8.
 - A dedicated TrustGraph, unless benchmarked query needs justify it.
 
-P5 remains PLANNED until all implementation slices, tests, benchmark gates and a final implementation Discriminator Review are complete.
+P5 shipped on 19 Dec 2026 after the implementation slices, tests, benchmark gates and implementation Discriminator Review were recorded; see docs/reviews/p5-release.json.

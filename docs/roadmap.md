@@ -1,6 +1,6 @@
 # Roadmap and delivery status
 
-A phase is SHIPPED only after implementation, acceptance tests, documented limitations, and a Discriminator Review. Review records live in docs/reviews/. P0–P4 are the current shipped prototype foundation. P5–P8 are the agreed forward roadmap and remain PLANNED until their acceptance gates pass.
+A phase is SHIPPED only after implementation, acceptance tests, documented limitations, and a Discriminator Review. Review records live in docs/reviews/. P0–P5 are shipped. P6–P8 are the agreed forward roadmap and remain PLANNED until their acceptance gates pass.
 
 ## P0 — Runtime foundation · SHIPPED
 
@@ -62,9 +62,9 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 - [x] Redaction only at explicit report-draft or completed-task finalization.
 - [x] Discriminator Review completed; see docs/reviews/p4-discriminator-review.md.
 
-## P5 — Target Trust & Deception Intelligence (TTDA) · PLANNED
+## P5 — Target Trust & Deception Intelligence (TTDA) · SHIPPED
 
-**Implementation complete:** the TTDA engine, offline fingerprint pack, typed policy enforcement guard and deterministic synthetic benchmark are implemented and reviewed in-session; see docs/ttda/spec.md, docs/benchmarks/ttda-synthetic.md and docs/reviews/p5-ttda-implementation-discriminator-review.md. Local P5 tests and synthetic acceptance gates pass. Final SHIPPED status waits for green CI on the implementation revision and the release record required by docs/reviews/quality-gate.md. Earlier supporting slices remain recorded in docs/ttda/counterdeception-slice.md and docs/reviews/operator-protection-increment.md.
+**Shipped 19 Dec 2026:** the TTDA engine, offline fingerprint pack, typed policy enforcement guard and deterministic synthetic benchmark are implemented and reviewed in-session; see docs/ttda/spec.md, docs/benchmarks/ttda-synthetic.md and docs/reviews/p5-ttda-implementation-discriminator-review.md. Local P5 tests and synthetic acceptance gates pass, and CI run 50428976697 succeeded on the P5 implementation revision 6934dd4d5cf7cdb70aabdd46b92ae5ccc6da0447; the release record is docs/reviews/p5-release.json. Earlier supporting slices remain recorded in docs/ttda/counterdeception-slice.md and docs/reviews/operator-protection-increment.md.
 
 - [x] Define the threat model, trust states, event/data contracts, scoring boundaries and policy model.
 - [x] Complete design-only Discriminator Review; see docs/reviews/p5-ttda-design-discriminator-review.md.
@@ -140,7 +140,7 @@ See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
 - CodeGraph frontends: optional Tree-sitter lexical parsers for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby alongside Python; missing grammars are skipped and reported. Not a semantic CPG.
 - Defensive evaluation: imported-result accounting with separate denominators for missing input, output and cached token measurements. No official Sec-ACE run is claimed.
 
-See docs/reviews/local-report-reader-review.md. P5–P8 remain PLANNED.
+See docs/reviews/local-report-reader-review.md. P6–P8 remain PLANNED.
 
 ## Cross-phase benchmark and delivery gates
 

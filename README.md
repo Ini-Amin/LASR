@@ -14,7 +14,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 
 | Version | Runtime | Delivery |
 |---|---|---|
-| 0.5.1 prototype | Python 3.11+ · SQLite | P0–P4 shipped; P5–P8 incomplete |
+| 0.5.1 prototype | Python 3.11+ · SQLite | P0–P5 shipped; P6–P8 incomplete |
 
 | Phase | Status | Focus |
 |---|---|---|
@@ -23,7 +23,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 | P2 — Graph intelligence | **SHIPPED** | Typed projections, Git revision adapter, Python CodeGraph (multi-language lexical frontends added later) |
 | P3 — Runtime reliability | **SHIPPED** | Snapshots, usage accounting, manifests |
 | P4 — Authorized capabilities | **SHIPPED** | Read-only local capabilities, scope checks, audit |
-| P5 — Target Trust & Deception Intelligence | **PLANNED** | TTDA engine, policy guard and synthetic benchmark implemented; final release verification pending |
+| P5 — Target Trust & Deception Intelligence | **SHIPPED** | TTDA engine, offline fingerprint pack, deterministic policy guard and synthetic benchmark; guard integration is opt-in |
 | P6 — Advanced Code & Context Intelligence | **PLANNED** | Lexical multi-language CodeGraph frontends and context foundation; phase incomplete |
 | P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 available (`lasr hunt`, planner/worker team + Camoufox browser tool, resumable sessions); phase incomplete, not acceptance-tested as a release |
 | P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
@@ -81,7 +81,7 @@ does not imply 13 independent live processes.
 
 See [the agent workspace guide](docs/agent-workspace.md) and the
 [focused code-quality review](docs/reviews/agent-workspace.md) for behavior,
-validation, and remaining limitations. This UI increment does not close P5–P8.
+validation, and remaining limitations. This UI increment does not close P6–P8.
 
 ## 03 / Planned and not yet shipped
 
