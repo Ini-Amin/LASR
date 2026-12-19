@@ -64,20 +64,20 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 
 ## P5 — Target Trust & Deception Intelligence (TTDA) · PLANNED
 
-**Design gate complete:** the technical specification and design Discriminator Review are recorded. A local operator-protection increment is submitted. A deterministic counterdeception slice shipped 16 Dec 2026 (untrusted labeling, injection signals, honeypot detection with pause/quarantine/alert, credential isolation, hash-bound finding gate; see docs/ttda/counterdeception-slice.md), and pre-execution shell command detection was activated 18 Dec 2026, but the full TTDA detector is not implemented and P5 is not SHIPPED. See docs/reviews/operator-protection-increment.md.
+**Implementation complete:** the TTDA engine, offline fingerprint pack, typed policy enforcement guard and deterministic synthetic benchmark are implemented and reviewed in-session; see docs/ttda/spec.md, docs/benchmarks/ttda-synthetic.md and docs/reviews/p5-ttda-implementation-discriminator-review.md. Local P5 tests and synthetic acceptance gates pass. Final SHIPPED status waits for green CI on the implementation revision and the release record required by docs/reviews/quality-gate.md. Earlier supporting slices remain recorded in docs/ttda/counterdeception-slice.md and docs/reviews/operator-protection-increment.md.
 
 - [x] Define the threat model, trust states, event/data contracts, scoring boundaries and policy model.
 - [x] Complete design-only Discriminator Review; see docs/reviews/p5-ttda-design-discriminator-review.md.
 - [x] Specify a local synthetic deception benchmark and pre-registered acceptance targets; see docs/benchmarks/ttda-synthetic.md.
-- [~] Add typed observation, signal, assessment and policy-decision models with engagement isolation. (Qualified blackboard observations shipped: identity/method/endpoint/status/conditions/untested_identities with conclusive verdicts requiring identity plus hash-bound evidence; full TTDA assessment and policy-decision models remain open.)
-- [ ] Add idempotent, replayable trust events and evidence-linked projections.
-- [ ] Add versioned offline fingerprint pack with provenance and digest verification.
-- [~] Add passive, evidence-backed deception and consistency detectors over existing authorized observations. (Deterministic slice shipped 16 Dec 2026; pre-execution shell command scan activated 18 Dec 2026; correlation-aware scoring still open.)
-- [ ] Add correlation-aware scoring, evidence coverage and explicit uncertainty states.
-- [~] Add deterministic policy enforcement outside the LLM; TTDA can restrict or pause, never expand scope. (Severe-signal and honeypot pause, operator policy gate, and auth/WAF canary shipped; full typed policy model still open.)
-- [ ] Add stale-assessment invalidation, fail-closed behavior and cross-engagement isolation.
-- [ ] Implement the synthetic benchmark, held-out split and required metrics.
-- [ ] Pass implementation-level Discriminator Review with no unresolved critical/high findings before marking P5 SHIPPED.
+- [x] Add typed observation, signal, assessment and policy-decision models with engagement isolation.
+- [x] Add idempotent, replayable trust events and evidence-linked projections.
+- [x] Add versioned offline fingerprint pack with provenance and digest verification.
+- [x] Add passive, evidence-backed deception and consistency detectors over existing authorized observations.
+- [x] Add correlation-aware scoring, evidence coverage and explicit uncertainty states.
+- [x] Add deterministic policy enforcement outside the LLM; TTDA can restrict or pause, never expand scope. The guard is an opt-in `ToolExecutor` hook; default hunt orchestration integration remains a documented limitation.
+- [x] Add stale-assessment invalidation, fail-closed behavior and cross-engagement isolation.
+- [x] Implement the synthetic benchmark, held-out split and required metrics; recorded results pass the pre-registered local acceptance targets.
+- [x] Pass implementation-level Discriminator Review with no unresolved critical/high findings before marking P5 SHIPPED; see docs/reviews/p5-ttda-implementation-discriminator-review.md.
 
 Safety boundary: no honeypot bypass, deception evasion, interaction with suspected traps, or new external network collection. Uncertainty leads to bounded activity or a pause.
 
