@@ -231,6 +231,20 @@ def test_provider_requests_non_streaming_json():
     assert bodies[-1]["stream"] is False
 
 
+def test_provider_sends_explicit_user_agent_header():
+    seen = []
+
+    def transport(url, headers, body, timeout):
+        seen.append(dict(headers))
+        return 200, {}, _ok_payload()
+
+    provider = OpenAICompatibleProvider(model="m", transport=transport,
+                                        extra_headers={"X-Test": "1"})
+    provider.chat([{"role": "user", "content": "hi"}])
+    assert seen[-1]["User-Agent"].startswith("lasr-runtime/")
+    assert seen[-1]["X-Test"] == "1"
+
+
 def test_provider_retries_429_honoring_retry_after():
     attempts, sleeps = [], []
 

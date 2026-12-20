@@ -17,6 +17,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import __version__
+
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_TIMEOUT = 120.0
 
@@ -212,7 +214,9 @@ class OpenAICompatibleProvider:
             payload["tools"] = list(tools)
             payload["tool_choice"] = "auto"
         body = json.dumps(payload).encode()
-        headers = {"Content-Type": "application/json", **self._extra_headers}
+        headers = {"Content-Type": "application/json",
+                   "User-Agent": f"lasr-runtime/{__version__}",
+                   **self._extra_headers}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         last_error: LLMError | None = None

@@ -615,3 +615,24 @@ def test_task_dag_calibrates_priority_specialist_and_historical_cost():
         assert inject.estimated_cost < 99.0
     finally:
         store.close()
+
+def test_task_dag_no_history_scales_declared_cost_to_expected_value(tmp_path):
+    from lasr.team import Intent
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        planner = ScriptedProvider(responses=[text_response("done")],
+                                   model="planner-model")
+        worker = ScriptedProvider(responses=[text_response("done")],
+                                  model="worker-model")
+        config = HuntConfig(goal="calibrate", target="http://127.0.0.1:9",
+                            workspace=tmp_path / "ws", mode="team",
+                            reviewer_enabled=False, settlement_enabled=False)
+        engine = TeamEngine(planner, worker, store, config)
+        engine.intents.append(Intent(
+            "probe", "Probe", "send bounded GET", priority=50,
+            specialist="recon", estimated_cost=5.0))
+        node = engine._task_dag().nodes["probe"]
+        assert node.expected_value > node.estimated_cost
+        assert node.estimated_cost == pytest.approx(5.0 / 50.0)
+    finally:
+        store.close()

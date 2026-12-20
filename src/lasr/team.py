@@ -293,9 +293,12 @@ class _SharedBudget:
         except ScopedBudgetExceeded as exc:
             with self._lock:
                 if not self.stop_reason:
-                    self.stop_reason = ("budget_cost_usd"
-                                        if exc.limit == "cost_usd"
-                                        else "budget_tokens")
+                    if exc.limit == "cost_usd":
+                        self.stop_reason = "budget_cost_usd"
+                    elif exc.limit == "tokens":
+                        self.stop_reason = "budget_tokens"
+                    else:
+                        self.stop_reason = "budget_engagement"
                     self.error = str(exc)
             raise _BudgetStop(self.stop_reason) from exc
         if not provider_key:
@@ -1289,8 +1292,10 @@ class TeamEngine:
             if priced:
                 return max(0.0, float(cost))
         # Without completed-intent token history there is nothing to calibrate
-        # against; keep the planner estimate (or 0) as the conservative prior.
-        return declared
+        # against. Normalize the planner's cost on the same /50 scale as
+        # _calibrated_expected_value so the original priority/cost ratio (and
+        # therefore cost-aware skipping) is preserved.
+        return declared / 50.0
 
     def _task_dag(self) -> TaskDAG:
         with self._intents_lock:
