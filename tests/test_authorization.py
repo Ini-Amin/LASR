@@ -106,3 +106,16 @@ def test_scope_file_rejects_invalid_validity_order(tmp_path):
     path, _ = _scope(tmp_path, valid_from="2027-01-01T00:00:00Z", valid_until="2026-01-01T00:00:00Z")
     with pytest.raises(ValueError, match="precede"):
         AuthorizationContext.load(path)
+
+
+def test_explicit_port_zero_is_rejected_in_scope_config(tmp_path):
+    path, _ = _scope(tmp_path, allowed_lab_origins=["http://127.0.0.1:0"])
+    with pytest.raises(ValueError, match="port"):
+        AuthorizationContext.load(path)
+
+
+def test_explicit_port_zero_is_rejected_in_target_url(tmp_path):
+    path, _ = _scope(tmp_path)
+    policy = ScopeEnforcer(AuthorizationContext.load(path))
+    with pytest.raises(ScopeViolation, match="port"):
+        policy.authorize_url("http://127.0.0.1:0/api/")

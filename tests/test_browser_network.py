@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 
 from lasr.browser import BrowserTool, CamoufoxBackend
 from lasr.store import EventStore
@@ -96,9 +98,17 @@ def _tool(tmp_path, backend):
     return tool, store
 
 
-def test_camoufox_backend_passes_configured_proxy_to_launch(tmp_path, monkeypatch):
-    from camoufox import sync_api
+def _install_fake_camoufox(monkeypatch, fake_cls):
+    """Inject a fake camoufox.sync_api module so tests need no optional extra."""
+    package = types.ModuleType("camoufox")
+    sync_api = types.ModuleType("camoufox.sync_api")
+    sync_api.Camoufox = fake_cls
+    package.sync_api = sync_api
+    monkeypatch.setitem(sys.modules, "camoufox", package)
+    monkeypatch.setitem(sys.modules, "camoufox.sync_api", sync_api)
+    return sync_api
 
+def test_camoufox_backend_passes_configured_proxy_to_launch(tmp_path, monkeypatch):
     captured: list[dict] = []
 
     class _Ctx:
@@ -122,7 +132,7 @@ def test_camoufox_backend_passes_configured_proxy_to_launch(tmp_path, monkeypatc
         def __exit__(self, *args):
             return None
 
-    monkeypatch.setattr(sync_api, "Camoufox", _FakeCamoufox)
+    _install_fake_camoufox(monkeypatch, _FakeCamoufox)
     scope = HuntScope.build("https://example.test")
 
     proxied = CamoufoxBackend(proxy_url="http://127.0.0.1:43210")
@@ -174,7 +184,6 @@ def test_team_record_proxy_wires_browser_proxy_url(tmp_path):
         store.close()
 
 def test_camoufox_backend_route_guard_blocks_private_resolution(tmp_path, monkeypatch):
-    from camoufox import sync_api
     from lasr.network_guard import NetworkGuard
 
     handlers: list = []
@@ -216,7 +225,7 @@ def test_camoufox_backend_route_guard_blocks_private_resolution(tmp_path, monkey
         def continue_(self):
             self.continued = True
 
-    monkeypatch.setattr(sync_api, "Camoufox", _FakeCamoufox)
+    _install_fake_camoufox(monkeypatch, _FakeCamoufox)
     backend = CamoufoxBackend(
         network_guard=NetworkGuard(
             resolver=lambda _h, _p: ["10.0.0.5"]))

@@ -417,7 +417,7 @@ def _provider_add(args: argparse.Namespace, store: ProviderStore) -> None:
     api_key_env = args.api_key_env or ""
     api_key = args.api_key or ""
     if not api_key_env and not api_key and interactive:
-        choice = _prompt("API key env var name (blank to store key, '-' for none)", "-")
+        choice = _prompt("API key env var name (blank to store key, '-' for none)")
         if choice == "-":
             pass
         elif choice:
@@ -477,7 +477,7 @@ def _cmd_init(args: argparse.Namespace) -> None:
     api_key_env = args.api_key_env or ""
     api_key = args.api_key or ""
     if not api_key_env and not api_key and interactive:
-        choice = _prompt("API key env var name (blank to store key, '-' for none)", "-")
+        choice = _prompt("API key env var name (blank to store key, '-' for none)")
         if choice == "-":
             pass
         elif choice:

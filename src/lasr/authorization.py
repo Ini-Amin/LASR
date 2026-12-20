@@ -76,7 +76,9 @@ def _normalise_loopback_origin(value: str) -> str:
     if not address.is_loopback:
         raise ValueError("only loopback IP addresses are allowed for local lab origins")
     try:
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        port = parsed.port
+        if port is None:
+            port = 443 if parsed.scheme == "https" else 80
     except ValueError as exc:
         raise ValueError("invalid lab origin port") from exc
     if not 1 <= port <= 65535:
@@ -206,7 +208,9 @@ class ScopeEnforcer:
             raise ScopeViolation("userinfo and URL fragments are not accepted")
         try:
             address = ipaddress.ip_address(parsed.hostname)
-            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            port = parsed.port
+            if port is None:
+                port = 443 if parsed.scheme == "https" else 80
         except ValueError as exc:
             raise ScopeViolation("target must use a literal loopback IP and valid port") from exc
         if not 1 <= port <= 65535:
