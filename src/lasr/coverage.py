@@ -436,7 +436,7 @@ def analyze_hunt(store: Any, run_id: str | None = None,
                     row = ensure_endpoint(host, "GET", path, params, seed=True)
                     endpoint_seeded.add(row)
         elif etype == "hunt.intent_created":
-            intent_id = str(payload.get("id") or "")
+            intent_id: Any = str(payload.get("id") or "")
             if not intent_id:
                 continue
             ensure_intent(intent_id, title=str(payload.get("title") or ""),
@@ -502,7 +502,7 @@ def analyze_hunt(store: Any, run_id: str | None = None,
             tool = str(payload.get("tool") or "")
             arguments = payload.get("arguments") or {}
             tool_calls_count += 1
-            raw_intent = payload.get("intent_id")
+            raw_intent: Any = payload.get("intent_id")
             assets = parse_tool_assets(tool, arguments)
             intent_id = resolve_intent(raw_intent) if (raw_intent or assets) \
                 else None
@@ -704,11 +704,11 @@ def analyze_hunt(store: Any, run_id: str | None = None,
             matrix.ensure_row(row)
     keep: list[str] = []
     for row in matrix.rows:
-        attempts = endpoint_attempts.get(row)
+        row_attempts = endpoint_attempts.get(row)
         has_finding = any(cell["status"] == "finding"
                           for cell in matrix.cells[row].values())
-        if has_finding or attempts is None or row in endpoint_seeded \
-                or attempts["ok"] > 0:
+        if has_finding or row_attempts is None or row in endpoint_seeded \
+                or row_attempts["ok"] > 0:
             keep.append(row)
     keep = sorted(set(keep))
     matrix.rows = keep

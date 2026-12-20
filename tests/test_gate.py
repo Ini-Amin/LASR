@@ -127,7 +127,10 @@ def test_gate_denies_ambiguous_url_with_zero_outbound(tmp_path, lab):
     store.close()
 
 
-def test_discovered_host_not_auto_approved_until_operator_approves(tmp_path, lab):
+def test_discovered_host_not_auto_approved_until_operator_approves(tmp_path, lab,
+                                                                  monkeypatch):
+    # localhost resolves to loopback; explicit opt-in keeps this local lab alias usable
+    monkeypatch.setenv("LASR_ALLOW_PRIVATE_NETWORKS", "1")
     other = _Lab()
     try:
         tools, store = _executor(tmp_path, lab.base)
@@ -386,3 +389,33 @@ def test_shell_policy_unit_rewrite_keeps_other_headers():
     assert wget.ok and "Ini-Amin" in wget.command
     assert not policy.validate("wget -e header=x http://127.0.0.1:9999/",
                                scope, ("X-Bug-Bounty", "Ini-Amin")).ok
+
+def test_shell_policy_rejects_redirect_schemeless_attached_flags_and_python_heredoc_network():
+    policy = ShellPolicy()
+    scope = HuntScope.build("http://127.0.0.1:9999")
+    identify = ("X-Bug-Bounty", "Ini-Amin")
+    rejected = (
+        "curl evil.example/path",
+        "curl localhost:9999/",
+        "wget evil.example/path",
+        "curl -L http://127.0.0.1:9999/",
+        "curl --location http://127.0.0.1:9999/",
+        "curl -sL http://127.0.0.1:9999/",
+        "curl -K/tmp/cfg http://127.0.0.1:9999/",
+        "curl -xhttp://127.0.0.1:9 http://127.0.0.1:9999/",
+        "python3 - <<'EOF'\nimport socket\nprint(socket.gethostname())\nEOF",
+    )
+    for command in rejected:
+        result = policy.validate(command, scope, identify)
+        assert not result.ok, (command, result)
+
+    allowed = policy.validate(
+        "curl -s -o out.txt http://127.0.0.1:9999/a", scope, identify)
+    assert allowed.ok, allowed
+    rewritten = policy.validate(
+        "curl -s -H'X-Bug-Bounty: spoofed' http://127.0.0.1:9999/a",
+        scope, identify)
+    assert rewritten.ok, rewritten
+    assert "spoofed" not in rewritten.command
+    assert "Ini-Amin" in rewritten.command
+    assert rewritten.command.count("X-Bug-Bounty") == 1

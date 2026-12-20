@@ -26,7 +26,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 | P5 — Target Trust & Deception Intelligence | **SHIPPED** | TTDA engine, offline fingerprint pack, deterministic policy guard and synthetic benchmark; guard attached automatically by default (disable with `--no-ttda` or `LASR_TTDA=0`) |
 | P6 — Advanced Code & Context Intelligence | **PLANNED** | Lexical multi-language CodeGraph frontends, incremental invalidation, CodeGraph and state-graph context retrieval, provenance-preserving compaction, synthetic offline context benchmark; phase incomplete |
 | P7 — Autonomous Research Runtime | **PLANNED** | Hunt engine v2 (`lasr hunt`, planner/worker team + Camoufox browser tool, resumable sessions), capability registry (team and single mode), cost-aware TaskDAG, per-intent/engagement budgets, approval gates, disposable workspaces, verified-finding report drafts, and acceptance tests; phase incomplete pending Discriminator Review |
-| P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Defensive-result accounting available; phase incomplete |
+| P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Offline adapter surface export (`lasr sec-ace surface`), retrieval-utilization and defensive-result summaries (`lasr sec-ace report`); external Sec-ACE harness not vendored and no official score claimed; phase incomplete |
 
 PLANNED includes partial implementation. A green CI run is not a phase release.
 
@@ -87,7 +87,7 @@ validation, and remaining limitations. This UI increment does not close P6–P8.
 
 - Correlation-aware honeypot quarantine. TTDA detection itself stays passive (no interaction with suspected decoys); the P5 TTDAGuard is attached automatically by the default hunt runtime when TTDA is enabled (disable with `--no-ttda` or `LASR_TTDA=0`) and policy configuration errors fail closed. The opt-in TLS transport profile below is a separate authorized-engagement transport choice and does not change trust assessment.
 - HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits, optionally wrapped in bubblewrap (`--sandbox-backend`); its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
-- Type-resolved/semantic multi-language CodeGraph analysis beyond the shipped lexical frontends, import edges, cross-file symbols and unique-call resolution.
+- Full type inference and data-flow across languages beyond conservative semantic resolution: import and re-export resolution, relative TS imports, cross-file symbol links, imported constructors and `self.`/`cls.` methods resolve when unambiguous; unknown receivers and ambiguous methods stay explicitly unresolved.
 - A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
 - Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
 - Advanced multi-agent scheduling and recovery beyond event-store session resume.
@@ -98,7 +98,7 @@ validation, and remaining limitations. This UI increment does not close P6–P8.
 - Persistent interactive execution and full workspace replay beyond event-store session resume.
 - Complete operational Web UI.
 - Claim-to-Evidence Matrix across all capabilities.
-- Long-running reliability soak tests beyond the hermetic resource/reliability tests.
+- Long-duration soak runs beyond the bounded local harness (`scripts/soak_lasr.py`): CI runs bounded soak tests, not a recorded multi-hour soak.
 - And for the last i want to test the harness with Sec-ACE integration and evaluation.
 
 ## 04 / Hunt engine
@@ -236,8 +236,9 @@ Each run summary includes `cost_usd`, `usd`, `disk`, `degraded`,
 builtin price table is approximate and can be stale; unpriced models cost
 0; disk budgets are enforced by cleanup and degradation, not a hard
 filesystem quota; the fallback provider is not independently
-circuit-broken; and long-running soak tests are not yet part of the
-suite.
+circuit-broken; bounded soak coverage lives in `tests/test_soak.py` plus
+the runnable `scripts/soak_lasr.py` harness; no multi-hour soak has been
+recorded.
 
 ### Execution gate, approvals, and scope approval
 
@@ -1110,7 +1111,24 @@ lasr safety-demo --db ./lasr-safety-demo.db
 lasr safety-lab --port 8766
 lasr sessions list --db ./lasr-safety-demo.db
 lasr dashboard --db ./lasr-demo.db --port 8787
+lasr sec-ace surface --codemode --out ./sec-ace-surface.json
+lasr sec-ace report --db ./lasr-demo.db --run-id RUN_ID --out ./sec-ace-report.json
+python scripts/soak_lasr.py --iterations 500 --dashboard-requests 12
+python scripts/soak_lasr.py --iterations 500 --tool-calls 20 --evidence-key soak-key
 ```
+
+`lasr sec-ace` exports the offline adapter surface and summarizes local
+retrieval traces plus operator-supplied defensive grader results. It does
+not vendor or invoke the official Sec-ACE harness and does not claim an
+official benchmark score; the exported JSON records
+`official_harness_vendored: false` and `official_score_claimed: false`.
+
+The soak harness prints one JSON summary (events, evidence, budgets,
+snapshots, graph, dashboard/tool errors, RSS growth, DB/WAL bytes, chain
+verification) and exits nonzero on integrity errors or configured
+`--max-rss-growth-mb` / `--max-db-mb` / `--max-wal-mb` breaches. Longer
+local runs use larger `--iterations` values; no long multi-hour soak is
+run in CI.
 
 Windows PowerShell: activate with `.\.venv\Scripts\Activate.ps1` after creating the virtual environment. Private JSON export requires POSIX permissions.
 

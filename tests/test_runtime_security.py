@@ -56,6 +56,8 @@ def _events(store: EventStore, event_type: str) -> list[dict]:
         (event_type,)).fetchall()
     return [json.loads(row[0]) for row in rows]
 
+CTX = {"role": "worker", "intent_id": "i1"}
+
 def _executor(tmp_path, scope_url, scope_extra=None, **kwargs):
     store = EventStore(tmp_path / "lasr.db")
     tools = ToolExecutor(store=store, run_id="runtime-test",
@@ -243,11 +245,26 @@ def test_shell_uses_bwrap_when_available_and_falls_back_honestly(tmp_path, monke
     try:
         assert fallback.sandbox_info["backend"] == "none"
         assert fallback.sandbox_info["requested"] == "bwrap"
+        assert fallback.sandbox_info["required"] is True
+        assert fallback.sandbox_info["failed"] is True
         result = fallback.execute("shell", {"command": "echo fallback-ok"})
-        assert result["exit_code"] == 0
-        assert "fallback-ok" in result["stdout"]
+        assert result["error"] == "sandbox_unavailable"
+        assert "fallback-ok" not in result.get("stdout", "")
+        coded = fallback.execute("execute_code", {"code": "print('nope')"})
+        assert coded["error"].startswith("sandbox_unavailable")
     finally:
         store2.close()
+
+    auto, store3 = _executor(tmp_path / "auto", "http://127.0.0.1:9",
+                             sandbox_limits=limits, sandbox_backend="auto")
+    try:
+        assert auto.sandbox_info["backend"] == "none"
+        assert auto.sandbox_info.get("required") is False
+        result = auto.execute("shell", {"command": "echo auto-ok"})
+        assert result["exit_code"] == 0
+        assert "auto-ok" in result["stdout"]
+    finally:
+        store3.close()
 
 
 def test_sandbox_backend_config_and_runtime_summary(tmp_path, lab, monkeypatch):
@@ -282,6 +299,30 @@ def test_codemode_accepts_sandbox_limits(tmp_path, lab):
     assert "sandboxed codemode" in out["stdout"]
     store.close()
 
+def test_codemode_runs_inside_bwrap_when_backend_active(tmp_path, lab):
+    info = detect_os_sandbox("bwrap")
+    if not info["os_sandbox"]:
+        pytest.skip("bubblewrap unavailable in this environment")
+    tools, store = _executor(tmp_path, lab.base, sandbox_backend="bwrap")
+    try:
+        code = f"r = http_request('GET', '{lab.base}/inside')\nprint(r['status'])"
+        out = tools.execute("execute_code", {"code": code}, CTX)
+        assert out["status"] == "ok", out
+        assert out["stdout"].strip() == "200"
+        assert tools.sandbox_info["backend"] == "bwrap"
+    finally:
+        store.close()
+
+def test_codemode_refuses_to_run_without_required_sandbox(tmp_path, lab, monkeypatch):
+    monkeypatch.setattr("lasr.runtime_security.shutil.which", lambda _name: None)
+    tools, store = _executor(tmp_path, lab.base, sandbox_backend="bwrap")
+    try:
+        out = tools.execute("execute_code", {"code": "print('unsafe')"}, CTX)
+        assert out["error"].startswith("sandbox_unavailable")
+        assert "unsafe" not in out.get("stdout", "")
+    finally:
+        store.close()
+
 
 def test_engine_wires_never_list_sandbox_and_recording_proxy(tmp_path, lab):
     never_file = tmp_path / "never.txt"
@@ -314,3 +355,31 @@ def test_engine_wires_never_list_sandbox_and_recording_proxy(tmp_path, lab):
     assert engine.proxy is not None and engine.proxy._server is None
     assert _events(store, "proxy.request")
     store.close()
+
+def test_bwrap_argv_can_disable_network(tmp_path):
+    from lasr.runtime_security import bwrap_argv
+    default = bwrap_argv(tmp_path, ["/bin/true"])
+    assert "--share-net" in default
+    no_net = bwrap_argv(tmp_path, ["/bin/true"], share_net=False)
+    assert "--share-net" not in no_net
+
+def test_execute_code_disables_network_for_bwrap(tmp_path, lab, monkeypatch):
+    import lasr.tools as tools_module
+    info = detect_os_sandbox("bwrap")
+    if not info["os_sandbox"]:
+        pytest.skip("bubblewrap unavailable in this environment")
+    captured: dict = {}
+    real = tools_module.bwrap_argv
+
+    def spy(*args, **kwargs):
+        captured.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tools_module, "bwrap_argv", spy)
+    tools, store = _executor(tmp_path, lab.base, sandbox_backend="bwrap")
+    try:
+        out = tools.execute("execute_code", {"code": "print('isolated')"}, CTX)
+        assert out["status"] == "ok", out
+        assert captured.get("share_net") is False
+    finally:
+        store.close()

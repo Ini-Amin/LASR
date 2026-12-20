@@ -22,8 +22,16 @@ jobs:
         with:
           node-version: "20"
       - run: python -m pip install -e ".[dev,codegraph]"
+      - run: ruff check src tests scripts
+      - run: mypy src/lasr --ignore-missing-imports
       - run: node --test tests/*.test.mjs
-      - run: pytest
+      - name: Rust CLI tests
+        working-directory: tools/lasr-review
+        run: cargo test --locked
+      - name: Tests with coverage gate
+        run: |
+          env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy coverage run -m pytest
+          coverage report --fail-under=82
       - run: python -m lasr.release_gate
       - name: Offline report privacy evaluation against pinned baseline
         shell: bash

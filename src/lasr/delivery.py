@@ -7,7 +7,6 @@ completeness gate; the repair turn is bounded and never invents evidence.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -254,21 +253,21 @@ def build_delivery(store: Any, run_id: str | None = None, *,
             model = str(payload.get("reviewer_model") or "")
             if model and model not in reviewer_models:
                 reviewer_models.append(model)
-            record = findings.get(finding_id)
-            if record is not None:
-                record["reviewer_verdict"] = verdict
-                record["reviewer_reasons"] = list(payload.get("reasons") or [])
-                record["reviewer_missing_evidence"] = list(
+            review_record = findings.get(finding_id)
+            if review_record is not None:
+                review_record["reviewer_verdict"] = verdict
+                review_record["reviewer_reasons"] = list(payload.get("reasons") or [])
+                review_record["reviewer_missing_evidence"] = list(
                     payload.get("missing_evidence") or [])
-                record["reviewer_confidence"] = payload.get("confidence")
-                record["reviewer_model"] = model
+                review_record["reviewer_confidence"] = payload.get("confidence")
+                review_record["reviewer_model"] = model
                 if verdict == "uphold":
                     upheld_ids.add(finding_id)
                 elif verdict in {"downgrade_held", "reject"}:
-                    record["status"] = "held"
-                    reason_text = "; ".join(record["reviewer_reasons"]) \
+                    review_record["status"] = "held"
+                    reason_text = "; ".join(review_record["reviewer_reasons"]) \
                         or "reviewer did not uphold the finding"
-                    record["held_reason"] = f"reviewer {verdict}: {reason_text}"
+                    review_record["held_reason"] = f"reviewer {verdict}: {reason_text}"
         elif etype == "finding.review_failed":
             review_failed += 1
 

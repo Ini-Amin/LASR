@@ -9,7 +9,6 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
-from urllib.parse import urlsplit
 
 from .authorization import ScopeEnforcer, ScopeViolation
 from .store import EventStore

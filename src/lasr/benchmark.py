@@ -9,7 +9,7 @@ from .models import ContextItem
 from .retrieval import BM25Index, HybridRetriever, LocalHashingEmbeddingBackend
 
 
-CASES = [
+CASES: list[dict[str, Any]] = [
     {"query": "authorization check object ownership endpoint controller",
      "expected": ["authz-controller", "ownership-fact"]},
     {"query": "SQL query construction parameterized database access",

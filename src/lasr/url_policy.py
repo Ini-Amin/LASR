@@ -38,19 +38,19 @@ def _canonical_ip(host: str) -> str | None:
         if "%" in host:
             raise AmbiguousURLError("IPv6 zone identifier is not accepted")
         try:
-            parsed = ipaddress.IPv6Address(host)
+            parsed_v6 = ipaddress.IPv6Address(host)
         except ValueError as exc:
             raise AmbiguousURLError(f"invalid IPv6 literal: {host}") from exc
-        canonical = str(parsed)
+        canonical = str(parsed_v6)
         if host.lower() != canonical:
             raise AmbiguousURLError(f"non-canonical IPv6 literal: {host}")
         return canonical
     if _IPV4ISH.match(host):
         try:
-            parsed = ipaddress.IPv4Address(host)
+            parsed_v4 = ipaddress.IPv4Address(host)
         except ValueError as exc:
             raise AmbiguousURLError(f"non-canonical IPv4 literal: {host}") from exc
-        canonical = str(parsed)
+        canonical = str(parsed_v4)
         if host != canonical:
             raise AmbiguousURLError(f"non-canonical IPv4 literal: {host}")
         return canonical

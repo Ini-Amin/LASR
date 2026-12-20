@@ -703,3 +703,119 @@ class LoopGuard:
                 f"loop guard: {tool} repeated the same call {self.streak} "
                 "times; intent paused", signature=sig)
         return None
+
+_STEP_BACK_REASONS = {
+    "loop_guard": ("repeated_loop",
+                   "Step back: repeated identical calls or identical results "
+                   "were detected. Do not retry the same request unchanged. "
+                   "Re-read the evidence, change the hypothesis, identity, "
+                   "parameter, or endpoint, or record what was actually "
+                   "observed and finish."),
+    "tool_error": ("repeated_errors",
+                   "Step back: the same tool error repeated. Repeating the "
+                   "call will not change the result. Change approach: use a "
+                   "different tool or input, narrow the probe, or record the "
+                   "blocked state with evidence and finish."),
+    "no_progress": ("repeated_no_progress",
+                    "Step back: recent rounds produced no new facts, notes, "
+                    "intents or findings. Reconsider the current hypothesis "
+                    "instead of repeating probes. Change approach, queue a "
+                    "materially different test, or conclude with the open "
+                    "questions stated."),
+    "denial": ("repeated_denials",
+               "Step back: scope or policy denials repeated. Do not retry "
+               "denied targets. Change approach: stay inside the declared "
+               "scope, test the remaining surface, or conclude."),
+    "honeypot": ("honeypot_detected",
+                 "Step back: a suspected decoy/honeypot was hit. Stop "
+                 "interacting with that asset and change approach to "
+                 "corroborate findings from an independent in-scope surface."),
+}
+
+DEFAULT_STEP_BACK_THRESHOLDS: dict[str, int] = {
+    "loop_guard": 1,
+    "tool_error": 2,
+    "no_progress": 2,
+    "denial": 2,
+    "honeypot": 1,
+}
+
+
+@dataclass(frozen=True)
+class StepBackDecision:
+    signal: str
+    reason: str
+    scope: str
+    detail: str
+    message: str
+    prompts_emitted: int
+    prompts_cap: int
+    window: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "signal": self.signal,
+            "reason": self.reason,
+            "scope": self.scope,
+            "detail": self.detail,
+            "message": self.message,
+            "prompts_emitted": self.prompts_emitted,
+            "prompts_cap": self.prompts_cap,
+            "window": self.window,
+        }
+
+
+class StepBackAdvisor:
+    """Deterministic step-back triggers with a hard reconsideration cap.
+
+    Counts repeated failure signals per scope and surfaces a bounded
+    ``StepBackDecision`` when a threshold trips. Each signal is recorded at
+    most once per ``(scope, signal, window)`` and at most ``max_prompts``
+    reconsiderations are emitted for a run.
+    """
+
+    def __init__(self, *, max_prompts: int = 3,
+                 thresholds: dict[str, int] | None = None):
+        self.max_prompts = max(0, int(max_prompts))
+        merged = dict(DEFAULT_STEP_BACK_THRESHOLDS)
+        if thresholds:
+            merged.update({str(k): max(1, int(v))
+                           for k, v in thresholds.items()})
+        self.thresholds = merged
+        self.prompts_emitted = 0
+        self._counts: dict[tuple[str, str, str], int] = {}
+        self._emitted_windows: set[tuple[str, str, str]] = set()
+        self.history: list[dict[str, Any]] = []
+
+    def observe(self, signal: str, *, scope: str = "run",
+                detail: str = "", window: str | None = None
+                ) -> StepBackDecision | None:
+        if signal not in _STEP_BACK_REASONS:
+            raise BlackboardError(
+                "invalid_step_back_signal",
+                f"unknown step-back signal {signal!r}")
+        threshold = self.thresholds.get(signal, 1)
+        key = (str(scope), signal,
+               str(detail) if signal == "tool_error" else "")
+        count = self._counts.get(key, 0) + 1
+        self._counts[key] = count
+        if count < threshold:
+            return None
+        if self.prompts_emitted >= self.max_prompts:
+            return None
+        window_key = str(window) if window is not None else "run"
+        dedupe = (str(scope), signal, window_key)
+        if dedupe in self._emitted_windows:
+            return None
+        self._emitted_windows.add(dedupe)
+        self._counts[key] = 0
+        reason, template = _STEP_BACK_REASONS[signal]
+        detail_text = f" Observed: {detail}." if detail else ""
+        self.prompts_emitted += 1
+        decision = StepBackDecision(
+            signal=signal, reason=reason, scope=str(scope),
+            detail=str(detail), message=template + detail_text,
+            prompts_emitted=self.prompts_emitted,
+            prompts_cap=self.max_prompts, window=window_key)
+        self.history.append(decision.to_dict())
+        return decision

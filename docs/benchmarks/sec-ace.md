@@ -89,3 +89,21 @@ The first experiment is GHSA defensive remediation in Sec-ACE's own isolated tas
 - `src/lasr/knowledge_evaluation.py` computes Hit Rate@K, Precision@K, citation coverage, citation correctness, knowledge utilization rate and unsupported claim rate from events and case files. `lasr evaluate` prints these reports plus per-model calibration and abstention summaries.
 - The ablation command compares offline routed context coverage with knowledge on and off over supplied cases. It is a deterministic retrieval fixture, not an LLM answer-quality or finding-rate experiment.
 - No official Sec-ACE sweep was resumed. Run a small pinned smoke subset only after the harness commit, dataset version, model configuration and task limits are recorded.
+
+## Offline adapter export and summaries
+
+Two runnable commands expose and summarize the adapter surface without vendoring or invoking the official harness:
+
+```bash
+lasr sec-ace surface --codemode --out sec-ace-surface.json
+lasr sec-ace report --db ./lasr.db --run-id RUN_ID --defensive-results defensive.json --out sec-ace-report.json
+```
+
+`lasr sec-ace surface` prints the `knowledge_retrieve` schema, the worker tool names for normal or codemode mode, the honest result labels and the explicit `official_harness_vendored: false` / `official_score_claimed: false` flags.
+
+`lasr sec-ace report` combines two optional offline inputs:
+
+- `--db` reads local event traces and reports retrieval result labels (`knowledge.retrieval_result`) plus knowledge utilization from fetched sources and findings. When no source was fetched, `utilization_measurable` is false rather than implying a zero result.
+- `--defensive-results` reads an operator-supplied JSON object with `family` (`GHSA` or `Defense`), `planned` case IDs and `results` entries (`case_id`, `outcome`, optional `input_tokens`, `output_tokens`, `cached_input_tokens`). Missing and errored cases stay in the denominator, and token totals keep independent reporting denominators.
+
+No command downloads Sec-ACE data, runs an official task, or produces an official score. The report JSON repeats the two honesty flags and is limited to local traces and already-graded operator results.

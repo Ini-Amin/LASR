@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import email.utils
-import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

@@ -286,7 +286,7 @@ def test_policy_applies_to_codemode_inner_calls(tmp_path):
 def test_team_engine_wires_policy_and_browser_canary(tmp_path):
     lab = _Lab()
     try:
-        policy = _policy(tmp_path, {
+        _policy(tmp_path, {
             "tools": {"deny": ["shell"]},
             "canary": {"waf_markers": ["teapot"]},
         })

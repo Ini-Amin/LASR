@@ -12,7 +12,7 @@ license = { text = "Apache-2.0" }
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.10", "coverage>=7.4"]
 tokenizers = ["tiktoken>=0.7", "transformers>=4.40"]
 embeddings = ["sentence-transformers>=3.0"]
 codegraph = ["tree-sitter>=0.23", "tree-sitter-python>=0.23"]
@@ -32,4 +32,27 @@ lasr = ["dashboard_assets/*", "data/*", "data/packs/*", "data/packs/**/*"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "W"]
+# Existing modules predate the formatter; line length is not gated yet.
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+files = ["src/lasr"]
+
+[tool.coverage.run]
+branch = false
+source = ["lasr"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+fail_under = 82
 

@@ -11,16 +11,21 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any
 from urllib.parse import urlsplit
 
 from .store import EventStore
+from .observability import detect_repository_revision
 from .ttda import (CAPABILITY_CLASSES, TOOL_CAPABILITY_CLASSES, TTDAEngine,
                    TTDAGuard, TTDAPolicy)
 
 COLLECTOR_ID = "lasr_runtime_http"
 COLLECTOR_VERSION = "1"
+MAX_BODY_EXCERPT = 4096
+MAX_OBSERVATIONS = 64
 
 # Tools the default runtime can invoke; TTDA can only remove classes here.
 RUNTIME_CAPABILITIES = frozenset({
@@ -29,6 +34,11 @@ RUNTIME_CAPABILITIES = frozenset({
 }) & CAPABILITY_CLASSES
 
 _SERVICE_HEADER_NAMES = {"server", "x-powered-by", "x-generator"}
+
+
+@lru_cache(maxsize=1)
+def _default_source_revision() -> str:
+    return detect_repository_revision() or "python-runtime"
 
 
 def _now() -> str:
@@ -41,6 +51,12 @@ def _canonical_digest(value: Any) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _observation_signature(observation: dict[str, Any]) -> tuple[Any, ...]:
+    return (observation.get("evidence_sha256"),
+            observation.get("source_revision"),
+            observation.get("content"))
+
+
 class TrustRuntime:
     """Collect observations from runtime tool results and enforce TTDAGuard."""
 
@@ -48,13 +64,31 @@ class TrustRuntime:
                  allowed_hosts: tuple[str, ...] | list[str],
                  target: str | None = None, *,
                  enabled: bool = True, degrade: Any = None,
-                 policy_path: Any = None, target_id: str | None = None):
+                 policy_path: Any = None, target_id: str | None = None,
+                 scope: Any = None, host_registry: Any = None,
+                 source_revision: str | None = None,
+                 assessment_interval: float = 0.0,
+                 max_observations: int = MAX_OBSERVATIONS):
         self.store = store
         self.run_id = run_id
         self.enabled = bool(enabled)
         self.degrade = degrade
+        self.scope = scope
         hosts = [str(host).strip().lower() for host in allowed_hosts if str(host).strip()]
-        self.allowed_hosts = tuple(hosts)
+        if self.scope is not None and getattr(self.scope, "allowed_hosts", None):
+            hosts = [str(host).strip().lower() for host in self.scope.allowed_hosts]
+        elif hosts:
+            try:
+                from .tools import HuntScope
+                self.scope = HuntScope.build(scope=",".join(hosts))
+            except Exception:
+                self.scope = None
+        self.host_registry = host_registry
+        self.allowed_hosts = tuple(dict.fromkeys(host for host in hosts if host))
+        self.source_revision = (str(source_revision).strip()
+                                if source_revision else "") or _default_source_revision()
+        self.assessment_interval = max(0.0, float(assessment_interval))
+        self.max_observations = max(1, int(max_observations))
         self.target_id = (str(target_id).strip() if target_id else
                           (str(target).strip() if target else
                            (f"http://{hosts[0]}" if hosts else "")))
@@ -65,6 +99,8 @@ class TrustRuntime:
         self._pre_observation_checks = 0
         self._asset_recorded = False
         self._assessment_rounds = 0
+        self._last_assessment_at: float | None = None
+        self._pending_assessment = False
         self.engine = None
         self.guard = None
         if self.enabled:
@@ -88,9 +124,28 @@ class TrustRuntime:
     def latest(self):
         return self.guard.latest if self.guard is not None else None
 
+    def _host_allowed(self, host: str) -> bool:
+        if self.host_registry is not None:
+            try:
+                if self.host_registry.is_approved(host):
+                    return True
+            except Exception:
+                pass
+        if self.scope is not None and hasattr(self.scope, "allows"):
+            try:
+                if self.scope.allows(host):
+                    return True
+            except Exception:
+                pass
+        return host in self.allowed_hosts
+
     def check(self, tool_name: str) -> tuple[bool, str]:
         if not self.enabled:
             return True, "ttda_disabled"
+        if self._pending_assessment and self.guard is not None:
+            with self._lock:
+                if self._pending_assessment:
+                    self._assess_if_due()
         if self._error:
             return False, f"trust_runtime_error_fail_closed: {self._error}"
         if self.guard is None:
@@ -100,6 +155,18 @@ class TrustRuntime:
             self._pre_observation_checks += 1
             return True, "pre_observation_scope_authorized"
         return self.guard.check(tool_name)
+
+    def flush_assessment(self, *, force: bool = True) -> bool:
+        """Run a deferred assessment so throttled observations become current."""
+        with self._lock:
+            if not self.enabled or self.engine is None or self.guard is None:
+                return False
+            if not force and not self._pending_assessment:
+                return False
+            self._run_assessment()
+            self._last_assessment_at = time.monotonic()
+            self._pending_assessment = False
+            return True
 
     # -- observation collection -------------------------------------------
     def _put_json_evidence(self, payload: Any, tool: str) -> str:
@@ -125,7 +192,7 @@ class TrustRuntime:
             "observed_at": _now(),
             "source_event_id": "",
             "evidence_sha256": digest,
-            "source_revision": "runtime-v1",
+            "source_revision": self.source_revision,
             "collector_id": "operator",
             "collector_version": COLLECTOR_VERSION,
             "scope_reference": self.target_id,
@@ -156,7 +223,7 @@ class TrustRuntime:
             "observed_at": _now(),
             "source_event_id": "",
             "evidence_sha256": digest,
-            "source_revision": "runtime-v1",
+            "source_revision": self.source_revision,
             "collector_id": COLLECTOR_ID,
             "collector_version": COLLECTOR_VERSION,
             "scope_reference": self.target_id,
@@ -175,24 +242,26 @@ class TrustRuntime:
         url = str(result.get("url") or (arguments or {}).get("url") or "")
         parsed = urlsplit(url)
         host = (parsed.hostname or "").lower().rstrip(".")
-        if not host or host not in self.allowed_hosts:
+        if not host or not self._host_allowed(host):
             return
         with self._lock:
             try:
-                self._ensure_asset_observation()
+                changed = False
+                if not self._asset_recorded:
+                    self._ensure_asset_observation()
+                    changed = True
                 headers = result.get("headers")
                 if not isinstance(headers, dict):
                     headers = {}
+                normalized_headers = {str(k).lower(): str(v)
+                                      for k, v in headers.items()}
                 body = str(result.get("body") or "")
                 content: dict[str, Any] = {
                     "status": result.get("status"),
                     "url": url,
                     "truncated": bool(result.get("truncated")),
-                    "body_excerpt": body[:512],
-                    "headers": {
-                        str(k).lower(): str(v) for k, v in headers.items()
-                        if str(k).lower() in _SERVICE_HEADER_NAMES
-                    },
+                    "body_excerpt": body[:MAX_BODY_EXCERPT],
+                    "headers": normalized_headers,
                 }
                 digest = str(result.get("evidence_sha256") or "")
                 if not digest or self.store.get_evidence(digest) is None:
@@ -200,7 +269,7 @@ class TrustRuntime:
                 obs_id = "lasr-http-" + _canonical_digest({
                     "url": url, "status": result.get("status"),
                     "digest": digest, "truncated": content["truncated"]})[:20]
-                self._observations[obs_id] = {
+                observation = {
                     "observation_id": obs_id,
                     "engagement_id": self.engagement_id,
                     "target_id": self.target_id,
@@ -208,38 +277,28 @@ class TrustRuntime:
                     "observed_at": _now(),
                     "source_event_id": "",
                     "evidence_sha256": digest,
-                    "source_revision": "runtime-v1",
+                    "source_revision": self.source_revision,
                     "collector_id": COLLECTOR_ID,
                     "collector_version": COLLECTOR_VERSION,
                     "scope_reference": self.target_id,
                     "content": content,
                 }
-                service = self._service_observation(headers)
+                existing = self._observations.get(obs_id)
+                if (existing is None
+                        or _observation_signature(existing) != _observation_signature(observation)):
+                    self._observations[obs_id] = observation
+                    changed = True
+                service = self._service_observation(normalized_headers)
                 if service is not None:
-                    self._observations[service["observation_id"]] = service
-                observations = list(self._observations.values())
-                assessment_result = self.engine.assess(
-                    observations,
-                    engagement_id=self.engagement_id,
-                    target_id=self.target_id,
-                    as_of=_now(),
-                    authorized_scope_refs=[self.target_id],
-                    authorized_classes=sorted(RUNTIME_CAPABILITIES),
-                    current_revisions={"runtime-v1": "runtime-v1"})
-                self._assessment_rounds += 1
-                self.store.append("trust.runtime.assessed", {
-                    "run_id": self.run_id,
-                    "engagement_id": self.engagement_id,
-                    "target_id": self.target_id,
-                    "round": self._assessment_rounds,
-                    "observations": len(observations),
-                    "assessment_id": assessment_result.assessment.assessment_id,
-                    "state": assessment_result.assessment.state,
-                    "action": assessment_result.decision.action,
-                    "allowed_capability_classes": list(
-                        assessment_result.decision.allowed_capability_classes),
-                    "reason_codes": list(assessment_result.assessment.reason_codes),
-                })
+                    sid = service["observation_id"]
+                    prior = self._observations.get(sid)
+                    if (prior is None
+                            or _observation_signature(prior) != _observation_signature(service)):
+                        self._observations[sid] = service
+                        changed = True
+                changed = self._trim_observations() or changed
+                if changed:
+                    self._assess_if_due()
             except Exception as exc:
                 self._error = f"{type(exc).__name__}: {exc}"
                 if self.degrade is not None:
@@ -248,6 +307,63 @@ class TrustRuntime:
                                             self._error)
                     except Exception:
                         pass
+
+    def _trim_observations(self) -> bool:
+        removed = False
+        if len(self._observations) <= self.max_observations:
+            return False
+        for key in list(self._observations):
+            if len(self._observations) <= self.max_observations:
+                break
+            if self._observations[key].get("observation_type") == "asset_metadata":
+                continue
+            del self._observations[key]
+            removed = True
+        return removed
+
+    def _assess_if_due(self) -> None:
+        now = time.monotonic()
+        has_assessment = self.guard is not None and self.guard.latest is not None
+        if (self.assessment_interval > 0 and has_assessment
+                and self._last_assessment_at is not None
+                and (now - self._last_assessment_at) < self.assessment_interval):
+            self._pending_assessment = True
+            return
+        self._run_assessment()
+        self._last_assessment_at = now
+        self._pending_assessment = False
+
+    def _run_assessment(self) -> None:
+        assert self.engine is not None
+        for observation in self._observations.values():
+            observation["source_revision"] = self.source_revision
+        observations = list(self._observations.values())
+        current_revisions = {
+            str(observation["observation_id"]): self.source_revision
+            for observation in observations}
+        assessment_result = self.engine.assess(
+            observations,
+            engagement_id=self.engagement_id,
+            target_id=self.target_id,
+            as_of=_now(),
+            authorized_scope_refs=[self.target_id],
+            authorized_classes=sorted(RUNTIME_CAPABILITIES),
+            current_revisions=current_revisions)
+        self._assessment_rounds += 1
+        self.store.append("trust.runtime.assessed", {
+            "run_id": self.run_id,
+            "engagement_id": self.engagement_id,
+            "target_id": self.target_id,
+            "round": self._assessment_rounds,
+            "observations": len(observations),
+            "assessment_id": assessment_result.assessment.assessment_id,
+            "state": assessment_result.assessment.state,
+            "action": assessment_result.decision.action,
+            "allowed_capability_classes": list(
+                assessment_result.decision.allowed_capability_classes),
+            "reason_codes": list(assessment_result.assessment.reason_codes),
+            "source_revision": self.source_revision,
+        })
 
     # -- diagnostics -------------------------------------------------------
     def summary(self) -> dict[str, Any]:
@@ -260,8 +376,10 @@ class TrustRuntime:
             "enabled": self.enabled,
             "engagement_id": self.engagement_id,
             "target_id": self.target_id,
+            "source_revision": self.source_revision,
             "observations": len(self._observations),
             "assessment_rounds": self._assessment_rounds,
+            "pending_assessment": self._pending_assessment,
             "pre_observation_checks": self._pre_observation_checks,
             "error": self._error,
             "assessment_state": latest.state if latest is not None else "unassessed",

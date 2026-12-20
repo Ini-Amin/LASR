@@ -138,8 +138,8 @@ def test_analyze_hunt_builds_dual_graphs_and_matrix(tmp_path):
     assert exploration.nodes["intent:i1"]["attributes"]["status"] == "done"
     assert exploration.nodes["intent:i2"]["attributes"]["status"] == "blocked"
 
-    link_keys = {(l["source"], l["target"], l["relation"])
-                 for l in analysis.links}
+    link_keys = {(link["source"], link["target"], link["relation"])
+                 for link in analysis.links}
     assert ("intent:i1", "endpoint:POST 127.0.0.1:9/login",
             "touched") in link_keys
     assert ("fact:f1", f"evidence:{sha_a}", "bound_to") in link_keys

@@ -147,7 +147,7 @@ def test_fingerprint_pack_is_pinned_and_downgrades_expired_entries():
     for entry in expired["entries"]:
         if entry["indicator_code"].startswith("known_product:opencanary"):
             entry["review_after"] = "2026-01-01T00:00:00+00:00"
-    expired_pack = FingerprintPack.from_dict(expired)
+    FingerprintPack.from_dict(expired)
 
 
 def test_pack_expired_entry_is_downgraded_and_cannot_confirm(tmp_path):

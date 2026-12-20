@@ -30,10 +30,11 @@ import queue
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 
 from .canary import detect_canary
+from .network_guard import NetworkGuard
 from .identities import REDACTED, SECRET_HEADERS
 from .secret_hygiene import redact_secrets
 
@@ -80,7 +81,7 @@ def _ensure_b85_compat() -> None:
             raise
 
     b85decode._lasr_compat = True  # type: ignore[attr-defined]
-    base64.b85decode = b85decode
+    base64.b85decode = cast(Any, b85decode)
 
 
 class BrowserPageLimit(RuntimeError):
@@ -103,11 +104,19 @@ class CamoufoxBackend:
     lives in the run workspace so cookies/session survive across intents.
     """
 
-    def __init__(self, *, headless: bool | None = None, humanize: bool | None = None):
+    def __init__(self, *, headless: bool | None = None, humanize: bool | None = None,
+                 proxy_url: str | None = None, network_guard: Any = None):
         self.headless = _env_flag("LASR_BROWSER_HEADLESS", True) if headless is None else headless
         self.humanize = _env_flag("LASR_BROWSER_HUMANIZE", True) if humanize is None else humanize
-        self._camoufox = None
-        self._context = None
+        self.proxy_url = proxy_url
+        if network_guard is None:
+            allow_private = os.environ.get(
+                "LASR_ALLOW_PRIVATE_NETWORKS", "").strip().lower() in {
+                    "1", "true", "yes", "on"}
+            network_guard = NetworkGuard(allow_private=allow_private)
+        self.network_guard = network_guard
+        self._camoufox: Any = None
+        self._context: Any = None
         self._network: list[dict[str, Any]] = []
         self._network_lock = threading.Lock()
         self._network_limit = MAX_NETWORK_BUFFER
@@ -123,10 +132,13 @@ class CamoufoxBackend:
         if profile is not None:
             profile.mkdir(parents=True, exist_ok=True)
         try:
-            self._camoufox = Camoufox(
-                headless=self.headless, humanize=self.humanize,
-                persistent_context=True,
-                user_data_dir=str(profile) if profile else None)
+            launch: dict[str, Any] = {
+                "headless": self.headless, "humanize": self.humanize,
+                "persistent_context": True,
+                "user_data_dir": str(profile) if profile else None}
+            if self.proxy_url:
+                launch["proxy"] = {"server": self.proxy_url}
+            self._camoufox = Camoufox(**launch)
             self._context = self._camoufox.__enter__()
         except Exception as exc:  # missing browser binary, launch failure, ...
             self.close()
@@ -135,10 +147,23 @@ class CamoufoxBackend:
 
         def _guard(route: Any) -> None:
             request = route.request
-            # Context-wide guard: every tab. Main-frame navigations only.
+            parts = urlsplit(request.url)
+            host = parts.hostname
+            # Context-wide guard: every tab. Scope applies to main-frame
+            # navigations; the network guard applies to every http(s) request.
             if request.is_navigation_request() and request.frame.parent_frame is None:
-                host = urlsplit(request.url).hostname
                 if not scope.allows(host):
+                    route.abort()
+                    return
+            if parts.scheme in {"http", "https"} and self.network_guard is not None:
+                try:
+                    port = parts.port or (
+                        443 if parts.scheme == "https" else 80)
+                except ValueError:
+                    port = None
+                allowed, _reason = self.network_guard.check(
+                    host, port, scope=scope)
+                if not allowed:
                     route.abort()
                     return
             route.continue_()
@@ -318,7 +343,9 @@ class BrowserTool:
                  backend: Any = None,
                  backend_factory: Callable[[], Any] | None = None,
                  max_tabs: int = 8,
-                 canary_config: dict[str, Any] | None = None):
+                 canary_config: dict[str, Any] | None = None,
+                 proxy_url: str | None = None,
+                 network_guard: Any = None):
         self.store = store
         self.run_id = run_id
         self.workspace = Path(workspace)
@@ -328,7 +355,14 @@ class BrowserTool:
         self.canary_config = canary_config
         self.pacer: Any = None
         self._backend = backend
-        self._factory = backend_factory or (lambda: CamoufoxBackend())
+        self.proxy_url = proxy_url
+        if network_guard is None:
+            allow_private = os.environ.get(
+                "LASR_ALLOW_PRIVATE_NETWORKS", "").strip().lower() in {
+                    "1", "true", "yes", "on"}
+            network_guard = NetworkGuard(allow_private=allow_private)
+        self.network_guard = network_guard
+        self._factory = backend_factory or self._default_backend
         self._started = False
         self._thread = _BrowserThread()
         self._shots = 0
@@ -348,6 +382,12 @@ class BrowserTool:
         self._starting = False
         self._start_generation = 0
         self._start_error: tuple[int, BaseException] | None = None
+
+    def _default_backend(self) -> Any:
+        kwargs: dict[str, Any] = {"network_guard": self.network_guard}
+        if self.proxy_url:
+            kwargs["proxy_url"] = self.proxy_url
+        return CamoufoxBackend(**kwargs)
 
     # -- lifecycle ---------------------------------------------------------
     def _ensure_backend(self) -> Any:
@@ -484,7 +524,9 @@ class BrowserTool:
                 tab_id = f"tab-{self._tab_counter}"
                 page = backend.new_page(worker_key)
                 self._tabs[tab_id] = page
+            assert tab_id is not None
             self._current_tab[worker_key] = tab_id
+        assert tab_id is not None
         if not backend.page_alive(page):
             try:
                 backend.close_page(page)

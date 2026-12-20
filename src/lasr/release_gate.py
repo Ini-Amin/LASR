@@ -54,7 +54,8 @@ def _document(root: Path, entry: Any, prefix: str, label: str) -> None:
     if not isinstance(entry, dict):
         raise ValueError(f"{label} evidence must be an object")
     relative, digest = entry.get("path"), entry.get("sha256")
-    if not _text(relative) or not relative.endswith(".md"):
+    if not isinstance(relative, str) or not _text(relative) \
+            or not relative.endswith(".md"):
         raise ValueError(f"{label} must reference a Markdown evidence document")
     if not isinstance(digest, str) or not _DIGEST.fullmatch(digest):
         raise ValueError(f"{label} requires a SHA-256 digest")
@@ -119,9 +120,9 @@ def validate(root: Path) -> list[str]:
     """Check release claims and evidence metadata, not the truth of review assertions."""
     root = root.resolve()
     errors: list[str] = []
-    roadmap = {}
-    sections = {}
-    readme = {}
+    roadmap: dict[str, Any] = {}
+    sections: dict[str, Any] = {}
+    readme: dict[str, Any] = {}
     try:
         roadmap_text = (root / "docs/roadmap.md").read_text(encoding="utf-8")
         readme_text = (root / "README.md").read_text(encoding="utf-8")

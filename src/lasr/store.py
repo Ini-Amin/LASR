@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
+from .evidence_crypto import (EvidenceDecryptionError,
+                              decrypt_evidence, encrypt_evidence,
+                              evidence_aad)
 from .models import EventRecord
 from .secret_hygiene import redact_value, secret_values
 
 GENESIS = "0" * 64
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 class IdempotencyConflict(ValueError):
@@ -54,9 +58,20 @@ def select_run_id(events: list[Any], run_id: str | None = None) -> str:
 class EventStore:
     """Append-only event log and content-addressed evidence store."""
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *,
+                 evidence_key: str | bytes | None = None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if evidence_key is None:
+            env_key = os.environ.get("LASR_EVIDENCE_KEY", "")
+            evidence_key = env_key if env_key.strip() else None
+        elif isinstance(evidence_key, str) and not evidence_key.strip():
+            evidence_key = None
+        self._evidence_key: bytes | None = (
+            evidence_key.encode("utf-8")
+            if isinstance(evidence_key, str) else evidence_key)
+        if self._evidence_key == b"":
+            self._evidence_key = None
         self._lock = threading.RLock()
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -64,6 +79,14 @@ class EventStore:
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA busy_timeout=10000")
         self._init_schema()
+        if self._evidence_key is not None:
+            for candidate in (self.path, Path(str(self.path) + "-wal"),
+                              Path(str(self.path) + "-shm")):
+                if candidate.exists():
+                    try:
+                        candidate.chmod(0o600)
+                    except OSError:
+                        pass
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
         names = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
@@ -88,7 +111,8 @@ class EventStore:
                     media_type TEXT NOT NULL,
                     byte_length INTEGER NOT NULL,
                     content BLOB NOT NULL,
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    encrypted INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS graph_nodes (
                     node_id TEXT PRIMARY KEY,
@@ -172,6 +196,8 @@ class EventStore:
             """)
             # Upgrade databases created by earlier LASR prototypes.
             self._ensure_column("events", "idempotency_key", "TEXT")
+            self._ensure_column("evidence_blobs", "encrypted",
+                                "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column("graph_nodes", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
             self._ensure_column("graph_edges", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
             self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_idempotency_key ON events(idempotency_key) WHERE idempotency_key IS NOT NULL")
@@ -226,7 +252,7 @@ class EventStore:
                 cursor = self._db.execute(
                     "INSERT INTO events(event_id,event_type,created_at,payload_json,previous_hash,event_hash,idempotency_key) VALUES(?,?,?,?,?,?,?)",
                     (event_id, event_type, created_at, payload_json, previous_hash, event_hash, idempotency_key))
-                seq = int(cursor.lastrowid)
+                seq = int(cursor.lastrowid or 0)
                 self._db.commit()
             except Exception:
                 self._db.rollback()
@@ -242,22 +268,44 @@ class EventStore:
                             json.loads(r["payload_json"]), r["previous_hash"], r["event_hash"],
                             r["idempotency_key"]) for r in rows]
 
-    def get_event(self, seq: int) -> EventRecord | None:
-        row = self._db.execute("SELECT * FROM events WHERE seq=?", (seq,)).fetchone()
-        if row is None:
-            return None
+    @staticmethod
+    def _row_to_event(row: sqlite3.Row) -> EventRecord:
         return EventRecord(int(row["seq"]), row["event_id"], row["event_type"], row["created_at"],
                            json.loads(row["payload_json"]), row["previous_hash"], row["event_hash"],
                            row["idempotency_key"])
 
+    def events_by_type(self, event_type: str | Iterable[str]) -> list[EventRecord]:
+        """Return matching events in sequence order while holding the store lock."""
+        if isinstance(event_type, str):
+            types: tuple[str, ...] = (event_type,)
+        else:
+            types = tuple(str(item) for item in event_type)
+        if not types:
+            return []
+        placeholders = ",".join("?" for _ in types)
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT * FROM events WHERE event_type IN ({placeholders}) ORDER BY seq",
+                types).fetchall()
+        return [self._row_to_event(row) for row in rows]
+
+    def get_event(self, seq: int) -> EventRecord | None:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM events WHERE seq=?", (seq,)).fetchone()
+        if row is None:
+            return None
+        return self._row_to_event(row)
+
     def latest_event_position(self) -> tuple[int, str]:
-        row = self._db.execute("SELECT seq,event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT seq,event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
         return (int(row["seq"]), row["event_hash"]) if row else (0, GENESIS)
 
     def verify_chain(self, up_to_seq: int | None = None) -> tuple[bool, int | None]:
         previous = GENESIS
         query = "SELECT * FROM events ORDER BY seq" if up_to_seq is None else "SELECT * FROM events WHERE seq <= ? ORDER BY seq"
-        rows = self._db.execute(query) .fetchall() if up_to_seq is None else self._db.execute(query, (up_to_seq,)).fetchall()
+        with self._lock:
+            rows = self._db.execute(query).fetchall() if up_to_seq is None else self._db.execute(query, (up_to_seq,)).fetchall()
         for row in rows:
             material = _event_hash_material(previous, row["event_id"], row["event_type"], row["created_at"],
                                             row["payload_json"], row["idempotency_key"])
@@ -282,10 +330,16 @@ class EventStore:
         provenance = {"run_id": str(run_id or ""), "tool": str(tool or ""),
                       "tool_call_id": str(tool_call_id or "")}
         with self._lock:  # parallel workers share one connection
+            encrypted = self._evidence_key is not None
+            stored = (encrypt_evidence(
+                content, self._evidence_key,
+                aad=evidence_aad(digest, media_type))
+                if encrypted and self._evidence_key is not None else content)
             with self._db:
                 cursor = self._db.execute(
-                    "INSERT OR IGNORE INTO evidence_blobs(sha256,media_type,byte_length,content,created_at) VALUES(?,?,?,?,?)",
-                    (digest, media_type, len(content), sqlite3.Binary(content), _utc_now()))
+                    "INSERT OR IGNORE INTO evidence_blobs(sha256,media_type,byte_length,content,created_at,encrypted) VALUES(?,?,?,?,?,?)",
+                    (digest, media_type, len(content), sqlite3.Binary(stored),
+                     _utc_now(), int(encrypted)))
                 self._db.execute(
                     "INSERT INTO evidence_provenance(sha256,run_id,tool,tool_call_id,created_at) VALUES(?,?,?,?,?)",
                     (digest, provenance["run_id"], provenance["tool"],
@@ -305,8 +359,21 @@ class EventStore:
 
     def get_evidence(self, digest: str) -> bytes | None:
         with self._lock:
-            row = self._db.execute("SELECT content FROM evidence_blobs WHERE sha256=?", (digest,)).fetchone()
-        return bytes(row["content"]) if row else None
+            row = self._db.execute(
+                "SELECT content, media_type, encrypted FROM evidence_blobs "
+                "WHERE sha256=?", (digest,)).fetchone()
+        if not row:
+            return None
+        content = bytes(row["content"])
+        if int(row["encrypted"]):
+            if self._evidence_key is None:
+                raise EvidenceDecryptionError(
+                    "encrypted evidence requires LASR_EVIDENCE_KEY or "
+                    "an EventStore evidence_key")
+            return decrypt_evidence(
+                content, self._evidence_key,
+                aad=evidence_aad(digest, str(row["media_type"])))
+        return content
 
     def close(self) -> None:
         self._db.close()

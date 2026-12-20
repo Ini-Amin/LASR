@@ -20,11 +20,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
+from .store import select_run_id
+
 _UNRESERVED = frozenset(
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
 _HEX_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
-
-from .store import select_run_id
 
 _STOP_TOKENS = {"true", "false", "null", "content", "type", "application",
                 "json", "text", "html", "charset", "utf-8", "header"}
@@ -114,7 +114,8 @@ def candidate_from_finding(finding: dict[str, Any]) -> dict[str, Any] | None:
     if not body_contains and not query_contains:
         body_contains = _tokens(str(finding.get("evidence_quote") or ""),
                                 min_len=6, cap=3)
-    headers = replay.get("headers") if isinstance(replay.get("headers"), dict) else {}
+    raw_headers = replay.get("headers")
+    headers: dict[str, Any] = raw_headers if isinstance(raw_headers, dict) else {}
     header_contains = {
         str(k): str(v) for k, v in headers.items()
         if str(k).lower() not in {"cookie", "authorization", "x-bug-bounty"}
@@ -170,13 +171,13 @@ def _run_findings(events: list[Any], selected: str) -> dict[str, dict[str, Any]]
                         and finding.get("status") == "confirmed":
                     finding["status"] = "suspected_decoy"
     for fid, verdict in reviewed.items():
-        finding = findings.get(fid)
-        if finding is None:
+        reviewed_finding = findings.get(fid)
+        if reviewed_finding is None:
             continue
         if verdict in {"downgrade_held", "reject"}:
-            finding["status"] = "held"
+            reviewed_finding["status"] = "held"
         elif verdict == "uphold":
-            finding["status"] = "confirmed"
+            reviewed_finding["status"] = "confirmed"
     return findings
 
 
@@ -195,7 +196,8 @@ def extract_candidates(events: list[Any], run_id: str | None = None) -> list[dic
 def _traffic_view(item: dict[str, Any]) -> dict[str, Any]:
     url = str(item.get("url") or "")
     parsed = urlsplit(url)
-    headers = item.get("headers") if isinstance(item.get("headers"), dict) else {}
+    raw_headers = item.get("headers")
+    headers: dict[str, Any] = raw_headers if isinstance(raw_headers, dict) else {}
     query_pairs = [(str(k), str(v)) for k, v in parse_qsl(
         parsed.query, keep_blank_values=True)]
     return {"method": str(item.get("method") or "GET").upper(),

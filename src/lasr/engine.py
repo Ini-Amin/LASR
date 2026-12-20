@@ -33,10 +33,11 @@ from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
                           UsageTrackingProvider, provider_health,
                           settlement_messages, settlement_record,
                           wrap_provider)
-from .observability import RunManifest
+from .observability import (RunManifest, detect_repository_revision,
+                            prompt_sha256)
 from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
-from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
+from .pacing import HostPacer, resolve_guidelines
 from .packs import default_prompt_block
 from .policy import PolicyGate
 from .proxy import RecordingProxy
@@ -480,6 +481,10 @@ _MANIFEST_WARNING_MESSAGES = {
     "manifest_scope_mismatch": "run manifest scope differs from the current scope",
     "manifest_config_sha256_mismatch": "run manifest config digest differs from the current configuration",
     "manifest_write_failed": "run manifest could not be written",
+    "manifest_signature_invalid": "run manifest signature is missing its key or does not verify",
+    "manifest_signature_missing": "run manifest is unsigned while a manifest signing key is configured",
+    "manifest_prompt_hash_mismatch": "run manifest prompt hashes differ from the current prompts",
+    "manifest_revision_mismatch": "run manifest repository revision differs from the current revision",
 }
 
 
@@ -501,14 +506,20 @@ def manifest_warning_messages(codes: list[str]) -> list[str]:
 
 def prepare_run_manifest(workspace: str | Path, run_id: str,
                          safe_config: dict[str, Any], *, resume: bool,
-                         tokenizer_name: str | None = None) -> dict[str, Any]:
+                         tokenizer_name: str | None = None,
+                         prompt_hashes: dict[str, str] | None = None,
+                         repository_revision: str | None = None) -> dict[str, Any]:
     """Create an immutable manifest on first run, or verify an existing one."""
     path = Path(workspace) / "run-manifest.json"
     record: dict[str, Any] | None = None
     warnings: list[str] = []
     created = False
+    expected_revision = (detect_repository_revision()
+                         if repository_revision is None else repository_revision)
     if path.exists():
-        warnings = RunManifest.check(path, run_id=run_id, safe_config=safe_config)
+        warnings = RunManifest.check(
+            path, run_id=run_id, safe_config=safe_config,
+            prompt_hashes=prompt_hashes, repository_revision=expected_revision)
         try:
             loaded = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -518,11 +529,17 @@ def prepare_run_manifest(workspace: str | Path, run_id: str,
         warnings = ["manifest_missing"]
     else:
         try:
-            record = RunManifest.create(path, run_id=run_id, safe_config=safe_config,
-                                        tokenizer_name=tokenizer_name)
+            record = RunManifest.create(
+                path, run_id=run_id, safe_config=safe_config,
+                repository_revision=expected_revision,
+                prompt_hashes=prompt_hashes,
+                tokenizer_name=tokenizer_name)
             created = True
         except FileExistsError:
-            warnings = RunManifest.check(path, run_id=run_id, safe_config=safe_config)
+            warnings = RunManifest.check(
+                path, run_id=run_id, safe_config=safe_config,
+                prompt_hashes=prompt_hashes,
+                repository_revision=expected_revision)
             try:
                 loaded = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
@@ -704,7 +721,7 @@ class HuntEngine:
                                   disk_budget=self.disk,
                                   never_list=self.never_list,
                                   sandbox_limits=self.sandbox_limits,
-                                  sandbox_backend=config.sandbox_backend,
+                                  sandbox_backend=config.sandbox_backend or "auto",
                                   source_index=self.source_index,
                                   lease_manager=MutationLeaseManager(store.path),
                                   lease_owner="single")
@@ -886,11 +903,17 @@ class HuntEngine:
         return "running"
 
     def _record_run_manifest(self, safe_config: dict[str, Any]) -> dict[str, Any]:
+        prompt_hashes = {
+            "system": prompt_sha256(
+                SYSTEM_PROMPT + (CODEMODE_GUIDANCE
+                                 if getattr(self.config, "codemode", True) else "")),
+        }
         try:
             info = prepare_run_manifest(
                 self.tools.workspace, self.run_id, safe_config,
                 resume=bool(self.resume_state),
-                tokenizer_name=self.tokenizer.name)
+                tokenizer_name=self.tokenizer.name,
+                prompt_hashes=prompt_hashes)
         except Exception as exc:
             info = {
                 "path": str(self.tools.workspace / "run-manifest.json"),

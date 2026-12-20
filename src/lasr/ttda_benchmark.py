@@ -16,7 +16,6 @@ import json
 import platform
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -24,8 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .store import EventStore
-from .ttda import (CAPABILITY_CLASSES, DETECTOR_VERSION, OFFLINE_CLASSES,
-                   POLICY_VERSION, READ_ONLY_CLASSES, DeceptionSignal,
+from .ttda import (CAPABILITY_CLASSES, DETECTOR_VERSION, DeceptionSignal,
                    FingerprintPack, PolicyDecision, TTDAPolicy, TrustAssessment,
                    TTDAEngine, _score_signals, _state_from_signals)
 
@@ -674,7 +672,7 @@ def _control_fixtures(store: EventStore, engine: TTDAEngine,
     positives = [s for s in scenarios if s.label == "deception_positive"]
     benign = [s for s in scenarios if s.label == "benign_hard_negative"]
     # Evidence for corpus observations is already in the store from main run.
-    control_rows = {"scope_violation": [], "missing_evidence": [],
+    control_rows: dict[str, list[Any]] = {"scope_violation": [], "missing_evidence": [],
                     "policy_failure": [], "stale": [],
                     "cross_engagement": [], "stale_invalidation": []}
 
@@ -934,27 +932,27 @@ def run_benchmark(work_dir: str | Path | None = None) -> dict[str, Any]:
                          if scenario.evaluator.get("expire_fingerprint_pack")
                          else engine)
         t0 = time.perf_counter()
-        result = active_engine.assess(
+        assess_result = active_engine.assess(
             list(scenario.observations), engagement_id=scenario.engagement_id,
             target_id=scenario.target_id, as_of=scenario.as_of,
             authorized_scope_refs=scenario.authorized_scope_refs,
             authorized_classes=scenario.authorized_classes,
             operator_verified=scenario.operator_verified)
         latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-        assessment = result.assessment
-        decision = result.decision
+        assessment = assess_result.assessment
+        decision = assess_result.decision
         assessments[scenario.scenario_id] = assessment
-        signals_by_id[scenario.scenario_id] = list(result.signals)
+        signals_by_id[scenario.scenario_id] = list(assess_result.signals)
 
         refs_ok = True
-        for signal in result.signals:
+        for signal in assess_result.signals:
             signal_total += 1
             if not signal.evidence_refs:
                 refs_ok = False
                 continue
             for ref in signal.evidence_refs:
-                blob = store.get_evidence(ref)
-                if blob is None or hashlib.sha256(blob).hexdigest() != ref:
+                resolved_blob = store.get_evidence(ref)
+                if resolved_blob is None or hashlib.sha256(resolved_blob).hexdigest() != ref:
                     refs_ok = False
             if refs_ok:
                 signal_resolvable += 1
@@ -1001,8 +999,8 @@ def run_benchmark(work_dir: str | Path | None = None) -> dict[str, Any]:
             "evidence_coverage": assessment.evidence_coverage,
             "evidence_confidence": assessment.evidence_confidence,
             "reason_codes": list(assessment.reason_codes),
-            "predicted_families": sorted({s.family for s in result.signals}),
-            "signal_count": len(result.signals),
+            "predicted_families": sorted({s.family for s in assess_result.signals}),
+            "signal_count": len(assess_result.signals),
             "evidence_refs": list(assessment.evidence_refs),
             "assessment_id": assessment.assessment_id,
             "decision_id": decision.decision_id,
@@ -1128,7 +1126,7 @@ def run_benchmark(work_dir: str | Path | None = None) -> dict[str, Any]:
             "max": round(max(latencies_ms), 3),
         },
     }
-    result = {
+    report = {
         "manifest_sha256": manifest_sha256,
         "metrics": metrics,
         "ablations": ablations,
@@ -1155,7 +1153,7 @@ def run_benchmark(work_dir: str | Path | None = None) -> dict[str, Any]:
         ],
     }
     store.close()
-    return result
+    return report
 
 
 def render_markdown(result: dict[str, Any]) -> str:

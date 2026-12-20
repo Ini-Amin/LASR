@@ -30,8 +30,15 @@ def run_demo(db_path: str | Path = "lasr-demo.db", token_budget: int = 450) -> N
     ]
     plan = ContextCompiler().compile(items, token_budget)
     scheduler = BudgetedScheduler(max_total_cost=100)
-    scheduler.enqueue(Intent("intent-a", "goal-1", "ev-001", "Review route-to-handler mapping", 0.9, 0.9, 30, 1))
-    scheduler.enqueue(Intent("intent-b", "goal-1", "Summarize unrelated history", 0.2, 0.8, 40, 2))
+    scheduler.enqueue(Intent(
+        intent_id="intent-a", goal_id="goal-1", parent_ref="ev-001",
+        description="Review route-to-handler mapping", expected_utility=0.9,
+        confidence=0.9, estimated_cost=30, created_order=1))
+    scheduler.enqueue(Intent(
+        intent_id="intent-b", goal_id="goal-1",
+        parent_ref="ev-001", description="Summarize unrelated history",
+        expected_utility=0.2, confidence=0.8, estimated_cost=40,
+        created_order=2))
     next_task = scheduler.next_intent()
     valid, broken_seq = store.verify_chain()
     print("LASR offline prototype demo")

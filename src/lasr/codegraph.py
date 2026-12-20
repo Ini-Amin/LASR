@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import posixpath
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +104,7 @@ class ParsedImport:
     line: int = 0
     column: int = 0
     kind: str = "import"
+    name_aliases: dict[str, str] = field(default_factory=dict)
 
     @property
     def imported_names(self) -> tuple[str, ...]:
@@ -295,21 +296,25 @@ def _line_imports_python(lines: list[str]) -> list[ParsedImport]:
             body = rest.strip().strip("()")
             names: list[str] = []
             alias: str | None = None
-            for piece in body.split(","):
-                item = piece.strip()
-                if not item:
-                    continue
-                alias_match = re.match(r"([A-Za-z_]\w*|\*)\s+as\s+([A-Za-z_]\w*)$", item)
+            name_aliases: dict[str, str] = {}
+            pieces = [piece.strip() for piece in body.split(",")
+                      if piece.strip()]
+            for item in pieces:
+                alias_match = re.match(
+                    r"([A-Za-z_]\w*|\*)\s+as\s+([A-Za-z_]\w*)$", item)
                 if alias_match:
-                    names.append(alias_match.group(1))
-                    if len(body.split(",")) == 1:
-                        alias = alias_match.group(2)
+                    original, local = alias_match.groups()
+                    names.append(original)
+                    name_aliases[original] = local
+                    if len(pieces) == 1:
+                        alias = local
                 elif re.match(r"^[A-Za-z_]\w*$|^\*$", item):
                     names.append(item)
             if names:
                 imports.append(ParsedImport(
                     module=module, names=tuple(names), alias=alias,
-                    line=line_number, column=len(indent) + 1, kind="from"))
+                    line=line_number, column=len(indent) + 1, kind="from",
+                    name_aliases=name_aliases))
             index += 1
             continue
         match = import_re.match(line)
@@ -333,39 +338,46 @@ def _line_imports_python(lines: list[str]) -> list[ParsedImport]:
     return imports
 
 
-def _clause_names(clause: str) -> tuple[tuple[str, ...], str | None]:
+def _clause_names(clause: str
+                   ) -> tuple[tuple[str, ...], str | None, dict[str, str]]:
     names: list[str] = []
     alias: str | None = None
+    aliases: dict[str, str] = {}
+    if clause.strip() == "*":
+        return ("*",), None, {}
     star = re.search(r"\*\s+as\s+([A-Za-z_$][\w$]*)", clause)
     if star:
         names.append("*")
         alias = star.group(1)
+        aliases["*"] = alias
     brace = re.search(r"\{([^}]*)\}", clause)
     if brace:
-        for piece in brace.group(1).split(","):
-            item = piece.strip()
-            if not item:
-                continue
+        pieces = [piece.strip() for piece in brace.group(1).split(",")
+                  if piece.strip()]
+        for item in pieces:
             pair = re.match(
                 r"([A-Za-z_$][\w$]*)\s+as\s+([A-Za-z_$][\w$]*)$", item)
             if pair:
-                names.append(pair.group(1))
-                if alias is None and len(brace.group(1).split(",")) == 1:
-                    alias = pair.group(2)
+                original, local = pair.groups()
+                names.append(original)
+                aliases[original] = local
+                if alias is None and len(pieces) == 1:
+                    alias = local
             elif re.match(r"^[A-Za-z_$][\w$]*$", item):
                 names.append(item)
     if not brace and not star:
         default = re.match(r"^\s*([A-Za-z_$][\w$]*)", clause)
         if default:
             names.append(default.group(1))
-    return tuple(names), alias
-
+    return tuple(names), alias, aliases
 
 def _line_imports_javascript(lines: list[str]) -> list[ParsedImport]:
     imports: list[ParsedImport] = []
     from_re = re.compile(
         r"^(\s*)import\s+(?!\()(.+?)\s+from\s+['\"]([^'\"]+)['\"]")
     side_effect_re = re.compile(r"^(\s*)import\s+['\"]([^'\"]+)['\"]")
+    reexport_re = re.compile(
+        r"^(\s*)export\s+(.+?)\s+from\s+['\"]([^'\"]+)['\"]")
     require_re = re.compile(
         r"^\s*(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)?"
         r"require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)")
@@ -377,10 +389,19 @@ def _line_imports_javascript(lines: list[str]) -> list[ParsedImport]:
         match = from_re.match(line)
         if match:
             indent, clause, module = match.groups()
-            names, alias = _clause_names(clause)
+            names, alias, aliases = _clause_names(clause)
             imports.append(ParsedImport(
                 module=module, names=names, alias=alias, line=number,
-                column=len(indent) + 1, kind="import"))
+                column=len(indent) + 1, kind="import", name_aliases=aliases))
+            continue
+        match = reexport_re.match(line)
+        if match:
+            indent, clause, module = match.groups()
+            names, alias, aliases = _clause_names(clause)
+            imports.append(ParsedImport(
+                module=module, names=names, alias=alias, line=number,
+                column=len(indent) + 1, kind="reexport",
+                name_aliases=aliases))
             continue
         match = side_effect_re.match(line)
         if match:
@@ -402,7 +423,6 @@ def _line_imports_javascript(lines: list[str]) -> list[ParsedImport]:
                 module=match.group(1), line=number, column=match.start() + 1,
                 kind="import"))
     return imports
-
 
 def _line_imports_go(lines: list[str]) -> list[ParsedImport]:
     imports: list[ParsedImport] = []
@@ -656,8 +676,8 @@ class TreeSitterMultiParser:
         if node.type in {"identifier", "field_identifier", "type_identifier",
                          "property_identifier", "constant"}:
             return self._text(source, node).strip()
-        for field in ("declarator", "name", "function", "type"):
-            child = node.child_by_field_name(field)
+        for field_name in ("declarator", "name", "function", "type"):
+            child = node.child_by_field_name(field_name)
             if child is not None:
                 found = self._identifier(source, child, depth + 1)
                 if found:
@@ -671,8 +691,8 @@ class TreeSitterMultiParser:
         if node.type in {"arrow_function", "function_expression", "class_expression"}:
             parent = getattr(node, "parent", None)
             if parent is not None:
-                for field in ("name", "left"):
-                    candidate = parent.child_by_field_name(field)
+                for field_name in ("name", "left"):
+                    candidate = parent.child_by_field_name(field_name)
                     if candidate is not None:
                         return self._text(source, candidate).strip()
         declarator = node.child_by_field_name("declarator")
@@ -681,8 +701,8 @@ class TreeSitterMultiParser:
         return None
 
     def _call_name(self, source: bytes, node: Any) -> str | None:
-        for field in ("function", "name", "method"):
-            child = node.child_by_field_name(field)
+        for field_name in ("function", "name", "method"):
+            child = node.child_by_field_name(field_name)
             if child is not None:
                 return self._text(source, child).strip()
         return None
@@ -879,6 +899,359 @@ def _resolve_import_target(importer_path: str, language: str, imp: ParsedImport,
     return None
 
 
+_CONSTRUCTOR_CALL_RE = re.compile(
+    r"^([A-Za-z_]\w*)\(\)\.(.+)$")
+
+
+class _SemanticResolver:
+    """Conservative import and receiver-aware call resolution for one repo.
+
+    Only resolves what the import bindings and receiver owner make
+    unambiguous. Candidate ambiguity and unknown receivers are reported to
+    the caller instead of guessing a globally unique short name.
+    """
+
+    def __init__(self, records: list[dict[str, Any]],
+                 break_symbols: list[dict[str, Any]]):
+        self.records = records
+        self.by_path = {record["path"]: record for record in records}
+        self.modules_by_name: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for record in records:
+            self.modules_by_name.setdefault(
+                (record["language"], record["module_name"]), []).append(record)
+        self.symbols: dict[str, dict[str, dict[str, Any]]] = {}
+        self.short_names: dict[str, list[dict[str, Any]]] = {}
+        for item in break_symbols:
+            path = item["path"]
+            qualified = item["qualified_name"]
+            self.symbols.setdefault(path, {})[qualified] = item
+            self.short_names.setdefault(item["name"], []).append(item)
+        self._imports: dict[str, tuple[ParsedImport, ...]] = {}
+
+    def _record(self, path: str) -> dict[str, Any] | None:
+        return self.by_path.get(path)
+
+    def _imports_for(self, record: dict[str, Any]) -> tuple[ParsedImport, ...]:
+        path = record["path"]
+        cached = self._imports.get(path)
+        if cached is not None:
+            return cached
+        parsed: list[ParsedImport] = []
+        for item in record.get("imports_metadata", []):
+            if not isinstance(item, dict) or not item.get("module"):
+                continue
+            parsed.append(ParsedImport(
+                module=str(item["module"]),
+                names=tuple(str(name) for name in item.get("names", [])),
+                alias=item.get("alias"),
+                line=int(item.get("line", 0)),
+                column=int(item.get("column", 0)),
+                kind=str(item.get("kind", "import")),
+                name_aliases={str(k): str(v) for k, v in
+                              (item.get("name_aliases") or {}).items()}))
+        self._imports[path] = tuple(parsed)
+        return self._imports[path]
+
+    def _target(self, record: dict[str, Any],
+                imp: ParsedImport) -> dict[str, Any] | None:
+        return _resolve_import_target(
+            record["path"], record["language"], imp, self.records)
+
+    def _module_by_name(self, language: str, name: str
+                        ) -> dict[str, Any] | None:
+        matches = self.modules_by_name.get((language, name), [])
+        distinct = {item["module_id"]: item for item in matches}
+        if len(distinct) == 1:
+            return next(iter(distinct.values()))
+        return None
+
+    @staticmethod
+    def _symbol_result(record: dict[str, Any],
+                       item: dict[str, Any]) -> dict[str, Any]:
+        return {"kind": "symbol", "path": item["path"],
+                "qualified_name": item["qualified_name"],
+                "node_id": item["node_id"],
+                "symbol_kind": item.get("kind", ""),
+                "record": record}
+
+    @staticmethod
+    def _module_result(record: dict[str, Any]) -> dict[str, Any]:
+        return {"kind": "module", "path": record["path"], "record": record}
+
+    def _symbol_in_path(self, path: str, qualified: str
+                        ) -> dict[str, Any] | None:
+        item = self.symbols.get(path, {}).get(qualified)
+        if item is None:
+            return None
+        record = self._record(path)
+        if record is None:
+            return None
+        return self._symbol_result(record, item)
+
+    def _resolve_exported(self, record: dict[str, Any], name: str,
+                          depth: int = 0,
+                          visited: set[tuple[str, str]] | None = None
+                          ) -> dict[str, Any] | None:
+        if depth > 8 or not name:
+            return None
+        key = (record["path"], name)
+        seen = set() if visited is None else visited
+        if key in seen:
+            return None
+        seen.add(key)
+        direct = self._symbol_in_path(record["path"], name)
+        if direct is not None:
+            return direct
+        language = record["language"]
+        for imp in self._imports_for(record):
+            if imp.kind in {"import", "require"} and not imp.names:
+                if language == "python":
+                    local = imp.alias or imp.module.split(".")[0]
+                else:
+                    local = imp.alias or ""
+                if not local or local != name:
+                    continue
+                target = self._target(record, imp)
+                if target is None:
+                    continue
+                if language == "python" and imp.alias is None \
+                        and "." in imp.module:
+                    root = self._module_by_name(
+                        language, imp.module.split(".")[0])
+                    if root is not None:
+                        return self._module_result(root)
+                return self._module_result(target)
+            for original in imp.names:
+                if original == "*":
+                    target = self._target(record, imp)
+                    if target is None:
+                        continue
+                    if imp.kind in {"reexport", "from"}:
+                        found = self._resolve_exported(
+                            target, name, depth + 1, seen)
+                        if found is not None:
+                            return found
+                    if imp.alias and imp.alias == name and imp.kind in {
+                            "import", "require"}:
+                        return self._module_result(target)
+                    continue
+                local = imp.name_aliases.get(original, original)
+                if len(imp.names) == 1 and imp.alias and \
+                        original not in imp.name_aliases:
+                    local = imp.alias
+                if imp.kind == "reexport":
+                    if local != name:
+                        continue
+                    target = self._target(record, imp)
+                    if target is not None:
+                        found = self._resolve_exported(
+                            target, original, depth + 1, seen)
+                        if found is not None:
+                            return found
+                    continue
+                if local != name:
+                    continue
+                target = self._target(record, imp)
+                if target is None:
+                    continue
+                found = self._resolve_exported(
+                    target, original, depth + 1, seen)
+                if found is not None:
+                    return found
+                if imp.kind == "from" or language == "python":
+                    submodule = self._module_by_name(
+                        language, f"{target['module_name']}.{original}")
+                    if submodule is not None:
+                        return self._module_result(submodule)
+        return None
+
+    def _resolve_local(self, record: dict[str, Any],
+                       name: str) -> dict[str, Any] | None:
+        direct = self._symbol_in_path(record["path"], name)
+        if direct is not None:
+            return direct
+        return self._resolve_exported(record, name)
+
+    def _method_in_class(self, class_result: dict[str, Any],
+                         rest: tuple[str, ...]) -> dict[str, Any] | None:
+        if not rest:
+            return None
+        qualified = f"{class_result['qualified_name']}.{'.'.join(rest)}"
+        return self._symbol_in_path(class_result["path"], qualified)
+
+    def _resolve_attr_path(self, record: dict[str, Any],
+                           parts: tuple[str, ...]) -> dict[str, Any] | None:
+        if not parts:
+            return None
+        base = self._resolve_local(record, parts[0])
+        if base is None:
+            return None
+        if len(parts) == 1:
+            return base
+        if base["kind"] == "symbol":
+            if base.get("symbol_kind") == "class":
+                return self._method_in_class(base, parts[1:])
+            return None
+        return self._resolve_attr_path(base["record"], parts[1:])
+
+    def _resolve_global_bare(self, name: str) -> dict[str, Any]:
+        qualified = [item for table in self.symbols.values()
+                     for key, item in table.items() if key == name]
+        if len(qualified) == 1:
+            return {"status": "resolved", "resolution": "qualified_unique",
+                    "target": qualified[0], "candidates": []}
+        if len(qualified) > 1:
+            return {"status": "ambiguous", "resolution": "ambiguous",
+                    "target": None, "candidates": [
+                        item["node_id"] for item in qualified[:8]],
+                    "reason": "multiple_qualified_candidates"}
+        short = self.short_names.get(name, [])
+        distinct = {item["node_id"]: item for item in short}
+        if len(distinct) == 1:
+            item = next(iter(distinct.values()))
+            return {"status": "resolved", "resolution": "unique_short_name",
+                    "target": item, "candidates": []}
+        if len(distinct) > 1:
+            return {"status": "ambiguous", "resolution": "ambiguous",
+                    "target": None,
+                    "candidates": [item["node_id"]
+                                   for item in list(distinct.values())[:8]],
+                    "reason": "multiple_same_name_symbols"}
+        return {"status": "unresolved", "resolution": "unresolved",
+                "target": None, "candidates": [],
+                "reason": "no_matching_symbol"}
+
+    def _resolve_dotted(self, record: dict[str, Any],
+                        parts: list[str]) -> dict[str, Any]:
+        base = self._resolve_local(record, parts[0])
+        local_symbol = self._symbol_in_path(record["path"], parts[0])
+        if base is not None:
+            if base["kind"] == "symbol":
+                if len(parts) == 1:
+                    resolution = ("local_symbol" if local_symbol is not None
+                                  else "imported_symbol")
+                    return {"status": "resolved", "resolution": resolution,
+                            "target": base, "candidates": []}
+                if base.get("symbol_kind") == "class":
+                    method = self._method_in_class(base, tuple(parts[1:]))
+                    if method is not None:
+                        resolution = ("local_class_method"
+                                      if local_symbol is not None
+                                      else "imported_class_method")
+                        return {"status": "resolved", "resolution": resolution,
+                                "target": method, "candidates": []}
+                    return {"status": "unresolved",
+                            "resolution": "unresolved", "target": None,
+                            "candidates": [], "reason": "method_not_found"}
+                return {"status": "unresolved", "resolution": "unresolved",
+                        "target": None, "candidates": [],
+                        "reason": "receiver_not_a_class"}
+            if base["kind"] == "module":
+                found = self._resolve_attr_path(base["record"], tuple(parts[1:]))
+                if found is not None and found["kind"] == "symbol":
+                    return {"status": "resolved",
+                            "resolution": "imported_module_symbol",
+                            "target": found, "candidates": []}
+                return {"status": "unresolved", "resolution": "unresolved",
+                        "target": None, "candidates": [],
+                        "reason": "module_attribute_not_found"}
+        for imp in self._imports_for(record):
+            if imp.kind not in {"import", "require"}:
+                continue
+            prefix: tuple[str, ...]
+            if imp.alias:
+                prefix = (imp.alias,)
+            elif record["language"] == "python" and imp.kind == "import":
+                prefix = tuple(imp.module.split("."))
+            else:
+                continue
+            if len(parts) <= len(prefix) or \
+                    tuple(parts[:len(prefix)]) != prefix:
+                continue
+            target = self._target(record, imp)
+            if target is None:
+                continue
+            found = self._resolve_attr_path(target, tuple(parts[len(prefix):]))
+            if found is not None and found["kind"] == "symbol":
+                return {"status": "resolved",
+                        "resolution": "imported_module_symbol",
+                        "target": found, "candidates": []}
+        qualified = [item for table in self.symbols.values()
+                     for key, item in table.items()
+                     if key == ".".join(parts)]
+        if len(qualified) == 1:
+            return {"status": "resolved", "resolution": "qualified_unique",
+                    "target": qualified[0], "candidates": []}
+        if len(qualified) > 1:
+            return {"status": "ambiguous", "resolution": "ambiguous",
+                    "target": None,
+                    "candidates": [item["node_id"] for item in qualified[:8]],
+                    "reason": "multiple_qualified_candidates"}
+        return {"status": "unresolved", "resolution": "unresolved",
+                "target": None, "candidates": [],
+                "reason": "unknown_receiver"}
+
+    def resolve_call(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        callee = str(attrs.get("callee") or "").strip()
+        path = str(attrs.get("path") or "")
+        record = self._record(path)
+        if record is None or not callee:
+            return {"status": "unresolved", "resolution": "unresolved",
+                    "target": None, "candidates": [],
+                    "reason": "missing_callsite_context"}
+        owner = str(attrs.get("owner_qualified_name") or "")
+        constructor = _CONSTRUCTOR_CALL_RE.match(callee)
+        if constructor:
+            class_name, rest = constructor.groups()
+            base = self._resolve_local(record, class_name)
+            if base is not None and base["kind"] == "symbol" \
+                    and base.get("symbol_kind") == "class":
+                target = self._method_in_class(base, tuple(rest.split(".")))
+                if target is not None:
+                    return {"status": "resolved",
+                            "resolution": "constructor_class_method",
+                            "target": target, "candidates": []}
+                return {"status": "unresolved", "resolution": "unresolved",
+                        "target": None, "candidates": [],
+                        "reason": "constructor_method_not_found"}
+            return {"status": "unresolved", "resolution": "unresolved",
+                    "target": None, "candidates": [],
+                    "reason": "constructor_receiver_unknown"}
+        parts = [part for part in callee.split(".") if part]
+        if not parts:
+            return {"status": "unresolved", "resolution": "unresolved",
+                    "target": None, "candidates": [],
+                    "reason": "empty_callee"}
+        if parts[0] in {"self", "cls"}:
+            if "." in owner and len(parts) > 1:
+                class_qualified = owner.rsplit(".", 1)[0]
+                target = self._symbol_in_path(
+                    path, f"{class_qualified}.{'.'.join(parts[1:])}")
+                if target is not None:
+                    return {"status": "resolved",
+                            "resolution": ("self_method" if parts[0] == "self"
+                                           else "cls_method"),
+                            "target": target, "candidates": []}
+            return {"status": "unresolved", "resolution": "unresolved",
+                    "target": None, "candidates": [],
+                    "reason": "self_receiver_owner_unknown"}
+        if len(parts) == 1:
+            local_symbol = self._symbol_in_path(path, parts[0])
+            if local_symbol is not None:
+                return {"status": "resolved", "resolution": "local_symbol",
+                        "target": local_symbol, "candidates": []}
+            imported = self._resolve_exported(record, parts[0])
+            if imported is not None and imported["kind"] == "symbol":
+                return {"status": "resolved", "resolution": "imported_symbol",
+                        "target": imported, "candidates": []}
+            if imported is not None:
+                return {"status": "unresolved", "resolution": "unresolved",
+                        "target": None, "candidates": [],
+                        "reason": "module_not_callable"}
+            return self._resolve_global_bare(parts[0])
+        return self._resolve_dotted(record, parts)
+
+
 def graph_context_items(graph: CodeGraphProjection, seed_node_ids: list[str] | tuple[str, ...],
                         limit: int = 40) -> list[ContextItem]:
     """Build ContextItem objects from graph nodes and neighbors for retrieval."""
@@ -1072,7 +1445,8 @@ class CodeGraphIndexer:
         import_records = [
             {"module": imp.module, "names": list(imp.names),
              "alias": imp.alias, "line": imp.line, "column": imp.column,
-             "kind": imp.kind}
+             "kind": imp.kind,
+             "name_aliases": dict(imp.name_aliases)}
             for imp in imports
         ]
         self.graph.upsert_node(
@@ -1102,7 +1476,8 @@ class CodeGraphIndexer:
                 call_id, "callsite", call.callee,
                 {"path": relative, "repository_root": str(root), "content_sha256": digest,
                  "language": language,
-                 "callee": call.callee, "line": call.line, "column": call.column},
+                 "callee": call.callee, "line": call.line, "column": call.column,
+                 "owner_qualified_name": call.owner_qualified_name},
                 source_revision=digest)
             owner_id = qualified_ids.get(call.owner_qualified_name or "", file_id)
             self.graph.add_edge(owner_id, call_id, "contains_call")
@@ -1220,6 +1595,8 @@ class CodeGraphIndexer:
                 "module_name", _module_name_for_path(
                     str(node.attributes.get("path", "")),
                     str(node.attributes.get("language", ""))))),
+            "imports_metadata": list(
+                node.attributes.get("imports_metadata", []) or []),
         } for node in module_nodes]
         with self.graph.store._db:
             self.graph.store._db.execute(
@@ -1241,7 +1618,9 @@ class CodeGraphIndexer:
                     alias=item.get("alias"),
                     line=int(item.get("line", 0)),
                     column=int(item.get("column", 0)),
-                    kind=str(item.get("kind", "import")))
+                    kind=str(item.get("kind", "import")),
+                    name_aliases={str(k): str(v) for k, v in
+                                  (item.get("name_aliases") or {}).items()})
                 target = _resolve_import_target(path, language, imp, records)
                 if target is None:
                     unresolved.append({
@@ -1265,38 +1644,45 @@ class CodeGraphIndexer:
                 "DELETE FROM graph_edges WHERE graph_kind=? AND relation='resolves_to' "
                 "AND source_id LIKE ?",
                 (self.graph.graph_kind, f"code:call:{repo_key}:%"))
-        symbols = [node for node in self.graph.list_nodes()
-                   if node.attributes.get("repository_root") == repo_root
-                   and node.node_type in {"function", "method", "class"}]
-        by_short: dict[str, list[str]] = {}
-        by_qualified: dict[str, list[str]] = {}
-        for symbol in symbols:
-            name = str(symbol.attributes.get("name", symbol.label))
-            qualified = str(symbol.attributes.get("qualified_name", symbol.label))
-            by_short.setdefault(name, []).append(symbol.node_id)
-            by_qualified.setdefault(qualified, []).append(symbol.node_id)
+        symbol_records = [
+            {"node_id": node.node_id,
+             "path": str(node.attributes.get("path", "")),
+             "qualified_name": str(node.attributes.get(
+                 "qualified_name", node.label)),
+             "name": str(node.attributes.get("name", node.label)),
+             "kind": node.node_type}
+            for node in self.graph.list_nodes()
+            if node.attributes.get("repository_root") == repo_root
+            and node.node_type in {"function", "method", "class"}]
+        resolver = _SemanticResolver(records, symbol_records)
         for call in self.graph.list_nodes("callsite"):
             if call.attributes.get("repository_root") != repo_root:
                 continue
-            callee = str(call.attributes.get("callee", "")).strip()
-            if not callee:
-                continue
-            short_name = callee.split(".")[-1]
-            target: str | None = None
-            resolution = ""
-            qualified_matches = by_qualified.get(callee, [])
-            if len(qualified_matches) == 1:
-                target = qualified_matches[0]
-                resolution = "qualified_unique"
-            else:
-                short_matches = by_short.get(short_name, [])
-                if len(short_matches) == 1:
-                    target = short_matches[0]
-                    resolution = "unique_short_name"
-            if target is not None:
-                self.graph.add_edge(call.node_id, target, "resolves_to",
-                                    {"resolution": resolution,
-                                     "conservative": True})
+            outcome = resolver.resolve_call(call.attributes)
+            target = outcome.get("target")
+            status = str(outcome.get("status") or "unresolved")
+            new_attrs = dict(call.attributes)
+            new_attrs["resolution_status"] = status
+            new_attrs["resolution"] = str(
+                outcome.get("resolution") or status)
+            new_attrs["resolution_candidates"] = list(
+                outcome.get("candidates") or [])
+            new_attrs["resolution_reason"] = str(
+                outcome.get("reason") or "")
+            if status == "resolved" and isinstance(target, dict):
+                self.graph.add_edge(
+                    call.node_id, str(target["node_id"]), "resolves_to",
+                    {"resolution": new_attrs["resolution"],
+                     "conservative": True})
+            if any(call.attributes.get(key) != value for key, value in
+                   (("resolution_status", new_attrs["resolution_status"]),
+                    ("resolution", new_attrs["resolution"]),
+                    ("resolution_candidates",
+                     new_attrs["resolution_candidates"]),
+                    ("resolution_reason", new_attrs["resolution_reason"]))):
+                self.graph.upsert_node(
+                    call.node_id, "callsite", call.label, new_attrs,
+                    source_revision=call.source_revision)
 
     def derived_references(self, references: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Mark derived findings/evidence references stale after a re-index.

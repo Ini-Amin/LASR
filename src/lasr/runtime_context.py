@@ -228,8 +228,8 @@ def compile_state_buckets(
         if (bucket, index) in skipped or item_id in selected_ids:
             selected_buckets[bucket].append(entry)
     selected_findings: list[dict[str, Any]] = []
-    for _index, finding, item_id in finding_plans:
-        if item_id is None or item_id in selected_ids:
+    for _index, finding, finding_item_id in finding_plans:
+        if finding_item_id is None or finding_item_id in selected_ids:
             selected_findings.append(finding)
     return selected_buckets, selected_findings, stats
 

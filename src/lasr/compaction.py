@@ -19,7 +19,9 @@ class ExtractiveCompactor:
         if any(item.stale for item in source_items):
             raise ValueError("stale items must be revalidated or excluded before compaction")
         header = "DERIVED DIGEST — summary only; not original evidence. Sources are listed by ID."
-        lines, refs, extra_refs = [header], [], []
+        lines: list[str] = [header]
+        refs: list[str] = []
+        extra_refs: list[str] = []
         remaining = max_chars - len(header) - 1
         ordered = sorted(source_items, key=lambda x: (x.relevance * x.confidence, x.freshness, x.item_id), reverse=True)
         for item in ordered:

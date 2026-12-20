@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import importlib.util
 import re
-from typing import Any, Callable
+from typing import Any, cast, Callable
 from urllib.parse import urljoin, urlsplit
 
 DEFAULT_PROFILES = (
@@ -132,7 +132,7 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
     except Exception as exc:  # pragma: no cover - optional dependency
         raise TransportError(
             "curl_cffi is not installed; install the 'fingerprint' extra") from exc
-    session = curl_requests.Session()
+    session: Any = curl_requests.Session()
     if cookie_jar is not None:
         session.cookies.jar = cookie_jar
     current_method = method.upper()
@@ -155,7 +155,8 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
             if proxy_url:
                 kwargs["proxy"] = proxy_url
             try:
-                response = session.request(current_method, current_url, **kwargs)
+                response = session.request(
+                    cast(Any, current_method), current_url, **kwargs)
             except Exception as exc:
                 raise TransportError(str(exc)) from exc
             try:

@@ -597,7 +597,7 @@ def build_snapshot(store: Any, run_id: str | None = None, *,
                 if key == "final_message" and isinstance(value, str):
                     value = value[:4000]
                 summary_view[key] = value
-    counts = {
+    counts: dict[str, Any] = {
         "events": len(run_events),
         "intents": len(intents),
         "intents_by_state": {},

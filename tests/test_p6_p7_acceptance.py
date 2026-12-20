@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from lasr.engine import HuntConfig, HuntEngine, compact_messages
-from lasr.llm import (LLMResponse, ScriptedProvider, text_response,
+from lasr.llm import (ScriptedProvider, text_response,
                       tool_call_response)
 from lasr.runtime_context import state_graph_context_block
 from lasr.store import EventStore
@@ -267,7 +267,7 @@ def test_engagement_token_budget_stops_run(tmp_path, target_server):
 
 def test_team_approval_gate_blocks_and_approves_writes(tmp_path, target_server):
     blocked_store = EventStore(tmp_path / "blocked.db")
-    blocked = TeamEngine(
+    TeamEngine(
         ScriptedProvider(responses=[
             tool_call_response("write_file", {
                 "path": "notes/a.txt", "content": "blocked"}, call_id="w1"),
@@ -564,3 +564,54 @@ def test_state_bucket_compaction_includes_transitive_dependency_closure():
         broken, [], char_budget=200)
     assert selected_broken["facts"] == []
     assert any("missing dependency" in w for w in broken_stats["warnings"])
+
+def test_task_dag_calibrates_priority_specialist_and_historical_cost():
+    from lasr.reliability import PriceTable
+    from lasr.team import Intent, _RoleStats
+    # Build a TeamEngine with a priced worker model and historical token usage.
+    store = EventStore(__import__("pathlib").Path(
+        __import__("tempfile").mkdtemp()) / "lasr.db")
+    try:
+        from lasr.engine import HuntConfig
+        from lasr.llm import ScriptedProvider, text_response
+        from lasr.team import TeamEngine
+        planner = ScriptedProvider(responses=[text_response("done")],
+                                   model="gpt-4o-mini")
+        worker = ScriptedProvider(responses=[text_response("done")],
+                                  model="gpt-4o-mini")
+        config = HuntConfig(goal="calibrate", target="http://127.0.0.1:9",
+                            workspace=store.path.parent / "ws", mode="team",
+                            reviewer_enabled=False, settlement_enabled=False)
+        engine = TeamEngine(planner, worker, store, config)
+        engine.intents.extend([
+            Intent("done1", "Done one", "i", status="done", attempts=1,
+                   priority=50, specialist="recon"),
+            Intent("done2", "Done two", "i", status="done", attempts=1,
+                   priority=50, specialist="recon"),
+        ])
+        engine._role_stats["worker"] = _RoleStats(
+            model="gpt-4o-mini", llm_calls=4, input_tokens=1000,
+            output_tokens=500)
+        engine.intents.extend([
+            Intent("recon", "Recon", "map surface", priority=50,
+                   specialist="recon"),
+            Intent("inject", "Injection", "test sql injection", priority=50,
+                   specialist="injection", estimated_cost=99.0),
+        ])
+        dag = engine._task_dag()
+        recon = dag.nodes["recon"]
+        inject = dag.nodes["inject"]
+        # Raw priority 50 is not copied as expected value; specialist raises it.
+        assert 0.0 < recon.expected_value < 2.0
+        assert inject.expected_value >= recon.expected_value
+        price = PriceTable.from_mapping({"models": {"gpt-4o-mini": {
+            "input_per_million": 100.0, "output_per_million": 200.0}}})
+        engine.prices = price
+        dag = engine._task_dag()
+        recon = dag.nodes["recon"]
+        inject = dag.nodes["inject"]
+        expected_cost = price.cost("gpt-4o-mini", 500, 250)[0]
+        assert inject.estimated_cost == pytest.approx(expected_cost, rel=0.1)
+        assert inject.estimated_cost < 99.0
+    finally:
+        store.close()

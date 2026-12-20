@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import unquote, urlsplit
 
 from .models import ContextItem
 from .retrieval import BM25Index
@@ -50,6 +51,32 @@ def is_pinned_version(version: str) -> bool:
 
 def default_source_index_path() -> Path:
     return Path(__file__).resolve().parent / "data" / "source_index.json"
+
+def bundled_source_path(source_url: str) -> Path | None:
+    """Map a pinned raw GitHub pack URL to its local bundled file, if present."""
+    try:
+        parsed = urlsplit(str(source_url or ""))
+    except ValueError:
+        return None
+    if (parsed.hostname or "").lower() != "raw.githubusercontent.com":
+        return None
+    parts = [unquote(part) for part in parsed.path.split("/") if part]
+    try:
+        marker = next(i for i in range(len(parts) - 1)
+                      if parts[i] == "src" and parts[i + 1] == "lasr")
+    except StopIteration:
+        return None
+    relative = parts[marker + 2:]
+    if relative[:2] != ["data", "packs"] or len(relative) < 3:
+        return None
+    if any(part in {"", ".", ".."} for part in relative):
+        return None
+    package_dir = Path(__file__).resolve().parent
+    packs_root = (package_dir / "data" / "packs").resolve()
+    candidate = package_dir.joinpath(*relative).resolve()
+    if not candidate.is_relative_to(packs_root) or not candidate.is_file():
+        return None
+    return candidate
 
 
 class SourceError(ValueError):
@@ -365,9 +392,8 @@ def knowledge_utilization(store: Any, run_id: str | None = None) -> dict[str, An
         "knowledge.hash_mismatch", "hunt.finding",
         "hunt.finding_upgraded",
     )
-    rows = store._db.execute(
-        "SELECT event_type, payload_json FROM events WHERE event_type IN "
-        "(?,?,?,?,?) ORDER BY seq", event_types).fetchall()
+    rows = [(event.event_type, event.payload)
+            for event in store.events_by_type(event_types)]
     selected: set[str] = set()
     fetched: set[str] = set()
     routes_selected = sources_fetched = chunks_returned = total_chunks = 0
@@ -375,11 +401,7 @@ def knowledge_utilization(store: Any, run_id: str | None = None) -> dict[str, An
     fetched_refs: dict[str, str] = {}
     finding_refs: dict[str, set[str]] = {}
     finding_status: dict[str, str] = {}
-    for event_type, raw_payload in rows:
-        try:
-            payload = json.loads(raw_payload)
-        except (TypeError, ValueError):
-            continue
+    for event_type, payload in rows:
         if not isinstance(payload, dict):
             continue
         if run_id and payload.get("run_id") != run_id:

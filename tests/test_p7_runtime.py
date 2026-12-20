@@ -286,3 +286,64 @@ def test_disposable_writes_flag_routes_write_file_through_guard(tmp_path,
     assert result["path"] == "notes/a.txt"
     assert (tmp_path / "ws" / "notes" / "a.txt").read_text() == "hi"
     store.close()
+
+def test_duplicate_read_cache_invalidated_by_write_and_shell(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    workspace = tmp_path / "ws"
+    workspace.mkdir(parents=True)
+    (workspace / "a.txt").write_text("old", encoding="utf-8")
+    tools = ToolExecutor(store=store, run_id="run-inv", workspace=workspace,
+                         scope=HuntScope.build("127.0.0.1"),
+                         approval_mode="allow")
+    first = tools.execute("read_file", {"path": "a.txt"})
+    assert first["content"] == "old"
+    duplicate = tools.execute("read_file", {"path": "a.txt"})
+    assert duplicate.get("duplicate_suppressed") is True
+    written = tools.execute("write_file", {"path": "a.txt", "content": "new"})
+    assert written.get("error") is None
+    after_write = tools.execute("read_file", {"path": "a.txt"})
+    assert after_write.get("duplicate_suppressed") is not True
+    assert after_write["content"] == "new"
+    # Shell side effects also invalidate cached reads.
+    shell = tools.execute("shell", {
+        "command": "python3 -c \"open('a.txt','w').write('shell-new')\""})
+    assert shell.get("error") is None
+    after_shell = tools.execute("read_file", {"path": "a.txt"})
+    assert after_shell.get("duplicate_suppressed") is not True
+    assert after_shell["content"] == "shell-new"
+    store.close()
+
+def test_duplicate_search_trace_cache_invalidated_when_event_seq_changes(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    workspace = tmp_path / "ws"
+    tools = ToolExecutor(store=store, run_id="run-trace", workspace=workspace,
+                         scope=HuntScope.build("127.0.0.1"),
+                         approval_mode="allow")
+    tools.execute("add_note", {"text": "first-marker"})
+    first = tools.execute("search_trace", {"query": "marker"})
+    assert first.get("duplicate_suppressed") is not True
+    assert "first-marker" in str(first)
+    tools.execute("add_note", {"text": "second-marker"})
+    second = tools.execute("search_trace", {"query": "marker"})
+    assert second.get("duplicate_suppressed") is not True
+    assert "second-marker" in str(second)
+    store.close()
+
+def test_capability_registry_invokes_registered_handler(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    tools = ToolExecutor(store=store, run_id="run-handler",
+                         workspace=tmp_path / "ws",
+                         scope=HuntScope.build("127.0.0.1"),
+                         approval_mode="allow")
+    registry = CapabilityRegistry(tools)
+    seen = []
+    registry.register(CapabilitySpec(
+        "custom_cap", "custom capability", requires_policy=True,
+        handler=lambda arguments, context: (seen.append((arguments, context))
+                                            or {"handled": True,
+                                                "arguments": arguments})))
+    result = registry.invoke("custom_cap", {"x": 1},
+                             context={"role": "tester"})
+    assert result == {"handled": True, "arguments": {"x": 1}}
+    assert seen == [({"x": 1}, {"role": "tester"})]
+    store.close()

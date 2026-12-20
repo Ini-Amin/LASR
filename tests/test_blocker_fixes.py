@@ -3,7 +3,6 @@ live status, counterdeception slice. Hermetic, scripted providers only."""
 from __future__ import annotations
 
 import json
-import os
 
 from lasr.engine import HuntConfig, HuntEngine
 from lasr.llm import ScriptedProvider, text_response, tool_call_response

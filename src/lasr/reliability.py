@@ -13,7 +13,7 @@ import os
 import shutil
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -229,6 +229,14 @@ class UsageTracker:
     def begin(self, provider: Any, messages: Any, tools: Any = None) -> str:
         model = getattr(provider, "model", "") or "unknown"
         provider_name = getattr(provider, "name", "llm") or "llm"
+        if self.max_cost_usd is not None:
+            price, priced = self.prices.price_for(str(model))
+            if price is None or not priced:
+                self.budget_exceeded = True
+                raise BudgetExceeded(
+                    f"unpriced model {model!r} cannot be enforced under "
+                    f"max_cost_usd={self.max_cost_usd}; configure a price "
+                    f"entry via --prices-file or LASR_PRICES_FILE")
         est_input = estimate_input_tokens(messages, tools,
                                           tokenizer=self.tokenizer)
         est_cost, _priced = self.prices.cost(
@@ -316,7 +324,7 @@ class UsageTracker:
             model_bucket["calls"] += 1
             model_bucket["cost_usd"] += cost
             if self.max_cost_usd is not None \
-                    and self.cost_usd > self.max_cost_usd + 1e-12:
+                    and (not priced or self.cost_usd > self.max_cost_usd + 1e-12):
                 self.over_budget = True
         return {"cost_usd": cost, "priced": priced, "model": model,
                 "usage_row": row}

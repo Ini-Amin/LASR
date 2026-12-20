@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 from urllib.parse import parse_qsl, urlsplit
 
-from .coverage import TEST_CLASSES, classify_intent, classify_text
+from .coverage import TEST_CLASSES, classify_intent
 from .secret_hygiene import redact_value
 
 SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -333,9 +333,9 @@ class SkillLibrary:
                 raise SkillError(f"skills directory does not exist: {directory}")
             library.load_directory(directory)
             return library
-        directory = _default_skills_dir()
-        if directory is not None and directory.is_dir():
-            library.load_directory(directory)
+        default_directory = _default_skills_dir()
+        if default_directory is not None and default_directory.is_dir():
+            library.load_directory(default_directory)
         return library
 
     def load_directory(self, directory: str | Path) -> None:
@@ -535,7 +535,8 @@ def _sha256(data: bytes) -> str:
 ALL_TOOL_NAMES = ("http_request", "shell", "read_file", "write_file",
                   "record_finding", "add_note", "browser", "execute_code",
                   "search_trace", "trace_search", "fetch_source",
-                  "search_packs", "read_pack")
+                  "search_packs", "read_pack", "save_script", "run_script",
+                  "list_scripts")
 WRITE_BACK_TOOLS = {"record_finding", "add_note", "search_trace", "trace_search"}
 
 @dataclass(frozen=True)
@@ -949,15 +950,15 @@ def search_trace(store: Any, query: str = "", *, run_id: str = "",
         score *= _TRACE_KIND_WEIGHTS.get(doc["kind"], 1.0)
         scored.append((score, doc))
     scored.sort(key=lambda pair: (-pair[0], -pair[1]["seq"]))
-    selected = scored[:limit]
+    selected_pairs = scored[:limit]
     matches = [{
         "seq": doc["seq"], "event_type": doc["event_type"],
         "kind": doc["kind"], "tool": doc["tool"],
         "intent_id": doc["intent_id"], "role": doc["role"],
         "evidence_sha256": doc["evidence_sha256"],
-        "score": round(score, 4),
+        "score": round(pair_score, 4),
         "snippet": _snippet(doc["text"], query_terms, max_snippet),
-    } for score, doc in selected]
+    } for pair_score, doc in selected_pairs]
     return {"query": query, "matches": matches, "count": len(matches),
             "truncated": len(scored) > limit, "total": len(scored)}
 

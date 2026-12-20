@@ -347,3 +347,16 @@ print('hits', hits)
     codemode_chars = len(tool_result_for_context(out, 4_000))
     assert codemode_chars <= baseline_chars * 0.2, (
         f"baseline {baseline_chars} chars vs codemode {codemode_chars}")
+
+def test_check_script_rejects_getattr_and_delattr_reflection():
+    from lasr.codemode_child import check_script
+    assert check_script("getattr((), '__class__')") == "name_not_allowed: getattr"
+    assert check_script("delattr((), 'x')") == "name_not_allowed: delattr"
+
+def test_codemode_rejects_getattr_escape(tmp_path, lab):
+    executor, _ = make_executor(tmp_path, lab)
+    out = executor.execute("execute_code", {
+        "code": "print(getattr((), '__class__'))"}, CTX)
+    assert out["status"] == "rejected"
+    assert "getattr" in out["error"]
+    assert out["stdout"] == ""

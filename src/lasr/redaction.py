@@ -114,13 +114,13 @@ def _redact_final_value(value: Any) -> tuple[Any, int]:
                 count += added
         return result, count
     if isinstance(value, (list, tuple)):
-        result = []
+        redacted_items: list[Any] = []
         count = 0
         for item in value:
             redacted, added = _redact_final_value(item)
-            result.append(redacted)
+            redacted_items.append(redacted)
             count += added
-        return result, count
+        return redacted_items, count
     if isinstance(value, str):
         return _redact_text(value)
     if value is None or isinstance(value, (bool, int, float)):

@@ -859,7 +859,7 @@ def _make_signal(*, engagement_id: str, target_id: str, observation_ids: list[st
                  evidence_quality: float, freshness: float, correlation_key: str,
                  evidence_refs: list[str], pack_digest: str, explanation_code: str,
                  specificity: str, explanation: str = "") -> DeceptionSignal:
-    body = {
+    body: dict[str, Any] = {
         "engagement_id": engagement_id,
         "target_id": target_id,
         "observation_ids": sorted(observation_ids),
@@ -1214,21 +1214,14 @@ class TTDAEngine:
         return self.store.append(event_type, payload, idempotency_key=idempotency_key)
 
     def _iter_events(self, event_type: str) -> list[Any]:
-        rows = self.store._db.execute(
-            "SELECT seq,event_id,event_type,created_at,payload_json,previous_hash,"
-            "event_hash,idempotency_key FROM events WHERE event_type=? ORDER BY seq",
-            (event_type,)).fetchall()
-        events = []
-        for row in rows:
-            events.append({
-                "seq": int(row["seq"]),
-                "event_id": row["event_id"],
-                "event_type": row["event_type"],
-                "created_at": row["created_at"],
-                "payload": json.loads(row["payload_json"]),
-                "idempotency_key": row["idempotency_key"],
-            })
-        return events
+        return [{
+            "seq": int(event.seq),
+            "event_id": event.event_id,
+            "event_type": event.event_type,
+            "created_at": event.created_at,
+            "payload": event.payload,
+            "idempotency_key": event.idempotency_key,
+        } for event in self.store.events_by_type(event_type)]
 
     def _record_observations(self, observations: list[TargetObservation]
                              ) -> tuple[list[dict[str, Any]], list[int]]:

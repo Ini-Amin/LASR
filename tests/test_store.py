@@ -3,7 +3,7 @@ from lasr.store import EventStore
 
 def test_evidence_provenance_is_recorded_and_schema_versioned(tmp_path):
     store = EventStore(tmp_path / "provenance.db")
-    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 3
     digest = store.put_evidence(
         b"HTTP/1.1 200 OK", "text/plain", run_id="run-1",
         tool="http_request", tool_call_id="call-7")
@@ -30,7 +30,7 @@ def test_legacy_store_is_migrated_with_evidence_provenance_table(tmp_path):
     db.commit()
     db.close()
     store = EventStore(path)
-    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 3
     columns = [row["name"] for row in
                store._db.execute("PRAGMA table_info(evidence_provenance)")]
     assert columns == ["id", "sha256", "run_id", "tool", "tool_call_id",
@@ -106,3 +106,61 @@ def test_legacy_graph_schema_is_migrated_before_kind_indexes(tmp_path):
     assert "graph_kind" in node_columns
     assert "graph_kind" in edge_columns
     store.close()
+
+class _TrackingLock:
+    def __init__(self):
+        import threading
+        self._inner = threading.RLock()
+        self.depth = 0
+        self.acquires = 0
+
+    def __enter__(self):
+        self._inner.acquire()
+        self.depth += 1
+        self.acquires += 1
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.depth -= 1
+        self._inner.release()
+        return False
+
+class _LockedDB:
+    def __init__(self, inner, lock):
+        self._inner = inner
+        self._lock = lock
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def execute(self, *args, **kwargs):
+        if self._lock.depth <= 0:
+            raise AssertionError("sqlite execute outside store lock")
+        return self._inner.execute(*args, **kwargs)
+
+
+def test_store_read_queries_hold_lock_and_public_event_api(tmp_path):
+    from lasr.gate import HostRegistry
+    from lasr.knowledge import knowledge_utilization
+    from lasr.ttda import TTDAEngine
+
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        store.append("trust.assessment.created", {"engagement_id": "e",
+                                                  "target_id": "t"})
+        store.append("scope.host_discovered", {"host": "a.example"})
+        lock = _TrackingLock()
+        store._lock = lock
+        store._db = _LockedDB(store._db, lock)
+
+        assert store.get_event(1) is not None
+        assert store.latest_event_position()[0] == 2
+        assert store.verify_chain()[0] is True
+        registry = HostRegistry(store)
+        assert "a.example" in registry.discovered_hosts()
+        engine = TTDAEngine(store)
+        assert engine._iter_events("scope.host_discovered")
+        util = knowledge_utilization(store)
+        assert isinstance(util, dict)
+    finally:
+        store.close()

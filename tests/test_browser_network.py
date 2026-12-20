@@ -96,6 +96,139 @@ def _tool(tmp_path, backend):
     return tool, store
 
 
+def test_camoufox_backend_passes_configured_proxy_to_launch(tmp_path, monkeypatch):
+    from camoufox import sync_api
+
+    captured: list[dict] = []
+
+    class _Ctx:
+        def set_extra_http_headers(self, headers):
+            self.headers = headers
+
+        def route(self, pattern, handler):
+            self.route_handler = handler
+
+        def close(self):
+            pass
+
+    class _FakeCamoufox:
+        def __init__(self, **kwargs):
+            captured.append(kwargs)
+            self.ctx = _Ctx()
+
+        def __enter__(self):
+            return self.ctx
+
+        def __exit__(self, *args):
+            return None
+
+    monkeypatch.setattr(sync_api, "Camoufox", _FakeCamoufox)
+    scope = HuntScope.build("https://example.test")
+
+    proxied = CamoufoxBackend(proxy_url="http://127.0.0.1:43210")
+    proxied.start(scope, ("X-Bug-Bounty", "Ini-Amin"), tmp_path / "ws1")
+    proxied.close()
+
+    direct = CamoufoxBackend()
+    direct.start(scope, ("X-Bug-Bounty", "Ini-Amin"), tmp_path / "ws2")
+    direct.close()
+
+    assert captured[0]["proxy"] == {"server": "http://127.0.0.1:43210"}
+    assert "proxy" not in captured[1]
+
+def test_browser_tool_proxy_url_reaches_default_backend_factory(tmp_path, monkeypatch):
+    import lasr.browser as browser_module
+
+    seen: list[str | None] = []
+
+    class _RecordingBackend:
+        def __init__(self, **kwargs):
+            seen.append(kwargs.get("proxy_url"))
+
+    monkeypatch.setattr(browser_module, "CamoufoxBackend", _RecordingBackend)
+    tool = BrowserTool(store=None, run_id="r", workspace=tmp_path / "ws",
+                       scope=HuntScope.build("https://example.test"),
+                       proxy_url="http://127.0.0.1:9999")
+    backend = tool._factory()  # noqa: SLF001 - factory wiring check
+    assert seen == ["http://127.0.0.1:9999"]
+    assert isinstance(backend, _RecordingBackend)
+
+def test_team_record_proxy_wires_browser_proxy_url(tmp_path):
+    from lasr.engine import HuntConfig
+    from lasr.llm import ScriptedProvider, text_response
+    from lasr.store import EventStore
+    from lasr.team import TeamEngine
+
+    store = EventStore(tmp_path / "lasr.db")
+    planner = ScriptedProvider([text_response("done")], model="m")
+    worker = ScriptedProvider([text_response("done")], model="m")
+    config = HuntConfig(goal="proxy browser", target="http://127.0.0.1:9",
+                        workspace=tmp_path / "ws", mode="team",
+                        record_proxy=True, reviewer_enabled=False)
+    engine = TeamEngine(planner, worker, store, config)
+    try:
+        assert engine.proxy is not None
+        assert engine.browser.proxy_url == engine.proxy.url
+    finally:
+        engine.proxy.close()
+        store.close()
+
+def test_camoufox_backend_route_guard_blocks_private_resolution(tmp_path, monkeypatch):
+    from camoufox import sync_api
+    from lasr.network_guard import NetworkGuard
+
+    handlers: list = []
+
+    class _Ctx:
+        def set_extra_http_headers(self, headers):
+            pass
+
+        def route(self, pattern, handler):
+            handlers.append(handler)
+
+        def close(self):
+            pass
+
+    class _FakeCamoufox:
+        def __init__(self, **kwargs):
+            self.ctx = _Ctx()
+
+        def __enter__(self):
+            return self.ctx
+
+        def __exit__(self, *args):
+            return None
+
+    class _Reply:
+        is_navigation_request = staticmethod(lambda: True)
+        frame = type("Frame", (), {"parent_frame": None})()
+        url = "https://allowed.example/secret"
+
+    class _Route:
+        def __init__(self):
+            self.request = _Reply()
+            self.aborted = False
+            self.continued = False
+
+        def abort(self):
+            self.aborted = True
+
+        def continue_(self):
+            self.continued = True
+
+    monkeypatch.setattr(sync_api, "Camoufox", _FakeCamoufox)
+    backend = CamoufoxBackend(
+        network_guard=NetworkGuard(
+            resolver=lambda _h, _p: ["10.0.0.5"]))
+    backend.start(HuntScope.build("https://allowed.example"),
+                  ("X-Bug-Bounty", "Ini-Amin"), tmp_path / "ws")
+    try:
+        route = _Route()
+        handlers[0](route)
+        assert route.aborted and not route.continued
+    finally:
+        backend.close()
+
 def test_browser_tool_records_bounded_redacted_network_evidence(tmp_path, monkeypatch):
     monkeypatch.setenv("LASR_TEST_API_TOKEN", "supersecretvalue")
     records = []

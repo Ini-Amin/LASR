@@ -217,7 +217,7 @@ class IdentityJar:
                 "discard": cookie.discard,
                 "comment": cookie.comment,
                 "comment_url": cookie.comment_url,
-                "rest": dict(cookie._rest),  # noqa: SLF001 - stdlib cookie storage
+                "rest": dict(getattr(cookie, "_rest", {})),
                 "rfc2109": cookie.rfc2109,
             } for cookie in jar]
         self.jar_path.parent.mkdir(parents=True, exist_ok=True)

@@ -7,9 +7,9 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from . import __version__
-from .benchmark import benchmark_json
 from .budget import BudgetLedger
 from .context import ContextCompiler
 from .dashboard import ControlPlane, serve_dashboard
@@ -869,11 +869,15 @@ def _cmd_skills(args: argparse.Namespace) -> None:
         print("Skills:")
         for name in skills.names():
             skill = skills.get(name)
+            if skill is None:
+                continue
             classes = ",".join(skill.classes) or "-"
             print(f"  {name}: {skill.title} [{skill.source}] classes={classes}")
         print("Specialists:")
         for name in specialists.names():
             specialist = specialists.get(name)
+            if specialist is None:
+                continue
             linked = ",".join(specialist.skills) or "-"
             print(f"  {name}: {specialist.title} [{specialist.source}] skills={linked}")
         return
@@ -1213,6 +1217,27 @@ def main() -> None:
     evaluate.add_argument("--k", type=int, default=3, help="top-k for retrieval metrics")
     evaluate.add_argument("--out", help="write the JSON report to this path")
 
+    sec_ace = sub.add_parser(
+        "sec-ace",
+        help="export the offline Sec-ACE adapter surface and summarize local "
+             "retrieval traces or operator-supplied defensive results "
+             "(no official Sec-ACE harness or score)")
+    sec_ace_sub = sec_ace.add_subparsers(dest="sec_ace_command", required=True)
+    sec_ace_surface = sec_ace_sub.add_parser(
+        "surface", help="export the knowledge_retrieve schema and worker tools")
+    sec_ace_surface.add_argument("--codemode", action="store_true",
+                                 help="export the codemode worker schema list")
+    sec_ace_surface.add_argument("--out", help="write the JSON manifest to this path")
+    sec_ace_report = sec_ace_sub.add_parser(
+        "report", help="summarize retrieval trace utilization and defensive "
+                       "grader results offline")
+    sec_ace_report.add_argument("--db", help="SQLite event database path")
+    sec_ace_report.add_argument("--run-id", help="filter trace metrics to one run")
+    sec_ace_report.add_argument(
+        "--defensive-results",
+        help="JSON file with family, planned case IDs and graded results")
+    sec_ace_report.add_argument("--out", help="write the JSON report to this path")
+
     records = sub.add_parser("benchmark-records",
                              help="verify or list local benchmark record files")
     rsub = records.add_subparsers(dest="records_command", required=True)
@@ -1339,6 +1364,46 @@ def main() -> None:
         if args.out:
             Path(args.out).write_text(payload + "\n", encoding="utf-8")
         print(payload)
+    elif args.command == "sec-ace":
+        from .defensive_results import summarize_defensive_payload
+        from .sec_ace_adapter import (adapter_surface_manifest,
+                                      retrieval_utilization_summary)
+        if args.sec_ace_command == "surface":
+            sec_ace_payload: dict[str, Any] = adapter_surface_manifest(
+                codemode=args.codemode)
+        else:
+            if not args.db and not args.defensive_results:
+                print("lasr sec-ace report: pass --db and/or "
+                      "--defensive-results", file=sys.stderr)
+                raise SystemExit(2)
+            sec_ace_payload = {
+                "schema_version": 1,
+                "official_harness_vendored": False,
+                "official_score_claimed": False,
+                "note": ("Offline Sec-ACE adapter summary from local traces "
+                         "and operator-supplied defensive results; no "
+                         "official Sec-ACE harness or score is involved."),
+            }
+            try:
+                if args.db:
+                    store = EventStore(args.db)
+                    try:
+                        sec_ace_payload["retrieval_utilization"] = (
+                            retrieval_utilization_summary(store, args.run_id))
+                    finally:
+                        store.close()
+                if args.defensive_results:
+                    raw = json.loads(Path(args.defensive_results).read_text(
+                        encoding="utf-8"))
+                    sec_ace_payload["defensive_summary"] = (
+                        summarize_defensive_payload(raw))
+            except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+                print(f"lasr sec-ace report: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+        rendered = json.dumps(sec_ace_payload, indent=2, sort_keys=True)
+        if args.out:
+            Path(args.out).write_text(rendered + "\n", encoding="utf-8")
+        print(rendered)
     elif args.command == "benchmark-records":
         from .benchmark_records import load_records, verify_records
         if args.records_command == "verify":
@@ -1556,6 +1621,7 @@ def main() -> None:
             fallback_provider = (_provider_from_spec(fallback_spec, args.llm_timeout)
                                  if fallback_spec is not None else None)
             store = EventStore(args.db)
+            summary: Any = None
             try:
                 if args.mode == "single":
                     spec = resolve_provider_for_role("worker", args)

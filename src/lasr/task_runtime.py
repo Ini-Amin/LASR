@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -447,11 +447,11 @@ class CapabilityRegistry:
                context: Mapping[str, Any] | None = None) -> Any:
         spec = self.get(name)
         payload = dict(arguments or {})
+        call_context = dict(context or {})
         if spec.handler is not None:
-            return self.executor.execute(
-                spec.tool or name, payload, dict(context or {}))
+            return spec.handler(payload, call_context)
         return self.executor.execute(
-            spec.tool or name, payload, dict(context or {}))
+            spec.tool or name, payload, call_context)
 
 
 class PatchValidationError(ValueError):
@@ -625,6 +625,33 @@ class DuplicateActionCache:
         self._items: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
         self.suppressed = 0
+        self._last_event_seq: int | None = None
+
+    def invalidate_tool(self, tool: str) -> int:
+        prefix = str(tool) + "\x00"
+        with self._lock:
+            keys = [key for key in self._items if key.startswith(prefix)]
+            for key in keys:
+                del self._items[key]
+            return len(keys)
+
+    def invalidate_search_trace_if_event_seq_changed(self, event_seq: int) -> int:
+        event_seq = int(event_seq)
+        with self._lock:
+            previous = self._last_event_seq
+            self._last_event_seq = event_seq
+            if previous is None or previous == event_seq:
+                return 0
+            keys = [key for key in self._items
+                    if key.startswith("search_trace\x00")
+                    or key.startswith("trace_search\x00")]
+            for key in keys:
+                del self._items[key]
+            return len(keys)
+
+    def note_search_trace_event_position(self, event_seq: int) -> None:
+        with self._lock:
+            self._last_event_seq = int(event_seq)
 
     def lookup(self, tool: str, arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         if tool not in DEDUPLICABLE_TOOLS:

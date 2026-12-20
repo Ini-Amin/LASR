@@ -171,7 +171,7 @@ def reconcile_waf_evidence(run: dict[str, Any],
         else:
             reason = "inconclusive_user_agent_and_no_match"
 
-        if event_source == source and rid in approved:
+        if rid is not None and event_source == source and rid in approved:
             reasons[rid] = reason
         counts[verdict] += 1
         rows.append({
@@ -182,7 +182,7 @@ def reconcile_waf_evidence(run: dict[str, Any],
     unresolved_requests: list[dict[str, Any]] = []
     for number, request in enumerate(requests, 1):
         rid = _identifier(request.get("request_id"))
-        if rid in approved and reasons.get(rid) == "request_match":
+        if rid is not None and rid in approved and reasons.get(rid) == "request_match":
             continue
         if rid is None:
             reason = "missing_request_id"

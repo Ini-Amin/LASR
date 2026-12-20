@@ -1,4 +1,7 @@
-from lasr.tokenizers import CallableTokenizer, CharacterHeuristicTokenizer
+import pytest
+
+from lasr.tokenizers import (CallableTokenizer, CharacterHeuristicTokenizer,
+                             resolve_tokenizer, tokenizer_info)
 
 
 def test_character_tokenizer_is_explicitly_approximate():
@@ -12,9 +15,6 @@ def test_callable_tokenizer_is_exact_and_validates_output():
     assert tokenizer.exact is True
     assert tokenizer.count("one two three") == 3
 
-import pytest
-
-from lasr.tokenizers import resolve_tokenizer, tokenizer_info
 
 
 def test_resolve_tokenizer_default_and_invalid_specs():

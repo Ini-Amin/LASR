@@ -123,6 +123,34 @@ def test_usage_tracker_settles_cost_and_enforces_budget(tmp_path):
     store.close()
 
 
+def test_usage_tracker_unpriced_model_fails_closed_only_with_usd_budget(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    ledger = BudgetLedger(store)
+    prices = PriceTable(models={})
+    provider = ScriptedProvider(model="mystery-model")
+
+    budgeted = UsageTracker(ledger, "run-budgeted", prices,
+                            max_cost_usd=0.01, store=store)
+    with pytest.raises(BudgetExceeded, match="unpriced"):
+        budgeted.begin(provider, [{"role": "user", "content": "hi"}], None)
+    assert budgeted.budget_exceeded is True
+    assert budgeted.calls == 0
+    assert store._db.execute(
+        "SELECT COUNT(*) FROM budget_reservations WHERE objective_id='run-budgeted'"
+    ).fetchone()[0] == 0
+
+    unbudgeted = UsageTracker(ledger, "run-open", prices, store=store)
+    reservation = unbudgeted.begin(provider, [{"role": "user", "content": "hi"}], None)
+    response = LLMResponse(content="ok", input_tokens=100, output_tokens=20,
+                           model="mystery-model")
+    settled = unbudgeted.settle(reservation, provider=provider, response=response,
+                                role="single")
+    assert settled["priced"] is False and settled["cost_usd"] == 0.0
+    summary = unbudgeted.summary()
+    assert summary["unpriced_calls"] == 1 and summary["cost_usd"] == 0.0
+    assert summary["over_budget"] is False
+    store.close()
+
 def test_usage_tracking_provider_releases_reservation_on_failure(tmp_path):
     store = EventStore(tmp_path / "lasr.db")
     ledger = BudgetLedger(store)

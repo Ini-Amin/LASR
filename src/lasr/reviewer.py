@@ -282,7 +282,7 @@ class FalsificationReviewer:
                 if verdict != "uphold" and not reasons:
                     reasons = [f"reviewer verdict {verdict} without stated reason"]
                 try:
-                    confidence = float(item.get("confidence"))
+                    confidence = float(item.get("confidence") or 0.0)
                 except (TypeError, ValueError):
                     confidence = 0.0
                 confidence = max(0.0, min(1.0, confidence))

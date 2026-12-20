@@ -18,12 +18,13 @@ import time
 import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from .runtime_security import NeverList
 from .secret_hygiene import redact_secrets
+from .network_guard import (NetworkGuard, connect_pinned_addresses,
+                            pinned_connection_class)
 from .url_policy import strict_url_allowed
 
 SENSITIVE_HEADERS = frozenset({
@@ -180,7 +181,8 @@ class RecordingProxy:
                  never_list: NeverList | None = None,
                  host: str = "127.0.0.1", port: int = 0,
                  max_body_bytes: int = 1_000_000, timeout: float = 30.0,
-                 max_tunnel_bytes: int = 10_000_000):
+                 max_tunnel_bytes: int = 10_000_000,
+                 network_guard: Any = None):
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("recording proxy binds loopback only (127.0.0.1, localhost, or ::1)")
         if int(port) < 0 or int(port) > 65535:
@@ -198,6 +200,13 @@ class RecordingProxy:
         self.max_body_bytes = int(max_body_bytes)
         self.timeout = float(timeout)
         self.max_tunnel_bytes = int(max_tunnel_bytes)
+        if network_guard is None:
+            import os
+            allow_private = os.environ.get(
+                "LASR_ALLOW_PRIVATE_NETWORKS", "").strip().lower() in {
+                    "1", "true", "yes", "on"}
+            network_guard = NetworkGuard(allow_private=allow_private)
+        self.network_guard = network_guard
         self.recorder = TrafficRecorder(store, run_id, max_body_bytes=self.max_body_bytes)
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
@@ -244,6 +253,14 @@ class RecordingProxy:
         self.close()
 
     # -- request handling -------------------------------------------------
+    def _resolve_guard(self, host: str, port: int | None) -> tuple[str, list[str]]:
+        guard = self.network_guard
+        if guard is None:
+            return "", []
+        allowed, reason, addresses = guard.resolve_checked(
+            host, port, scope=self.scope)
+        return ("" if allowed else reason), (addresses if allowed else [])
+
     def _allowed(self, url: str) -> tuple[bool, str, Any]:
         ok, reason, parsed = strict_url_allowed(self.scope, url)
         if not ok and parsed is not None and self.host_registry is not None \
@@ -337,6 +354,22 @@ class RecordingProxy:
                             {"error": error, "reason": reason, "url": raw_url})
             return
         assert parsed is not None
+        try:
+            guard_port = parsed.port or (
+                443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            guard_port = None
+        blocked_reason, pinned_addresses = self._resolve_guard(
+            parsed.host, guard_port)
+        if blocked_reason:
+            self.recorder.record_denied(
+                request_id=request_id, method=handler.command, url=raw_url,
+                host=parsed.host, reason=blocked_reason,
+                error=blocked_reason)
+            self._send_json(handler, 403, {
+                "error": blocked_reason, "reason": blocked_reason,
+                "url": raw_url})
+            return
         if self.never_list is not None:
             violation = self.never_list.check_host(parsed.host)
             if violation is not None:
@@ -372,13 +405,20 @@ class RecordingProxy:
             headers["Content-Length"] = str(len(body))
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         target = parsed.path + (("?" + parsed.query) if parsed.query else "")
-        connection: http.client.HTTPConnection
+        connection_cls: Any
         if parsed.scheme == "https":
-            connection = http.client.HTTPSConnection(
-                parsed.host, port, timeout=self.timeout,
-                context=ssl.create_default_context())
+            connection_cls = http.client.HTTPSConnection
+            conn_kwargs: dict[str, Any] = {
+                "context": ssl.create_default_context()}
         else:
-            connection = http.client.HTTPConnection(parsed.host, port, timeout=self.timeout)
+            connection_cls = http.client.HTTPConnection
+            conn_kwargs = {}
+        if pinned_addresses:
+            connection_cls = pinned_connection_class(
+                connection_cls, self.network_guard or NetworkGuard(),
+                self.scope, addresses=pinned_addresses)
+        connection = connection_cls(
+            parsed.host, port, timeout=self.timeout, **conn_kwargs)
         try:
             connection.request(handler.command, target, body=body or None,
                                headers=headers)
@@ -454,6 +494,14 @@ class RecordingProxy:
             self._send_json(handler, 400 if error == "ambiguous_url" else 403,
                             {"error": error, "reason": reason, "url": url})
             return
+        blocked_reason, pinned_addresses = self._resolve_guard(host, port)
+        if blocked_reason:
+            self.recorder.record_denied(
+                request_id=request_id, method="CONNECT", url=url, host=host,
+                reason=blocked_reason, error=blocked_reason)
+            self._send_json(handler, 403, {
+                "error": blocked_reason, "reason": blocked_reason, "url": url})
+            return
         if self.never_list is not None:
             violation = self.never_list.check_host(host)
             if violation is not None:
@@ -465,7 +513,11 @@ class RecordingProxy:
                     "url": url})
                 return
         try:
-            upstream = socket.create_connection((host, port), timeout=self.timeout)
+            if pinned_addresses:
+                upstream = connect_pinned_addresses(
+                    pinned_addresses, port, timeout=self.timeout)
+            else:
+                upstream = socket.create_connection((host, port), timeout=self.timeout)
         except OSError as exc:
             self.recorder.record_error(
                 request_id=request_id, url=url,

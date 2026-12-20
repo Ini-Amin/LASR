@@ -28,6 +28,7 @@ ALLOWED_IMPORTS = {
 BANNED_NAMES = {
     "open", "eval", "exec", "compile", "__import__", "input",
     "breakpoint", "help", "globals", "locals", "vars",
+    "getattr", "delattr",
 }
 
 

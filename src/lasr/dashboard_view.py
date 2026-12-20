@@ -131,7 +131,7 @@ def _validation_record(event: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return row
     keys = (*OUTCOMES, "candidates", "rules_emitted", "legitimate_checked")
-    counts = {key: raw.get(key) for key in keys}
+    counts: dict[str, Any] = {key: raw.get(key) for key in keys}
     if any(type(n) is not int or not 0 <= n < 2**53 for n in counts.values()):
         return row
     if (

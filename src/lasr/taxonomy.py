@@ -240,7 +240,7 @@ def classify_finding(finding: Mapping[str, Any], *,
     """Classify a finding record using its text fields plus coverage class."""
     keys = ("title", "description", "evidence", "verification_method",
             "category", "skill", "tags")
-    parts = []
+    parts: list[str] = []
     for key in keys:
         value = finding.get(key)
         if isinstance(value, (list, tuple)):

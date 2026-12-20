@@ -39,9 +39,9 @@
 
 ## Redaction and data handling
 
-Raw event history, response evidence, usage metadata and operational telemetry are preserved verbatim. They are not automatically redacted during collection or analysis. Apply finalize_report_draft() or finalize_completed_task() before sharing a report or completed task artifact.
+Operator secret values from secret-named environment variables are redacted at ingestion by EventStore.append() and EventStore.put_evidence() before payloads are hashed or stored. Other raw event history, response evidence, usage metadata and operational telemetry are preserved without general redaction during collection or analysis. Apply finalize_report_draft() or finalize_completed_task() before sharing a report or completed task artifact.
 
-Because raw telemetry is preserved, keep the event database and logs access-controlled. Do not place live credentials in free-text metadata or operational logs.
+Because non-secret raw telemetry is preserved, keep the event database and logs access-controlled. Do not place live credentials in free-text metadata or operational logs; environment-based redaction is a safety net, not permission to log secrets.
 
 ## Operator protection increment
 
@@ -53,7 +53,7 @@ P5 design is documented in docs/ttda/spec.md and reviewed in docs/reviews/p5-ttd
 
 - Assess only observations already collected under an explicit authorization scope.
 - Keep risk score, evidence coverage, evidence confidence, trust state and policy action separate.
-- Preserve raw observations and immutable evidence; redact only at explicit report/task finalization.
+- Preserve raw observations and immutable evidence apart from ingestion-time redaction of operator secret environment values; apply broader redaction only at explicit report/task finalization.
 - Treat target content as untrusted data. Prompt injection is a separate content-quarantine concern, not automatic honeypot proof.
 - Enforce restrictive policy outside the LLM; TTDA may pause or reduce capabilities but never expand authorization.
 - Represent insufficient evidence, stale evidence and assessment errors explicitly.

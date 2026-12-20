@@ -79,13 +79,15 @@ def test_module_nodes_import_edges_and_conservative_call_resolution(tmp_path):
     (repo / "pkg").mkdir()
     (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     (repo / "pkg" / "helpers.py").write_text(
-        "def unique_helper():\n    return 1\n", encoding="utf-8")
+        "def unique_helper():\n    return 1\n\n"
+        "def kept_symbol():\n    return 4\n", encoding="utf-8")
     (repo / "pkg" / "other.py").write_text(
         "def other_only():\n    return 2\n", encoding="utf-8")
     (repo / "app.py").write_text(
-        "from pkg.helpers import unique_helper\n"
+        "from pkg.helpers import kept_symbol\n"
         "from missing import nothing\n\n"
         "def main():\n"
+        "    kept_symbol()\n"
         "    unique_helper()\n", encoding="utf-8")
     _git(repo, "add", ".")
     _git(repo, "commit", "-m", "initial")
@@ -107,7 +109,17 @@ def test_module_nodes_import_edges_and_conservative_call_resolution(tmp_path):
     assert import_edges[0]["source_id"] == f"code:module:{repo_key}:app.py"
     assert import_edges[0]["target_id"] == f"code:module:{repo_key}:pkg/helpers.py"
 
-    call = graph.get_node(f"code:call:{repo_key}:app.py:5:5:unique_helper")
+    imported_call = graph.get_node(
+        f"code:call:{repo_key}:app.py:5:5:kept_symbol")
+    assert imported_call is not None
+    imported_edges = [edge for edge in graph.export_state()["edges"]
+                      if edge["relation"] == "resolves_to"
+                      and edge["source_id"] == imported_call.node_id]
+    assert len(imported_edges) == 1
+    assert imported_edges[0]["target_id"] == (
+        f"code:symbol:{repo_key}:pkg/helpers.py:kept_symbol")
+
+    call = graph.get_node(f"code:call:{repo_key}:app.py:6:5:unique_helper")
     assert call is not None
     resolves = [edge for edge in graph.export_state()["edges"]
                 if edge["relation"] == "resolves_to"
@@ -116,8 +128,8 @@ def test_module_nodes_import_edges_and_conservative_call_resolution(tmp_path):
     assert resolves[0]["target_id"] == (
         f"code:symbol:{repo_key}:pkg/helpers.py:unique_helper")
 
-    # Adding an ambiguous symbol invalidates the dependent call and removes
-    # the stale resolves_to edge. The dependent file itself was not changed.
+    # Adding an ambiguous symbol invalidates the unqualified dependent call and
+    # removes the stale resolves_to edge; the imported call stays precise.
     (repo / "pkg" / "other.py").write_text(
         "def other_only():\n    return 2\n\n"
         "def unique_helper():\n    return 3\n", encoding="utf-8")
@@ -128,6 +140,15 @@ def test_module_nodes_import_edges_and_conservative_call_resolution(tmp_path):
                 if edge["relation"] == "resolves_to"
                 and edge["source_id"] == call.node_id]
     assert resolves == []
+    ambiguous_call = graph.get_node(
+        f"code:call:{repo_key}:app.py:6:5:unique_helper")
+    assert ambiguous_call is not None
+    assert ambiguous_call.attributes["resolution_status"] == "ambiguous"
+    assert len(ambiguous_call.attributes["resolution_candidates"]) == 2
+    imported_edges = [edge for edge in graph.export_state()["edges"]
+                      if edge["relation"] == "resolves_to"
+                      and edge["source_id"] == imported_call.node_id]
+    assert len(imported_edges) == 1
     assert "pkg/other.py" in indexer.invalidated
     assert "app.py" in indexer.invalidated["pkg/other.py"]["dependent_files"]
     assert "app.py" in indexer.invalidated

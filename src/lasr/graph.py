@@ -216,7 +216,7 @@ class GraphProjection:
         if max_depth < 0:
             raise ValueError("max_depth must be non-negative")
         distances: dict[str, int] = {}
-        queue = deque()
+        queue: deque[str] = deque()
         for node_id in start_ids:
             if self.get_node(node_id) is not None and node_id not in distances:
                 distances[node_id] = 0

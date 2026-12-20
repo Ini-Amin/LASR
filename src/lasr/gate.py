@@ -13,11 +13,10 @@ import os
 import re
 import shlex
 import threading
-import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from .http_semantics import method_semantics
@@ -76,11 +75,7 @@ class HostRegistry:
         self.run_id = run_id
 
     def _events(self, event_type: str) -> list[dict[str, Any]]:
-        rows = self.store._db.execute(
-            "SELECT payload_json FROM events WHERE event_type=? ORDER BY seq",
-            (event_type,)).fetchall()
-        import json
-        return [json.loads(row[0]) for row in rows]
+        return [event.payload for event in self.store.events_by_type(event_type)]
 
     def discovered_hosts(self) -> dict[str, dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
@@ -218,10 +213,12 @@ class ApprovalGate:
                 "reason": "no_approver_configured_timeout_blocks"})
             return False, "approval_timeout_blocks", "deny"
         result: dict[str, Any] = {}
+        approver = self.approver
+        assert approver is not None
 
         def run() -> None:
             try:
-                result["value"] = self.approver(dict(request_payload))
+                result["value"] = approver(dict(request_payload))
             except Exception as exc:  # approver errors fail closed
                 result["error"] = f"{type(exc).__name__}: {exc}"
 
@@ -259,7 +256,51 @@ _SHELL_NETWORK_INDICATORS = re.compile(
     r"nc|netcat|ssh|scp|ping|dig|nslookup|telnet)\b", re.I)
 _CURL_DANGEROUS = {"-K", "--config", "-x", "--proxy", "--resolve", "--connect-to",
                    "--unix-socket", "--interface", "--socks4", "--socks5",
-                   "--socks5-hostname", "--socks4a"}
+                   "--socks5-hostname", "--socks4a", "-L", "--location",
+                   "--location-trusted"}
+_CURL_VALUE_SHORT = set("odAHbcueXmwTFrYy")
+_CURL_VALUE_LONG = {
+    "--output", "--data", "--data-raw", "--data-binary", "--data-urlencode",
+    "--user-agent", "--cookie", "--cookie-jar", "--user", "--referer",
+    "--request", "--max-time", "--connect-timeout", "--write-out",
+    "--upload-file", "--form", "--range", "--retry", "--retry-delay",
+    "--retry-max-time", "--limit-rate", "--speed-limit", "--speed-time",
+    "--cert", "--key", "--cacert", "--capath", "--ciphers", "--output-dir",
+    "--dump-header", "--trace", "--trace-ascii", "--stderr", "--proxy-user",
+    "--interface", "--dns-servers",
+}
+_WGET_VALUE_SHORT = set("OoUtTP")
+_WGET_VALUE_LONG = {
+    "--output-document", "--output-file", "--user-agent", "--tries",
+    "--timeout", "--directory-prefix", "--post-data", "--post-file",
+    "--body-data", "--body-file", "--header",
+}
+
+def _python_heredoc_has_network_indicator(command: str) -> bool:
+    lines = command.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        match = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
+        if not match:
+            index += 1
+            continue
+        delimiter = match.group(2)
+        strip_tabs = "<<-" in match.group(0)
+        header = line[:match.start()]
+        is_python = bool(re.search(
+            r"(?:^|[;&|]\s*|\s)(?:[^\s]*/)?python3?\b", header))
+        index += 1
+        while index < len(lines):
+            candidate = lines[index].rstrip("\r\n")
+            if strip_tabs:
+                candidate = candidate.lstrip("\t")
+            index += 1
+            if candidate == delimiter:
+                break
+            if is_python and _SHELL_NETWORK_INDICATORS.search(candidate):
+                return True
+    return False
 
 
 @dataclass
@@ -328,6 +369,11 @@ class ShellPolicy:
             return ShellPolicyResult(
                 False, reason="shell_command_substitution_not_verifiable",
                 error="shell_command_substitution_not_verifiable")
+        if _python_heredoc_has_network_indicator(command):
+            return ShellPolicyResult(
+                False, reason="shell_network_requires_http_request",
+                error="python network access in shell is not verifiable; "
+                      "use http_request or curl")
         try:
             lexer = shlex.shlex(_strip_heredoc_bodies(command), posix=True,
                                 punctuation_chars=";&|")
@@ -398,64 +444,167 @@ class ShellPolicy:
         cleaned: list[str] = []
         header_name = identify[0].lower()
         index = 0
+
+        def bad_flag(flag: str) -> tuple[bool, list[str], str, str]:
+            return (False, args, f"{executable}_flag_not_verifiable: {flag}",
+                    f"{executable} flag {flag} can bypass scope; remove it")
+
         while index < len(args):
             token = args[index]
-            if executable == "curl" and token in _CURL_DANGEROUS:
-                return False, args, f"curl_flag_not_verifiable: {token}", \
-                    f"curl flag {token} can bypass scope; remove it"
-            if executable == "curl" and token.startswith("--") and "=" in token:
-                flag, _, value = token.partition("=")
-                if flag in _CURL_DANGEROUS:
-                    return False, args, f"curl_flag_not_verifiable: {flag}", \
-                        f"curl flag {flag} can bypass scope; remove it"
-                if flag == "--url":
-                    urls.append(value)
+            if executable == "curl":
+                if token in _CURL_DANGEROUS:
+                    return bad_flag(token)
+                if token.startswith("--"):
+                    flag, has_eq, value = token.partition("=")
+                    if flag in _CURL_DANGEROUS:
+                        return bad_flag(flag)
+                    if flag == "--url":
+                        if has_eq:
+                            urls.append(value)
+                            cleaned.append(token)
+                            index += 1
+                        elif index + 1 < len(args):
+                            urls.append(args[index + 1])
+                            cleaned.extend(args[index:index + 2])
+                            index += 2
+                        else:
+                            return False, args, "curl_missing_url_value", \
+                                "curl --url requires a URL"
+                        continue
+                    if flag == "--header":
+                        if has_eq:
+                            if value.lower().startswith(header_name + ":"):
+                                index += 1
+                                continue
+                            cleaned.append(token)
+                            index += 1
+                            continue
+                        if index + 1 < len(args) and args[index + 1].lower() \
+                                .startswith(header_name + ":"):
+                            index += 2
+                            continue
+                        if index + 1 < len(args):
+                            cleaned.extend(args[index:index + 2])
+                            index += 2
+                            continue
+                        cleaned.append(token)
+                        index += 1
+                        continue
+                    if has_eq:
+                        cleaned.append(token)
+                        index += 1
+                        continue
+                    if flag in _CURL_VALUE_LONG and index + 1 < len(args):
+                        cleaned.extend(args[index:index + 2])
+                        index += 2
+                        continue
                     cleaned.append(token)
                     index += 1
                     continue
-                if flag == "--header" and value.lower().startswith(header_name + ":"):
+                if token.startswith("-") and len(token) > 1:
+                    if token.startswith("-H"):
+                        value = token[2:]
+                        if value:
+                            if value.lower().startswith(header_name + ":"):
+                                index += 1
+                                continue
+                            cleaned.append(token)
+                            index += 1
+                            continue
+                        if index + 1 < len(args) and args[index + 1].lower() \
+                                .startswith(header_name + ":"):
+                            index += 2
+                            continue
+                        if index + 1 < len(args):
+                            cleaned.extend(args[index:index + 2])
+                            index += 2
+                            continue
+                        cleaned.append(token)
+                        index += 1
+                        continue
+                    for ch in token[1:]:
+                        if ch in {"K", "L", "x"}:
+                            return bad_flag("-" + ch)
+                        if ch in _CURL_VALUE_SHORT:
+                            break
+                    short = token[1]
+                    if len(token) == 2 and short in _CURL_VALUE_SHORT \
+                            and index + 1 < len(args):
+                        cleaned.extend(args[index:index + 2])
+                        index += 2
+                        continue
+                    cleaned.append(token)
+                    index += 1
+                    continue
+                if not token.startswith("-"):
+                    urls.append(token)
+                    cleaned.append(token)
                     index += 1
                     continue
                 cleaned.append(token)
                 index += 1
                 continue
-            if executable == "curl" and token in {"-H", "--header"}:
-                if index + 1 < len(args) and args[index + 1].lower().startswith(header_name + ":"):
-                    index += 2
-                    continue
-                cleaned.extend(args[index:index + 2])
-                index += 2
-                continue
-            if executable == "curl" and token == "--url":
-                if index + 1 < len(args):
-                    urls.append(args[index + 1])
-                cleaned.extend(args[index:index + 2])
-                index += 2
-                continue
-            if executable == "wget":
-                if token == "--header" and index + 1 < len(args):
-                    if args[index + 1].lower().startswith(header_name + ":"):
+
+            # wget path
+            if token in {"--execute", "-e"}:
+                return False, args, "wget_execute_not_verifiable", \
+                    "wget --execute can add arbitrary headers; remove it"
+            if token.startswith("-e") and token != "-e":
+                return False, args, "wget_execute_not_verifiable", \
+                    "wget --execute can add arbitrary headers; remove it"
+            if token.startswith("--"):
+                flag, has_eq, value = token.partition("=")
+                if flag == "--header":
+                    if has_eq:
+                        if value.lower().startswith(header_name + ":"):
+                            index += 1
+                            continue
+                        cleaned.append(token)
+                        index += 1
+                        continue
+                    if index + 1 < len(args) and args[index + 1].lower() \
+                            .startswith(header_name + ":"):
                         index += 2
                         continue
+                    if index + 1 < len(args):
+                        cleaned.extend(args[index:index + 2])
+                        index += 2
+                        continue
+                    cleaned.append(token)
+                    index += 1
+                    continue
+                if has_eq:
+                    cleaned.append(token)
+                    index += 1
+                    continue
+                if flag in _WGET_VALUE_LONG and index + 1 < len(args):
                     cleaned.extend(args[index:index + 2])
                     index += 2
                     continue
-                if token.startswith("--header="):
-                    value = token.split("=", 1)[1]
-                    if value.lower().startswith(header_name + ":"):
-                        index += 1
-                        continue
-                if token in {"--execute", "-e"} and index + 1 < len(args):
-                    return False, args, "wget_execute_not_verifiable", \
-                        "wget --execute can add arbitrary headers; remove it"
-            if token.startswith(("http://", "https://")):
-                urls.append(token)
-            elif "://" in token:
-                return False, args, "shell_non_http_url", \
-                    f"shell URL must be http(s): {token}"
+                cleaned.append(token)
+                index += 1
+                continue
+            if token.startswith("-") and len(token) > 1:
+                short = token[1]
+                if len(token) == 2 and short in _WGET_VALUE_SHORT \
+                        and index + 1 < len(args):
+                    cleaned.extend(args[index:index + 2])
+                    index += 2
+                    continue
+                cleaned.append(token)
+                index += 1
+                continue
+            urls.append(token)
             cleaned.append(token)
             index += 1
+
         for url in urls:
+            if "://" in url and not url.startswith(("http://", "https://")):
+                return False, args, "shell_non_http_url", \
+                    f"shell URL must be http(s): {url}"
+            if not url.startswith(("http://", "https://")):
+                return False, args, "shell_url_missing_scheme", \
+                    f"shell URL must include an explicit http(s) scheme: {url}"
             ok, reason, parsed = strict_url_allowed(scope, url)
             if not ok:
                 if reason.startswith("ambiguous_url"):
@@ -552,9 +701,9 @@ class ExecutionGate:
     def _risk(self, tool: str, args: dict[str, Any]) -> str:
         if tool == "shell":
             return "high"
-        if tool == "execute_code":
+        if tool in {"execute_code", "run_script"}:
             return "medium"
-        if tool == "write_file":
+        if tool in {"write_file", "save_script"}:
             return "medium"
         if tool in {"http_request", "fetch_source", "identity_diff", "http_burst",
                     "oob_poll"}:
@@ -778,6 +927,7 @@ class ExecutionGate:
                     ["use an absolute http(s) URL on an approved host"],
                     effective, error=signal_name if signal_name == "ambiguous_url" else "out_of_scope",
                     message=reason, taint_labels=active_taint)
+            assert parsed is not None
             signals.append({"signal": "url_strict_and_in_scope", "weight": 0.6,
                             "detail": f"host {parsed.host} approved"})
             paused = self._paused_denial(tool, risk, signals, effective,
@@ -805,6 +955,7 @@ class ExecutionGate:
                         ["navigate only to approved hosts"],
                         effective, error=signal_name if signal_name == "ambiguous_url" else "out_of_scope",
                         message=reason, taint_labels=active_taint)
+                assert parsed is not None
                 signals.append({"signal": "url_strict_and_in_scope", "weight": 0.6,
                                 "detail": f"host {parsed.host} approved"})
                 paused = self._paused_denial(tool, risk, signals, effective,

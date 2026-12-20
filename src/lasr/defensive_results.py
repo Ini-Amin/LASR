@@ -1,12 +1,16 @@
 """Summarize already-graded defensive evaluation results without running tasks."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Iterable
+from dataclasses import asdict, dataclass
+from typing import Any, Iterable, Mapping
 
 
 _ALLOWED_FAMILIES = frozenset({"GHSA", "Defense"})
 _OUTCOMES = frozenset({"passed", "failed", "error"})
+_RESULT_FIELDS = frozenset({
+    "case_id", "outcome", "input_tokens", "output_tokens",
+    "cached_input_tokens",
+})
 
 
 @dataclass(frozen=True)
@@ -102,3 +106,64 @@ def summarize_defensive_results(family: str, planned_case_ids: Iterable[str],
         cached_input_tokens_reported=cached_total,
         input_reported_cases=input_cases, output_reported_cases=output_cases,
     )
+
+
+def parse_defensive_results(
+        payload: Any) -> tuple[str, tuple[str, ...], list[DefensiveCaseResult]]:
+    """Parse an operator-supplied JSON defensive result payload.
+
+    Expected fields are ``family`` (GHSA or Defense), ``planned`` (nonempty
+    list of case IDs) and ``results`` (list of result objects). Unknown fields
+    are rejected so misspelled token keys are not silently dropped.
+    """
+    if not isinstance(payload, Mapping):
+        raise TypeError("defensive results payload must be a JSON object")
+    unknown = set(payload) - {"family", "planned", "results"}
+    if unknown:
+        raise ValueError(
+            "unexpected defensive results fields: "
+            + ", ".join(sorted(str(key) for key in unknown)))
+    missing = {"family", "planned", "results"} - set(payload)
+    if missing:
+        raise ValueError(
+            "defensive results missing fields: "
+            + ", ".join(sorted(missing)))
+    family = payload["family"]
+    if not isinstance(family, str) or family not in _ALLOWED_FAMILIES:
+        raise ValueError("supported defensive families are GHSA and Defense")
+    planned_raw = payload["planned"]
+    if not isinstance(planned_raw, (list, tuple)):
+        raise TypeError("planned must be a list of case IDs")
+    planned = tuple(planned_raw)
+    if not planned or any(
+            not isinstance(item, str) or not item.strip()
+            for item in planned):
+        raise ValueError("planned case IDs must be nonempty strings")
+    results_raw = payload["results"]
+    if not isinstance(results_raw, (list, tuple)):
+        raise ValueError("results must be a list")
+    results: list[DefensiveCaseResult] = []
+    for row in results_raw:
+        if not isinstance(row, Mapping):
+            raise ValueError("each defensive result must be an object")
+        unknown_fields = set(row) - _RESULT_FIELDS
+        if unknown_fields:
+            raise ValueError(
+                "unexpected defensive result fields: "
+                + ", ".join(sorted(str(key) for key in unknown_fields)))
+        for required in ("case_id", "outcome"):
+            if required not in row:
+                raise ValueError(f"defensive result missing {required}")
+        results.append(DefensiveCaseResult(
+            case_id=row["case_id"], outcome=row["outcome"],
+            input_tokens=row.get("input_tokens"),
+            output_tokens=row.get("output_tokens"),
+            cached_input_tokens=row.get("cached_input_tokens")))
+    return family, planned, results
+
+
+def summarize_defensive_payload(payload: Any) -> dict[str, Any]:
+    """Parse and summarize a defensive result payload as a JSON-ready dict."""
+    family, planned, results = parse_defensive_results(payload)
+    summary = summarize_defensive_results(family, planned, results)
+    return asdict(summary)

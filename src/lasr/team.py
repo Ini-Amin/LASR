@@ -18,6 +18,7 @@ lessons baked in from ARTEX runs:
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 import threading
 import traceback
@@ -28,7 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .blackboard import (Blackboard, IntentAdmission, LoopGuard)
+from .blackboard import (Blackboard, IntentAdmission, LoopGuard,
+                         StepBackAdvisor)
 from .browser import BrowserTool
 from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt, classify_text
@@ -44,9 +46,9 @@ from .knowledge import SourceIndex, knowledge_utilization
 from .knowledge_evaluation import citation_metrics
 from .model_evaluation import (abstention_summary, calibration_report,
                                intent_schema_errors)
-from .observability import RunManifest
+from .observability import RunManifest, prompt_sha256
 from .leases import MutationLeaseManager
-from .pacing import HostPacer, ProgramGuidelines, resolve_guidelines
+from .pacing import HostPacer, resolve_guidelines
 from .packs import default_prompt_block
 from .policy import PolicyGate
 from .llm import LLMError, is_refusal_finish_reason
@@ -495,9 +497,9 @@ def _bounded_json(payload: dict[str, Any], cap: int) -> str:
             data[key] = [] if key in {"delta", "hints", "reasons", "findings"} else {}
     if len(dump(data)) > cap:
         for item in data.get("intents") or []:
-            for field in ("instruction", "result_summary", "error"):
-                if isinstance(item.get(field), str) and len(item[field]) > 80:
-                    item[field] = item[field][:77] + "..."
+            for field_name in ("instruction", "result_summary", "error"):
+                if isinstance(item.get(field_name), str) and len(item[field_name]) > 80:
+                    item[field_name] = item[field_name][:77] + "..."
         for item in data.get("facts") or []:
             if isinstance(item.get("text"), str) and len(item["text"]) > 120:
                 item["text"] = item["text"][:117] + "..."
@@ -616,7 +618,7 @@ class TeamEngine:
             disk_budget=self.disk,
             never_list=self.never_list,
             sandbox_limits=self.sandbox_limits,
-            sandbox_backend=config.sandbox_backend,
+            sandbox_backend=config.sandbox_backend or "auto",
             source_index=self.source_index,
             lease_manager=MutationLeaseManager(store.path),
             lease_owner="worker")
@@ -673,6 +675,8 @@ class TeamEngine:
                                       "host_registry", None),
                 never_list=self.never_list, port=config.proxy_port).start()
             self.tools.proxy_url = self.proxy.url
+            if self.browser is not None:
+                self.browser.proxy_url = self.proxy.url
         self.worker_tool_schemas = worker_tool_schemas or _worker_schemas(
             bool(config.codemode))
         self.worker_prompt_template = worker_prompt_template or WORKER_PROMPT
@@ -722,6 +726,8 @@ class TeamEngine:
             require_reason=config.require_intent_reason)
         self.rejected_intents: list[dict[str, Any]] = []
         self.loop_guards: list[dict[str, Any]] = []
+        self.step_back = StepBackAdvisor(max_prompts=3)
+        self._step_back_pending: dict[str, list[str]] = {}
         self.rabbit_holes: list[dict[str, Any]] = []
         self._round_added = 0
         self._round_intent_limit = config.max_intents_per_round
@@ -873,11 +879,16 @@ class TeamEngine:
         return UsageTrackingProvider(wrapped, self.usage, role=role)
 
     def _record_run_manifest(self, safe_config: dict[str, Any]) -> dict[str, Any]:
+        prompt_hashes = {
+            "planner": prompt_sha256(self.planner_prompt_template),
+            "worker": prompt_sha256(self.worker_prompt_template),
+        }
         try:
             info = prepare_run_manifest(
                 self.tools.workspace, self.run_id, safe_config,
                 resume=bool(self.resume_state),
-                tokenizer_name=self.tokenizer.name)
+                tokenizer_name=self.tokenizer.name,
+                prompt_hashes=prompt_hashes)
         except Exception as exc:
             info = {
                 "path": str(self.tools.workspace / "run-manifest.json"),
@@ -948,6 +959,28 @@ class TeamEngine:
             except Exception:
                 pass
         return board
+
+    def _observe_step_back(self, signal: str, *, scope: str,
+                           detail: str = "", window: str | None = None,
+                           queue_to: str | None = None) -> None:
+        decision = self.step_back.observe(
+            signal, scope=scope, detail=detail, window=window)
+        if decision is None:
+            return
+        step_payload = {"run_id": self.run_id, **decision.to_dict()}
+        if scope not in {"planner", "run"}:
+            step_payload["intent_id"] = scope
+        self._safe_append("hunt.step_back", step_payload)
+        if queue_to is not None:
+            self._step_back_pending.setdefault(queue_to, []).append(
+                decision.message)
+
+    def _drain_step_back(self, scope: str) -> str:
+        pending = self._step_back_pending.pop(scope, None)
+        if not pending:
+            return ""
+        unique = list(dict.fromkeys(pending))[-2:]
+        return "\n\n[step-back reconsideration] " + " ".join(unique)[:1200]
 
     def _progress_count(self) -> int:
         """Facts, notes, and findings count as progress; hints/reasons do not."""
@@ -1225,6 +1258,40 @@ class TeamEngine:
                 requires_policy=True, tool=name))
         return self.capabilities.invoke(name, arguments, context=context)
 
+    def _calibrated_expected_value(self, intent: Intent) -> float:
+        """Map planner priority (0-100 scale) to a specialist-weighted value."""
+        priority = float(intent.priority or 0.0)
+        if not math.isfinite(priority) or priority <= 0:
+            return 0.0
+        specialist = (self.specialists.get(intent.specialist)
+                      if intent.specialist else None)
+        weight = 1.0 if specialist is not None else 0.5
+        return (priority / 50.0) * weight
+
+    def _calibrated_estimated_cost(self, intent: Intent) -> float:
+        """Estimate one intent in USD from historical worker tokens and prices."""
+        declared = float(intent.estimated_cost or 0.0)
+        if not math.isfinite(declared) or declared < 0:
+            declared = 0.0
+        with self._stats_lock:
+            worker = self._role_stats.get("worker")
+            worker_model = worker.model if worker is not None else ""
+            worker_input = worker.input_tokens if worker is not None else 0
+            worker_output = worker.output_tokens if worker is not None else 0
+        completed = [item for item in self.intents
+                     if item.status in {"done", "done_empty", "failed"}]
+        if completed and (worker_input or worker_output):
+            average_input = worker_input / len(completed)
+            average_output = worker_output / len(completed)
+            cost, priced = self.prices.cost(
+                worker_model, int(round(average_input)),
+                int(round(average_output)))
+            if priced:
+                return max(0.0, float(cost))
+        # Without completed-intent token history there is nothing to calibrate
+        # against; keep the planner estimate (or 0) as the conservative prior.
+        return declared
+
     def _task_dag(self) -> TaskDAG:
         with self._intents_lock:
             by_id = {intent.id: intent for intent in self.intents}
@@ -1234,8 +1301,8 @@ class TeamEngine:
                 state = "done" if intent.status == "done" else "pending"
                 dag.add(TaskNode(
                     id=intent.id, title=intent.title, depends_on=deps,
-                    expected_value=float(intent.priority),
-                    estimated_cost=float(intent.estimated_cost),
+                    expected_value=self._calibrated_expected_value(intent),
+                    estimated_cost=self._calibrated_estimated_cost(intent),
                     specialist=intent.specialist, state=state))
             return dag
 
@@ -1427,11 +1494,13 @@ class TeamEngine:
                 "round; each intent needs roughly 6-10 tool calls. Shared state:\n"
                 f"{self._state_snapshot(emit_event=True)}\n\n"
                 "Add intents for the next productive tests, or conclude."
-                + operator_block},
+                + operator_block
+                + self._drain_step_back("planner")},
         ]
-        outcome = {"added": 0, "rejected": 0, "concluded": False,
-                   "goal_proven": False, "summary": "",
-                   "provider_refused": False, "provider_refusal": ""}
+        outcome: dict[str, Any] = {
+            "added": 0, "rejected": 0, "concluded": False,
+            "goal_proven": False, "summary": "",
+            "provider_refused": False, "provider_refusal": ""}
         # Planner may need a few turns to emit all intents; cap at 5 per round.
         for _ in range(5):
             messages = compact_messages(messages, config.context_char_budget,
@@ -1571,8 +1640,8 @@ class TeamEngine:
                                 reason=reason, skill=skill,
                                 specialist=specialist.name,
                                 depends_on=tuple(dep_ids),
-                                priority=(int(args.get("priority"))
-                                          if args.get("priority") is not None else 50),
+                                priority=(int(raw_priority)
+                                          if (raw_priority := args.get("priority")) is not None else 50),
                                 estimated_cost=float(args.get("estimated_cost") or 0.0))
                 self.intents.append(intent)
             self._round_added += 1
@@ -1877,6 +1946,10 @@ class TeamEngine:
                         seen_operator_ids.add(message["id"])
                         messages.append({"role": "user",
                                          "content": f"[operator steering] {message['text']}"})
+                step_back_block = self._drain_step_back(intent.id)
+                if step_back_block:
+                    messages.append({"role": "user",
+                                     "content": step_back_block})
                 remaining_intent = (
                     config.max_tool_calls_per_intent - tool_calls_used_box[0])
                 remaining_global = budget.max_tool_calls - budget.tool_calls
@@ -2011,6 +2084,11 @@ class TeamEngine:
                                 **hit.to_dict()}
                             self.loop_guards.append(guard_payload)
                             self.store.append("hunt.loop_guard", guard_payload)
+                            self._observe_step_back(
+                                "loop_guard", scope=intent.id,
+                                detail=f"{hit.tool}: {hit.kind} x{hit.count}",
+                                window=f"step:{intent.id}",
+                                queue_to=None if hit.block else intent.id)
                             if hit.block:
                                 intent.blocked_reason = hit.message
                                 intent.result_summary = hit.message
@@ -2026,8 +2104,29 @@ class TeamEngine:
                                 return
                             messages.append({"role": "user",
                                              "content": f"[{hit.message}]"})
+                    result_error = result.get("error")
+                    if result_error and result_error not in {
+                            "per_intent_tool_budget", "budget_tool_calls",
+                            "budget_llm_calls", "rabbit_hole_cap"}:
+                        if result_error in {"out_of_scope", "scope_denied",
+                                            "host_paused", "blocked_by_scope"}:
+                            self._observe_step_back(
+                                "denial", scope=intent.id,
+                                detail=f"{call.name}: {result_error}",
+                                window=f"step:{intent.id}",
+                                queue_to=intent.id)
+                        else:
+                            self._observe_step_back(
+                                "tool_error", scope=intent.id,
+                                detail=f"{call.name}: {result_error}",
+                                window=f"step:{intent.id}",
+                                queue_to=intent.id)
                     honeypot = result.get("_honeypot") or {}
                     if honeypot.get("suspected"):
+                        self._observe_step_back(
+                            "honeypot", scope=intent.id,
+                            detail="suspected honeypot",
+                            window=f"step:{intent.id}", queue_to=None)
                         reason = ("suspected honeypot/decoy (score "
                                   f"{honeypot['score']}): "
                                   + ", ".join(sig["signal"] for sig
@@ -2236,8 +2335,6 @@ class TeamEngine:
                     summary.status = budget.stop_reason
                     summary.error = budget.error
                     break
-                with self._intents_lock:
-                    pending = any(i.status == "pending" for i in self.intents)
                 claimable = self._claimable_pending()
                 if outcome["concluded"] and not claimable:
                     if config.frontier_gate_conclude \
@@ -2307,6 +2404,11 @@ class TeamEngine:
                     no_progress_rounds = 0
                 else:
                     no_progress_rounds += 1
+                    self._observe_step_back(
+                        "no_progress", scope="planner",
+                        detail=f"{no_progress_rounds} round(s) without progress",
+                        window=f"round:{round_number}",
+                        queue_to="planner")
                     if no_progress_rounds >= config.max_no_progress_rounds:
                         summary.status = "no_progress"
                         break

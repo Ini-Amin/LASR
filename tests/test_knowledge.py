@@ -322,3 +322,131 @@ print(r['name'], r['verified'], len(r['chunks']))
         store.close()
     finally:
         lab.close()
+
+def test_fetch_source_uses_local_bundled_pack_first_without_network(tmp_path):
+    from lasr.knowledge import SourceIndex, default_source_index_path
+    from lasr.network_guard import NetworkGuard
+
+    index = SourceIndex.load_curated(default_source_index_path())
+    entry = index.get("sqli_audit")
+    assert entry is not None
+    calls = []
+
+    def resolver(host, port):
+        calls.append(host)
+        raise AssertionError("local bundled fetch must not resolve network")
+
+    store = EventStore(tmp_path / "lasr.db")
+    tools = ToolExecutor(
+        store=store, run_id="local-pack-run", workspace=tmp_path / "ws",
+        scope=HuntScope.build("http://127.0.0.1:9"),
+        approval_mode="allow", source_index=index,
+        network_guard=NetworkGuard(resolver=resolver))
+    try:
+        result = tools.execute("fetch_source", {
+            "name": "sqli_audit", "query": "union select payload",
+            "max_chunks": 2}, {"role": "worker", "intent_id": "local"})
+        assert result["verified"] is True, result
+        assert result["sha256"] == entry.sha256
+        assert result.get("bundled") is True
+        assert result["chunks"]
+        assert calls == []
+        assert _events(store, "hunt.network_blocked") == []
+        fetched = _events(store, "knowledge.source_fetched")
+        assert fetched and fetched[-1]["name"] == "sqli_audit"
+        assert store.get_evidence(result["evidence_sha256"]) is not None
+    finally:
+        store.close()
+
+
+def test_fetch_source_does_not_follow_redirect(tmp_path):
+    from lasr.knowledge import SourceIndex
+
+    other = _Lab({"/secret": b"redirected-secret"})
+    target_url = other.base + "/secret"
+
+    class RedirectLab(_Lab):
+        pass
+
+    outer = _Lab({"/redirect": b"redirect-body"})
+    # Replace the outer lab with a custom redirect handler server.
+    outer.close()
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen.append(self.path)
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", target_url)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                body = b"redirect-body"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    redirect_base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        index = SourceIndex.from_entries([SourceEntry(
+            name="redir", bug_class="ssrf", use="redirect source test",
+            when_used="test", source_url=redirect_base + "/redirect",
+            sha256=_sha(b"redirect-body"), attribution="test")])
+        store = EventStore(tmp_path / "lasr.db")
+        tools = ToolExecutor(
+            store=store, run_id="redirect-run", workspace=tmp_path / "ws",
+            scope=HuntScope.build(redirect_base, other.base),
+            approval_mode="allow", source_index=index)
+        try:
+            result = tools.execute("fetch_source", {"name": "redir"})
+            assert result.get("error"), result
+            assert seen == ["/redirect"]
+            assert other.requests == []
+        finally:
+            store.close()
+    finally:
+        other.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_fetch_source_honours_proxy_url(tmp_path):
+    from lasr.knowledge import SourceIndex
+    from lasr.proxy import RecordingProxy
+
+    lab = _Lab({"/source.md": b"# Proxied source\n\nUse union select payloads.\n"})
+    store = EventStore(tmp_path / "lasr.db")
+    proxy = RecordingProxy(
+        store=store, run_id="proxy-fetch-run",
+        scope=HuntScope.build(lab.base),
+        identify=("X-Bug-Bounty", "Ini-Amin")).start()
+    try:
+        index = SourceIndex.from_entries([SourceEntry(
+            name="proxied", bug_class="injection", use="test proxied fetch",
+            when_used="test", source_url=lab.base + "/source.md",
+            sha256=_sha(lab.files["/source.md"]), attribution="test")])
+        tools = ToolExecutor(
+            store=store, run_id="proxy-fetch-run", workspace=tmp_path / "ws",
+            scope=HuntScope.build(lab.base), approval_mode="allow",
+            source_index=index, proxy_url=proxy.url)
+        try:
+            result = tools.execute("fetch_source", {
+                "name": "proxied", "query": "union select"})
+            assert result.get("verified") is True, result
+            assert proxy.stats()["requests"] == 1
+            assert lab.requests
+        finally:
+            store.close()
+    finally:
+        proxy.close()
+        lab.close()

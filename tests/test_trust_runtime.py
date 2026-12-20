@@ -163,3 +163,78 @@ def test_missing_ttda_policy_fails_closed(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+def test_trust_runtime_wildcard_scope_full_headers_body_and_revision(tmp_path):
+    from lasr.gate import HostRegistry
+    from lasr.tools import HuntScope
+    from lasr.trust_runtime import TrustRuntime
+
+    store = EventStore(tmp_path / "lasr.db")
+    scope = HuntScope.build("http://app.example.com",
+                            scope="*.example.com")
+    try:
+        runtime = TrustRuntime(
+            store, "wild-run", scope.allowed_hosts,
+            target="http://app.example.com", scope=scope,
+            host_registry=HostRegistry(store))
+        assert runtime.source_revision and runtime.source_revision != "runtime-v1"
+        result = {
+            "status": 200,
+            "url": "http://api.example.com/a",
+            "headers": {"Server": "nginx", "X-Canary": "keep-this-header"},
+            "body": "A" * 1500,
+            "truncated": False,
+        }
+        runtime.observe_result("http_request",
+                               {"url": "http://api.example.com/a"}, result)
+        assert runtime.summary()["assessment_rounds"] == 1
+        observations = [e.payload["observation"] for e in store.list_events(limit=100)
+                        if e.event_type == "trust.observation.recorded"]
+        http_obs = [obs for obs in observations
+                    if obs["observation_type"] == "http_response"]
+        assert http_obs
+        content = http_obs[-1]["content"]
+        assert content["headers"].get("x-canary") == "keep-this-header"
+        assert len(content["body_excerpt"]) > 512
+        assert http_obs[-1]["source_revision"] == runtime.source_revision
+
+        # Same observation again is deduplicated, not reassessed.
+        runtime.observe_result("http_request",
+                               {"url": "http://api.example.com/a"}, result)
+        assert runtime.summary()["assessment_rounds"] == 1
+
+        # A changed source revision triggers TTDA stale invalidation.
+        runtime.source_revision = "rev-changed-2"
+        result2 = {**result, "url": "http://api.example.com/b",
+                   "headers": {"Server": "nginx"}}
+        runtime.observe_result("http_request",
+                               {"url": "http://api.example.com/b"}, result2)
+        assessments = [e for e in store.list_events(limit=200)
+                       if e.event_type == "trust.assessment.created"]
+        assert assessments[-1].payload["state"] == "stale"
+        assert "rev-changed-2" in assessments[-1].payload["source_revisions"]
+    finally:
+        store.close()
+
+def test_trust_runtime_accepts_registry_approved_host(tmp_path):
+    from lasr.gate import HostRegistry
+    from lasr.tools import HuntScope
+    from lasr.trust_runtime import TrustRuntime
+
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        scope = HuntScope.build("http://app.example.com",
+                                scope="*.example.com")
+        registry = HostRegistry(store)
+        registry.approve("api.example.com", "operator approved lab host")
+        runtime = TrustRuntime(
+            store, "approve-run", scope.allowed_hosts,
+            target="http://app.example.com", scope=scope,
+            host_registry=registry)
+        runtime.observe_result(
+            "http_request", {"url": "http://api.example.com/a"},
+            {"status": 200, "url": "http://api.example.com/a",
+             "headers": {"Server": "nginx"}, "body": "ok"})
+        assert runtime.summary()["assessment_rounds"] == 1
+    finally:
+        store.close()

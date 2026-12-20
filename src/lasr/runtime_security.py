@@ -248,7 +248,6 @@ class NeverList:
                         "path", pattern, token,
                         f"command references never-list path {token!r} "
                         f"(pattern {pattern!r})")
-        home = _home()
         for pattern in self.paths:
             expanded = os.path.expanduser(pattern)
             if any(ch in pattern for ch in "*?["):
@@ -373,39 +372,46 @@ def detect_os_sandbox(preferred: str = "none") -> dict[str, Any]:
             f"sandbox backend must be one of {', '.join(SANDBOX_BACKENDS)}")
     if requested == "none":
         return {"requested": "none", "backend": "none", "available": False,
-                "os_sandbox": False, "reason": "disabled by operator"}
+                "os_sandbox": False, "required": False, "failed": False,
+                "reason": "disabled by operator"}
+    required = requested == "bwrap"
     path = shutil.which("bwrap")
     if not path:
         return {"requested": requested, "backend": "none", "available": False,
-                "os_sandbox": False, "reason": "bwrap not found on PATH"}
+                "os_sandbox": False, "required": required, "failed": required,
+                "reason": "bwrap not found on PATH"}
     try:
         probe = subprocess.run(
             [path, "--die-with-parent", "--unshare-all", "--share-net",
              "--ro-bind", "/", "/", "--", "/bin/sh", "-c", "true"],
             capture_output=True, text=True, timeout=5)
-    except Exception as exc:  # probe failure falls back honestly
+    except Exception as exc:  # probe failure falls back honestly for auto
         return {"requested": requested, "backend": "none", "available": False,
-                "os_sandbox": False,
+                "os_sandbox": False, "required": required, "failed": required,
                 "reason": f"bwrap probe failed: {type(exc).__name__}: {exc}"}
     if probe.returncode != 0:
         detail = (probe.stderr or probe.stdout or "").strip()[:200]
         return {"requested": requested, "backend": "none", "available": False,
-                "os_sandbox": False,
+                "os_sandbox": False, "required": required, "failed": required,
                 "reason": f"bwrap probe failed: {detail or probe.returncode}"}
     return {"requested": requested, "backend": "bwrap", "available": True,
-            "os_sandbox": True, "reason": ""}
+            "os_sandbox": True, "required": required, "failed": False,
+            "reason": ""}
 
 
 def bwrap_argv(workspace: str | Path, inner_argv: Sequence[str], *,
                chdir: str | Path | None = None,
-               ro_paths: Sequence[str | Path] = ()) -> list[str]:
+               ro_paths: Sequence[str | Path] = (),
+               share_net: bool = True) -> list[str]:
     """Build a bubblewrap argv with a read-write workspace and read-only system."""
     workspace = str(Path(workspace).resolve())
-    args = ["bwrap", "--die-with-parent", "--unshare-all", "--share-net",
-            "--tmpfs", "/tmp",
-            "--bind", workspace, workspace,
-            "--chdir", str(Path(chdir or workspace).resolve()),
-            "--dev", "/dev", "--proc", "/proc"]
+    args = ["bwrap", "--die-with-parent", "--unshare-all"]
+    if share_net:
+        args.append("--share-net")
+    args += ["--tmpfs", "/tmp",
+             "--bind", workspace, workspace,
+             "--chdir", str(Path(chdir or workspace).resolve()),
+             "--dev", "/dev", "--proc", "/proc"]
     seen: set[str] = set()
     for raw in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", *ro_paths):
         path = str(Path(raw))

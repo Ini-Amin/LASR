@@ -8,10 +8,8 @@ import threading
 import time
 
 from lasr.browser import BrowserTool, BrowserUnavailable, CamoufoxBackend
-from lasr.engine import HuntConfig
-from lasr.llm import ScriptedProvider, text_response, tool_call_response
+from lasr.llm import text_response, tool_call_response
 from lasr.store import EventStore
-from lasr.team import TeamEngine
 from lasr.tools import HuntScope, ToolExecutor
 from test_team import FakeBrowserBackend, _planner, _team, _worker
 

@@ -85,8 +85,8 @@ Safety boundary: no honeypot bypass, deception evasion, interaction with suspect
 
 Goal: improve source understanding and context efficiency before building the autonomous execution loop.
 
-- [~] Add multi-language parsing frontends, prioritized by supported benchmark/task demand. (Lexical Tree-sitter frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby ship when optional grammars are installed; semantic resolution remains open.)
-- [x] Extend CodeGraph with module/import resolution, cross-file symbol relationships and conservative call resolution. (Module nodes, resolved import edges, cross-file symbol links and uniquely-resolved call edges ship; ambiguous or unresolved calls stay unresolved and dependent call edges invalidate when ambiguity changes.)
+- [~] Add multi-language parsing frontends, prioritized by supported benchmark/task demand. (Lexical Tree-sitter frontends for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby ship when optional grammars are installed; type inference, CFG and data-flow beyond lexical and conservative import resolution remain open.)
+- [x] Extend CodeGraph with module/import resolution, cross-file symbol relationships and conservative call resolution. (Module nodes, resolved import edges, cross-file symbol links and uniquely-resolved call edges ship; Python package `__init__` re-exports, relative TS imports, imported constructors and `self.`/`cls.` methods resolve when unambiguous. Ambiguous calls record `resolution_status="ambiguous"` with `resolution_candidates`, unresolved calls record `resolution_reason`, and dependent call edges invalidate when ambiguity changes.)
 - [~] Add optional CFG, data-flow and taint-analysis integrations behind isolated, auditable adapters. (Python data-flow and heuristic taint adapters ship behind an isolated adapter protocol; no CFG builder or external CodeQL/Joern adapter ships.)
 - [x] Add incremental invalidation for changed files, dependent symbols, derived findings and evidence references. (`CodeGraphIndexer.derived_references` marks unchanged references stale after re-index.)
 - [x] Improve graph-aware retrieval across code, assets, findings and evidence. (Bounded token-ranked CodeGraph and state-graph context blocks are wired into single and team planner/worker prompts with `context.graph` events.)
@@ -127,6 +127,13 @@ Goal: externally evaluate the complete LASR system after the target-trust, code/
 - [ ] Complete final Discriminator Review and record benchmark results before marking P8 SHIPPED.
 
 See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
+
+Offline adapter pieces exist without claiming external evaluation:
+`lasr sec-ace surface` exports the `knowledge_retrieve` schema and worker
+tool list, and `lasr sec-ace report` summarizes retrieval utilization from
+local event traces plus operator-supplied defensive grader results. The
+official Sec-ACE harness is not vendored, no official task was run through
+it, and no external score is claimed.
 
 ## Supporting local utilities (not phase releases)
 

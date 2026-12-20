@@ -1,7 +1,6 @@
 """Runtime wiring tests for CodeGraph context in single and team modes."""
 from __future__ import annotations
 
-import json
 import subprocess
 
 import pytest
@@ -116,7 +115,7 @@ def test_team_runtime_attaches_codegraph_context_to_planner_and_worker(tmp_path)
 
 
 def test_team_runtime_without_code_repo_has_no_graph_block(tmp_path):
-    repo = _repo(tmp_path)
+    _repo(tmp_path)
     store = EventStore(tmp_path / "lasr.db")
     planner = ScriptedProvider(responses=[text_response("done")])
     worker = ScriptedProvider(responses=[text_response("done")])

@@ -185,6 +185,7 @@ def _pack_from_raw(raw: Any, count: int = 0) -> PackSummary:
             raise PackError(f"pack {pack_id!r} {field} must be a list of paths")
         for item in value:
             _validate_relative(item, field=f"pack {pack_id} {field}")
+    assert isinstance(license_files, list) and isinstance(notice_files, list)
     declared_count = raw.get("item_count")
     if declared_count is not None and declared_count != count:
         raise PackError(
@@ -404,17 +405,16 @@ class PackLibrary:
             items.append(item)
 
         item_by_path = {item.path: item for item in items}
-        item_by_id = {item.id: item for item in items}
         for pack in packs:
             for field, paths in (("license_files", pack.license_files),
                                  ("notice_files", pack.notice_files)):
                 for rel in paths:
-                    item = item_by_path.get(rel)
-                    if item is None:
+                    matched_item = item_by_path.get(rel)
+                    if matched_item is None:
                         raise PackError(
                             f"pack {pack.id!r} {field} path is not in items: "
                             f"{rel}")
-                    if item.pack != pack.id:
+                    if matched_item.pack != pack.id:
                         raise PackError(
                             f"pack {pack.id!r} {field} item belongs to another "
                             f"pack: {rel}")

@@ -99,3 +99,70 @@ class SecAceAdapterSurface:
             return self.tools.execute(name, arguments, context)
         result = self.tools.execute(name, arguments, context)
         return normalize_retrieval_result(result)
+
+
+def adapter_surface_manifest(*, codemode: bool = False) -> dict[str, Any]:
+    """Return an exportable manifest of the offline adapter surface.
+
+    The manifest explicitly records that the official Sec-ACE harness is not
+    vendored and no official score is claimed.
+    """
+    return {
+        "schema_version": 1,
+        "surface": "sec-ace-offline-adapter",
+        "codemode": bool(codemode),
+        "retrieval_tool": retrieval_tool_schema(),
+        "worker_tool_names": sec_ace_tool_names(codemode=codemode),
+        "honest_result_labels": sorted(HONEST_RESULT_LABELS),
+        "official_harness_vendored": False,
+        "official_score_claimed": False,
+        "note": (
+            "Offline adapter surface export only. The official Sec-ACE "
+            "harness is not vendored and no official benchmark score is "
+            "computed."),
+    }
+
+
+def retrieval_utilization_summary(store: Any,
+                                  run_id: str | None = None
+                                  ) -> dict[str, Any]:
+    """Compute retrieval utilization and result-label counts from local traces.
+
+    Labels come from ``knowledge.retrieval_result`` events; utilization comes
+    from the existing citation metrics over fetched sources and findings.
+    Unmeasurable traces report ``utilization_measurable`` as false instead of
+    implying a zero utilization result.
+    """
+    from .knowledge_evaluation import _read_events, citation_metrics
+
+    label_counts: dict[str, int] = {}
+    retrieval_calls = 0
+    for event_type, payload in _read_events(store):
+        if event_type != "knowledge.retrieval_result":
+            continue
+        if run_id is not None and str(payload.get("run_id") or "") != run_id:
+            continue
+        retrieval_calls += 1
+        label = str(payload.get("label") or "").strip() or "unlabeled"
+        label_counts[label] = label_counts.get(label, 0) + 1
+    citation = citation_metrics(store, run_id)
+    return {
+        "run_id": run_id or "",
+        "source": "event_store_traces",
+        "retrieval_calls": retrieval_calls,
+        "result_labels": dict(sorted(label_counts.items())),
+        "hash_verified_retrievals": label_counts.get(
+            "source_chunks_hash_verified", 0),
+        "failed_retrievals": label_counts.get(
+            "retrieval_failed_no_chunks_verified", 0),
+        "metadata_only_retrievals": label_counts.get(
+            "manifest_metadata_only", 0),
+        "sources_fetched": citation["sources_fetched"],
+        "unique_fetched_sources": citation["unique_fetched_sources"],
+        "unique_cited_fetched_sources": citation[
+            "unique_cited_fetched_sources"],
+        "knowledge_utilization_rate": citation[
+            "knowledge_utilization_rate"],
+        "utilization_measurable": citation["sources_fetched"] > 0,
+        "citation_metrics": citation,
+    }
