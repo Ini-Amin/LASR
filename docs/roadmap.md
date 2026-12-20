@@ -1,6 +1,6 @@
 # Roadmap and delivery status
 
-A phase is SHIPPED only after implementation, acceptance tests, documented limitations, and a Discriminator Review. Review records live in docs/reviews/. P0–P5 are shipped. P6–P8 are the agreed forward roadmap and remain PLANNED until their acceptance gates pass.
+A phase is SHIPPED only after implementation, acceptance tests, documented limitations, and a Discriminator Review. Review records live in docs/reviews/. P0–P7 are shipped. P8 remains PLANNED until its acceptance gates pass.
 
 ## P0 — Runtime foundation · SHIPPED
 
@@ -81,7 +81,7 @@ Deferred beyond P2: CFG/data-flow/taint analysis, additional language frontends,
 
 Safety boundary: no honeypot bypass, deception evasion, interaction with suspected traps, or new external network collection. Uncertainty leads to bounded activity or a pause.
 
-## P6 — Advanced Code & Context Intelligence · PLANNED
+## P6 — Advanced Code & Context Intelligence · SHIPPED
 
 Goal: improve source understanding and context efficiency before building the autonomous execution loop.
 
@@ -93,9 +93,9 @@ Goal: improve source understanding and context efficiency before building the au
 - [x] Add adaptive context cut and auto-compaction based on relevance, freshness, dependency closure and real tokenizer budgets. (ContextCompiler budgets and selectable exact tokenizers ship; runtime state-bucket compaction resolves transitive dependency closure through explicit dependencies/references and fails closed on missing or stale dependencies; history compaction is extractive and provenance-preserving.)
 - [x] Preserve mandatory constraints, provenance dependencies and original evidence during compaction; summaries remain navigation aids, never proof. (Mandatory buckets are retained with warnings; digests keep provenance references and evidence hashes and stay labelled `derived_digest`.)
 - [~] Benchmark retrieval recall, stale-context exclusion, mandatory-context retention, context size, latency and exact token/cost usage. (Synthetic offline harness reports recall, stale exclusion, mandatory retention, size, latency and synthetic exact tokenizer comparison; no live-model cost measurement is claimed. See `docs/benchmarks/p6-synthetic.md`.)
-- [ ] Complete acceptance tests and Discriminator Review before marking P6 SHIPPED.
+- [x] Complete acceptance tests and Discriminator Review before marking P6 SHIPPED; see docs/reviews/p6-discriminator-review.md and docs/reviews/p6-release.json.
 
-## P7 — Autonomous Research Runtime · PLANNED
+## P7 — Autonomous Research Runtime · SHIPPED
 
 Goal: turn the runtime and intelligence layers into a bounded, evidence-first research agent.
 
@@ -109,7 +109,7 @@ Goal: turn the runtime and intelligence layers into a bounded, evidence-first re
 - [~] Add human approval gates for actions outside the default read-only policy. (Approval queue, `ask`/`block` modes and fail-closed timeout are wired through the control plane and covered by acceptance tests; operator protection work remains out of scope.)
 - [x] Generate report drafts from verified findings and apply redaction only at explicit finalization. (`build_report_draft`/`render_report_draft` emit an unredacted draft from proof-level 3+ verified findings only, excluding held and unverified findings; `lasr delivery --draft` selects the draft, while default delivery finalization applies `finalize_report_draft` redaction.)
 - [~] Test interruption recovery, duplicate actions, scope violations, prompt injection, budget exhaustion and evidence integrity. (Event-store session resume for single and team modes and acceptance tests cover duplicate actions beyond `read_file`, time/token/cost budget exhaustion, approval decisions, tool-output prompt-injection separation, tampered evidence blobs and dangling tool-call resume without replay; crash-point coverage beyond recorded event-store boundaries remains open.)
-- [ ] Complete acceptance tests and Discriminator Review before marking P7 SHIPPED.
+- [x] Complete acceptance tests and Discriminator Review before marking P7 SHIPPED; see docs/reviews/p7-discriminator-review.md and docs/reviews/p7-release.json.
 
 ## P8 — Sec-ACE Integration & Evaluation · PLANNED
 
@@ -147,7 +147,7 @@ it, and no external score is claimed.
 - CodeGraph frontends: optional Tree-sitter lexical parsers for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby alongside Python; missing grammars are skipped and reported. Not a semantic CPG.
 - Defensive evaluation: imported-result accounting with separate denominators for missing input, output and cached token measurements. No official Sec-ACE run is claimed.
 
-See docs/reviews/local-report-reader-review.md. P6–P8 remain PLANNED.
+See docs/reviews/local-report-reader-review.md. P8 remains PLANNED.
 
 ## Cross-phase benchmark and delivery gates
 
