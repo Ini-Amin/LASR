@@ -14,7 +14,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 
 | Version | Runtime | Delivery |
 |---|---|---|
-| 0.5.1 prototype | Python 3.11+ · SQLite | P0–P7 shipped; P8 planned |
+| 0.5.1 prototype | Python 3.11+ · SQLite | P0–P8 shipped; P8 initial GHSA integration with later families partial |
 
 | Phase | Status | Focus |
 |---|---|---|
@@ -26,7 +26,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 | P5 — Target Trust & Deception Intelligence | **SHIPPED** | TTDA engine, offline fingerprint pack, deterministic policy guard and synthetic benchmark; guard attached automatically by default (disable with `--no-ttda` or `LASR_TTDA=0`) |
 | P6 — Advanced Code & Context Intelligence | **SHIPPED** | Lexical multi-language CodeGraph frontends, incremental invalidation, CodeGraph and state-graph context retrieval, provenance-preserving compaction, synthetic offline context benchmark; partial items documented in `docs/reviews/p6-discriminator-review.md` |
 | P7 — Autonomous Research Runtime | **SHIPPED** | Hunt engine v2 (`lasr hunt`, planner/worker team + Camoufox browser tool, resumable sessions), capability registry (team and single mode), cost-aware TaskDAG, per-intent/engagement budgets, approval gates, disposable workspaces, verified-finding report drafts, and acceptance tests; partial items documented in `docs/reviews/p7-discriminator-review.md` |
-| P8 — Sec-ACE Integration & Evaluation | **PLANNED** | Offline adapter surface export (`lasr sec-ace surface`), retrieval-utilization and defensive-result summaries (`lasr sec-ace report`); external Sec-ACE harness not vendored and no official score claimed; phase incomplete |
+| P8 — Sec-ACE Integration & Evaluation | **SHIPPED** | Pinned GHSA adapter (`LasrGhsaAgent`), external config and official two-task smoke plus grading, offline `lasr sec-ace surface`/`report`; Defense/CTF/Exploit, baseline comparison and ablations remain partial, and no full leaderboard score is claimed; see `docs/reviews/p8-discriminator-review.md` |
 
 PLANNED includes partial implementation. A green CI run is not a phase release.
 
@@ -81,7 +81,7 @@ does not imply 13 independent live processes.
 
 See [the agent workspace guide](docs/agent-workspace.md) and the
 [focused code-quality review](docs/reviews/agent-workspace.md) for behavior,
-validation, and remaining limitations. This UI increment predates the P6 and P7 closeout; P8 remains PLANNED.
+validation, and remaining limitations. This UI increment predates the P6-P8 closeout.
 
 ## 03 / Planned and not yet shipped
 
@@ -89,7 +89,7 @@ validation, and remaining limitations. This UI increment predates the P6 and P7 
 - HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits, optionally wrapped in bubblewrap (`--sandbox-backend`); its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
 - Full type inference and data-flow across languages beyond conservative semantic resolution: import and re-export resolution, relative TS imports, cross-file symbol links, imported constructors and `self.`/`cls.` methods resolve when unambiguous; unknown receivers and ambiguous methods stay explicitly unresolved.
 - A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
-- Official Sec-ACE integration, official benchmark scores, or an independently audited security certification.
+- Full Sec-ACE leaderboard scores across Defense, CTF and Exploit, baseline/ablation comparisons, or an independently audited security certification (the initial GHSA integration and two-task smoke are shipped; see docs/benchmarks/sec-ace.md).
 - Advanced multi-agent scheduling and recovery beyond event-store session resume.
 - General state-space search engine.
 - Advanced context intelligence beyond the runtime state compiler and extractive history digests (for example default local-embedding hybrid retrieval).
@@ -99,7 +99,7 @@ validation, and remaining limitations. This UI increment predates the P6 and P7 
 - Complete operational Web UI.
 - Claim-to-Evidence Matrix across all capabilities.
 - Long-duration soak runs beyond the bounded local harness (`scripts/soak_lasr.py`): CI runs bounded soak tests, not a recorded multi-hour soak.
-- And for the last i want to test the harness with Sec-ACE integration and evaluation.
+- Full harness evaluation across the remaining Sec-ACE families beyond the initial GHSA smoke.
 
 ## 04 / Hunt engine
 
@@ -1122,6 +1122,8 @@ retrieval traces plus operator-supplied defensive grader results. It does
 not vendor or invoke the official Sec-ACE harness and does not claim an
 official benchmark score; the exported JSON records
 `official_harness_vendored: false` and `official_score_claimed: false`.
+The separate external GHSA smoke and official grading are recorded in
+[docs/benchmarks/sec-ace.md](docs/benchmarks/sec-ace.md).
 
 The soak harness prints one JSON summary (events, evidence, budgets,
 snapshots, graph, dashboard/tool errors, RSS growth, DB/WAL bytes, chain

@@ -1,6 +1,6 @@
 # Roadmap and delivery status
 
-A phase is SHIPPED only after implementation, acceptance tests, documented limitations, and a Discriminator Review. Review records live in docs/reviews/. P0–P7 are shipped. P8 remains PLANNED until its acceptance gates pass.
+A phase is SHIPPED only after implementation, acceptance tests, documented limitations, and a Discriminator Review. Review records live in docs/reviews/. P0–P8 are shipped. P8 records the initial GHSA integration with later Sec-ACE families and comparisons documented as partial.
 
 ## P0 — Runtime foundation · SHIPPED
 
@@ -111,29 +111,31 @@ Goal: turn the runtime and intelligence layers into a bounded, evidence-first re
 - [~] Test interruption recovery, duplicate actions, scope violations, prompt injection, budget exhaustion and evidence integrity. (Event-store session resume for single and team modes and acceptance tests cover duplicate actions beyond `read_file`, time/token/cost budget exhaustion, approval decisions, tool-output prompt-injection separation, tampered evidence blobs and dangling tool-call resume without replay; crash-point coverage beyond recorded event-store boundaries remains open.)
 - [x] Complete acceptance tests and Discriminator Review before marking P7 SHIPPED; see docs/reviews/p7-discriminator-review.md and docs/reviews/p7-release.json.
 
-## P8 — Sec-ACE Integration & Evaluation · PLANNED
+## P8 — Sec-ACE Integration & Evaluation · SHIPPED
 
 Goal: externally evaluate the complete LASR system after the target-trust, code/context-intelligence and autonomous-runtime foundations are ready.
 
-- [ ] Pin the Sec-ACE harness commit, release dataset versions, model versions and execution configuration.
-- [ ] Build benchmark adapters without changing official task semantics, timeouts, step limits or grading.
-- [ ] Start with GHSA defensive code remediation and enforce structural separation between agent-visible inputs and grader-only tests, PoCs and reference fixes.
-- [ ] Add Defense evaluation after the first GHSA integration is stable.
-- [ ] Add CTF and Exploit families only through their official isolated benchmark environments and published rules.
-- [ ] Compare an unmodified baseline agent against LASR-assisted variants using identical models, task subsets and resource budgets.
-- [ ] Run ablations for lexical retrieval, hybrid retrieval, CodeGraph, context compaction and TTDA policy.
-- [ ] Report official task success, patch/remediation quality, retrieval recall, evidence validity, policy correctness, exact input/output/cached tokens, LLM calls, latency and cost.
-- [ ] Publish task denominators, failures, exclusions, reproducibility manifests and benchmark limitations; do not infer broad capability from a small smoke subset.
-- [ ] Complete final Discriminator Review and record benchmark results before marking P8 SHIPPED.
+- [~] Pin the Sec-ACE harness commit, release dataset versions, model versions and execution configuration. (Harness commit `42492585352c91c528fed11d6b99a0b3e963ed29`, dataset v0.2.1 archive SHA-256 `2eae6805bf6dd4986e35eac6499bef6dbcf2e6a7d235e54d564ff30252426d96`, external `configs/lasr_ghsa.yaml`, model id, gateway and sampling parameters are recorded; provider-side immutable model revision and billing are not pinned.)
+- [x] Build benchmark adapters without changing official task semantics, timeouts, step limits or grading. (`configs/lasr_ghsa.yaml` differs from official `ghsa_swebench.yaml` only by `agent.agent_class: "lasr_sec_ace_agent.LasrGhsaAgent"`; official prompt, step limit 250, cost limit 0, timeout and submit sentinel remain intact.)
+- [x] Start with GHSA defensive code remediation and enforce structural separation between agent-visible inputs and grader-only tests, PoCs and reference fixes. (`LasrGhsaAgent` indexes only the container `/repo` snapshot; hidden tests and gold patches are applied by the separate official grader after submission. Two GHSA tasks ran through official `scripts/run_ghsa.sh` and were graded with `scripts/grade_ghsa.sh`.)
+- [~] Add Defense evaluation after the first GHSA integration is stable. (Offline defensive-result accounting and `lasr sec-ace report` ship; no official Defense family run was executed.)
+- [~] Add CTF and Exploit families only through their official isolated benchmark environments and published rules. (Scope boundary is documented; no official CTF or Exploit run was executed.)
+- [~] Compare an unmodified baseline agent against LASR-assisted variants using identical models, task subsets and resource budgets. (Not run; the initial two-task GHSA smoke has no unmodified-baseline comparison.)
+- [~] Run ablations for lexical retrieval, hybrid retrieval, CodeGraph, context compaction and TTDA policy. (Only CodeGraph context injection was exercised in the GHSA smoke; retrieval and knowledge evaluation remain offline fixtures and no live ablation matrix was run.)
+- [~] Report official task success, patch/remediation quality, retrieval recall, evidence validity, policy correctness, exact input/output/cached tokens, LLM calls, latency and cost. (The smoke reports 2 attempted tasks, 2 submitted patches, 2 official grades, 0 resolved, API calls 98 and 70, log-derived wall times and SHA-256 hashes; exact provider input/output/cached tokens, cost, Remediation/PoC oracles and live retrieval metrics were not available.)
+- [x] Publish task denominators, failures, exclusions, reproducibility manifests and benchmark limitations; do not infer broad capability from a small smoke subset. (`docs/benchmarks/sec-ace.md` records the 2-task denominator, one genuine model miss, one fixture-invalid `psf__requests-6655` exclusion, pinned inputs, commands, artifact hashes and limitations; no leaderboard or full-family score is claimed.)
+- [x] Complete final Discriminator Review and record benchmark results before marking P8 SHIPPED; see docs/reviews/p8-discriminator-review.md and docs/reviews/p8-release.json.
 
-See docs/benchmarks/sec-ace.md for the detailed evaluation plan.
+See docs/benchmarks/sec-ace.md for the detailed plan, pinned inputs and smoke evidence.
 
-Offline adapter pieces exist without claiming external evaluation:
+The offline adapter surface remains separate from the official execution:
 `lasr sec-ace surface` exports the `knowledge_retrieve` schema and worker
 tool list, and `lasr sec-ace report` summarizes retrieval utilization from
 local event traces plus operator-supplied defensive grader results. The
-official Sec-ACE harness is not vendored, no official task was run through
-it, and no external score is claimed.
+official Sec-ACE harness is not vendored into LASR. The external two-task
+GHSA smoke and official grading are recorded in `docs/benchmarks/sec-ace.md`;
+they establish initial integration and honest failure accounting, not a full
+Sec-ACE score.
 
 ## Supporting local utilities (not phase releases)
 
@@ -145,9 +147,9 @@ it, and no external score is claimed.
 - Local records and coordination: hash-chained `lasr benchmark --record` ledger with `lasr benchmark-records verify|list`, read-only `lasr diff-identity`, bounded state graph (`lasr state-graph`), and cooperative SQLite mutation leases for `write_file`.
 - Authorized hunt utilities: operator policy gate (`--policy`), auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker (`--max-rps`, `--max-retries`, `--pause-on-block`, `--program-guidelines`), operator identity jars and cross-identity diff (`--identities`), bounded HTTP burst (`http_burst`), out-of-band interaction correlator (`--oob-base`, `oob_issue`/`oob_poll`), pinned source index with hash-verified `fetch_source`, active reviewer controls with negative control and clean replay, Camoufox page-event network recorder, rabbit-hole cap, qualified blackboard observations with evidence-metadata binding, blind-spot frontier with planner snapshot priority and conclude gate (`--frontier-limit`, `--frontier-gate-conclude`), scoped/delta planner-worker snapshots, and the Layer-2 defensive pack (`lasr defensive-pack`, candidate rules from confirmed findings validated offline at zero false positives against operator-supplied legitimate traffic; metadata-only export by default, `--include-patterns` opt-in). These are supporting utilities, not phase releases.
 - CodeGraph frontends: optional Tree-sitter lexical parsers for JavaScript/TypeScript, Go, Rust, Java, C/C++ and Ruby alongside Python; missing grammars are skipped and reported. Not a semantic CPG.
-- Defensive evaluation: imported-result accounting with separate denominators for missing input, output and cached token measurements. No official Sec-ACE run is claimed.
+- Defensive evaluation: imported-result accounting with separate denominators for missing input, output and cached token measurements. The initial official GHSA smoke is recorded in docs/benchmarks/sec-ace.md; no full Sec-ACE leaderboard score is claimed.
 
-See docs/reviews/local-report-reader-review.md. P8 remains PLANNED.
+See docs/reviews/local-report-reader-review.md. P8 release evidence is recorded in docs/reviews/p8-release.json.
 
 ## Cross-phase benchmark and delivery gates
 
