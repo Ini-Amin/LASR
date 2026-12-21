@@ -265,17 +265,33 @@ def check_controls(page, server, db):
     ]
 
     page.set_viewport_size({"width": 390, "height": 844})
-    page.get_by_role("button", name="Open workspace tools", exact=True).click()
-    expect(page.locator("#detail-dialog")).to_be_visible()
+    opener = page.get_by_role("button", name="Open workspace tools", exact=True)
+    opener.click()
+    dialog = page.locator("#detail-dialog")
+    expect(dialog).to_be_visible()
+    expect(opener).to_have_attribute("aria-expanded", "true")
     expect(page.locator("#mobile-details")).to_contain_text("Live controls")
-    assert page.locator("#detail-dialog").evaluate(
+    assert dialog.evaluate(
         "(el) => el.scrollWidth <= el.clientWidth"
     )
-    page.locator("#detail-dialog").get_by_role(
+    dialog.get_by_role(
         "button", name="Close workspace tools", exact=True
     ).click()
-    expect(page.locator("#detail-dialog")).to_be_hidden()
+    expect(dialog).to_be_hidden()
+    expect(opener).to_have_attribute("aria-expanded", "false")
+
+    # A compact overlay must close when the desktop inspector returns.
+    opener.click()
+    expect(dialog).to_be_visible()
+    dialog.get_by_role(
+        "button", name="Close workspace tools", exact=True
+    ).focus()
     page.set_viewport_size({"width": 1440, "height": 1000})
+    expect(dialog).to_be_hidden()
+    expect(page.locator(".inspector")).to_be_visible()
+    expect(opener).to_be_focused()
+    expect(opener).to_have_attribute("aria-expanded", "true")
+    expect(opener).to_have_attribute("aria-controls", "workspace-tools")
     page.locator("#details .panel-back").click()
     expect(page.locator("#details .summary-link")).to_be_visible()
 
@@ -525,8 +541,27 @@ def check_populated_archive(tmp):
                 "No sessions match this search across all 7 sessions."
             )
             assert abs(search.bounding_box()["y"] - search_y) < 1
+
+            # Short screens use the dialog's own scrollbar; controls must not
+            # slide sideways when filtering removes that scrollbar.
+            page.set_viewport_size({"width": 900, "height": 420})
             search.fill("")
             expect(page.locator(".archive-row")).to_have_count(5)
+            assert page.locator("#sessions-dialog").evaluate(
+                "(el) => el.scrollHeight > el.clientHeight"
+            )
+            short_x = search.bounding_box()["x"]
+            search.fill("Historical review 0")
+            expect(page.locator(".archive-row")).to_have_count(1)
+            assert page.locator("#sessions-dialog").evaluate(
+                "(el) => el.scrollHeight <= el.clientHeight"
+            )
+            assert abs(search.bounding_box()["x"] - short_x) < 1
+            search.fill("")
+            expect(page.locator(".archive-row")).to_have_count(5)
+            assert abs(search.bounding_box()["x"] - short_x) < 1
+            page.set_viewport_size({"width": 1280, "height": 800})
+
             page.locator("#history-next").click()
             expect(page.locator(".archive-row")).to_have_count(2)
             expect(page.locator("#history-range")).to_have_text("6–7 of 7 sessions")
