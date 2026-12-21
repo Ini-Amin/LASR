@@ -193,9 +193,9 @@ class ApprovalGate:
         self.run_id = run_id
 
     def request(self, tool: str, args: dict[str, Any], risk: str,
-                context: dict[str, Any]) -> tuple[bool, str, str]:
+                context: dict[str, Any], *, force: bool = False) -> tuple[bool, str, str]:
         """Return (allowed, reason, disposition)."""
-        if self.mode == "allow":
+        if self.mode == "allow" and not force:
             return True, "approval_mode_allow", "allow"
         if self.mode == "block":
             return False, "approval_mode_block", "deny"
@@ -204,7 +204,8 @@ class ApprovalGate:
             "tool": tool, "risk_level": risk,
             "arguments": args, "role": context.get("role"),
             "intent_id": context.get("intent_id"),
-            "mode": self.mode, "timeout_seconds": self.timeout,
+            "mode": "roe_required" if force and self.mode == "allow" else self.mode,
+            "timeout_seconds": self.timeout,
         }
         self.store.append("gate.approval_requested", request_payload)
         if self.approver is None:
@@ -631,6 +632,7 @@ class ExecutionGate:
                  source_index: SourceIndex | None = None,
                  identities: Any = None,
                  policy: Any = None,
+                 roe: Any = None,
                  pacer: HostPacer | None = None,
                  guidelines: ProgramGuidelines | None = None):
         if approval_mode not in APPROVAL_MODES:
@@ -647,6 +649,7 @@ class ExecutionGate:
         self.source_index = source_index
         self.identities = identities
         self.policy = policy
+        self.roe = roe
         self.pacer = pacer or HostPacer(
             guidelines or ProgramGuidelines.default(),
             store=store, run_id=run_id)
@@ -736,6 +739,23 @@ class ExecutionGate:
                                 effective, error="kill_switch",
                                 message="all tool calls are frozen by the kill switch",
                                 taint_labels=active_taint)
+
+        roe_requires_approval = False
+        if self.roe is not None:
+            roe_decision = self.roe.evaluate(tool, effective)
+            if not roe_decision.allowed:
+                signals.append({"signal": "roe_denied", "weight": 1.0,
+                                "detail": roe_decision.reason})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, roe_decision.reason,
+                    ["adjust the call to satisfy the Rules of Engagement"],
+                    effective, error="roe_denied", message=roe_decision.reason,
+                    taint_labels=active_taint)
+            roe_requires_approval = bool(roe_decision.requires_approval)
+            if roe_requires_approval:
+                signals.append({"signal": "roe_approval_required",
+                                "weight": 0.9,
+                                "detail": roe_decision.reason})
 
         if tool != "execute_code":
             leaked = contains_operator_secret(
@@ -1015,9 +1035,13 @@ class ExecutionGate:
 
         disposition = "restrict" if tool == "shell" else "allow"
         reason = "shell_restricted_verifiable" if tool == "shell" else "gate_allow"
-        if risk in {"medium", "high"} and self.approval_mode != "allow":
+        needs_approval = (
+            (risk in {"medium", "high"} and self.approval_mode != "allow")
+            or roe_requires_approval)
+        if needs_approval:
             approved, approval_reason, approval_disposition = self.approval.request(
-                tool, effective, risk, context)
+                tool, effective, risk, context,
+                force=roe_requires_approval)
             if not approved:
                 signals.append({"signal": "approval_required", "weight": 0.8,
                                 "detail": approval_reason})

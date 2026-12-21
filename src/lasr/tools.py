@@ -991,6 +991,7 @@ class ToolExecutor:
     pack_library: Any = None
     identities: Any = None
     policy: Any = None
+    roe: Any = None
     pacing_guidelines: Any = None
     pacer: Any = None
     oob_base: str = ""
@@ -1063,6 +1064,7 @@ class ToolExecutor:
                 source_index=self.source_index,
                 identities=self.identities,
                 policy=self.policy,
+                roe=self.roe,
                 pacer=self.pacer)
         elif getattr(self.gate, "pacer", None) is None:
             self.gate.pacer = self.pacer
@@ -1088,6 +1090,10 @@ class ToolExecutor:
             self.policy = getattr(self.gate, "policy", None)
         elif getattr(self.gate, "policy", None) is None:
             self.gate.policy = self.policy
+        if self.roe is None:
+            self.roe = getattr(self.gate, "roe", None)
+        elif getattr(self.gate, "roe", None) is None:
+            self.gate.roe = self.roe
         if self.oob is None:
             self.oob = OobCorrelator(self.store, self.run_id, self.oob_base)
         if self.taint is None:

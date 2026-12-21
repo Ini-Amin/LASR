@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .quarantine import annotate_result
 from .secret_hygiene import redact_value
 
 FRAME_OPEN = "[untrusted tool result: nonce={nonce} tool={tool}]"
@@ -141,6 +142,7 @@ class OutputChokePoint:
         cleaned = redact_value(result)
         if not isinstance(cleaned, dict):
             cleaned = {"result": cleaned}
+        cleaned = annotate_result(cleaned, tool=tool)
         try:
             serialized = json.dumps(cleaned, sort_keys=True)
         except (TypeError, ValueError):

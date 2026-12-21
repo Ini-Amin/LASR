@@ -40,6 +40,7 @@ from .output import (compact_framed, frame_overhead, frame_untrusted,
 from .pacing import HostPacer, resolve_guidelines
 from .packs import default_prompt_block
 from .policy import PolicyGate
+from .roe import RoE
 from .proxy import RecordingProxy
 from .runtime_context import (COMPILED_STATE_PREFIX, compile_state_buckets,
                               graph_context_block, history_digest,
@@ -255,6 +256,7 @@ class HuntConfig:
     disposable_writes: bool = False
     identities_path: str | Path | None = None
     policy_path: str | Path | None = None
+    roe_path: str | Path | None = None
     program_name: str = ""
     scanner_allowed: bool | None = None
     automation_allowed: bool | None = None
@@ -717,6 +719,7 @@ class HuntEngine:
             if config.identities_path else None)
         self.policy = (PolicyGate.load(config.policy_path)
                        if config.policy_path else None)
+        self.roe = RoE.load(config.roe_path) if config.roe_path else None
         self.guidelines = resolve_guidelines(config, self.policy)
         self.alerts: list[str] = []
         self.pacer = HostPacer(self.guidelines, store=store,
@@ -727,6 +730,7 @@ class HuntEngine:
                                   identities=self.identities,
                                   proxy_pool=config.proxy_pool,
                                   policy=self.policy,
+                                  roe=self.roe,
                                   pacing_guidelines=self.guidelines,
                                   pacer=self.pacer,
                                   oob_base=config.oob_base,
