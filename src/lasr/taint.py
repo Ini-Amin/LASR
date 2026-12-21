@@ -24,9 +24,13 @@ class TaintTracker:
 
     def _events(self) -> list[dict[str, Any]]:
         rows = self.store._db.execute(
-            "SELECT payload_json FROM events WHERE event_type='taint.marked' "
+            "SELECT * FROM events WHERE event_type='taint.marked' "
             "ORDER BY seq").fetchall()
-        return [json.loads(row[0]) for row in rows]
+        decode = getattr(self.store, "decode_event_row", None)
+        if decode is not None:
+            return [decode(row) for row in rows]
+        return [json.loads(row[0] if isinstance(row, (tuple, list))
+                           else row["payload_json"]) for row in rows]
 
     def mark(self, *, origin: str, reason: str, confidence: float = 0.5,
              source_sha256: str = "", source_event_id: str | None = None,

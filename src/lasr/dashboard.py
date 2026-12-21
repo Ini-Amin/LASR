@@ -913,7 +913,8 @@ class DashboardServer:
     def __init__(self, db_path: str | Path, *, host: str = "127.0.0.1",
                  port: int = 0, control_dir: str | Path | None = None,
                  run_id: str | None = None, poll_interval: float = 0.5,
-                 providers_path: str | Path | None = None):
+                 providers_path: str | Path | None = None,
+                 evidence_key: str | bytes | None = None):
         if host not in LOOPBACK_HOSTS:
             raise ValueError("dashboard binds loopback only (127.0.0.1, localhost, or ::1)")
         self.db_path = Path(db_path)
@@ -923,6 +924,7 @@ class DashboardServer:
         self.control = ControlPlane(self.db_path, control_dir)
         self.providers_path = (Path(providers_path)
                                if providers_path is not None else None)
+        self.evidence_key = evidence_key
         self.poll_interval = max(0.05, float(poll_interval))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -951,7 +953,7 @@ class DashboardServer:
             self._thread.join(timeout=2.0)
 
     def snapshot(self) -> dict[str, Any]:
-        store = EventStore(self.db_path)
+        store = EventStore(self.db_path, evidence_key=self.evidence_key)
         try:
             return build_snapshot(store, self.run_id, control=self.control)
         finally:
@@ -960,7 +962,7 @@ class DashboardServer:
     def sessions_page(self, query: str = "", page: Any = 1,
                       size: Any = 5) -> dict[str, Any]:
         """Search and page sessions across the full ledger, redacted for UI."""
-        store = EventStore(self.db_path)
+        store = EventStore(self.db_path, evidence_key=self.evidence_key)
         try:
             events = store.list_events(limit=1_000_000)
             return search_sessions(events, query=query, page=page, size=size)
@@ -974,7 +976,7 @@ class DashboardServer:
 
     def latest_provider_health(self) -> dict[str, Any]:
         """Read ``provider_health`` from the latest recorded hunt summary."""
-        store = EventStore(self.db_path)
+        store = EventStore(self.db_path, evidence_key=self.evidence_key)
         try:
             events = store.events_by_type("hunt.summary")
         finally:
@@ -987,7 +989,7 @@ class DashboardServer:
 
     def workspace_snapshot(self, run_id: str | None = None) -> dict[str, Any]:
         """Read a session without modifying the running dashboard's selection."""
-        store = EventStore(self.db_path)
+        store = EventStore(self.db_path, evidence_key=self.evidence_key)
         try:
             events = store.list_events(limit=1_000_000)
             selected = select_run_id(events, run_id or self.run_id)
@@ -1338,7 +1340,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         self.close_connection = True
-        store = EventStore(self.dashboard.db_path)
+        store = EventStore(self.dashboard.db_path, evidence_key=self.dashboard.evidence_key)
         try:
             events = store.list_events(limit=1_000_000)
             run_id = select_run_id(events, self.dashboard.run_id)

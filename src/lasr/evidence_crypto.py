@@ -7,6 +7,8 @@ a defensive at-rest layer, not a substitute for full-disk or KMS encryption.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import os
@@ -83,6 +85,38 @@ def _tag_material(magic: bytes, salt: bytes, nonce: bytes, aad: bytes,
 def evidence_aad(sha256: str, media_type: str) -> bytes:
     """Associated data binding ciphertext to its content digest and media type."""
     return f"sha256={sha256}\x00media_type={media_type}".encode("utf-8")
+
+def event_payload_aad(event_id: str, event_type: str,
+                      created_at: str) -> bytes:
+    """Associated data binding an encrypted event payload to its ledger row."""
+    return (f"event_id={event_id}\x00event_type={event_type}"
+            f"\x00created_at={created_at}").encode("utf-8")
+
+def encrypt_event_payload(payload_json: str, key: str | bytes, *,
+                          event_id: str, event_type: str,
+                          created_at: str) -> str:
+    """Encrypt a canonical event payload JSON string into base64 ASCII text."""
+    aad = event_payload_aad(event_id, event_type, created_at)
+    envelope = encrypt_evidence(payload_json.encode("utf-8"), key, aad=aad)
+    return base64.b64encode(envelope).decode("ascii")
+
+def decrypt_event_payload(stored: str | bytes, key: str | bytes, *,
+                          event_id: str, event_type: str,
+                          created_at: str) -> str:
+    """Decrypt an event payload envelope stored as base64 ASCII text."""
+    aad = event_payload_aad(event_id, event_type, created_at)
+    try:
+        if isinstance(stored, (bytes, bytearray, memoryview)):
+            raw = bytes(stored)
+        else:
+            raw = str(stored).encode("ascii")
+        envelope = base64.b64decode(raw, validate=True)
+        plaintext = decrypt_evidence(envelope, key, aad=aad)
+        return plaintext.decode("utf-8")
+    except (EvidenceDecryptionError, ValueError, TypeError,
+            binascii.Error, UnicodeDecodeError) as exc:
+        raise EvidenceDecryptionError(
+            "encrypted event payload failed authentication or decoding") from exc
 
 
 def is_encrypted_evidence(content: bytes | bytearray | memoryview | None) -> bool:
