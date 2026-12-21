@@ -1678,6 +1678,14 @@ dialog::backdrop {
   color: #a3bdc8;
   font-size: var(--label-size);
 }
+.all-agents .count {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.all-agents .count-label {
+  color: var(--muted);
+}
 .directory {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

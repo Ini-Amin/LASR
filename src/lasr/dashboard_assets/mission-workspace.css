@@ -448,8 +448,7 @@ body {
   color: #9898a0;
 }
 
-.terminal-preview:before {
-  content: "Terminal · recorded session";
+.terminal-preview-label {
   display: block;
   margin: -4px 0 7px;
   color: var(--muted);
@@ -964,9 +963,13 @@ body {
   }
 
   .top-actions > button:not(.icon-button),
-  .connection,
   .separator {
     display: none;
+  }
+
+  .connection {
+    display: inline-flex;
+    align-items: center;
   }
 
   #session-name {
@@ -1286,6 +1289,10 @@ dialog.archive::backdrop {
 .arc-selection { flex-wrap: wrap; gap: 4px 10px; }
 .arc-selection .text-button { color: var(--arc-green); text-decoration: underline; padding: 6px; }
 .arc-empty { color: var(--muted); text-align: center; padding: 32px 12px; }
+#sessions-dialog {
+  /* Reserve space so searching or loading never moves the search field. */
+  height: min(620px, 92dvh);
+}
 #report-dialog { width: 816px; }
 #report-body { padding-bottom: 2px; }
 .arc-change {
