@@ -374,8 +374,15 @@
   margin-bottom: 0;
 }
 @media (max-width: 1100px) and (min-width: 981px) {
-  .workspace:has(#details .review-panel) .search {
-    display: none;
+  /* Keep view search reachable when the split pane narrows the toolbar. */
+  .workspace:has(#details .review-panel):not(.tools-hidden)
+    .workspace-toolbar > .search {
+    flex-basis: 100%;
+    min-height: 36px;
+  }
+  .workspace:has(#details .review-panel):not(.tools-hidden)
+    .workspace-toolbar > .search input {
+    flex: 1;
   }
   .workspace:has(#details .review-panel) .tabs button {
     padding-inline: 8px;
