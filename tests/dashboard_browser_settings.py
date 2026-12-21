@@ -156,6 +156,8 @@ def check():
                     )
                     content = dialog.locator("#settings-content")
                     expect(content).to_contain_text("Quick setup")
+                    box = content.bounding_box()
+                    assert box is not None and box["width"] > 600, box
                     assert_labeled(page)
 
                     # Simple setup: preset, custom base URL, draft probe,
