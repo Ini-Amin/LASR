@@ -406,23 +406,29 @@ class EventStore:
         return [{"run_id": row["run_id"], "tool": row["tool"],
                  "tool_call_id": row["tool_call_id"]} for row in rows]
 
-    def get_evidence(self, digest: str) -> bytes | None:
+    def get_evidence_with_media_type(
+            self, digest: str) -> tuple[bytes, str] | None:
         with self._lock:
             row = self._db.execute(
                 "SELECT content, media_type, encrypted FROM evidence_blobs "
                 "WHERE sha256=?", (digest,)).fetchone()
         if not row:
             return None
+        media_type = str(row["media_type"])
         content = bytes(row["content"])
         if int(row["encrypted"]):
             if self._evidence_key is None:
                 raise EvidenceDecryptionError(
                     "encrypted evidence requires LASR_EVIDENCE_KEY or "
                     "an EventStore evidence_key")
-            return decrypt_evidence(
+            content = decrypt_evidence(
                 content, self._evidence_key,
-                aad=evidence_aad(digest, str(row["media_type"])))
-        return content
+                aad=evidence_aad(digest, media_type))
+        return content, media_type
+
+    def get_evidence(self, digest: str) -> bytes | None:
+        record = self.get_evidence_with_media_type(digest)
+        return record[0] if record is not None else None
 
     def close(self) -> None:
         self._db.close()

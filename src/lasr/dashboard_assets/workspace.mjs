@@ -111,6 +111,9 @@ const state = {
   graphPan: { x: 0, y: 0 },
   chatAgent: "reviewer",
   chatDrafts: new Map(),
+  chatBusy: false,
+  teamCatalog: null,
+  huntBusy: false,
   steerDraft: "",
   controlBusy: false,
   controlError: "",
@@ -1649,6 +1652,186 @@ async function refresh(changingSession = false) {
   }
 }
 
+function showHuntError(text) {
+  const node = $("hunt-error");
+  if (!node) return;
+  node.hidden = !text;
+  node.textContent = text || "";
+}
+
+function renderHuntDialog() {
+  const catalog = state.teamCatalog;
+  const status = $("hunt-provider-status");
+  const box = $("hunt-agents");
+  const submit = $("hunt-submit");
+  if (!catalog) {
+    status.textContent = "Loading providers…";
+    submit.disabled = true;
+    submit.textContent = "Start hunt";
+    return;
+  }
+  if (catalog.provider_ready) {
+    const models = (catalog.models || [])
+      .map((row) => row.name)
+      .filter(Boolean);
+    status.textContent = models.length
+      ? `Provider ready · ${models.join(", ")}`
+      : "Provider ready";
+  } else {
+    const errors = (catalog.provider_errors || []).filter(Boolean);
+    status.textContent = errors.length
+      ? `Provider not ready · ${errors.join("; ")}`
+      : "Provider not ready · configure a provider in Settings";
+  }
+  const fixed = (catalog.agents || []).filter((agent) => !agent.selectable);
+  if (fixed.length && $("hunt-fixed")) {
+    $("hunt-fixed").textContent = `${fixed
+      .map((agent) => `${agent.title || agent.id} ${agent.name}`)
+      .join(" and ")} always included.`;
+  }
+  const previous = new Set(
+    [...box.querySelectorAll("input:checked")].map((input) => input.value),
+  );
+  const options = (catalog.agents || [])
+    .filter((agent) => agent.selectable)
+    .map((agent) => {
+      const input = el("input", {
+        type: "checkbox",
+        value: agent.id,
+        "data-focus": `hunt-agent-${agent.id}`,
+      });
+      input.checked = previous.size
+        ? previous.has(agent.id)
+        : agent.id === "generalist";
+      return el(
+        "label",
+        { class: "hunt-agent-option" },
+        input,
+        mascot(agent),
+        el(
+          "span",
+          { class: "hunt-agent-text" },
+          el("strong", { text: agent.name }),
+          el("small", { text: agent.title }),
+        ),
+      );
+    });
+  box.replaceChildren(...options);
+  submit.disabled = !catalog.provider_ready || state.huntBusy;
+  submit.textContent = state.huntBusy ? "Starting…" : "Start hunt";
+}
+
+async function openHuntDialog() {
+  showHuntError("");
+  $("hunt-provider-status").textContent = "Loading providers…";
+  $("hunt-submit").disabled = true;
+  $("hunt-submit").textContent = "Start hunt";
+  openDialog("hunt-dialog");
+  try {
+    const response = await fetch("/api/team", { cache: "no-store" });
+    let catalog = null;
+    try {
+      catalog = await response.json();
+    } catch {
+      catalog = null;
+    }
+    if (!response.ok || !catalog)
+      throw new Error(catalog?.error || `HTTP ${response.status}`);
+    state.teamCatalog = catalog;
+    renderHuntDialog();
+    $("hunt-goal").focus();
+  } catch (error) {
+    $("hunt-provider-status").textContent = "Team catalog unavailable";
+    showHuntError(error?.message || "Could not load the team catalog.");
+  }
+}
+
+async function openLaunchedRun(id) {
+  state.runId = id;
+  state.agent = "all";
+  state.finding = "";
+  state.search = "";
+  state.view = "chat";
+  rememberView();
+  resetIntro();
+  $("search").value = "";
+  state.expanded.clear();
+  state.panel = "overview";
+  state.graphNode = "";
+  state.graphZoom = 1;
+  state.graphPan = { x: 0, y: 0 };
+  state.chatAgent = "reviewer";
+  state.steerDraft = "";
+  state.controlBusy = false;
+  state.controlError = "";
+  state.controlNotice = "";
+  document.querySelector(".workspace").classList.remove("tools-wide");
+  const url = new URL(location.href);
+  url.searchParams.set("run_id", id);
+  history.replaceState(null, "", url);
+  connection("Starting hunt…", "loading");
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    try {
+      const response = await fetch(
+        `/api/workspace?run_id=${encodeURIComponent(id)}`,
+        { cache: "no-store" },
+      );
+      if (response.ok) break;
+    } catch {
+      // Hunt startup can take a moment before the first event lands.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  await refresh(true);
+}
+
+$("hunt-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (state.huntBusy) return;
+  const goal = $("hunt-goal").value.trim();
+  if (!goal) {
+    showHuntError("Goal is required.");
+    $("hunt-goal").focus();
+    return;
+  }
+  const agents = [...$("hunt-agents").querySelectorAll("input:checked")].map(
+    (input) => input.value,
+  );
+  const workers = Number($("hunt-workers").value) || 2;
+  const maxRounds = Number($("hunt-rounds").value) || 3;
+  const body = {
+    goal,
+    target: $("hunt-target").value.trim(),
+    workers,
+    max_rounds: maxRounds,
+  };
+  if (agents.length) body.agents = agents;
+  state.huntBusy = true;
+  showHuntError("");
+  renderHuntDialog();
+  try {
+    const launched = await postControl("/api/hunt", body);
+    if (!launched?.run_id) throw new Error("Hunt did not return a run id.");
+    $("hunt-dialog").close();
+    $("hunt-goal").value = "";
+    $("hunt-target").value = "";
+    announce(
+      `Hunt started with ${(launched.agents || []).join(", ") || "the selected team"}.`,
+    );
+    await openLaunchedRun(launched.run_id);
+  } catch (error) {
+    showHuntError(error?.message || "Could not start the hunt.");
+  } finally {
+    state.huntBusy = false;
+    if (state.teamCatalog) renderHuntDialog();
+  }
+});
+
+$("new-hunt-button").addEventListener("click", openHuntDialog);
+$("team-start-hunt").addEventListener("click", () => {
+  if ($("team-dialog").open) $("team-dialog").close();
+  openHuntDialog();
+});
 $("all-agents").addEventListener("click", () => chooseAgent("all"));
 $("clear-agent").addEventListener("click", () => chooseAgent("all"));
 $("home").addEventListener("click", () => chooseAgent("all"));
@@ -2004,29 +2187,107 @@ function missionDocument() {
 }
 
 function browserSurface() {
-  return el(
-    "section",
-    { class: "browser-surface" },
-    el(
-      "header",
-      { class: "browser-chrome" },
-      el("i", { "aria-hidden": "true" }),
-      el("span", { text: "Browser · saved session view" }),
-    ),
-    el(
-      "div",
-      { class: "browser-canvas" },
+  const browser = state.data?.browser;
+  const actions = Array.isArray(browser?.actions) ? browser.actions : [];
+  const screenshots = Array.isArray(browser?.screenshots)
+    ? browser.screenshots
+    : [];
+  const total = Number.isSafeInteger(browser?.total)
+    ? browser.total
+    : actions.length;
+  const header = el(
+    "header",
+    { class: "browser-chrome" },
+    el("i", { "aria-hidden": "true" }),
+    el("span", {
+      text: actions.length
+        ? `Browser · ${total} recorded action${total === 1 ? "" : "s"}`
+        : "Browser · saved session view",
+    }),
+  );
+  if (!actions.length) {
+    return el(
+      "section",
+      { class: "browser-surface" },
+      header,
       el(
         "div",
-        {},
-        icon("browser"),
-        el("strong", { text: "No browser recording connected." }),
-        el("p", {
-          text: "This workspace does not include a recording viewer.",
-        }),
+        { class: "browser-canvas" },
+        el(
+          "div",
+          {},
+          icon("browser"),
+          el("strong", { text: "No browser recording connected." }),
+          el("p", {
+            text: "Recorded browser actions and screenshots appear here after a hunt uses the browser tool.",
+          }),
+        ),
       ),
+    );
+  }
+  const runId = state.data?.run_id || "";
+  const frag = document.createDocumentFragment();
+  frag.append(header);
+  if (screenshots.length) {
+    const gallery = el("div", {
+      class: "browser-screenshots",
+      "aria-label": "Recorded screenshots",
+    });
+    for (const shot of screenshots) {
+      const src = `/api/evidence/${encodeURIComponent(shot.evidence_sha256)}?run_id=${encodeURIComponent(runId)}`;
+      const meta = el(
+        "div",
+        { class: "browser-shot-meta" },
+        el("strong", { text: shot.url || "Screenshot" }),
+        el("small", {}, shot.worker_id ? `Worker ${shot.worker_id}` : "Browser", " ", stamp(shot.created_at)),
+      );
+      gallery.append(
+        el(
+          "figure",
+          { class: "browser-shot" },
+          el(
+            "a",
+            { href: src, target: "_blank", rel: "noopener noreferrer" },
+            el("img", {
+              src,
+              alt: shot.url ? `Screenshot of ${shot.url}` : "Browser screenshot",
+              loading: "lazy",
+            }),
+          ),
+          meta,
+        ),
+      );
+    }
+    frag.append(gallery);
+  }
+  const list = el("ol", { class: "browser-actions" });
+  for (const action of actions.slice().reverse()) {
+    list.append(
+      el(
+        "li",
+        { class: "browser-action" },
+        el("strong", { text: action.action || "action" }),
+        el("span", { class: "browser-action-url", text: action.url || "—" }),
+        el(
+          "small",
+          {},
+          action.worker_id ? `Worker ${action.worker_id}` : "Recorded",
+          action.error ? ` · ${action.error}` : "",
+          " ",
+          stamp(action.created_at),
+        ),
+      ),
+    );
+  }
+  frag.append(
+    el(
+      "div",
+      { class: "browser-actions-wrap" },
+      el("h3", { class: "section-label" }, "RECORDED ACTIONS"),
+      list,
     ),
   );
+  return el("section", { class: "browser-surface" }, frag);
 }
 
 function epochStamp(seconds) {
@@ -2443,7 +2704,9 @@ function buildOverview() {
         "div",
         { class: "browser-preview" },
         icon("browser"),
-        "No recording connected",
+        state.data?.browser?.total
+          ? `${state.data.browser.total} recorded action${state.data.browser.total === 1 ? "" : "s"}`
+          : "No recording connected",
       ),
       "browser",
     ),
@@ -2975,7 +3238,12 @@ function renderChat() {
             el("strong", { text: agentFor(t.agent).name }),
             el("span", {
               class: "recorded-marker",
-              text: "Local report lookup",
+              text:
+                t.mode === "model"
+                  ? `Model${t.model ? ` · ${t.model}` : ""}`
+                  : t.fallback
+                    ? "Local report lookup · model fallback"
+                    : "Local report lookup",
             }),
             stamp(t.at),
           ),
@@ -3052,6 +3320,7 @@ function renderComposer() {
   if (lastInsertion?.id !== id) clearInsertion();
   const value = state.chatDrafts.get(id) || "";
   if ($("chat-input").value !== value) $("chat-input").value = value;
+  const modelChat = state.data?.capabilities?.report_chat === "model";
   $("chat-agent").setAttribute(
     "aria-label",
     `Choose report specialist: ${agentFor(state.chatAgent).name}`,
@@ -3061,8 +3330,21 @@ function renderComposer() {
     agentFor(state.chatAgent).name,
     icon("chevron"),
   );
-  $("chat-input").disabled = !id;
-  $("chat-send").disabled = !id;
+  $("chat-agent").disabled = !id || state.chatBusy;
+  $("chat-input").disabled = !id || state.chatBusy;
+  $("chat-send").disabled = !id || state.chatBusy;
+  const mode = $("composer-mode");
+  if (mode)
+    mode.textContent = state.chatBusy
+      ? "Thinking…"
+      : modelChat
+        ? "Model chat"
+        : "Local report lookup";
+  const caption = $("composer-caption-text");
+  if (caption)
+    caption.textContent = modelChat
+      ? "Answers from the configured model · Session context attached"
+      : "Answers from saved records · No AI model connected";
   const prompts = [
     ["Summary", "Summarize this report"],
     ["Evidence", "Show the evidence"],
@@ -3101,8 +3383,9 @@ $("chat-input").addEventListener("keydown", (e) => {
     $("chat-form").requestSubmit();
   }
 });
-$("chat-form").addEventListener("submit", (event) => {
+$("chat-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (state.chatBusy) return;
   const q = $("chat-input").value.trim();
   if (!q || !state.data?.run_id) return;
   const history = readChat();
@@ -3120,18 +3403,80 @@ $("chat-form").addEventListener("submit", (event) => {
     );
     return;
   }
-  const answer = answerReport(state.data, q, state.agent);
+  const local = answerReport(state.data, q, state.agent);
+  let answerText = local.text;
+  let answerSources = local.sources;
+  let mode = "local_lookup";
+  let model = "";
+  let fallback = "";
+  if (state.data?.capabilities?.report_chat === "model") {
+    state.chatBusy = true;
+    $("chat-error").hidden = true;
+    renderComposer();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort("timeout"), 90000);
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          question: q,
+          run_id: state.data.run_id,
+          agent: state.chatAgent,
+          history: history.turns
+            .flatMap((t) => [
+              { role: "user", content: t.question },
+              { role: "assistant", content: t.answer },
+            ])
+            .slice(-20),
+        }),
+        signal: controller.signal,
+      });
+      let reply = null;
+      try {
+        reply = await response.json();
+      } catch {
+        reply = null;
+      }
+      if (
+        !response.ok ||
+        !reply ||
+        typeof reply.answer !== "string" ||
+        !reply.answer.trim()
+      ) {
+        throw new Error(reply?.error || `HTTP ${response.status}`);
+      }
+      answerText = reply.answer;
+      model = typeof reply.model === "string" ? reply.model : "";
+      mode = "model";
+    } catch (error) {
+      fallback =
+        controller.signal.aborted && controller.signal.reason === "timeout"
+          ? "Model request timed out"
+          : error?.message || "Model unavailable";
+      mode = "local_lookup";
+      announce("Model unavailable. Answered from local record lookup.");
+    } finally {
+      clearTimeout(timer);
+      state.chatBusy = false;
+    }
+  }
   const turn = {
     question: q,
-    answer: answer.text.slice(0, 18000),
-    sources: answer.sources.slice(0, 15),
+    answer: String(answerText).slice(0, 18000),
+    sources: (answerSources || []).slice(0, 15),
     agent: state.chatAgent,
     scope: state.agent,
     at: new Date().toISOString(),
+    mode,
+    ...(mode === "model" && model ? { model } : {}),
+    ...(fallback ? { fallback: String(fallback).slice(0, 200) } : {}),
   };
   try {
     localStorage.setItem(chatKey(), JSON.stringify([...history.turns, turn]));
   } catch {
+    state.chatBusy = false;
+    renderComposer();
     fail(
       "The conversation could not be saved. Your draft is still here; check browser storage.",
     );
@@ -3146,7 +3491,11 @@ $("chat-form").addEventListener("submit", (event) => {
   const scroll = readingPane();
   scroll.scrollTop = scroll.scrollHeight;
   $("chat-input").focus();
-  announce("Report answer ready. Sources are linked below the reply.");
+  announce(
+    mode === "model"
+      ? "Model answer ready. Sources are linked below the reply."
+      : "Report answer ready. Sources are linked below the reply.",
+  );
 });
 
 await refresh();

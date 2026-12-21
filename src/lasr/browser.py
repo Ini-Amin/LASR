@@ -510,13 +510,18 @@ class BrowserTool:
             network = self._drain_network(action, context)
             if network and isinstance(result, dict):
                 result = {**result, "network": network}
-        self.store.append("hunt.browser_action", {
+        result_payload = result if isinstance(result, dict) else {}
+        browser_event = {
             "run_id": self.run_id, "action": action,
             "role": context.get("role"), "intent_id": context.get("intent_id"),
             "worker_id": context.get("worker_id"),
-            "tab_id": result.get("tab_id") if isinstance(result, dict) else None,
-            "url": result.get("url") if isinstance(result, dict) else None,
-            "error": result.get("error") if isinstance(result, dict) else None})
+            "tab_id": result_payload.get("tab_id"),
+            "url": result_payload.get("url"),
+            "error": result_payload.get("error")}
+        for key in ("evidence_sha256", "path", "byte_length"):
+            if result_payload.get(key) is not None:
+                browser_event[key] = result_payload[key]
+        self.store.append("hunt.browser_action", browser_event)
         return result
 
     @staticmethod

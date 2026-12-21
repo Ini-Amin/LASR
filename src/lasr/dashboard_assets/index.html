@@ -55,6 +55,16 @@
         </button>
         <button
           class="rail-button"
+          id="new-hunt-button"
+          data-focus="nav-new-hunt"
+          aria-label="Start a new hunt"
+          title="Start a new hunt"
+          aria-haspopup="dialog"
+        >
+          <span data-icon="route"></span>
+        </button>
+        <button
+          class="rail-button"
           id="graph-button"
           data-focus="nav-graph"
           aria-label="Exploration graph"
@@ -333,7 +343,7 @@
                     class="agent-picker"
                     aria-label="Choose report specialist"
                   ></button
-                  ><span class="composer-mode">Local report lookup</span
+                  ><span class="composer-mode" id="composer-mode">Local report lookup</span
                   ><button
                     type="submit"
                     id="chat-send"
@@ -347,7 +357,8 @@
                 <p class="inline-error" id="chat-error" role="alert" hidden></p>
               </form>
               <div class="composer-caption">
-                <span>Answers from saved records · No AI model connected</span
+                <span id="composer-caption-text"
+                  >Answers from saved records · No AI model connected</span
                 ><span class="footer-key"
                   >Enter to send · Shift+Enter for a new line</span
                 >
@@ -449,6 +460,85 @@
       </div>
       <div id="export-result" role="status"></div>
     </dialog>
+    <dialog id="hunt-dialog" class="archive" aria-labelledby="hunt-title">
+      <div class="dialog-head">
+        <div>
+          <span class="eyebrow">BUILD A TEAM. START THE HUNT.</span>
+          <h2 id="hunt-title">New hunt</h2>
+          <p id="hunt-provider-status">Loading providers…</p>
+        </div>
+        <button
+          class="icon-button"
+          data-close
+          data-focus="hunt-close"
+          aria-label="Close new hunt"
+        >
+          ×
+        </button>
+      </div>
+      <form id="hunt-form" class="hunt-form">
+        <label for="hunt-goal">Goal</label>
+        <textarea
+          id="hunt-goal"
+          data-focus="hunt-goal"
+          rows="2"
+          maxlength="1000"
+          placeholder="Find authentication and session issues…"
+          required
+        ></textarea>
+        <label for="hunt-target">Target (optional)</label>
+        <input
+          id="hunt-target"
+          data-focus="hunt-target"
+          type="text"
+          maxlength="500"
+          placeholder="target.example"
+        />
+        <fieldset class="hunt-agents-fieldset">
+          <legend>Specialists</legend>
+          <p class="hunt-hint" id="hunt-fixed">
+            Planner and Reviewer are always included.
+          </p>
+          <div id="hunt-agents" class="hunt-agents"></div>
+        </fieldset>
+        <div class="hunt-grid">
+          <label for="hunt-workers"
+            >Workers
+            <input
+              id="hunt-workers"
+              data-focus="hunt-workers"
+              type="number"
+              min="1"
+              max="8"
+              value="2"
+          /></label>
+          <label for="hunt-rounds"
+            >Rounds
+            <input
+              id="hunt-rounds"
+              data-focus="hunt-rounds"
+              type="number"
+              min="1"
+              max="20"
+              value="3"
+          /></label>
+        </div>
+        <p class="inline-error" id="hunt-error" role="alert" hidden></p>
+        <div class="hunt-actions">
+          <button type="button" class="btn" data-close data-focus="hunt-cancel">
+            Cancel
+          </button>
+          <button
+            type="submit"
+            class="btn primary"
+            id="hunt-submit"
+            data-focus="hunt-submit"
+          >
+            Start hunt
+          </button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="team-dialog" aria-labelledby="team-title">
       <div class="dialog-head">
         <div>
@@ -471,6 +561,10 @@
           <span id="activity-count">0</span>
           <span id="activity-count-label" class="count-label">activity records</span>
         </span>
+      </button>
+      <button id="team-start-hunt" class="all-agents" data-focus="team-hunt">
+        <span>Start a new hunt</span>
+        <span class="count">Choose agents and launch</span>
       </button>
       <div id="directory" class="directory"></div>
     </dialog>
@@ -593,14 +687,15 @@
         saved records.
       </p>
       <p>
-        The report conversation uses local record lookup with source references.
-        It does not call a language model. Chat history and personal notes are
-        saved in this browser for each session.
+        The report conversation uses the configured language model when a
+        provider is ready, and falls back to local record lookup with source
+        references when it is not available or a request fails. Chat history
+        and personal notes are saved in this browser for each session.
       </p>
       <p>
         The terminal panel lists recorded tool events. Shell commands and raw
-        output are not available here. A browser recording is shown only when
-        supported; this version has no browser recording integration.
+        output are not available here. Recorded browser actions and screenshots
+        appear in the Browser panel when present.
       </p>
       <p>
         Graph connections come from LASR's recorded exploration relationships.
