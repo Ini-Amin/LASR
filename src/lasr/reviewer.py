@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
+from .active_verifier import (minimize_request, removable_fields,
+                              verify_replay)
 from .delivery import REVIEW_VERDICTS, _parse_json_object, proof_level_for_finding
 from .finding_policy import validate_finding_controls
 
@@ -43,7 +45,9 @@ class FalsificationReviewer:
                  reserve_llm: Callable[[], None] | None = None,
                  on_call: Callable[[Any, list[dict[str, Any]]], None] | None = None,
                  max_calls: int = 4, batch_size: int = 10,
-                 max_evidence_chars: int = 2000, tools: Any = None):
+                 max_evidence_chars: int = 2000, tools: Any = None,
+                 minimize_replays: bool = True,
+                 max_minimization_attempts: int = 4):
         if max_calls < 0:
             raise ValueError("max_calls must be >= 0")
         if batch_size < 1:
@@ -57,6 +61,8 @@ class FalsificationReviewer:
         self.batch_size = int(batch_size)
         self.max_evidence_chars = max(200, int(max_evidence_chars))
         self.tools = tools
+        self.minimize_replays = bool(minimize_replays)
+        self.max_minimization_attempts = max(0, int(max_minimization_attempts))
 
     def _already_reviewed(self) -> set[str]:
         reviewed: set[str] = set()
@@ -86,38 +92,72 @@ class FalsificationReviewer:
             return False
         return quote in blob.decode("utf-8", errors="replace")
 
-    def _precheck(self, finding: dict[str, Any]) -> tuple[list[str], bool | None]:
+    def _precheck(self, finding: dict[str, Any]
+                  ) -> tuple[list[str], bool | None, dict[str, Any]]:
         """Deterministic active checks: controls, negative control, clean replay."""
         reasons = validate_finding_controls(finding, self.store)
         replay_verified: bool | None = None
+        replay_info: dict[str, Any] = {}
         replay_request = finding.get("replay_request")
         if isinstance(replay_request, dict) and replay_request:
-            if self.tools is None:
-                reasons.append("replay_request present but no replay executor configured")
-            else:
-                result = self.tools.execute(
-                    "http_request", replay_request,
-                    {"role": "reviewer", "intent_id": finding.get("intent_id")})
-                actual = str(result.get("evidence_sha256") or "")
-                expected = str(finding.get("evidence_sha256") or "")
-                matched = bool(actual and actual == expected)
-                replay_verified = matched
+            expected = str(finding.get("evidence_sha256") or "")
+            context = {"role": "reviewer", "intent_id": finding.get("intent_id")}
+            outcome = verify_replay(
+                self.tools, replay_request,
+                expected_sha256=expected,
+                expected_quote=str(finding.get("evidence_quote") or ""),
+                context=context)
+            actual = outcome.get("evidence_sha256", "")
+            matched = bool(outcome.get("matched"))
+            replay_verified = matched
+            replay_info = {
+                "match_mode": outcome.get("match_mode", ""),
+                "status": outcome.get("status"),
+                "minimal_request": None,
+                "removed_fields": [],
+                "minimization_attempts": 0,
+            }
+            if matched and self.minimize_replays and self.tools is not None \
+                    and removable_fields(replay_request):
+                minimized = minimize_request(
+                    self.tools, replay_request,
+                    expected_sha256=expected,
+                    expected_quote=str(finding.get("evidence_quote") or ""),
+                    max_removals=self.max_minimization_attempts,
+                    context=context)
+                replay_info["minimal_request"] = minimized.get("request")
+                replay_info["removed_fields"] = list(
+                    minimized.get("removed") or [])
+                replay_info["minimization_attempts"] = int(
+                    minimized.get("attempts") or 0)
                 try:
-                    self.store.append("finding.replayed", {
+                    self.store.append("finding.minimized", {
                         "run_id": self.run_id,
                         "finding_id": finding.get("id"),
-                        "request": replay_request,
-                        "expected_sha256": expected,
-                        "actual_sha256": actual,
-                        "matched": matched,
-                        "error": result.get("error")})
+                        "original_request": replay_request,
+                        "minimal_request": minimized.get("request"),
+                        "removed_fields": replay_info["removed_fields"],
+                        "attempts": replay_info["minimization_attempts"],
+                        "match_mode": minimized.get("match_mode")})
                 except Exception:
                     pass
-                if result.get("error"):
-                    reasons.append(f"replay failed: {result.get('error')}")
-                elif not matched:
-                    reasons.append("replay evidence hash mismatch")
-        return reasons, replay_verified
+            try:
+                self.store.append("finding.replayed", {
+                    "run_id": self.run_id,
+                    "finding_id": finding.get("id"),
+                    "request": replay_request,
+                    "expected_sha256": expected,
+                    "actual_sha256": actual,
+                    "matched": matched,
+                    "match_mode": outcome.get("match_mode", ""),
+                    "error": outcome.get("error")})
+            except Exception:
+                pass
+            if outcome.get("error"):
+                reasons.append(f"replay failed: {outcome.get('error')}")
+            elif not matched:
+                reasons.append("replay evidence hash mismatch")
+        return reasons, replay_verified, replay_info
 
     def _payload(self, finding: dict[str, Any],
                  intent_traces: dict[str, list[dict[str, Any]]] | None) -> dict[str, Any]:
@@ -187,12 +227,15 @@ class FalsificationReviewer:
             return []
         decisions: list[dict[str, Any]] = []
         replay_verified_by_id: dict[str, bool] = {}
+        replay_info_by_id: dict[str, dict[str, Any]] = {}
         llm_candidates: list[dict[str, Any]] = []
         for finding in candidates:
-            reasons, replay_verified = self._precheck(finding)
+            reasons, replay_verified, replay_info = self._precheck(finding)
             fid = str(finding["id"])
             if replay_verified is not None:
                 replay_verified_by_id[fid] = replay_verified
+            if replay_info:
+                replay_info_by_id[fid] = replay_info
             if not reasons:
                 llm_candidates.append(finding)
                 continue
@@ -210,6 +253,8 @@ class FalsificationReviewer:
             }
             if replay_verified is not None:
                 decision["replay_verified"] = replay_verified
+            if replay_info:
+                decision["replay"] = replay_info
             decisions.append(decision)
             try:
                 self.store.append("finding.reviewed", decision)
@@ -299,6 +344,8 @@ class FalsificationReviewer:
                 }
                 if fid in replay_verified_by_id:
                     decision["replay_verified"] = replay_verified_by_id[fid]
+                if fid in replay_info_by_id:
+                    decision["replay"] = replay_info_by_id[fid]
                 decisions.append(decision)
                 try:
                     self.store.append("finding.reviewed", decision)
@@ -337,6 +384,13 @@ class FalsificationReviewer:
                     decision.get("deterministic"))
                 if "replay_verified" in decision:
                     existing["replay_verified"] = decision["replay_verified"]
+                replay_info = decision.get("replay")
+                if isinstance(replay_info, dict):
+                    if replay_info.get("minimal_request"):
+                        existing["minimal_request"] = replay_info["minimal_request"]
+                    existing["replay_removed_fields"] = list(
+                        replay_info.get("removed_fields") or [])
+                    existing["replay_match_mode"] = replay_info.get("match_mode", "")
                 counts[verdict] += 1
                 if verdict in {"downgrade_held", "reject"}:
                     tools.findings.remove(existing)

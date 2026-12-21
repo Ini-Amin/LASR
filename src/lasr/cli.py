@@ -1223,6 +1223,18 @@ def main() -> None:
                            help="record label; synthetic/offline are not official scores")
     benchmark.add_argument("--notes", default="", help="free-form note stored with the record")
 
+    hunt_bench = sub.add_parser(
+        "hunt-benchmark",
+        help="run the local-lab hunt benchmark with deterministic baseline")
+    hunt_bench.add_argument("--record", metavar="PATH",
+                            help="append the result to a local hash-chained benchmark record file")
+    hunt_bench.add_argument("--label", choices=["synthetic", "offline", "external"],
+                            default="synthetic",
+                            help="record label; synthetic/offline are not official scores")
+    hunt_bench.add_argument("--notes", default="", help="free-form note stored with the record")
+    hunt_bench.add_argument("--case", action="append", dest="cases",
+                            help="limit to a benchmark case id (repeatable)")
+
     waf_bench = sub.add_parser(
         "waf-bench",
         help="run the deterministic local WAF and pentest benchmark")
@@ -1282,6 +1294,20 @@ def main() -> None:
     rverify.add_argument("path")
     rlist = rsub.add_parser("list", help="list records in a record file")
     rlist.add_argument("path")
+
+    memory = sub.add_parser(
+        "memory",
+        help="inspect cross-run target memory reconstructed from prior runs")
+    msub = memory.add_subparsers(dest="memory_command", required=True)
+    mshow = msub.add_parser("show", help="show prior-run knowledge for a target")
+    mshow.add_argument("target", help="target URL or host to match")
+    mshow.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    mshow.add_argument("--exclude-run", default="",
+                       help="run id to exclude from prior history")
+    mshow.add_argument("--max-chars", type=int, default=2500,
+                       help="rendered prompt block character cap")
+    mshow.add_argument("--json", action="store_true",
+                       help="print the raw memory snapshot as JSON")
 
     sessions = sub.add_parser("sessions",
                               help="list hunt runs and inspect resumable state from the event store")
@@ -1392,6 +1418,16 @@ def main() -> None:
                                       notes=args.notes)
             print(f"Recorded benchmark: {args.record} "
                   f"(record_hash={record['record_hash']})", file=sys.stderr)
+    elif args.command == "hunt-benchmark":
+        from .benchmark_records import record_benchmark
+        from .hunt_benchmark import hunt_benchmark_json, run_hunt_benchmark
+        result = run_hunt_benchmark(case_ids=args.cases)
+        print(hunt_benchmark_json(result))
+        if args.record:
+            record = record_benchmark(result, args.record, label=args.label,
+                                      notes=args.notes)
+            print(f"Recorded benchmark: {args.record} "
+                  f"(record_hash={record['record_hash']})", file=sys.stderr)
     elif args.command == "waf-bench":
         from .waf_benchmark import run_waf_benchmark
         result = run_waf_benchmark()
@@ -1482,6 +1518,21 @@ def main() -> None:
                 raise SystemExit(1)
         else:
             print(json.dumps(load_records(args.path), indent=2, sort_keys=True))
+    elif args.command == "memory":
+        from .target_memory import (load_target_memory, render_target_memory,
+                                    target_memory_json)
+        store = EventStore(args.db)
+        try:
+            memory_snapshot = load_target_memory(store, [args.target],
+                                                 exclude_run_id=args.exclude_run)
+            if args.json:
+                print(target_memory_json(memory_snapshot))
+            else:
+                block = render_target_memory(
+                    memory_snapshot, max_chars=max(200, int(args.max_chars)))
+                print(block or f"No prior runs found for {args.target}")
+        finally:
+            store.close()
     elif args.command == "sessions":
         from .sessions import list_runs, load_run_state
         store = EventStore(args.db)
