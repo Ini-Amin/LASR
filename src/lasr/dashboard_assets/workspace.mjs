@@ -1092,6 +1092,7 @@ async function readSavedReport(id, signal) {
 // Session history is searched and paged on the server across the full ledger.
 const historySelection = new Set();
 const historyCache = new Map();
+let archiveReturnSource = "";
 let historyRequest;
 let reportRequest;
 let shownReports = [];
@@ -1215,7 +1216,11 @@ function historyRow(session) {
     tag(friendly(session.status)),
   );
   if (selected) open.setAttribute("aria-current", "true");
-  open.addEventListener("click", () => selectSession(session.id));
+  open.addEventListener("click", () => {
+    archiveReturnSource = session.id;
+    $("back-to-archive").hidden = false;
+    selectSession(session.id);
+  });
   if (saved) {
     const check = el("input", {
       type: "checkbox", value: session.id,
@@ -1307,7 +1312,7 @@ function renderSessions() {
   }
 }
 
-async function loadHistory() {
+async function loadHistory(restoreSessionId = "") {
   historyRequest?.abort();
   const controller = new AbortController();
   historyRequest = controller;
@@ -1352,6 +1357,17 @@ async function loadHistory() {
         : (historyState.page - 1) * historyState.size;
     cacheHistoryRows(historyState.rows);
     renderSessions();
+    // Keep the search focused if the source row is gone. Do not take focus
+    // from someone who has already moved on while the archive was loading.
+    if (
+      restoreSessionId &&
+      $("sessions-dialog").open &&
+      document.activeElement === $("session-search")
+    ) {
+      [...$("sessions-list").querySelectorAll(".session-row")]
+        .find((row) => row.dataset.focus === `history-open-${restoreSessionId}`)
+        ?.focus();
+    }
   } catch {
     if (historyRequest !== controller) return;
     historyState.loading = false;
@@ -1647,6 +1663,11 @@ function openSessionHistory() {
 }
 for (const id of ["sessions-button", "session-switch"])
   $(id).addEventListener("click", openSessionHistory);
+$("back-to-archive").addEventListener("click", () => {
+  openDialog("sessions-dialog");
+  $("session-search").focus({ preventScroll: true });
+  loadHistory(archiveReturnSource);
+});
 $("help-button").addEventListener("click", () => openDialog("help-dialog"));
 $("open-review").addEventListener("click", () => showPanel("review"));
 document.querySelectorAll("[data-experience-mode]").forEach((button) =>

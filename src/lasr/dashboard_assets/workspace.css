@@ -496,6 +496,15 @@ kbd {
   padding: 4px 0;
   text-align: left;
 }
+.archive-return {
+  align-self: flex-start;
+  min-height: 36px;
+  margin-inline: clamp(14px, 2.5vw, 28px);
+  padding-inline: 6px;
+}
+.archive-return:hover {
+  text-decoration: underline;
+}
 .tag {
   display: inline-flex;
   align-items: center;
