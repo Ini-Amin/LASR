@@ -306,8 +306,17 @@ def check_reader_ux(page):
 
     page.locator("#sessions-button").click()
     choices = page.locator(".arc-check input")
+    expect(choices.first).to_be_visible()
+    expect(page.locator("#history-compare")).to_be_disabled()
+    assert page.locator("#history-compare").evaluate(
+        "(el) => getComputedStyle(el).backgroundColor"
+    ) == "rgb(35, 35, 38)"
     choices.nth(0).check()
     choices.nth(1).check()
+    expect(page.locator("#history-compare")).to_be_enabled()
+    assert page.locator("#history-compare").evaluate(
+        "(el) => getComputedStyle(el).backgroundColor"
+    ) == "rgb(160, 229, 206)"
     picks = page.locator(".history-pick span")
     expect(picks).to_have_count(2)
     names = picks.all_text_contents()
@@ -436,6 +445,40 @@ def check_long_goal(tmp):
                 assert page.evaluate(
                     "document.documentElement.scrollWidth <= innerWidth"
                 ), width
+            browser.close()
+    finally:
+        server.close()
+
+def check_empty_archive(tmp):
+    server = DashboardServer(Path(tmp) / "empty-archive.db", port=0).start()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                executable_path=os.environ.get("LASR_TEST_CHROMIUM") or None,
+                args=["--no-sandbox"],
+            )
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(server.base_url)
+            expect(page.locator("#connection")).to_have_text("API connected")
+            page.get_by_role("button", name="Session history", exact=True).click()
+            expect(page.locator("#sessions-list")).to_contain_text(
+                "No saved sessions yet."
+            )
+            expect(page.locator("#history-pager")).to_be_hidden()
+            expect(page.locator("#history-footer")).to_be_hidden()
+            expect(page.locator("#history-range")).to_have_text("0 sessions")
+            page.locator("#session-search").fill("anything")
+            expect(page.locator("#sessions-list")).to_contain_text(
+                "No saved sessions yet."
+            )
+            expect(page.locator("#sessions-list")).not_to_contain_text(
+                "No sessions match"
+            )
+            expect(page.locator("#history-pager")).to_be_hidden()
+            expect(page.locator("#history-footer")).to_be_hidden()
+            assert not errors, errors
             browser.close()
     finally:
         server.close()
@@ -729,6 +772,7 @@ def check():
         finally:
             server.close()
         check_long_goal(tmp)
+        check_empty_archive(tmp)
 
 
 if __name__ == "__main__":

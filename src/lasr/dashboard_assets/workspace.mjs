@@ -1244,14 +1244,19 @@ function renderSessions() {
   const result = historyState;
   const query = result.query.trim();
   const count = result.total;
+  const noSessions = result.sessionsTotal === 0;
   const range = count
     ? `${result.start + 1}–${result.start + result.rows.length} of ${count}`
     : "0";
-  $("history-range").textContent = [
-    `${range} ${query ? (count === 1 ? "match" : "matches") : "sessions"}`,
-    query && `${result.sessionsTotal} sessions searched`,
-  ].filter(Boolean).join(" · ");
+  $("history-range").textContent = noSessions
+    ? "0 sessions"
+    : [
+        `${range} ${query ? (count === 1 ? "match" : "matches") : "sessions"}`,
+        query && `${result.sessionsTotal} sessions searched`,
+      ].filter(Boolean).join(" · ");
   $("history-page").textContent = `Page ${result.page} of ${result.pages}`;
+  $("history-pager").hidden = noSessions;
+  $("history-footer").hidden = noSessions;
   $("history-prev").disabled = result.loading || result.page <= 1;
   $("history-next").disabled = result.loading || result.page >= result.pages;
   const list = $("sessions-list");
@@ -1275,7 +1280,7 @@ function renderSessions() {
     if (!result.total) {
       list.append(el("p", {
         class: "arc-empty",
-        text: query
+        text: query && !noSessions
           ? `No sessions match this search across all ${result.sessionsTotal} sessions.`
           : "No saved sessions yet.",
       }));
