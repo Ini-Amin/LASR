@@ -16,8 +16,26 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
+from urllib.parse import urlsplit, urlunsplit
 
 DEFAULT_COOLDOWN_SECONDS = 60.0
+
+
+def redact_proxy_url(url: Any) -> str:
+    """Remove embedded userinfo credentials from a proxy URL before logging."""
+    text = str(url or "").strip()
+    if not text or "@" not in text:
+        return text
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return "[REDACTED]"
+    if "@" not in parsed.netloc:
+        return text
+    _, hostport = parsed.netloc.rsplit("@", 1)
+    return urlunsplit((
+        parsed.scheme, f"[REDACTED]@{hostport}",
+        parsed.path, parsed.query, parsed.fragment))
 
 
 @dataclass(frozen=True)
@@ -361,7 +379,7 @@ class ProxyPool:
                     healthy += 1
                 endpoint = state.endpoint
                 endpoints.append({
-                    "url": endpoint.url,
+                    "url": redact_proxy_url(endpoint.url),
                     "region": endpoint.region,
                     "label": endpoint.label,
                     "healthy": is_healthy,
@@ -371,7 +389,7 @@ class ProxyPool:
                         max(0.0, state.cooldown_until - current), 3),
                     "last_reason": state.last_reason,
                 })
-            sticky = {f"{ident}|{host}": url
+            sticky = {f"{ident}|{host}": redact_proxy_url(url)
                       for (ident, host), url in sorted(self._sticky.items())}
             return {
                 "count": len(self._states),

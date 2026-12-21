@@ -10,16 +10,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from .evidence_crypto import (EvidenceDecryptionError,
+from .evidence_crypto import (EvidenceDecryptionError, SALT_BYTES,
                               decrypt_event_payload, decrypt_evidence,
-                              encrypt_event_payload, encrypt_evidence,
-                              evidence_aad)
+                              derive_master_key, encrypt_event_payload,
+                              encrypt_evidence, evidence_aad)
 from .migrations import Migration, MigrationRunner, MigrationError
 from .models import EventRecord
 from .secret_hygiene import redact_value, secret_values
 
 GENESIS = "0" * 64
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 STORE_BASE_MIGRATION = Migration(1, "base_schema", """
                 CREATE TABLE IF NOT EXISTS events (
@@ -139,8 +139,16 @@ STORE_PAYLOAD_ENCRYPTION_MIGRATION = Migration(3, "event_payload_encryption", ""
                     ADD COLUMN payload_encrypted INTEGER NOT NULL DEFAULT 0;
             """)
 
+STORE_CRYPTO_META_MIGRATION = Migration(4, "store_crypto_meta", """
+                CREATE TABLE IF NOT EXISTS store_crypto_meta (
+                    key TEXT PRIMARY KEY,
+                    value BLOB NOT NULL
+                );
+            """)
+
 STORE_MIGRATIONS = (STORE_BASE_MIGRATION, STORE_PROVENANCE_MIGRATION,
-                    STORE_PAYLOAD_ENCRYPTION_MIGRATION)
+                    STORE_PAYLOAD_ENCRYPTION_MIGRATION,
+                    STORE_CRYPTO_META_MIGRATION)
 
 
 
@@ -196,6 +204,7 @@ class EventStore:
             if isinstance(evidence_key, str) else evidence_key)
         if self._evidence_key == b"":
             self._evidence_key = None
+        self._master_key: bytes | None = None
         self._lock = threading.RLock()
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
@@ -204,6 +213,7 @@ class EventStore:
         self._db.execute("PRAGMA busy_timeout=10000")
         self._init_schema()
         if self._evidence_key is not None:
+            self._master_key = self._load_or_create_master_key()
             for candidate in (self.path, Path(str(self.path) + "-wal"),
                               Path(str(self.path) + "-shm")):
                 if candidate.exists():
@@ -211,6 +221,32 @@ class EventStore:
                         candidate.chmod(0o600)
                     except OSError:
                         pass
+
+    def _load_or_create_master_key(self) -> bytes:
+        assert self._evidence_key is not None
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute(
+                    "SELECT value FROM store_crypto_meta WHERE key='scrypt_salt'"
+                ).fetchone()
+                if row is not None and len(bytes(row["value"])) >= SALT_BYTES:
+                    salt = bytes(row["value"])
+                else:
+                    salt = os.urandom(SALT_BYTES)
+                    self._db.execute(
+                        "INSERT OR IGNORE INTO store_crypto_meta(key, value) "
+                        "VALUES('scrypt_salt', ?)",
+                        (sqlite3.Binary(salt),))
+                    row = self._db.execute(
+                        "SELECT value FROM store_crypto_meta WHERE key='scrypt_salt'"
+                    ).fetchone()
+                    salt = bytes(row["value"]) if row is not None else salt
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
+        return derive_master_key(self._evidence_key, salt)
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
         names = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
@@ -237,7 +273,8 @@ class EventStore:
                 self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage_ledger(provider, created_at)")
                 self._db.execute("CREATE INDEX IF NOT EXISTS idx_reservations_status_expiry ON budget_reservations(status, expires_at)")
             runner.apply([STORE_PROVENANCE_MIGRATION,
-                          STORE_PAYLOAD_ENCRYPTION_MIGRATION])
+                          STORE_PAYLOAD_ENCRYPTION_MIGRATION,
+                          STORE_CRYPTO_META_MIGRATION])
             with self._db:
                 version = int(self._db.execute("PRAGMA user_version").fetchone()[0])
                 if version < SCHEMA_VERSION:
@@ -276,7 +313,8 @@ class EventStore:
                     stored_payload = encrypt_event_payload(
                         payload_json, self._evidence_key,
                         event_id=event_id, event_type=event_type,
-                        created_at=created_at)
+                        created_at=created_at,
+                        master_key=self._master_key)
                     payload_encrypted = 1
                 row = self._db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
                 previous_hash = row["event_hash"] if row else GENESIS
@@ -311,7 +349,8 @@ class EventStore:
             raw = decrypt_event_payload(
                 raw, self._evidence_key,
                 event_id=str(row["event_id"]), event_type=str(row["event_type"]),
-                created_at=str(row["created_at"]))
+                created_at=str(row["created_at"]),
+                master_key=self._master_key)
         return json.loads(raw)
 
     def decode_event_row(self, row: sqlite3.Row) -> dict[str, Any]:

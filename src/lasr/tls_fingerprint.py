@@ -33,7 +33,9 @@ _WAF_CANDIDATES: dict[str, tuple[str, ...]] = {
 }
 MAX_REDIRECTS = 5
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
-SENSITIVE_REDIRECT_HEADERS = frozenset({"authorization", "proxy-authorization"})
+SENSITIVE_REDIRECT_HEADERS = frozenset({
+    "authorization", "proxy-authorization", "cookie",
+})
 
 
 class TransportError(RuntimeError):
@@ -120,7 +122,8 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                    follow_redirects: bool, profile: str,
                    proxy_url: str | None = None,
                    cookie_jar: Any = None,
-                   host_allowed: Callable[[str], bool]) -> dict[str, Any]:
+                   host_allowed: Callable[[str], bool],
+                   url_allowed: Callable[[str, str], bool] | None = None) -> dict[str, Any]:
     """Perform one request (following manual in-scope redirects only).
 
     Returns status, raw headers (duplicates joined), final URL, bounded body,
@@ -173,8 +176,22 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                 if (follow_redirects and status in REDIRECT_STATUSES
                         and location and redirected < MAX_REDIRECTS):
                     next_url = urljoin(current_url, location)
-                    next_host = (urlsplit(next_url).hostname or "").lower()
-                    if not host_allowed(next_host):
+                    next_parts = urlsplit(next_url)
+                    next_scheme = (next_parts.scheme or "").lower()
+                    next_host = (next_parts.hostname or "").lower()
+                    next_method = current_method
+                    if status == 303 or (
+                            status in {301, 302} and current_method == "POST"):
+                        if current_method != "HEAD":
+                            next_method = "GET"
+                    allowed_redirect = (
+                        next_scheme in {"http", "https"}
+                        and bool(next_host)
+                        and (url_allowed(next_url, next_method)
+                             if url_allowed is not None
+                             else host_allowed(next_host))
+                    )
+                    if not allowed_redirect:
                         blocked_redirect = {"url": next_url, "host": next_host}
                         raw, truncated = _read_bounded(response, max_bytes)
                         return {
@@ -184,14 +201,11 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                             "blocked_redirect": blocked_redirect,
                         }
                     # Browser-like method/body transitions on redirects.
-                    if status == 303 or (
-                            status in {301, 302} and current_method == "POST"):
-                        if current_method != "HEAD":
-                            current_method = "GET"
+                    if next_method != current_method:
+                        current_method = next_method
                         payload = None
                     # Drop operator credentials when leaving the original host.
-                    if (urlsplit(next_url).hostname or "").lower() != (
-                            urlsplit(url).hostname or "").lower():
+                    if next_host != (urlsplit(url).hostname or "").lower():
                         current_headers = {
                             key: value for key, value in current_headers.items()
                             if key.lower() not in SENSITIVE_REDIRECT_HEADERS}

@@ -47,11 +47,21 @@ class ShellToolsMixin(ToolExecutorState):
         # (Sec-ACE heapie deadlock, 16 Dec 2026). Kill the whole group.
         if self.sandbox_info.get("os_sandbox"):
             if self.sandbox_info.get("backend") == "docker":
+                docker_env: dict[str, str] = {
+                    "LASR_RUN_ID": self.run_id,
+                    "LASR_WORKSPACE": str(self.workspace),
+                }
+                if self.proxy_url:
+                    for key in ("http_proxy", "https_proxy",
+                                "HTTP_PROXY", "HTTPS_PROXY"):
+                        docker_env[key] = self.proxy_url
                 argv = _tool_runtime.docker_argv(
                     self.workspace, ["/bin/sh", "-c", command],
                     image=str(self.sandbox_info.get("image")
                               or DEFAULT_DOCKER_IMAGE),
-                    network="host")
+                    network="host",
+                    env=docker_env,
+                    memory_bytes=limits.memory_bytes)
             else:
                 argv = _tool_runtime.bwrap_argv(self.workspace, ["/bin/sh", "-c", command])
             proc = subprocess.Popen(

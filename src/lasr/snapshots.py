@@ -41,20 +41,23 @@ class SnapshotManager:
         created_at = datetime.now(timezone.utc).isoformat()
         material = "\n".join((snapshot_id, projection_name, str(seq), event_hash, payload_json, created_at))
         snapshot_hash = hashlib.sha256(material.encode()).hexdigest()
-        with self.store._db:
-            self.store._db.execute(
-                "INSERT INTO state_snapshots(snapshot_id,projection_name,last_seq,last_event_hash,payload_json,snapshot_hash,created_at) "
-                "VALUES(?,?,?,?,?,?,?)",
-                (snapshot_id, projection_name, seq, event_hash, payload_json, snapshot_hash, created_at))
+        with self.store._lock:
+            with self.store._db:
+                self.store._db.execute(
+                    "INSERT INTO state_snapshots(snapshot_id,projection_name,last_seq,last_event_hash,payload_json,snapshot_hash,created_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (snapshot_id, projection_name, seq, event_hash, payload_json, snapshot_hash, created_at))
         return snapshot_id
 
     def create_graph_snapshot(self, graph: GraphProjection) -> str:
-        graph.project_pending()
-        return self.create(graph.projection_name, graph.export_state(), through_seq=graph.last_projected_seq)
+        with self.store._lock:
+            graph.project_pending()
+            return self.create(graph.projection_name, graph.export_state(), through_seq=graph.last_projected_seq)
 
     def verify(self, snapshot_id: str) -> bool:
-        row = self.store._db.execute(
-            "SELECT * FROM state_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
+        with self.store._lock:
+            row = self.store._db.execute(
+                "SELECT * FROM state_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
         if row is None:
             return False
         material = "\n".join((row["snapshot_id"], row["projection_name"], str(row["last_seq"]),
@@ -73,16 +76,18 @@ class SnapshotManager:
     def load(self, snapshot_id: str) -> dict[str, Any]:
         if not self.verify(snapshot_id):
             raise SnapshotVerificationError(f"snapshot {snapshot_id} failed integrity verification")
-        row = self.store._db.execute(
-            "SELECT payload_json FROM state_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
+        with self.store._lock:
+            row = self.store._db.execute(
+                "SELECT payload_json FROM state_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
         return json.loads(row["payload_json"])
 
     def restore_graph(self, graph: GraphProjection, snapshot_id: str) -> int:
-        row = self.store._db.execute(
-            "SELECT projection_name,last_seq FROM state_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
-        if row is None or row["projection_name"] != graph.projection_name:
-            raise SnapshotVerificationError("snapshot does not belong to this graph projection")
-        state = self.load(snapshot_id)
-        graph.load_state(state)
-        graph.set_projection_offset(int(row["last_seq"]))
-        return graph.project_pending()
+        with self.store._lock:
+            row = self.store._db.execute(
+                "SELECT projection_name,last_seq FROM state_snapshots WHERE snapshot_id=?", (snapshot_id,)).fetchone()
+            if row is None or row["projection_name"] != graph.projection_name:
+                raise SnapshotVerificationError("snapshot does not belong to this graph projection")
+            state = self.load(snapshot_id)
+            graph.load_state(state)
+            graph.set_projection_offset(int(row["last_seq"]))
+            return graph.project_pending()

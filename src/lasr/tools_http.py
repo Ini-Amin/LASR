@@ -16,9 +16,11 @@ from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
                             NetworkBlockedError)
 from .pacing import parse_retry_after, request_fingerprint
 from .proxy import ForcedProxyHandler, redact_headers as _redact_response_headers
+from .proxy_pool import redact_proxy_url
 from .surface import SurfaceGraph, parse_response, recon_probe_targets
 from .tools_base import (MAX_BURST_REQUESTS, MAX_HTTP_BYTES,
                          ToolExecutorState)
+from .url_policy import AmbiguousURLError, parse_strict_url
 
 
 class HttpToolsMixin(ToolExecutorState):
@@ -162,8 +164,8 @@ class HttpToolsMixin(ToolExecutorState):
             prefer_region = identity.proxy_region if identity is not None else ""
             proxy_endpoint = self.proxy_pool.select(
                 identity=identity_name, host=host, region=prefer_region)
-            effective_proxy_url = (proxy_endpoint.url
-                                   if proxy_endpoint is not None else None)
+            if proxy_endpoint is not None:
+                effective_proxy_url = proxy_endpoint.url
         if self.waf is not None:
             clearance_header = self.waf.cookie_header_for(host)
             existing_cookie = next(
@@ -227,26 +229,73 @@ class HttpToolsMixin(ToolExecutorState):
                         "deduped_from_evidence_sha256": cached.get(
                             "evidence_sha256", "")}
 
+        def _redirect_allowed(newurl: str, redirect_method: str) -> bool:
+            try:
+                strict = parse_strict_url(newurl)
+            except AmbiguousURLError as exc:
+                store.append("hunt.scope_denied", {
+                    "run_id": run_id, "error": "ambiguous_redirect_url",
+                    "denied": True, "url": newurl, "reason": str(exc)})
+                return False
+            cand_host = strict.host
+            if not (scope.allows(cand_host) or registry.is_approved(cand_host)):
+                store.append("hunt.scope_denied", {
+                    "run_id": run_id, "error": "out_of_scope_redirect",
+                    "denied": True, "url": newurl, "host": cand_host,
+                    "allowed_hosts": list(scope.allowed_hosts)})
+                return False
+            never_list = getattr(tools_self, "never_list", None) or getattr(
+                tools_self.gate, "never_list", None)
+            if never_list is not None:
+                viol = never_list.check_host(cand_host)
+                if viol is not None:
+                    store.append("hunt.scope_denied", {
+                        "run_id": run_id, "error": "never_list_redirect",
+                        "denied": True, "url": newurl, "host": cand_host,
+                        "reason": viol.message})
+                    return False
+            roe = getattr(tools_self, "roe", None) or getattr(
+                tools_self.gate, "roe", None)
+            if roe is not None:
+                roe_dec = roe.evaluate("http_request", {
+                    "method": redirect_method, "url": newurl})
+                if not roe_dec.allowed:
+                    store.append("hunt.scope_denied", {
+                        "run_id": run_id, "error": "roe_redirect_denied",
+                        "denied": True, "url": newurl, "host": cand_host,
+                        "reason": roe_dec.reason})
+                    return False
+            policy_gate = getattr(tools_self, "policy", None) or getattr(
+                tools_self.gate, "policy", None)
+            if policy_gate is not None:
+                pol_args: dict[str, Any] = {
+                    "method": redirect_method, "url": newurl}
+                if identity_name:
+                    pol_args["identity"] = identity_name
+                pol_ok, pol_reason, _pol_reasons = policy_gate.check(
+                    "http_request", pol_args)
+                if not pol_ok:
+                    store.append("hunt.scope_denied", {
+                        "run_id": run_id, "error": "policy_redirect_denied",
+                        "denied": True, "url": newurl, "host": cand_host,
+                        "reason": pol_reason})
+                    return False
+            redirect_port = strict.port or (
+                443 if strict.scheme == "https" else 80)
+            return _network_allowed(cand_host, redirect_port, newurl)
+
         class _RedirectHandler(urllib.request.HTTPRedirectHandler):
             max_redirections = 5
 
             def redirect_request(self, req, fp, code, msg, hdrs, newurl):  # noqa: ANN001
                 if not follow:
                     return None
-                redirect_parts = urlsplit(newurl)
-                host = redirect_parts.hostname
-                if not (scope.allows(host) or registry.is_approved(host or "")):
-                    store.append("hunt.scope_denied", {
-                        "run_id": run_id, "error": "out_of_scope_redirect", "denied": True,
-                        "url": newurl, "host": host,
-                        "allowed_hosts": list(scope.allowed_hosts)})
-                    return None
-                try:
-                    redirect_port = redirect_parts.port or (
-                        443 if redirect_parts.scheme == "https" else 80)
-                except ValueError:
-                    redirect_port = None
-                if not _network_allowed(host, redirect_port, newurl):
+                req_method = req.get_method().upper()
+                if code == 303 or (code in {301, 302} and req_method == "POST"):
+                    redirect_method = "HEAD" if req_method == "HEAD" else "GET"
+                else:
+                    redirect_method = req_method
+                if not _redirect_allowed(newurl, redirect_method):
                     return None
                 return super().redirect_request(req, fp, code, msg, hdrs, newurl)
 
@@ -286,7 +335,8 @@ class HttpToolsMixin(ToolExecutorState):
                             host_allowed=lambda h: bool(
                                 (scope.allows(h)
                                  or registry.is_approved(h or ""))
-                                and _network_allowed(h, None, h or "")))
+                                and _network_allowed(h, None, h or "")),
+                            url_allowed=_redirect_allowed)
                     except tls_fingerprint.TransportError as exc:
                         if self.proxy_pool is not None and proxy_endpoint is not None:
                             self.proxy_pool.report_failure(
@@ -412,9 +462,9 @@ class HttpToolsMixin(ToolExecutorState):
             self.store.append("proxy.rotated", {
                 "run_id": self.run_id, "host": host,
                 "identity": identity_name or None,
-                "from": (proxy_endpoint.url
+                "from": (redact_proxy_url(proxy_endpoint.url)
                          if proxy_endpoint is not None else ""),
-                "to": proxy_rotated_to or "",
+                "to": redact_proxy_url(proxy_rotated_to or ""),
                 "region": rotated.region if rotated is not None else "",
                 "reason": "waf_ladder", "action": "rotate_proxy"})
         if canary_signals:
@@ -489,7 +539,7 @@ class HttpToolsMixin(ToolExecutorState):
             result["_identity_fingerprint"] = fingerprint
         if self.proxy_pool is not None:
             proxy_meta = {
-                "url": (proxy_endpoint.url
+                "url": (redact_proxy_url(proxy_endpoint.url)
                         if proxy_endpoint is not None else ""),
                 "region": (proxy_endpoint.region
                            if proxy_endpoint is not None else ""),
@@ -498,11 +548,12 @@ class HttpToolsMixin(ToolExecutorState):
                 "selected": proxy_endpoint is not None,
             }
             if proxy_rotated_to:
-                proxy_meta["rotated_to"] = proxy_rotated_to
+                proxy_meta["rotated_to"] = redact_proxy_url(proxy_rotated_to)
             result["_proxy"] = proxy_meta
         elif effective_proxy_url:
             result["_proxy"] = {
-                "url": effective_proxy_url, "region": "", "label": "",
+                "url": redact_proxy_url(effective_proxy_url),
+                "region": "", "label": "",
                 "selected": True}
         if canary_signals:
             result["_canary"] = canary_signals
@@ -544,7 +595,9 @@ class HttpToolsMixin(ToolExecutorState):
                 "identity": identity_name,
                 "vendor": waf_decision.get("vendor") or "",
             }
-            solve = self._browser(handoff_args, ctx)
+            handoff_ctx = {**ctx}
+            handoff_ctx.pop("_reserve_inner_tool", None)
+            solve = self.execute("browser", handoff_args, handoff_ctx)
             handoff: dict[str, Any] = {
                 "attempted": True,
                 "cleared": bool(solve.get("cleared")),
@@ -588,17 +641,27 @@ class HttpToolsMixin(ToolExecutorState):
         if len(names) < 2:
             return {"error": "need_two_identities",
                     "message": "identity_diff needs at least two identities"}
+        context = context or {}
         method = str(args.get("method") or "GET").upper()
         url = str(args.get("url") or "")
         responses: list[dict[str, Any]] = []
+        budget_stopped = False
         for name in names:
+            budget_error = self._reserve_inner(context, "http_request")
+            if budget_error is not None:
+                if not responses:
+                    return budget_error
+                budget_stopped = True
+                break
             request_args: dict[str, Any] = {
                 "method": method, "url": url, "identity": name}
             for key in ("headers", "body", "follow_redirects", "timeout",
                         "max_bytes", "tls_impersonate"):
                 if key in args:
                     request_args[key] = args[key]
-            result = self.execute("http_request", request_args, context)
+            inner_context = {**context}
+            inner_context.pop("_reserve_inner_tool", None)
+            result = self.execute("http_request", request_args, inner_context)
             responses.append({
                 "identity": name,
                 "status": result.get("status"),
@@ -617,6 +680,7 @@ class HttpToolsMixin(ToolExecutorState):
             "run_id": self.run_id, "method": method, "url": url,
             "identities": names, "same_status": same_status,
             "same_body": same_body, "different": different,
+            "budget_stopped": budget_stopped,
             "responses": responses,
         }
         self.store.append("identity.diff", payload)
@@ -668,13 +732,23 @@ class HttpToolsMixin(ToolExecutorState):
             allowed = [part.strip() for part in allowed.split(",") if part.strip()]
         denied_names = {str(item) for item in denied}
         allowed_names = {str(item) for item in allowed}
+        context = context or {}
+        inner_context = {**context}
+        inner_context.pop("_reserve_inner_tool", None)
         responses: list[dict[str, Any]] = []
+        budget_stopped = False
         for display_name, effective_name in resolved:
             setup_results: list[dict[str, Any]] = []
             setup_errors: list[str] = []
             for step in setup_steps:
                 if display_name == "anonymous" and not effective_name:
                     break  # unauthenticated baseline runs no auth setup
+                budget_error = self._reserve_inner(context, "http_request")
+                if budget_error is not None:
+                    if not responses and not setup_results:
+                        return budget_error
+                    budget_stopped = True
+                    break
                 step_method = str(step.get("method") or "GET").upper()
                 step_url = str(step.get("url") or url)
                 step_args: dict[str, Any] = {
@@ -683,7 +757,7 @@ class HttpToolsMixin(ToolExecutorState):
                 for key in passthrough:
                     if key in step:
                         step_args[key] = step[key]
-                step_result = self.execute("http_request", step_args, context)
+                step_result = self.execute("http_request", step_args, inner_context)
                 entry = {
                     "status": step_result.get("status"),
                     "evidence_sha256": step_result.get("evidence_sha256", ""),
@@ -692,13 +766,21 @@ class HttpToolsMixin(ToolExecutorState):
                 setup_results.append(entry)
                 if step_result.get("error"):
                     setup_errors.append(str(step_result.get("error")))
+            if budget_stopped:
+                break
+            budget_error = self._reserve_inner(context, "http_request")
+            if budget_error is not None:
+                if not responses:
+                    return budget_error
+                budget_stopped = True
+                break
             request_args: dict[str, Any] = {
                 "method": method, "url": url,
                 "identity": effective_name or "anonymous"}
             for key in passthrough:
                 if key in args:
                     request_args[key] = args[key]
-            result = self.execute("http_request", request_args, context)
+            result = self.execute("http_request", request_args, inner_context)
             status = result.get("status")
             success = isinstance(status, int) and 200 <= status < 300
             responses.append({
@@ -747,6 +829,7 @@ class HttpToolsMixin(ToolExecutorState):
             "setup_steps": len(setup_steps),
             "same_status": same_status, "same_body": same_body,
             "different": different, "verdict": verdict,
+            "budget_stopped": budget_stopped,
             "violations": violations,
             "accessible_by": [item["identity"] for item in responses
                               if item.get("success")],
@@ -877,7 +960,8 @@ class HttpToolsMixin(ToolExecutorState):
         return runner.run(
             books[name], url=url,
             identity=str(args.get("identity") or ""),
-            params=params, dry_run=bool(args.get("dry_run")))
+            params=params, dry_run=bool(args.get("dry_run")),
+            caller_context=context)
 
     def _attack_chain(self, args: dict[str, Any],
                       context: dict[str, Any] | None = None) -> dict[str, Any]:

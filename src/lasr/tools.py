@@ -289,6 +289,10 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                 self.browser.identities = self.identities
             if getattr(self.browser, "waf", None) is None:
                 self.browser.waf = self.waf
+            if getattr(self.browser, "never_list", None) is None:
+                self.browser.never_list = self.never_list
+            if getattr(self.browser, "roe", None) is None:
+                self.browser.roe = self.roe
 
     def quarantine_intent_findings(self, intent_id: str, reason: str) -> int:
         """Move an intent's confirmed findings to held/suspected_decoy."""

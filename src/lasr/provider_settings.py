@@ -585,6 +585,13 @@ def _resolve_probe_key(connection: Connection, env: Mapping[str, str]
     return connection.api_key, None
 
 
+def _url_host(url: str) -> str:
+    try:
+        return (urlsplit(url).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return ""
+
+
 def probe_connection(store: ProviderStore, payload: Mapping[str, Any], *,
                      env: Mapping[str, str] | None = None,
                      transport: GetTransport | None = None) -> dict[str, Any]:
@@ -604,14 +611,22 @@ def probe_connection(store: ProviderStore, payload: Mapping[str, Any], *,
     preset = pick("preset")
     api_key_env = pick("api_key_env")
     raw_key = _text(payload.get("api_key")) if "api_key" in payload else ""
+    key_override = bool(raw_key) or payload.get("clear_key") is True
+    inherited_saved_key = False
     if payload.get("clear_key") is True:
         stored_key = ""
     elif raw_key:
         stored_key = raw_key
     elif saved is not None:
         stored_key = saved.api_key
+        inherited_saved_key = bool(saved.api_key)
     else:
         stored_key = ""
+    inherited_saved_env = (
+        saved is not None and bool(saved.api_key_env)
+        and api_key_env == saved.api_key_env
+        and not key_override
+    )
     draft = Connection(name=name or "draft", base_url=base_url, protocol=protocol,
                        api_key=stored_key, api_key_env=api_key_env,
                        preset=preset, last_check=None)
@@ -619,6 +634,17 @@ def probe_connection(store: ProviderStore, payload: Mapping[str, Any], *,
     if structural:
         return {"ok": False, "message": " ".join(structural), "models": [],
                 "last_check_updated": False}
+    if (saved is not None
+            and (inherited_saved_key or inherited_saved_env)
+            and _url_host(draft.base_url) != _url_host(saved.base_url)):
+        return {
+            "ok": False,
+            "message": (
+                "Cannot reuse saved credentials when probing a different host. "
+                "Enter an API key explicitly or save the connection first."),
+            "models": [],
+            "last_check_updated": False,
+        }
     api_key, key_error = _resolve_probe_key(draft, source)
     if key_error is not None:
         result: dict[str, Any] = {"ok": False, "message": key_error,
@@ -626,7 +652,6 @@ def probe_connection(store: ProviderStore, payload: Mapping[str, Any], *,
     else:
         result = _probe_values(draft.base_url, api_key, transport=transport)
 
-    key_override = bool(raw_key) or payload.get("clear_key") is True
     saved_only = (
         saved is not None
         and not key_override

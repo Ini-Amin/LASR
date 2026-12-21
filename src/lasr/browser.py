@@ -35,6 +35,7 @@ from urllib.parse import urlsplit
 
 from .canary import detect_canary
 from .network_guard import NetworkGuard
+from .url_policy import AmbiguousURLError, StrictURL, parse_strict_url
 from .identities import REDACTED, SECRET_HEADERS
 from .waf import clearance_from_browser, infer_vendor_from_cookie_names
 from .secret_hygiene import redact_secrets
@@ -106,7 +107,8 @@ class CamoufoxBackend:
     """
 
     def __init__(self, *, headless: bool | None = None, humanize: bool | None = None,
-                 proxy_url: str | None = None, network_guard: Any = None):
+                 proxy_url: str | None = None, network_guard: Any = None,
+                 never_list: Any = None, roe: Any = None):
         self.headless = _env_flag("LASR_BROWSER_HEADLESS", True) if headless is None else headless
         self.humanize = _env_flag("LASR_BROWSER_HUMANIZE", True) if humanize is None else humanize
         self.proxy_url = proxy_url
@@ -116,6 +118,8 @@ class CamoufoxBackend:
                     "1", "true", "yes", "on"}
             network_guard = NetworkGuard(allow_private=allow_private)
         self.network_guard = network_guard
+        self.never_list = never_list
+        self.roe = roe
         self._camoufox: Any = None
         self._context: Any = None
         self._network: list[dict[str, Any]] = []
@@ -150,12 +154,28 @@ class CamoufoxBackend:
             request = route.request
             parts = urlsplit(request.url)
             host = parts.hostname
-            # Context-wide guard: every tab. Scope applies to main-frame
-            # navigations; the network guard applies to every http(s) request.
+            if parts.scheme in {"http", "https"}:
+                try:
+                    strict = parse_strict_url(request.url)
+                except AmbiguousURLError:
+                    route.abort()
+                    return
+                host = strict.host
+                if self.never_list is not None and self.never_list.check_host(host) is not None:
+                    route.abort()
+                    return
+            # Context-wide guard: every tab. Scope & RoE apply to main-frame
+            # navigations; never-list and network guard apply to every http(s) request.
             if request.is_navigation_request() and request.frame.parent_frame is None:
                 if not scope.allows(host):
                     route.abort()
                     return
+                if self.roe is not None and parts.scheme in {"http", "https"}:
+                    decision = self.roe.evaluate(
+                        "browser", {"action": "goto", "url": request.url})
+                    if not decision.allowed:
+                        route.abort()
+                        return
             if parts.scheme in {"http", "https"} and self.network_guard is not None:
                 try:
                     port = parts.port or (
@@ -365,7 +385,9 @@ class BrowserTool:
                  proxy_url: str | None = None,
                  network_guard: Any = None,
                  identities: Any = None,
-                 waf: Any = None):
+                 waf: Any = None,
+                 never_list: Any = None,
+                 roe: Any = None):
         self.store = store
         self.run_id = run_id
         self.workspace = Path(workspace)
@@ -375,6 +397,8 @@ class BrowserTool:
         self.canary_config = canary_config
         self.identities = identities
         self.waf = waf
+        self.never_list = never_list
+        self.roe = roe
         self.pacer: Any = None
         self._backend = backend
         self.proxy_url = proxy_url
@@ -406,7 +430,11 @@ class BrowserTool:
         self._start_error: tuple[int, BaseException] | None = None
 
     def _default_backend(self) -> Any:
-        kwargs: dict[str, Any] = {"network_guard": self.network_guard}
+        kwargs: dict[str, Any] = {
+            "network_guard": self.network_guard,
+            "never_list": self.never_list,
+            "roe": self.roe,
+        }
         if self.proxy_url:
             kwargs["proxy_url"] = self.proxy_url
         return CamoufoxBackend(**kwargs)
@@ -656,6 +684,29 @@ class BrowserTool:
                           {"run_id": self.run_id, "tool": "browser", **denial})
         return denial
 
+    def _check_navigation_url(self, url: str) -> tuple[StrictURL | None, dict[str, Any] | None]:
+        try:
+            parsed = parse_strict_url(url)
+        except AmbiguousURLError:
+            return None, {"error": "invalid_url", "url": url,
+                          "message": "only absolute http(s) URLs are accepted"}
+        if not parsed.host:
+            return None, {"error": "invalid_url", "url": url,
+                          "message": "only absolute http(s) URLs are accepted"}
+        if not self._host_allowed(parsed.host):
+            return None, self._scope_denied(url, parsed.host)
+        if self.never_list is not None:
+            violation = self.never_list.check_host(parsed.host)
+            if violation is not None:
+                return None, {"error": "never_listed", "denied": True, "url": url,
+                              "host": parsed.host, "message": violation.message}
+        if self.roe is not None:
+            decision = self.roe.evaluate("browser", {"action": "goto", "url": url})
+            if not decision.allowed:
+                return None, {"error": "roe_denied", "denied": True, "url": url,
+                              "reason": decision.reason, "message": decision.reason}
+        return parsed, None
+
     # -- network recorder ----------------------------------------------------
     @staticmethod
     def _sanitize_network_records(records: Any) -> list[dict[str, Any]]:
@@ -797,12 +848,9 @@ class BrowserTool:
                context: dict[str, Any]) -> dict[str, Any]:
         """Browser challenge handoff: navigate, wait for clearance, sync."""
         url = str(args.get("url") or "")
-        parsed = urlsplit(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            return {"error": "invalid_url", "url": url,
-                    "message": "only absolute http(s) URLs are accepted"}
-        if not self._host_allowed(parsed.hostname):
-            return self._scope_denied(url, parsed.hostname)
+        parsed, denial = self._check_navigation_url(url)
+        if denial is not None or parsed is None:
+            return denial or {"error": "invalid_url", "url": url}
         identity_name = str(args.get("identity") or "")
         vendor = str(args.get("vendor") or "").strip().lower()
         try:
@@ -820,7 +868,7 @@ class BrowserTool:
             return goto_result
         final_url = str((goto_result or {}).get("url") or url) \
             if isinstance(goto_result, dict) else url
-        final_host = urlsplit(final_url).hostname or parsed.hostname
+        final_host = urlsplit(final_url).hostname or parsed.host
         tab_id = (goto_result.get("tab_id")
                   if isinstance(goto_result, dict) else None)
         deadline = time.monotonic() + wait_seconds
@@ -920,13 +968,10 @@ class BrowserTool:
     # -- actions -------------------------------------------------------------
     def _goto(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         url = str(args.get("url") or "")
-        parsed = urlsplit(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            return {"error": "invalid_url", "url": url,
-                    "message": "only absolute http(s) URLs are accepted"}
-        if not self._host_allowed(parsed.hostname):
-            return self._scope_denied(url, parsed.hostname)
-        host = (parsed.hostname or "").lower().rstrip(".")
+        parsed, denial = self._check_navigation_url(url)
+        if denial is not None or parsed is None:
+            return denial or {"error": "invalid_url", "url": url}
+        host = (parsed.host or "").lower().rstrip(".")
         if self.pacer is not None:
             paused = self.pacer.paused(host)
             if paused is not None:
@@ -940,9 +985,10 @@ class BrowserTool:
         else:
             result = self._call("goto", context, args, url)
         final_url = str(result.get("url") or url) if isinstance(result, dict) else url
-        final_host = urlsplit(final_url).hostname
-        if final_host and not self._host_allowed(final_host):
-            return self._scope_denied(final_url, final_host)
+        if final_url:
+            _final_parsed, final_denial = self._check_navigation_url(final_url)
+            if final_denial is not None:
+                return final_denial
         self.store.append("hunt.browser_navigation",
                           {"run_id": self.run_id, "url": final_url,
                            "title": result.get("title") if isinstance(result, dict) else None,
@@ -955,9 +1001,10 @@ class BrowserTool:
             return {"error": "selector_required"}
         result = self._call("click", context, args, selector)
         url = str(result.get("url") or "") if isinstance(result, dict) else ""
-        host = urlsplit(url).hostname if url else None
-        if host and not self._host_allowed(host):
-            return self._scope_denied(url, host)
+        if url:
+            _parsed, denial = self._check_navigation_url(url)
+            if denial is not None:
+                return denial
         return {"action": "click", "selector": selector,
                 **(result if isinstance(result, dict) else {})}
 
