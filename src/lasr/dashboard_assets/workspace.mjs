@@ -1680,13 +1680,59 @@ document
       showPanel(button.dataset.panelTarget),
     ),
   );
-$("open-details").addEventListener("click", () => {
-  document.querySelector(".workspace").classList.remove("tools-hidden");
-  if (matchMedia("(max-width:980px)").matches) openDialog("detail-dialog");
+const workspaceForTools = document.querySelector(".workspace");
+const toolsOpener = $("open-details");
+const toolsDialog = $("detail-dialog");
+const compactTools = matchMedia("(max-width:980px)");
+let toolsOpenedFromOpener = false;
+
+function syncToolsOpener() {
+  const compact = compactTools.matches;
+  toolsOpener.setAttribute("aria-controls", compact ? toolsDialog.id : "workspace-tools");
+  toolsOpener.setAttribute("aria-expanded", String(
+    compact ? toolsDialog.open : !workspaceForTools.classList.contains("tools-hidden"),
+  ));
+}
+function restoreToolsFocusWhenLost() {
+  const active = document.activeElement;
+  if (
+    (active === document.body || toolsDialog.contains(active)) &&
+    !document.querySelector("dialog[open]")
+  ) toolsOpener.focus({ preventScroll: true });
+}
+function syncToolsViewport() {
+  if (!compactTools.matches && toolsDialog.open) {
+    const active = document.activeElement;
+    const ownedFocus = active === document.body || toolsDialog.contains(active);
+    // The desktop uses the visible inspector, not the compact overlay.
+    toolsDialog.close();
+    if (ownedFocus) restoreToolsFocusWhenLost();
+  }
+  syncToolsOpener();
+}
+syncToolsOpener();
+compactTools.addEventListener("change", syncToolsViewport);
+const toolsVisibilityObserver = new MutationObserver(syncToolsOpener);
+toolsVisibilityObserver.observe(workspaceForTools, { attributes: true, attributeFilter: ["class"] });
+toolsVisibilityObserver.observe(toolsDialog, { attributes: true, attributeFilter: ["open"] });
+
+toolsOpener.addEventListener("click", () => {
+  workspaceForTools.classList.remove("tools-hidden");
+  if (!compactTools.matches || toolsDialog.open) return;
+  toolsOpenedFromOpener = true;
+  // Preserve the native dialog return target even when pointer clicks do not focus a button.
+  toolsOpener.focus({ preventScroll: true });
+  openDialog("detail-dialog");
+});
+toolsDialog.addEventListener("close", () => {
+  if (toolsDialog.open) return;
+  const restoreFocus = toolsOpenedFromOpener;
+  toolsOpenedFromOpener = false;
+  if (restoreFocus) restoreToolsFocusWhenLost();
 });
 $("collapse-tools").addEventListener("click", () => {
-  document.querySelector(".workspace").classList.add("tools-hidden");
-  $("open-details").focus({ preventScroll: true });
+  workspaceForTools.classList.add("tools-hidden");
+  toolsOpener.focus({ preventScroll: true });
 });
 $("graph-button").addEventListener("click", () => showPanel("graph"));
 $("search").addEventListener("input", () => {
