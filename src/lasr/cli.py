@@ -1216,6 +1216,18 @@ def main() -> None:
     waf_bench.add_argument("--json", action="store_true",
                            help="print the benchmark summary as JSON")
 
+    waf_live = sub.add_parser(
+        "waf-live",
+        help="probe one live URL for WAF signals and browser handoff")
+    waf_live.add_argument("--url", required=True,
+                          help="absolute http(s) URL to probe")
+    waf_live.add_argument("--timeout", type=float, default=30.0,
+                          help="per-request timeout in seconds")
+    waf_live.add_argument("--no-browser", action="store_true",
+                          help="skip the optional Camoufox browser handoff")
+    waf_live.add_argument("--json", action="store_true",
+                          help="print the probe result as JSON")
+
     evaluate = sub.add_parser(
         "evaluate",
         help="deterministic knowledge utilization, retrieval, and model "
@@ -1347,6 +1359,11 @@ def main() -> None:
     elif args.command == "waf-bench":
         from .waf_benchmark import run_waf_benchmark
         result = run_waf_benchmark()
+        print(json.dumps(result, indent=2, sort_keys=True))
+    elif args.command == "waf-live":
+        from .waf_benchmark import probe_live_waf
+        result = probe_live_waf(
+            args.url, timeout=args.timeout, use_browser=not args.no_browser)
         print(json.dumps(result, indent=2, sort_keys=True))
     elif args.command == "evaluate":
         from .knowledge import SourceIndex

@@ -220,29 +220,55 @@ Tests: `tests/test_playbooks_chains.py`
 
 ## P5: Local WAF and pentest benchmark
 
-Module: `src/lasr/waf_benchmark.py`
+Module: `src/lasr/waf_benchmark.py` (schema version 2)
 
 Interfaces:
 - `LocalWafLab` loopback server with routes:
-  `/ok`, `/robots.txt`, `/sitemap.xml`, `/openapi.json`, `/app.js`,
-  `/graphql`, `/challenge`, `/api/items/<id>`, `/api/headers` with WAF-like
-  challenge behavior requiring `cf_clearance` cookie and limited rate.
-- `run_waf_benchmark(seed=1234) -> dict` executes deterministic local
-  scenarios:
-  1. WAF state machine recovery (detect, handoff marker, clearance cache,
-     replay success).
-  2. Rate limit backoff observation (`Retry-After` honored in pacing info).
-  3. Deterministic recon extraction precision/recall against lab fixture.
-  4. Executable playbook run (access-control compare) against lab endpoints.
-  Returns `label`, `score`, `scenarios`, `passed`, `limitations`.
+  `/`, `/docs`, `/app.js`, `/ok`, `/robots.txt`, `/sitemap.xml`,
+  `/openapi.json`, `/swagger.json`, `/graphql`, `/reflect`, `/challenge`
+  (inline-JS `cf_clearance` challenge), `/set-clearance`, `/blocked`,
+  `/always-blocked`, `/api/items/limited` (one-shot 429 with `Retry-After`),
+  `/api/items/<id>`, `/api/headers`, `/api/search`, `/api/v2/health`,
+  `/api/v2/orders`, `/api/legacy/users`, `/oob`; optional TLS mode with
+  caller-supplied certificate/key.
+- `run_waf_benchmark(seed=1234) -> dict` executes six loopback scenarios
+  through real LASR runtime paths, returning `schema_version`, `label`,
+  `seed`, `score`, `passed`, `scenarios`, `limitations`:
+  1. `waf_state_recovery`: real Camoufox through `BrowserTool` solves the
+     inline-JS challenge, syncs clearance cookies into identity and WAF
+     caches, automatically replays to 200, keeps evidence values redacted,
+     and stops after a second blocked handoff.
+  2. `waf_ladder_full`: real HTTP blocks traverse the full fallback ladder
+     through `operator_review`; stale clearance invalidation and real TTL
+     expiry are verified with a measured wall-clock wait and cookie absence.
+  3. `rate_limit_backoff`: real `HostPacer` sleep honors `Retry-After`
+     against a loopback 429 and measures actual wall-clock delay.
+  4. `recon_surface`: `recon_surface` against a multi-document fixture
+     (HTML, JS, robots, sitemap, OpenAPI, Swagger, GraphQL, forms, links)
+     checks precision/recall, sources, and parsed parameter integrity.
+  5. `playbook_suite`: all six builtin playbooks run against loopback
+     routes, including stop condition, identity diff, OOB token issue, and
+     deterministic attack-chain relations/summary.
+  6. `proxy_tls_identity`: real HTTPS `curl_cffi` traffic via two loopback
+     `RecordingProxy` servers with self-signed lab cert verifies TLS,
+     per-identity header/fingerprint coherence, proxy sticky selection, and
+     proxy rotation on the WAF `rotate_proxy` rung.
+- `probe_live_waf(url, timeout=30.0, use_browser=True)` performs an optional
+  live-target probe (passive/blocking signals and optional browser handoff).
 
 CLI:
-- `lasr waf-bench [--json]` prints benchmark summary JSON.
+- `lasr waf-bench [--json]` prints the deterministic local benchmark summary.
+- `lasr waf-live --url URL [--timeout N] [--no-browser] [--json]` probes one
+  live URL.
 
 Tests: `tests/test_waf_benchmark.py`
-- Benchmark deterministic and all local scenarios pass.
-- WAF lab enforces challenge and clearance cookie.
-- Benchmark JSON schema stable and limitations explicit.
+- Benchmark deterministic, schema stable, all six scenarios pass.
+- WAF lab enforces inline-JS challenge, clearance cookie, rate limit, and
+  playbook/recon routes.
+- Live probe and CLI `waf-bench` / `waf-live` JSON outputs.
+- Limitations explicitly state loopback scope, real Camoufox vs vendor
+  challenge, real wall-clock pacing, fixture-only recon, fixed playbooks,
+  and loopback proxy/TLS rather than residential egress.
 
 ## Verification Plan
 
@@ -256,15 +282,18 @@ Tests: `tests/test_waf_benchmark.py`
 2. Full suite with proxy env unset.
 3. `python3 -m ruff check src tests`
 4. `python3 -m mypy`
-5. Smoke `lasr waf-bench --json`.
+5. Smoke `lasr waf-bench --json` and `lasr waf-live --url ... --no-browser --json`.
 
 ## Verification Results
 
-Verified 2026-12-21:
+Verified 2026-12-21 (de-synthetic P5 revision):
 
-- Targeted P0-P5 tests: 31 passed.
+- `pytest -q tests/test_waf_benchmark.py`: 8 passed.
 - Full suite with proxy env unset: passed (exit 0).
 - `python3 -m ruff check src tests`: all checks passed.
 - `python3 -m mypy`: no issues found in 91 source files.
-- `python3 -m lasr.cli waf-bench` and `--json`: deterministic identical
-  JSON output, all four local scenarios pass with explicit limitations.
+- `lasr waf-bench --json`: deterministic identical JSON, schema version 2,
+  score 1.0, all six real-runtime scenarios pass with explicit limitations.
+- `lasr waf-live --url <loopback>/ok --no-browser --json`: status 200,
+  passive Cloudflare detection reported (`waf_vendor: cloudflare`),
+  `browser_used: false`.
