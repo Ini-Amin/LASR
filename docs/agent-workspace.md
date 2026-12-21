@@ -37,14 +37,36 @@ records; Everyone restores the complete session. Profiles show recorded models,
 worker slots and tasks from LASR's registry. Reused worker slots do not relabel
 older contributions. Custom profiles receive a fallback mascot.
 
-The composer is an actual local question/answer interface, explicitly labeled
-**Local report lookup** and **No AI model connected**. It retrieves summaries,
-findings, evidence, tasks, contributors, or matching keywords from the loaded
-session. Replies identify their source findings, events or profiles. It cannot
-reason beyond those records, run a task, send instructions to an agent, or invoke
-a provider. A mascot on a lookup reply identifies the selected review persona;
-it is not evidence of a new model response. English and Indonesian category
-keywords are supported; other text is searched literally.
+The composer uses the configured language model when a provider is ready,
+labeled **Model chat**, and falls back to deterministic local lookup labeled
+**Local report lookup** when no provider is available or a model request fails.
+Local lookup retrieves summaries, findings, evidence, tasks, contributors, or
+matching keywords from the loaded session. Model replies receive the session
+goal, findings, notes and the selected agent identity. Replies keep source
+chips from the local lookup; model text can go beyond those records while
+remaining grounded in the recorded session context. English and Indonesian
+category keywords are supported for local lookup; other text is searched
+literally.
+
+## Team builder and hunt launch
+
+The route icon in the navigation rail or **Start a new hunt** in the agent
+directory opens the team builder. Choose selectable specialists, optionally set
+workers and rounds, then launch. The dashboard validates the provider and
+specialist names, starts a `TeamEngine` hunt in a background thread, and opens
+the new session workspace once its first event is recorded. Planner and
+reviewer are always included. The planner prompt lists only the selected
+specialists and their matching skill playbooks. The existing hunt launch and
+live controls continue to use the same event ledger.
+
+## Browser recording viewer
+
+When a session contains recorded `hunt.browser_action` events, the Browser
+panel lists the actions and shows screenshots stored as evidence. Screenshot
+images are served by `/api/evidence/<sha256>?run_id=<run_id>` after checking
+evidence provenance for that run. Only image media types are served; missing,
+cross-run or non-image digests return 404 or 415. Without browser events the
+panel keeps the explicit **No browser recording connected** state.
 
 Questions and answers persist per session in this browser, separately from the
 original ledger. Notes remain personal annotations in a separate tab. Input
@@ -55,9 +77,9 @@ a question, Shift+Enter adds a line, and IME composition is respected.
 
 | Panel | Available behavior | Data boundary |
 | --- | --- | --- |
-| Live controls | Approve or deny pending tool requests and queue pause, resume, stop or planner messages in the shared file-based control plane. | Bounded queue state with redacted arguments. A running hunt consumes the queue; the workspace does not execute tools or start agents. |
+| Live controls | Approve or deny pending tool requests and queue pause, resume, stop or planner messages in the shared file-based control plane. | Bounded queue state with redacted arguments. A running hunt consumes the queue; the controls panel itself does not execute tools. |
 | Terminal | Inspect recorded tool-call/result metadata, specialist identity and timestamps. | No shell input, raw arguments or result bodies. It is not a live terminal. |
-| Browser | Displays an explicit unavailable state. | No browser stream or saved screenshot adapter is implemented. |
+| Browser | Lists recorded browser actions and shows saved screenshots. | Bounded action metadata and image evidence only. Screenshot requests check provenance for the selected run. |
 | Exploration graph | Select nodes, inspect relationships, zoom/fit, or use a keyboard-accessible node list. | Uses the existing exploration projection; it does not infer new paths or causal links. |
 | Specialists | View original mascots, specialties, tasks and contributions. | Status refers to session records, not process health. |
 | Reports | Read the session summary and inspect finding evidence and status beside the conversation. | Displayed claims are not independent verification. |
@@ -166,9 +188,9 @@ dashboard remains available at `/classic`.
 
 ### Remaining gaps
 
-The workspace lacks a saved browser recording viewer, cross-session comparisons,
-and a report export screen. Session alerts are LASR runtime records. There is
-no external SIEM ingestion, SOAR connector or incident queue in this dashboard.
+The workspace has no cross-session comparison screen or report export screen.
+Session alerts are LASR runtime records. There is no external SIEM ingestion,
+SOAR connector or incident queue in this dashboard.
 
 ## Live controls
 
@@ -188,9 +210,10 @@ into the workspace.
 
 ## State, privacy and limits
 
-The UI uses GET requests to the local dashboard, plus POST requests only to
+The UI uses GET requests to the local dashboard, plus POST requests to
 `/api/steer` and `/api/approvals/<request_id>` when the operator uses **Live
-controls**. It polls every five seconds while visible, allows one in-flight
+controls**, `/api/hunt` when the operator launches a hunt, and `/api/chat` when
+model chat is active. It polls while visible, allows one in-flight workspace
 request, cancels superseded requests, and retains the last successful snapshot
 with an explicit stale label after errors. A failed session switch clears old
 session content instead of relabeling it. `Connected` refers to the API
@@ -202,9 +225,11 @@ without changing ledger records. Redaction remains best effort.
 
 - Activity: latest 300 displayable records; individual text fields up to 6,000 characters.
 - Tools: latest 120 metadata events, with the full count shown.
+- Browser: latest 200 actions, total count shown; up to 60 screenshot references.
 - Graph: first 80 nodes in the existing projection order and up to 200 edges whose endpoints remain present; displayed/total counts are shown. Full labels are available in node details and the node list.
 - Session history: latest 100 sessions. The existing reader retains its one-million-event bound; this UI does not add server-side pagination.
 - Chat: 50 questions per session, up to 2,000 characters each; responses up to 18,000 characters and 15 references.
+- Hunt launch: goal required, workers 1 to 8, rounds 1 to 20, specialist names validated against the built-in registry.
 - Notes: 50 per session, up to 6,000 characters each.
 - Live controls: up to 20 pending approvals and 20 pending steering commands shown, with full counts. Approval arguments are truncated to 1,200 characters and steering messages to 500; recent decisions show up to 20 entries with only sequence, tool and approved flag.
 
@@ -219,14 +244,19 @@ An empty ledger produces an empty state. Synthetic example data exists only in
 ## Validation
 
 ```sh
-PYTHONPATH=src pytest tests/test_dashboard.py tests/test_dashboard_workspace.py tests/test_coverage.py tests/test_redaction.py
+PYTHONPATH=src pytest tests/test_dashboard.py tests/test_dashboard_workspace.py tests/test_dashboard_interactive.py tests/test_coverage.py tests/test_redaction.py
 node --test tests/dashboard_*.test.mjs
 PYTHONPATH=src LASR_TEST_CHROMIUM=/path/to/chromium python tests/dashboard_browser.py
+PYTHONPATH=src LASR_TEST_CHROMIUM=/path/to/chromium python tests/dashboard_browser_interactive.py
 ```
 
-The browser check uses a temporary synthetic ledger, blocks non-loopback
-requests, and verifies that writes go only to the live control endpoints with no
-agent dispatch. It covers local report answers and source inspection, persistent
+The browser checks use temporary synthetic ledgers. The main check blocks
+non-loopback requests and verifies that writes go only to the live control
+endpoints with no agent dispatch. The interactive check uses an injected
+scripted provider to cover team launch, model chat with fallback metadata, and
+browser screenshot evidence.
+
+The browser check covers local report answers and source inspection, persistent
 history, scoped specialist responses, drafts, live approval and steering queues,
 draft focus across polling, session switching, graph keyboard selection, notes,
 stale refresh recovery, storage failures, corrupt history, and

@@ -47,11 +47,12 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 
 The local dashboard opens a conversation-centered glass workspace with original
 mascots for the planner, reviewer, and 11 built-in specialist profiles. Read
-recorded conversations and expandable specialist task cards, ask local report
-lookup questions with source links, and inspect evidence beside the conversation.
-The right dock contains recorded tool metadata, an interactive exploration graph,
-profiles, and report details. A browser pane explicitly reports that no recording
-integration is connected.
+recorded conversations and expandable specialist task cards, start a new hunt
+with chosen specialists, chat with the configured model when a provider is ready
+and fall back to local report lookup with source links otherwise, and inspect
+evidence beside the conversation. The right dock contains recorded tool
+metadata, recorded browser actions and screenshots, an interactive exploration
+graph, profiles, and report details.
 
 Open **Defense review** to compare saved detection rule checks, filter
 observations by evidence references, or inspect an existing defensive pack
@@ -70,13 +71,15 @@ not dispatch an agent, schedule a task, or change a run.
 
 Open **Live controls** to approve or deny pending tool requests and queue
 pause, resume, stop or planner messages in the shared file-based control plane.
-A running hunt consumes the queue; the workspace itself does not dispatch tools
-or start agents. The existing control dashboard remains at `/classic` and uses
-the same queues.
+A running hunt consumes the queue; the controls panel itself does not dispatch
+tools or start agents. Use **Start a new hunt** to choose specialists and launch
+a background hunt with the configured provider. The existing control dashboard
+remains at `/classic` and uses the same queues.
 
-Report chat is deterministic local lookup, not LLM inference. Chat history and
-notes persist per session in this browser. The workspace reads the existing
-ledger without dispatching tools, starting agents, or calling a model. The roster
+Report chat uses the configured language model with session context and the
+selected agent identity when a provider is ready. Without a provider, or when a
+model request fails, it falls back to deterministic local lookup with source
+links. Chat history and notes persist per session in this browser. The roster
 does not imply 13 independent live processes.
 
 See [the agent workspace guide](docs/agent-workspace.md) and the
