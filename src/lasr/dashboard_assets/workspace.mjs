@@ -331,9 +331,14 @@ $("intro-toggle").addEventListener("click", (event) => {
   toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
 });
 
+function selectedSessionTitle(data = state.data) {
+  return data?.run_id ? data.title || data.goal || "Untitled session" : "";
+}
+
 function renderHeader() {
   const data = state.data;
-  $("session-name").textContent = data?.title || data?.goal || "Your workspace";
+  const sessionTitle = selectedSessionTitle(data);
+  $("session-name").textContent = sessionTitle || "Your workspace";
   $("session-switch").title = $("session-name").textContent;
 
   $("run-status").textContent = data?.run_id
@@ -344,7 +349,7 @@ function renderHeader() {
   const selected = state.agent === "all" ? null : agentFor(state.agent);
   $("heading").textContent = selected
     ? `${selected.name}'s workspace`
-    : data?.title || data?.goal || "A home for your research team.";
+    : sessionTitle || "A home for your research team.";
   $("description").textContent = selected
     ? selected.description
     : data?.run_id
@@ -1047,7 +1052,7 @@ function renderView() {
   highlightMatches();
 }
 function selectSession(id) {
-  resetSessionHistory();
+  // Keep the archive query, page and comparison picks for the return visit.
   $("sessions-dialog").close();
   state.runId = id;
   state.agent = "all";
@@ -1248,26 +1253,31 @@ function renderSessions() {
   const range = count
     ? `${result.start + 1}–${result.start + result.rows.length} of ${count}`
     : "0";
-  $("history-range").textContent = noSessions
-    ? "0 sessions"
-    : [
-        `${range} ${query ? (count === 1 ? "match" : "matches") : "sessions"}`,
-        query && `${result.sessionsTotal} sessions searched`,
-      ].filter(Boolean).join(" · ");
-  $("history-page").textContent = `Page ${result.page} of ${result.pages}`;
-  $("history-pager").hidden = noSessions;
-  $("history-footer").hidden = noSessions;
-  $("history-prev").disabled = result.loading || result.page <= 1;
-  $("history-next").disabled = result.loading || result.page >= result.pages;
+  const showResults = !result.loading && !result.error;
+  $("history-range").textContent = result.loading
+    ? "Reading sessions…"
+    : showResults
+      ? noSessions
+        ? "0 sessions"
+        : [
+            `${range} ${query ? (count === 1 ? "match" : "matches") : "sessions"}`,
+            query && `${result.sessionsTotal} sessions searched`,
+          ].filter(Boolean).join(" · ")
+      : "";
+  $("history-page").textContent =
+    showResults && !noSessions ? `Page ${result.page} of ${result.pages}` : "";
+  $("history-pager").hidden = !showResults || noSessions;
+  $("history-footer").hidden = !showResults || noSessions;
+  $("history-prev").disabled = !showResults || result.page <= 1;
+  $("history-next").disabled = !showResults || result.page >= result.pages;
   const list = $("sessions-list");
   const viewKey = `${result.query}|${result.page}|${result.size}|${result.loading}|${result.error}`;
   const scrollTop = list.dataset.historyKey === viewKey ? list.scrollTop : 0;
   list.dataset.historyKey = viewKey;
   list.setAttribute("aria-busy", String(result.loading));
-  if (result.loading && !result.rows.length) {
-    list.replaceChildren(el("p", {
-      class: "arc-empty", role: "status", text: "Reading sessions…",
-    }));
+  if (result.loading) {
+    // Do not leave old rows actionable under the new search or page.
+    list.replaceChildren();
   } else if (result.error) {
     const retry = button("Try again", () => loadHistory(), "arc-action");
     retry.dataset.focus = "history-retry";
@@ -1301,6 +1311,7 @@ async function loadHistory() {
   historyRequest?.abort();
   const controller = new AbortController();
   historyRequest = controller;
+  const timeout = setTimeout(() => controller.abort(), 10000);
   historyState.loading = true;
   historyState.error = "";
   renderSessions();
@@ -1317,6 +1328,7 @@ async function loadHistory() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     if (historyRequest !== controller) return;
+    if (controller.signal.aborted) throw new Error("Session history timed out");
     if (!Array.isArray(data.sessions)) throw new Error("Invalid session history");
     historyState.loading = false;
     historyState.rows = data.sessions;
@@ -1340,13 +1352,15 @@ async function loadHistory() {
         : (historyState.page - 1) * historyState.size;
     cacheHistoryRows(historyState.rows);
     renderSessions();
-  } catch (error) {
-    if (historyRequest !== controller || error?.name === "AbortError") return;
+  } catch {
+    if (historyRequest !== controller) return;
     historyState.loading = false;
-    historyState.error =
-      "Session history could not be read. Check the local dashboard and try again.";
+    historyState.error = controller.signal.aborted
+      ? "Reading session history timed out. Try again."
+      : "Session history could not be read. Check the local dashboard and try again.";
     renderSessions();
   } finally {
+    clearTimeout(timeout);
     if (historyRequest === controller) historyRequest = null;
   }
 }
@@ -1360,23 +1374,6 @@ function moveHistory(step) {
   historyState.page = target;
   loadHistory();
 }
-function resetSessionHistory() {
-  historyRequest?.abort();
-  historyRequest = null;
-  historySelection.clear();
-  historyState.query = "";
-  historyState.page = 1;
-  historyState.pages = 1;
-  historyState.rows = [];
-  historyState.total = 0;
-  historyState.sessionsTotal = 0;
-  historyState.start = 0;
-  historyState.loading = false;
-  historyState.error = "";
-  $("session-search").value = "";
-  updateHistorySelection();
-}
-
 $("history-prev").addEventListener("click", () => moveHistory(-1));
 $("history-next").addEventListener("click", () => moveHistory(1));
 $("history-size").addEventListener("change", () => {
@@ -1729,9 +1726,11 @@ document
 document.addEventListener("keydown", (event) => {
   if (
     event.key === "/" &&
+    event.ctrlKey && !event.altKey && !event.metaKey &&
+    !event.defaultPrevented && !event.isComposing && !event.repeat &&
     $("search").getClientRects().length &&
     !document.querySelector("dialog[open]") &&
-    !event.target.closest("input, textarea, [contenteditable=true]")
+    !event.target.closest?.("input, textarea, select, [contenteditable]:not([contenteditable=false])")
   ) {
     event.preventDefault();
     $("search").focus();
@@ -2561,7 +2560,7 @@ function buildPanel() {
       section(
         "SESSION SUMMARY",
         el("h2", {
-          text: state.data?.title || state.data?.goal || "No session selected",
+          text: selectedSessionTitle() || "No session selected",
         }),
         el("p", {
           class: "detail-note",
