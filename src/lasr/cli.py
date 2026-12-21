@@ -295,7 +295,8 @@ def _provider_from_spec(spec, timeout: float | None):
         model=spec.model, base_url=spec.base_url, api_key=spec.api_key,
         timeout=timeout if timeout is not None else float(
             os.environ.get("LASR_LLM_TIMEOUT", "120")),
-        reasoning_effort=spec.reasoning_effort or None)
+        reasoning_effort=spec.reasoning_effort or None,
+        profile_name=getattr(spec, "profile_name", ""))
 
 
 def _add_provider(sub: argparse._SubParsersAction) -> None:

@@ -238,3 +238,13 @@ def test_worker_specs_and_reviewer_direct_helpers(tmp_path):
         _args(), worker, env={"LASR_REVIEWER_MODEL": "env-review"}, store=store)
     assert reviewer.model == "env-review"
     assert reviewer.base_url == worker.base_url
+
+
+def test_provider_from_spec_exposes_profile_name():
+    from lasr.cli import _provider_from_spec
+    from lasr.reliability import provider_health
+    spec = SimpleNamespace(model="m", base_url="http://127.0.0.1:1/v1", api_key="",
+                           reasoning_effort="", profile_name="fast")
+    provider = _provider_from_spec(spec, 2.0)
+    assert provider.profile_name == "fast"
+    assert provider_health(provider)["profile"] == "fast"
