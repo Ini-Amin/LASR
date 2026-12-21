@@ -3,6 +3,7 @@ import { graphPositions, graphSvg, graphViewBox } from "./workspace-graph.mjs";
 import { createReview, reviewState } from "./review.mjs";
 import { createInsights } from "./insights.mjs";
 import { createAutonomous } from "./autonomous.mjs";
+import { createSettings } from "./settings.mjs";
 import {
   controlErrorMessage,
   controlSummary,
@@ -36,6 +37,8 @@ const paths = {
   history: "M3 11a9 9 0 1 1 2 7M3 4v7h7M12 7v5l3 2",
   team: "M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2 20v-3c0-3 12-3 12 0v3M16 5a3 3 0 0 1 0 6M17 14c4 0 5 1 5 3v3",
   help: "M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM9 9a3 3 0 0 1 6 0c0 2-3 2-3 5M12 17v.1",
+  settings:
+    "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
   folder: "M3 7h7l2 2h9v11H3zM3 7V4h7l2 3",
   chevron: "m9 5 7 7-7 7",
   refresh:
@@ -223,13 +226,24 @@ for (const id of ["insights-button", "open-insights"])
   $(id).addEventListener("click", () => insights.open(state.data));
 for (const id of ["autonomous-button", "open-autonomous"])
   $(id).addEventListener("click", () => autonomous.open(state.data));
+const settingsDialog = createSettings({
+  dialog: $("settings-dialog"),
+  trigger: $("settings-button"),
+  dot: $("settings-status-dot"),
+});
+$("settings-button").addEventListener("click", () => settingsDialog.open());
 document
   .querySelectorAll("[data-close]")
   .forEach((node) =>
-    node.addEventListener("click", () => node.closest("dialog").close()),
+    node.addEventListener("click", () => {
+      const owner = node.closest("dialog");
+      if (owner && owner.id === "settings-dialog") return;
+      owner?.close();
+    }),
   );
 document.querySelectorAll("dialog").forEach((dialog) =>
   dialog.addEventListener("click", (event) => {
+    if (dialog.id === "settings-dialog") return;
     const r = dialog.getBoundingClientRect();
     if (
       event.target === dialog &&
@@ -3066,6 +3080,7 @@ $("chat-form").addEventListener("submit", (event) => {
 });
 
 await refresh();
+settingsDialog.refresh();
 setInterval(() => {
   if (
     !document.hidden &&

@@ -10,6 +10,7 @@
     <link rel="stylesheet" href="/assets/review.css" />
     <link rel="stylesheet" href="/assets/insights.css" />
     <link rel="stylesheet" href="/assets/autonomous.css" />
+    <link rel="stylesheet" href="/assets/settings.css" />
     <link rel="stylesheet" href="/assets/mission-workspace.css" />
     <script type="module" src="/assets/workspace.mjs"></script>
   </head>
@@ -84,6 +85,17 @@
           <span data-icon="route"></span>
         </button>
         <div class="rail-bottom">
+          <button
+            class="rail-button"
+            id="settings-button"
+            data-focus="nav-settings"
+            aria-label="Provider settings"
+            title="Provider settings"
+            aria-haspopup="dialog"
+          >
+            <span data-icon="settings"></span>
+            <span id="settings-status-dot" data-state="untested"></span>
+          </button>
           <button
             class="rail-button"
             id="help-button"
@@ -508,6 +520,53 @@
           tabindex="-1"
           aria-labelledby="insights-heading"
         ></section>
+      </div>
+    </dialog>
+    <dialog id="settings-dialog" aria-labelledby="settings-title">
+      <div class="settings-head">
+        <div class="settings-head-text">
+          <span class="settings-kicker">Provider settings</span>
+          <h2 id="settings-title">Providers and API keys</h2>
+          <p id="settings-status-line">Loading settings…</p>
+        </div>
+        <div class="settings-head-actions">
+          <div
+            id="settings-mode"
+            class="settings-mode"
+            role="group"
+            aria-label="Settings mode"
+          ></div>
+          <button
+            class="icon-button"
+            data-focus="settings-close"
+            data-close
+            aria-label="Close provider settings"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+      <div class="settings-layout">
+        <nav
+          id="settings-nav"
+          class="settings-nav"
+          aria-label="Settings sections"
+        ></nav>
+        <section
+          id="settings-content"
+          class="settings-content"
+          tabindex="-1"
+          aria-label="Provider settings"
+        ></section>
+      </div>
+      <div class="settings-foot">
+        <div id="settings-confirm" class="settings-confirm" hidden></div>
+        <div
+          id="settings-foot-status"
+          class="settings-foot-status"
+          role="status"
+          aria-live="polite"
+        ></div>
       </div>
     </dialog>
     <dialog id="help-dialog" aria-labelledby="help-title">

@@ -248,6 +248,8 @@ def test_workspace_routes_assets_csp_and_session_selection(tmp_path):
             ("/assets/insights.mjs", "text/javascript"),
             ("/assets/autonomous.css", "text/css"),
             ("/assets/autonomous.mjs", "text/javascript"),
+            ("/assets/settings.css", "text/css"),
+            ("/assets/settings.mjs", "text/javascript"),
             ("/assets/mission-workspace.css", "text/css"),
             ("/assets/review.mjs", "text/javascript"),
             ("/assets/review-data.mjs", "text/javascript"),

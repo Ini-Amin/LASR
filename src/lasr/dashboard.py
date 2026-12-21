@@ -52,6 +52,8 @@ WORKSPACE_ASSETS = {
     "/assets/insights.mjs": ("insights.mjs", "text/javascript; charset=utf-8"),
     "/assets/autonomous.css": ("autonomous.css", "text/css; charset=utf-8"),
     "/assets/autonomous.mjs": ("autonomous.mjs", "text/javascript; charset=utf-8"),
+    "/assets/settings.css": ("settings.css", "text/css; charset=utf-8"),
+    "/assets/settings.mjs": ("settings.mjs", "text/javascript; charset=utf-8"),
     "/assets/controls.mjs": ("controls.mjs", "text/javascript; charset=utf-8"),
     "/assets/mission-workspace.css": (
         "mission-workspace.css",
