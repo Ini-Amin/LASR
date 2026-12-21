@@ -141,6 +141,9 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--roe",
                       help="rules of engagement JSON contract (fail-closed scope, "
                            "method, path, tool, and approval constraints)")
+    hunt.add_argument("--opplan",
+                      help="OPPLAN JSON DAG file executed through the runtime "
+                           "gate before planner rounds (team mode)")
     hunt.add_argument("--program-name", default="",
                       help="program name shown in role prompts and runtime summary")
     hunt.add_argument("--scanner-allowed", action=argparse.BooleanOptionalAction,
@@ -251,11 +254,15 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--sandbox-limits",
                       help="JSON sandbox limits file (CPU, memory, file size, "
                            "open files, processes, output cap)")
-    hunt.add_argument("--sandbox-backend", choices=["none", "auto", "bwrap"],
+    hunt.add_argument("--sandbox-backend", choices=["none", "auto", "bwrap", "docker"],
                       default=None,
-                      help="optional OS sandbox for shell (none default; auto "
-                           "uses bubblewrap when available; bwrap requests it; "
-                           "falls back honestly; default LASR_SANDBOX)")
+                      help="optional OS sandbox for shell/codemode (none default; "
+                           "auto uses bubblewrap when available; bwrap requests it; "
+                           "docker uses an ephemeral container; falls back honestly; "
+                           "default LASR_SANDBOX)")
+    hunt.add_argument("--sandbox-image",
+                      help="container image for --sandbox-backend docker "
+                           "(default LASR_SANDBOX_IMAGE or python:3.12-slim)")
     hunt.add_argument("--record-proxy", action="store_true",
                       help="start a loopback traffic-recording proxy and route "
                            "tool HTTP/shell traffic through it")
@@ -1351,6 +1358,14 @@ def main() -> None:
     opplan.add_argument("--file", required=True, help="OPPLAN JSON file path")
     opplan.add_argument("--json", action="store_true", help="emit JSON")
 
+    migrations = sub.add_parser(
+        "migrations", help="inspect SQLite schema migrations")
+    msub = migrations.add_subparsers(dest="migrations_command", required=True)
+    mstatus = msub.add_parser(
+        "status", help="show applied/pending migrations without mutating the db")
+    mstatus.add_argument("--db", default="lasr.db", help="SQLite database path")
+    mstatus.add_argument("--json", action="store_true", help="emit JSON")
+
     vulnintel = sub.add_parser(
         "vulnintel", help="offline vulnerability intelligence enrichment (KEV/EPSS/GHSA)")
     vsub = vulnintel.add_subparsers(dest="vulnintel_command", required=True)
@@ -1516,6 +1531,24 @@ def main() -> None:
             print("Failed: " + ", ".join(opplan_payload["failed"]))
         if opplan_payload["blocked"]:
             print("Blocked: " + ", ".join(opplan_payload["blocked"]))
+    elif args.command == "migrations":
+        from .migrations import migration_status
+        from .store import SCHEMA_VERSION, STORE_MIGRATIONS
+        migration_info = migration_status(args.db, STORE_MIGRATIONS,
+                                          expected_version=SCHEMA_VERSION)
+        if args.json:
+            print(json.dumps(migration_info, indent=2, sort_keys=True))
+        else:
+            print(f"Database: {args.db}")
+            print("Applied: " + (", ".join(
+                f"{item['version']}:{item['name']}"
+                for item in migration_info["applied"]) or "(none)"))
+            print("Pending: " + (", ".join(
+                str(version) for version in migration_info["pending"]) or "(none)"))
+            print(f"Schema version: {migration_info['current_schema_version']} "
+                  f"(expected {migration_info['expected_schema_version']})")
+            print("Status: up to date" if migration_info["up_to_date"]
+                  else "Status: migrations pending")
     elif args.command == "vulnintel":
         from .vulnintel import (VulnIntelError, enrich, load_epss,
                                 load_ghsa, load_kev)
@@ -1711,6 +1744,8 @@ def main() -> None:
                 never_list_path=args.never_list,
                 sandbox_limits_path=args.sandbox_limits,
                 sandbox_backend=args.sandbox_backend,
+                sandbox_image=args.sandbox_image,
+                opplan_path=args.opplan,
                 record_proxy=args.record_proxy,
                 proxy_port=args.proxy_port,
                 proxy_pool=args.proxy_pool,

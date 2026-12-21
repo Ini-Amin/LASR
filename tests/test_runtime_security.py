@@ -201,7 +201,7 @@ def test_os_sandbox_detection_is_honest_and_validated(monkeypatch):
     disabled = detect_os_sandbox("none")
     assert disabled["backend"] == "none" and disabled["os_sandbox"] is False
     with pytest.raises(ValueError):
-        detect_os_sandbox("docker")
+        detect_os_sandbox("podman")
     monkeypatch.setattr("lasr.runtime_security.shutil.which", lambda _name: None)
     missing = detect_os_sandbox("auto")
     assert missing["backend"] == "none"
@@ -383,3 +383,104 @@ def test_execute_code_disables_network_for_bwrap(tmp_path, lab, monkeypatch):
         assert captured.get("share_net") is False
     finally:
         store.close()
+
+
+def test_os_sandbox_detection_validates_and_reports_docker_backend(
+        monkeypatch, tmp_path):
+    import os
+    from types import SimpleNamespace
+    from lasr.runtime_security import SANDBOX_BACKENDS, docker_argv
+
+    assert "docker" in SANDBOX_BACKENDS
+    monkeypatch.setattr("lasr.runtime_security.shutil.which",
+                        lambda name: "/usr/bin/docker" if name == "docker" else None)
+    probe_calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        probe_calls.append(list(argv))
+        if argv[:2] == ["/usr/bin/docker", "image"]:
+            return SimpleNamespace(returncode=0, stdout="sha256:abc\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout="29.0.0\n", stderr="")
+
+    monkeypatch.setattr("lasr.runtime_security.subprocess.run", fake_run)
+    info = detect_os_sandbox("docker", image="alpine:3.20")
+    assert info["requested"] == "docker"
+    assert info["backend"] == "docker"
+    assert info["os_sandbox"] is True
+    assert info["required"] is True
+    assert info["image"] == "alpine:3.20"
+    assert info["reason"] == ""
+    assert any("image" in call for call in probe_calls)
+
+    def missing_image(argv, **kwargs):
+        if argv[:2] == ["/usr/bin/docker", "image"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="no such image")
+        return SimpleNamespace(returncode=0, stdout="29.0.0\n", stderr="")
+
+    monkeypatch.setattr("lasr.runtime_security.subprocess.run", missing_image)
+    unavailable = detect_os_sandbox("docker", image="missing:1")
+    assert unavailable["backend"] == "none"
+    assert unavailable["os_sandbox"] is False
+    assert unavailable["required"] is True
+    assert unavailable["failed"] is True
+    assert "missing:1" in unavailable["reason"]
+
+    argv = docker_argv(
+        tmp_path, ["/bin/true"], image="alpine:3.20",
+        chdir=tmp_path, network="none", ro_paths=["/etc/hosts"])
+    assert argv[0] == "docker" and argv[1] == "run"
+    assert "--rm" in argv and "--network" in argv
+    assert argv[argv.index("--network") + 1] == "none"
+    resolved = str(tmp_path.resolve())
+    assert f"{resolved}:{resolved}:rw,z" in argv
+    assert "/etc/hosts:/etc/hosts:ro,z" in argv if os.path.exists("/etc/hosts") else True
+    assert argv[argv.index("alpine:3.20") + 1:] == ["/bin/true"]
+
+
+def test_tools_wire_docker_backend_for_shell_and_codemode(
+        tmp_path, monkeypatch):
+    import sys
+    import lasr.tools as tools_module
+
+    image = "alpine:3.20"
+    fake_info = {
+        "requested": "docker", "backend": "docker", "available": True,
+        "os_sandbox": True, "required": True, "failed": False,
+        "reason": "", "image": image,
+    }
+    monkeypatch.setattr(tools_module, "detect_os_sandbox",
+                        lambda preferred, image=None: dict(fake_info))
+    captured: list[dict] = []
+    original_python = sys.executable
+
+    def fake_docker_argv(workspace, inner, **kwargs):
+        captured.append({"workspace": str(workspace), "inner": list(inner),
+                         **kwargs})
+        if inner and inner[0] == "/bin/sh":
+            return list(inner)
+        return [original_python, *inner[1:]]
+
+    monkeypatch.setattr(tools_module, "docker_argv", fake_docker_argv)
+    tools, store = _executor(tmp_path, "http://127.0.0.1:9",
+                             sandbox_backend="docker", sandbox_image=image)
+    try:
+        assert tools.sandbox_info["backend"] == "docker"
+        shell = tools.execute("shell", {"command": "echo docker-shell"})
+        assert shell["exit_code"] == 0, shell
+        assert "docker-shell" in shell["stdout"]
+        assert captured[0]["image"] == image
+        assert captured[0]["network"] == "host"
+        code = tools.execute("execute_code", {"code": "print('docker-code')"})
+        assert code["status"] == "ok", code
+        assert "docker-code" in code["stdout"]
+        assert captured[1]["image"] == image
+        assert captured[1]["network"] == "none"
+        assert captured[1]["ro_paths"]
+    finally:
+        store.close()
+
+    config = HuntConfig(
+        goal="docker sandbox config", target="http://127.0.0.1:9",
+        sandbox_backend="docker", sandbox_image=image)
+    assert config.sandbox_backend == "docker"
+    assert config.sandbox_image == image

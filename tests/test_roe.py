@@ -138,3 +138,147 @@ def test_tool_executor_enforces_roe_denial_and_forced_approval(tmp_path):
         assert blocked["error"] == "approval_blocked"
     finally:
         store2.close()
+
+
+def test_cli_hunt_roe_e2e_forced_approval_and_tool_denial(
+        tmp_path, monkeypatch, capsys):
+    import sys
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from types import SimpleNamespace
+
+    from lasr import cli
+    from lasr.dashboard import ApprovalQueue
+    from lasr.llm import ScriptedProvider, text_response, tool_call_response
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        roe_path = tmp_path / "roe.json"
+        roe_path.write_text(json.dumps(_roe_data(
+            valid_from="2020-01-01T00:00:00Z",
+            valid_until="2030-01-01T00:00:00Z",
+            allowed_hosts=["127.0.0.1"],
+            allowed_methods=["GET", "POST"],
+            allowed_path_prefixes=["/", "/api"],
+            allowed_tools=["http_request", "add_note", "shell"],
+            denied_tools=["write_file"],
+            approval_required_tools=["shell"],
+        )), encoding="utf-8")
+        planner = ScriptedProvider(responses=[
+            tool_call_response("add_intent", {
+                "title": "RoE enforcement",
+                "instruction": "run the approved shell call and try a denied write",
+                "reason": "end-to-end RoE check",
+            }, call_id="p1"),
+            text_response("queued"),
+            tool_call_response("conclude", {"summary": "RoE behavior verified"},
+                               call_id="p2"),
+        ], model="planner-model")
+        worker = ScriptedProvider(responses=[
+            tool_call_response("shell", {"command": "echo roe-approved"},
+                               call_id="w1"),
+            tool_call_response("write_file", {
+                "path": "denied.txt", "content": "nope"}, call_id="w2"),
+            tool_call_response("add_note", {
+                "text": "shell approved and write_file denied"}, call_id="w3"),
+            text_response("done"),
+        ], model="worker-model")
+
+        def spec(model):
+            return SimpleNamespace(model=model, base_url=base + "/v1",
+                                   api_key="", reasoning_effort="")
+
+        monkeypatch.setattr(cli, "resolve_hunt_providers",
+                            lambda args: (spec("planner-model"),
+                                          spec("worker-model")))
+        monkeypatch.setattr(cli, "resolve_reviewer_provider",
+                            lambda args, worker_spec: spec("reviewer-model"))
+        monkeypatch.setattr(cli, "resolve_fallback_provider", lambda args: None)
+
+        def provider_from_spec(resolved, timeout):
+            return planner if resolved.model == "planner-model" else worker
+
+        monkeypatch.setattr(cli, "_provider_from_spec", provider_from_spec)
+
+        control_dir = tmp_path / "control"
+        approvals = ApprovalQueue(control_dir)
+        seen_requests: list[str] = []
+        stop = threading.Event()
+
+        def approve_pending():
+            while not stop.is_set():
+                for item in approvals.pending():
+                    seen_requests.append(str(item.get("tool")))
+                    approvals.decide(item["request_id"], True, reason="e2e")
+                time.sleep(0.02)
+
+        watcher = threading.Thread(target=approve_pending, daemon=True)
+        watcher.start()
+        db_path = tmp_path / "hunt.db"
+        try:
+            monkeypatch.setattr(sys, "argv", [
+                "lasr", "hunt", "--db", str(db_path),
+                "--workspace", str(tmp_path / "ws"), "--target", base,
+                "--goal", "verify RoE from CLI", "--roe", str(roe_path),
+                "--control-dir", str(control_dir),
+                "--approval-mode", "allow", "--approval-timeout", "5",
+                "--workers", "1", "--max-rounds", "2", "--no-reviewer",
+                "--timeout", "30"])
+            cli.main()
+            out = capsys.readouterr().out
+        finally:
+            stop.set()
+            watcher.join(timeout=2)
+        assert json.loads(out)["status"] == "finished"
+        assert seen_requests == ["shell"]
+        store = EventStore(db_path)
+        try:
+            events = []
+            for row in store._db.execute(
+                    "SELECT event_type, payload_json FROM events ORDER BY seq"):
+                events.append((row[0], json.loads(row[1])))
+            gate_events = [payload for kind, payload in events
+                           if kind == "gate.decision"]
+            shell_decision = next(item for item in gate_events
+                                  if item["tool"] == "shell")
+            assert shell_decision["disposition"] in {"allow", "restrict"}
+            assert any(signal["signal"] == "roe_approval_required"
+                       for signal in shell_decision["signals"])
+            write_decision = next(item for item in gate_events
+                                  if item["tool"] == "write_file")
+            assert write_decision["disposition"] == "deny"
+            assert any(signal["signal"] == "roe_denied"
+                       for signal in write_decision["signals"])
+            approval_requests = [payload for kind, payload in events
+                                 if kind == "gate.approval_requested"]
+            assert [item["tool"] for item in approval_requests] == ["shell"]
+            assert approval_requests[0]["mode"] == "roe_required"
+            decisions = [payload for kind, payload in events
+                         if kind == "gate.approval_decision"]
+            assert any(item["approved"] is True and item["tool"] == "shell"
+                       for item in decisions)
+            tool_results = [payload for kind, payload in events
+                            if kind == "hunt.tool_result"]
+            assert any("roe-approved" in json.dumps(item)
+                       for item in tool_results)
+            assert any("roe_denied" in json.dumps(item)
+                       for item in tool_results)
+        finally:
+            store.close()
+    finally:
+        server.shutdown()
+        server.server_close()

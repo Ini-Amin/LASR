@@ -133,6 +133,8 @@ STORE_PROVENANCE_MIGRATION = Migration(2, "evidence_provenance", """
                     ON evidence_provenance(sha256);
             """)
 
+STORE_MIGRATIONS = (STORE_BASE_MIGRATION, STORE_PROVENANCE_MIGRATION)
+
 
 
 class IdempotencyConflict(ValueError):

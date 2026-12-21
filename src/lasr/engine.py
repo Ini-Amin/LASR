@@ -257,6 +257,7 @@ class HuntConfig:
     identities_path: str | Path | None = None
     policy_path: str | Path | None = None
     roe_path: str | Path | None = None
+    opplan_path: str | Path | None = None
     program_name: str = ""
     scanner_allowed: bool | None = None
     automation_allowed: bool | None = None
@@ -280,6 +281,7 @@ class HuntConfig:
     never_list_path: str | Path | None = None
     sandbox_limits_path: str | Path | None = None
     sandbox_backend: str | None = None
+    sandbox_image: str | None = None
     record_proxy: bool = False
     proxy_port: int = 0
     proxy_pool: Any = None
@@ -409,8 +411,13 @@ class HuntConfig:
         if self.sandbox_backend is None:
             self.sandbox_backend = os.environ.get("LASR_SANDBOX", "").strip() or "none"
         self.sandbox_backend = str(self.sandbox_backend).strip().lower()
-        if self.sandbox_backend not in {"none", "auto", "bwrap"}:
-            raise ValueError("sandbox_backend must be none, auto, or bwrap")
+        if self.sandbox_backend not in {"none", "auto", "bwrap", "docker"}:
+            raise ValueError("sandbox_backend must be none, auto, bwrap, or docker")
+        if self.sandbox_image is None:
+            self.sandbox_image = os.environ.get(
+                "LASR_SANDBOX_IMAGE", "").strip() or None
+        else:
+            self.sandbox_image = str(self.sandbox_image).strip() or None
         if self.approval_mode not in {"auto", "ask", "block", "allow"}:
             raise ValueError("approval_mode must be auto, ask, block, or allow")
         if self.approval_timeout < 0:
@@ -483,7 +490,8 @@ _MANIFEST_CONFIG_FIELDS = (
     "frontier_gate_conclude", "max_rabbit_hole_calls", "reviewer_enabled",
     "reviewer_max_calls", "reviewer_batch_size", "settlement_enabled",
     "provider_max_concurrency", "circuit_failure_threshold",
-    "circuit_cooldown_seconds", "sandbox_backend", "record_proxy",
+    "circuit_cooldown_seconds", "sandbox_backend", "sandbox_image",
+    "opplan_path", "record_proxy",
     "max_rps", "burst", "max_concurrency", "min_delay_ms", "max_retries",
     "backoff_base_seconds", "backoff_max_seconds", "block_threshold",
     "pause_on_block", "pause_seconds", "dedupe_window_seconds",
@@ -510,7 +518,10 @@ _MANIFEST_WARNING_MESSAGES = {
 def safe_manifest_config(config: HuntConfig, *, scope: list[str],
                          models: dict[str, str] | None = None) -> dict[str, Any]:
     """Explicit allowlist of non-credential run configuration for the manifest."""
-    safe = {field: getattr(config, field) for field in _MANIFEST_CONFIG_FIELDS}
+    safe = {}
+    for key in _MANIFEST_CONFIG_FIELDS:
+        value = getattr(config, key)
+        safe[key] = str(value) if isinstance(value, Path) else value
     safe["scope"] = sorted({str(host) for host in scope})
     safe["models"] = dict(models or {})
     return safe
@@ -744,6 +755,7 @@ class HuntEngine:
                                   never_list=self.never_list,
                                   sandbox_limits=self.sandbox_limits,
                                   sandbox_backend=config.sandbox_backend or "auto",
+                                  sandbox_image=config.sandbox_image,
                                   source_index=self.source_index,
                                   lease_manager=MutationLeaseManager(store.path),
                                   lease_owner="single")

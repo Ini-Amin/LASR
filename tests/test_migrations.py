@@ -68,3 +68,57 @@ def test_event_store_uses_versioned_migrations_idempotently(tmp_path):
         assert versions == [1, 2]
     finally:
         reopened.close()
+
+
+def test_migration_status_reports_applied_pending_and_schema(tmp_path):
+    from lasr.migrations import migration_status
+    from lasr.store import SCHEMA_VERSION, STORE_MIGRATIONS
+
+    missing = tmp_path / "missing.db"
+    pending = migration_status(missing, STORE_MIGRATIONS,
+                               expected_version=SCHEMA_VERSION)
+    assert [item["version"] for item in pending["applied"]] == []
+    assert pending["pending"] == [m.version for m in STORE_MIGRATIONS]
+    assert pending["current_schema_version"] == 0
+    assert pending["expected_schema_version"] == SCHEMA_VERSION
+    assert pending["up_to_date"] is False
+    assert not missing.exists()
+
+    db_path = tmp_path / "ready.db"
+    store = EventStore(db_path)
+    store.close()
+    ready = migration_status(db_path, STORE_MIGRATIONS,
+                             expected_version=SCHEMA_VERSION)
+    assert [item["version"] for item in ready["applied"]] == [1, 2]
+    assert [item["name"] for item in ready["applied"]] == [
+        "base_schema", "evidence_provenance"]
+    assert ready["pending"] == []
+    assert ready["current_schema_version"] == SCHEMA_VERSION
+    assert ready["expected_schema_version"] == SCHEMA_VERSION
+    assert ready["up_to_date"] is True
+
+
+def test_cli_migrations_status_json_and_human(tmp_path, monkeypatch, capsys):
+    import json
+    import sys
+
+    from lasr import cli
+
+    db_path = tmp_path / "cli.db"
+    monkeypatch.setattr(sys, "argv", [
+        "lasr", "migrations", "status", "--db", str(db_path), "--json"])
+    cli.main()
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["pending"] == [1, 2]
+    assert payload["current_schema_version"] == 0
+    assert payload["up_to_date"] is False
+    assert not db_path.exists()
+
+    store = EventStore(db_path)
+    store.close()
+    monkeypatch.setattr(sys, "argv", [
+        "lasr", "migrations", "status", "--db", str(db_path)])
+    cli.main()
+    out = capsys.readouterr().out
+    assert "Applied" in out and "Pending" in out
+    assert "up to date" in out.lower()
