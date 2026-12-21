@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import urllib.error
 import urllib.request
@@ -84,6 +85,68 @@ def _write_private_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 @dataclass
+class Connection:
+    name: str
+    base_url: str = ""
+    protocol: str = "openai"
+    api_key: str = ""
+    api_key_env: str = ""
+    preset: str = ""
+    last_check: dict[str, Any] | None = None
+
+    def resolve_api_key(self, env: Mapping[str, str] | None = None) -> str:
+        source = os.environ if env is None else env
+        if self.api_key_env:
+            return source.get(self.api_key_env, "")
+        return self.api_key
+
+    def public_dict(self, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+        source = os.environ if env is None else env
+        env_present = bool(source.get(self.api_key_env, "")) if self.api_key_env else False
+        key_source = ("env:" + self.api_key_env if self.api_key_env
+                      else ("stored" if self.api_key else "none"))
+        key_status = ("Env: " + self.api_key_env if self.api_key_env
+                      else ("Stored" if self.api_key else "None"))
+        return {
+            "name": self.name,
+            "protocol": self.protocol,
+            "base_url": self.base_url,
+            "preset": self.preset,
+            "api_key_env": self.api_key_env,
+            "has_stored_key": bool(self.api_key),
+            "key_source": key_source,
+            "key_status": key_status,
+            "env_present": env_present,
+            "key_present": bool(self.resolve_api_key(source)),
+            "last_check": self.last_check,
+        }
+
+    def to_storage(self) -> dict[str, Any]:
+        return {
+            "protocol": self.protocol,
+            "base_url": self.base_url,
+            "api_key": self.api_key,
+            "api_key_env": self.api_key_env,
+            "preset": self.preset,
+            "last_check": self.last_check,
+        }
+
+    @classmethod
+    def from_storage(cls, name: str, data: Mapping[str, Any]) -> "Connection":
+        raw_check = data.get("last_check")
+        check = dict(raw_check) if isinstance(raw_check, Mapping) else None
+        return cls(
+            name=name,
+            base_url=str(data.get("base_url") or ""),
+            protocol=str(data.get("protocol") or "openai"),
+            api_key=str(data.get("api_key") or ""),
+            api_key_env=str(data.get("api_key_env") or ""),
+            preset=str(data.get("preset") or ""),
+            last_check=check,
+        )
+
+
+@dataclass
 class ProviderProfile:
     name: str
     base_url: str
@@ -96,11 +159,13 @@ class ProviderProfile:
     api_key: str = ""
     reasoning_effort: str = ""
     preset: str = ""
+    connection: str = ""
 
     def public_dict(self) -> dict[str, Any]:
         """Profile view safe to print: never includes the key value."""
         return {
             "name": self.name,
+            "connection": self.connection,
             "protocol": self.protocol,
             "base_url": self.base_url,
             "model": self.model,
@@ -123,6 +188,7 @@ class ProviderProfile:
             "api_key_env": self.api_key_env,
             "api_key": self.api_key, "reasoning_effort": self.reasoning_effort,
             "preset": self.preset,
+            **({"connection": self.connection} if self.connection else {}),
         }
 
     @classmethod
@@ -139,6 +205,7 @@ class ProviderProfile:
             api_key=str(data.get("api_key") or ""),
             reasoning_effort=str(data.get("reasoning_effort") or ""),
             preset=str(data.get("preset") or ""),
+            connection=str(data.get("connection") or ""),
         )
 
     def resolve_api_key(self, env: Mapping[str, str] | None = None) -> str:
@@ -146,6 +213,64 @@ class ProviderProfile:
         if self.api_key_env:
             return source.get(self.api_key_env, "")
         return self.api_key
+
+
+def default_routing() -> dict[str, Any]:
+    return {"planner": "", "reviewer": "", "reviewer_enabled": True,
+            "workers": [], "specialists": {}, "fallback": ""}
+
+
+def _merge_routing(raw: Any) -> dict[str, Any]:
+    routing = default_routing()
+    if isinstance(raw, Mapping):
+        for key, value in raw.items():
+            routing[key] = value
+    if not isinstance(routing.get("workers"), list):
+        routing["workers"] = []
+    if not isinstance(routing.get("specialists"), Mapping):
+        routing["specialists"] = {}
+    else:
+        routing["specialists"] = dict(routing["specialists"])
+    return routing
+
+
+_PLACEHOLDER_WORDS = ("your-api-key", "changeme", "replace-me", "replace_me",
+                      "todo", "example-key")
+
+
+def is_placeholder_key(value: str) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    lowered = text.lower()
+    if any(word in lowered for word in _PLACEHOLDER_WORDS):
+        return True
+    if lowered.startswith("sk-xxx"):
+        return True
+    if text.startswith("<") and text.endswith(">") and len(text) > 2:
+        return True
+    return bool(re.fullmatch(r"(?:x+|\*+|-+|\.+)", lowered))
+
+
+def _profile_model_fields(raw: Mapping[str, Any], connection: str) -> dict[str, Any]:
+    return {
+        "connection": connection,
+        "model": str(raw.get("model") or ""),
+        "planner_model": str(raw.get("planner_model") or ""),
+        "worker_model": str(raw.get("worker_model") or ""),
+        "reviewer_model": str(raw.get("reviewer_model") or ""),
+        "reasoning_effort": str(raw.get("reasoning_effort") or ""),
+    }
+
+
+def _connection_tuple(raw: Mapping[str, Any]) -> tuple[str, str, str, str, str]:
+    return (
+        str(raw.get("protocol") or "openai"),
+        str(raw.get("base_url") or ""),
+        str(raw.get("api_key") or ""),
+        str(raw.get("api_key_env") or ""),
+        str(raw.get("preset") or ""),
+    )
 
 
 @dataclass
@@ -161,18 +286,110 @@ class ProviderStore:
             raise ValueError(f"provider config {self.path} is unreadable: {exc}") from exc
         if not isinstance(data, dict) or not isinstance(data.get("profiles", {}), dict):
             raise ValueError(f"provider config {self.path} has an invalid shape")
+        if "connections" in data and not isinstance(data.get("connections"), dict):
+            raise ValueError(f"provider config {self.path} has an invalid shape")
+        if "routing" in data and data.get("routing") is not None \
+                and not isinstance(data.get("routing"), dict):
+            raise ValueError(f"provider config {self.path} has an invalid shape")
         data.setdefault("version", 1)
         data.setdefault("default", "")
         data.setdefault("profiles", {})
+        data.setdefault("connections", {})
         return data
 
     def save(self, data: dict[str, Any]) -> None:
         _write_private_json(self.path, data)
 
+    def connections(self) -> dict[str, Connection]:
+        data = self.load()
+        return {name: Connection.from_storage(name, raw)
+                for name, raw in data.get("connections", {}).items()
+                if isinstance(raw, Mapping)}
+
     def profiles(self) -> dict[str, ProviderProfile]:
         data = self.load()
-        return {name: ProviderProfile.from_storage(name, raw)
-                for name, raw in data["profiles"].items() if isinstance(raw, Mapping)}
+        connections = {name: Connection.from_storage(name, raw)
+                       for name, raw in data.get("connections", {}).items()
+                       if isinstance(raw, Mapping)}
+        resolved: dict[str, ProviderProfile] = {}
+        for name, raw in data["profiles"].items():
+            if not isinstance(raw, Mapping):
+                continue
+            profile = ProviderProfile.from_storage(name, raw)
+            if profile.connection:
+                connection = connections.get(profile.connection)
+                if connection is not None:
+                    profile.base_url = connection.base_url
+                    profile.protocol = connection.protocol
+                    profile.api_key = connection.api_key
+                    profile.api_key_env = connection.api_key_env
+                    profile.preset = connection.preset
+                else:
+                    profile.base_url = ""
+                    profile.api_key = ""
+                    profile.api_key_env = ""
+                    profile.preset = ""
+            resolved[name] = profile
+        return resolved
+
+    def routing(self) -> dict[str, Any] | None:
+        data = self.load()
+        raw = data.get("routing")
+        if not isinstance(raw, Mapping):
+            return None
+        return _merge_routing(raw)
+
+    def normalized(self) -> dict[str, Any]:
+        data = self.load()
+        connections: dict[str, dict[str, Any]] = {}
+        for name, raw in data.get("connections", {}).items():
+            if isinstance(raw, Mapping):
+                connections[name] = Connection.from_storage(name, raw).to_storage()
+        used = set(connections)
+
+        def unique_name(base: str) -> str:
+            candidate = base or "connection"
+            if candidate not in used:
+                used.add(candidate)
+                return candidate
+            suffix = 2
+            while f"{candidate}_{suffix}" in used:
+                suffix += 1
+            name = f"{candidate}_{suffix}"
+            used.add(name)
+            return name
+
+        inline_index: dict[tuple[str, str, str, str, str], str] = {}
+        profiles: dict[str, dict[str, Any]] = {}
+        for name in sorted(data.get("profiles", {})):
+            raw = data["profiles"][name]
+            if not isinstance(raw, Mapping):
+                continue
+            if raw.get("connection"):
+                connection_name = str(raw.get("connection"))
+                profiles[name] = _profile_model_fields(raw, connection_name)
+                continue
+            key = _connection_tuple(raw)
+            existing_name = inline_index.get(key)
+            if existing_name is None:
+                existing_name = unique_name(name)
+                inline_index[key] = existing_name
+                protocol, base_url, api_key, api_key_env, preset = key
+                connections[existing_name] = {
+                    "protocol": protocol, "base_url": base_url,
+                    "api_key": api_key, "api_key_env": api_key_env,
+                    "preset": preset, "last_check": None,
+                }
+            profiles[name] = _profile_model_fields(raw, existing_name)
+        routing = _merge_routing(data.get("routing")) if data.get("routing") is not None \
+            else default_routing()
+        return {
+            "version": 2,
+            "default": str(data.get("default") or ""),
+            "connections": connections,
+            "profiles": profiles,
+            "routing": routing,
+        }
 
     def get(self, name: str) -> ProviderProfile | None:
         return self.profiles().get(name)
@@ -213,6 +430,229 @@ class ProviderStore:
             raise ValueError(f"unknown provider profile: {name}")
         data["default"] = name
         self.save(data)
+
+
+def _connection_mapping(connection: Connection | Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(connection, Connection):
+        return {"protocol": connection.protocol, "base_url": connection.base_url}
+    return dict(connection)
+
+
+def connection_errors(name: str, connection: Connection | Mapping[str, Any]) -> list[str]:
+    errors: list[str] = []
+    if not str(name).strip() or any(c.isspace() for c in str(name)):
+        errors.append("Connection name must be non-empty without spaces.")
+    raw = _connection_mapping(connection)
+    protocol = str(raw.get("protocol") or "openai")
+    if protocol != "openai":
+        errors.append(f"Connection '{name}': only the openai-compatible protocol is supported.")
+    base_url = str(raw.get("base_url") or "").strip()
+    if not base_url.startswith(("http://", "https://")):
+        errors.append(f"Connection '{name}': base URL must start with http:// or https://.")
+    return errors
+
+
+def model_profile_errors(name: str, profile: ProviderProfile,
+                         connections: Mapping[str, Connection]) -> list[str]:
+    errors: list[str] = []
+    if profile.connection and profile.connection not in connections:
+        errors.append(
+            f"Model '{name}': connection '{profile.connection}' does not exist.")
+    if not str(profile.model or "").strip():
+        errors.append(f"Model '{name}': model name is required.")
+    base_url = str(profile.base_url or "").strip()
+    if not base_url.startswith(("http://", "https://")):
+        errors.append(f"Model '{name}': base URL must start with http:// or https://.")
+    if str(profile.protocol or "openai") != "openai":
+        errors.append(f"Model '{name}': only the openai-compatible protocol is supported.")
+    return errors
+
+
+def routing_errors(routing: Mapping[str, Any], profiles: Mapping[str, ProviderProfile],
+                   connections: Mapping[str, Connection], *, strict_keys: bool = False,
+                   env: Mapping[str, str] | None = None) -> list[str]:
+    errors: list[str] = []
+    source = os.environ if env is None else env
+    if not isinstance(routing, Mapping):
+        return ["Routing must be an object."]
+    reviewer_enabled = routing.get("reviewer_enabled", True)
+    if not isinstance(reviewer_enabled, bool):
+        errors.append("Reviewer enabled must be true or false.")
+    workers = routing.get("workers")
+    if not isinstance(workers, list) or not workers:
+        errors.append("Worker pool must contain at least one model.")
+        workers = []
+    planner = str(routing.get("planner") or "").strip()
+    if not planner:
+        errors.append("Planner model is required.")
+
+    referenced: list[str] = []
+
+    def check(target: Any, label: str) -> None:
+        name = str(target or "").strip()
+        if not name:
+            return
+        referenced.append(name)
+        profile = profiles.get(name)
+        if profile is None:
+            errors.append(f"{label}: model '{name}' does not exist.")
+            return
+        for message in model_profile_errors(name, profile, connections):
+            if message not in errors:
+                errors.append(message)
+        if strict_keys:
+            resolved = profile.resolve_api_key(source)
+            if resolved and is_placeholder_key(resolved):
+                errors.append(
+                    f"{label}: model '{name}' uses a placeholder API key. "
+                    "Replace the key or clear it for a local gateway.")
+            elif not profile.api_key_env and profile.api_key \
+                    and is_placeholder_key(profile.api_key):
+                errors.append(
+                    f"{label}: model '{name}' uses a placeholder API key. "
+                    "Replace the key or clear it for a local gateway.")
+
+    check(planner, "Planner")
+    for worker in workers:
+        check(worker, "Worker pool")
+    check(routing.get("reviewer"), "Reviewer")
+    check(routing.get("fallback"), "Fallback")
+    specialists = routing.get("specialists")
+    if specialists is not None and not isinstance(specialists, Mapping):
+        errors.append("Specialist overrides must be a mapping of specialist name to model.")
+    elif isinstance(specialists, Mapping):
+        for specialist_name, target in specialists.items():
+            if not str(specialist_name or "").strip():
+                errors.append("Specialist override name must be non-empty.")
+                continue
+            check(target, f"Specialist '{str(specialist_name).strip()}'")
+    return list(dict.fromkeys(errors))
+
+
+def routing_referenced_profiles(routing: Mapping[str, Any]) -> list[str]:
+    names: list[str] = []
+    planner = str(routing.get("planner") or "").strip()
+    if planner:
+        names.append(planner)
+    workers = routing.get("workers")
+    if isinstance(workers, list):
+        names.extend(str(item).strip() for item in workers if str(item).strip())
+    for key in ("reviewer", "fallback"):
+        value = str(routing.get(key) or "").strip()
+        if value:
+            names.append(value)
+    specialists = routing.get("specialists")
+    if isinstance(specialists, Mapping):
+        names.extend(str(value).strip() for value in specialists.values()
+                     if str(value).strip())
+    return list(dict.fromkeys(names))
+
+
+def routing_warnings(routing: Mapping[str, Any], profiles: Mapping[str, ProviderProfile],
+                     connections: Mapping[str, Connection],
+                     env: Mapping[str, str] | None = None) -> list[str]:
+    source = os.environ if env is None else env
+    warnings: list[str] = []
+    seen_connections: set[str] = set()
+    for name in routing_referenced_profiles(routing):
+        profile = profiles.get(name)
+        if profile is None:
+            continue
+        connection_key = profile.connection or f"inline:{name}"
+        if connection_key in seen_connections:
+            continue
+        seen_connections.add(connection_key)
+        label = profile.connection or name
+        if profile.api_key_env:
+            value = source.get(profile.api_key_env, "")
+            if not value:
+                warnings.append(
+                    f"Environment variable {profile.api_key_env} for connection "
+                    f"'{label}' is not set in this dashboard process. It may be "
+                    "set only in the hunt shell.")
+            elif is_placeholder_key(value):
+                warnings.append(
+                    f"Environment variable {profile.api_key_env} for connection "
+                    f"'{label}' looks like a placeholder value.")
+        elif profile.api_key:
+            if is_placeholder_key(profile.api_key):
+                warnings.append(
+                    f"Connection '{label}' has a placeholder-looking stored key.")
+        else:
+            warnings.append(
+                f"Connection '{label}' has no API key. This is fine for a local gateway.")
+    return warnings
+
+
+def _label_for(name: str, profiles: Mapping[str, ProviderProfile]) -> str:
+    profile = profiles.get(name)
+    if profile and profile.connection:
+        return profile.connection
+    return "inline connection"
+
+
+def routing_preview(routing: Mapping[str, Any],
+                    profiles: Mapping[str, ProviderProfile],
+                    connections: Mapping[str, Connection]) -> str:
+    del connections
+    sentences: list[str] = []
+    planner = str(routing.get("planner") or "").strip()
+    workers_raw = routing.get("workers")
+    workers = [str(item).strip() for item in workers_raw
+               if str(item).strip()] if isinstance(workers_raw, list) else []
+    if planner and workers:
+        if planner == workers[0] and all(item == planner for item in workers):
+            count = len(workers)
+            noun = "worker" if count == 1 else "workers"
+            sentences.append(
+                f"Planner and {count} {noun} use '{planner}' on "
+                f"{_label_for(planner, profiles)}.")
+        else:
+            planner_sentence = (
+                f"Planner uses '{planner}' on {_label_for(planner, profiles)}.")
+            if all(item == workers[0] for item in workers):
+                count = len(workers)
+                noun = "worker" if count == 1 else "workers"
+                worker_sentence = (
+                    f"{count} {noun} use '{workers[0]}' on "
+                    f"{_label_for(workers[0], profiles)}.")
+            else:
+                counts: dict[str, int] = {}
+                for item in workers:
+                    counts[item] = counts.get(item, 0) + 1
+                parts = [
+                    f"'{item}' on {_label_for(item, profiles)} ({count} slot"
+                    f"{'' if count == 1 else 's'})"
+                    for item, count in counts.items()
+                ]
+                worker_sentence = "Worker pool uses " + ", ".join(parts) + "."
+            sentences.append(planner_sentence)
+            sentences.append(worker_sentence)
+    elif planner:
+        sentences.append(
+            f"Planner uses '{planner}' on {_label_for(planner, profiles)}.")
+    enabled = routing.get("reviewer_enabled", True)
+    reviewer = str(routing.get("reviewer") or "").strip()
+    if not enabled:
+        sentences.append("Reviewer is off.")
+    elif reviewer:
+        sentences.append(
+            f"Reviewer uses '{reviewer}' on {_label_for(reviewer, profiles)}.")
+    elif workers:
+        sentences.append(f"Reviewer follows the first worker ('{workers[0]}').")
+    specialists = routing.get("specialists")
+    if isinstance(specialists, Mapping):
+        for specialist_name, target in sorted(specialists.items()):
+            target_name = str(target or "").strip()
+            if target_name:
+                sentences.append(
+                    f"{str(specialist_name).strip().capitalize()} tasks use "
+                    f"'{target_name}' on {_label_for(target_name, profiles)}.")
+    fallback = str(routing.get("fallback") or "").strip()
+    if fallback:
+        sentences.append(
+            f"Fallback is '{fallback}' on {_label_for(fallback, profiles)}.")
+    return " ".join(sentences)
 
 
 def preset_defaults(preset: str) -> dict[str, str]:
