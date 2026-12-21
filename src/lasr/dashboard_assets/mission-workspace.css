@@ -1344,11 +1344,18 @@ dialog.archive::backdrop {
   .archive-title h2 { font-size: 21px; }
   .archive-tools .search { padding: 0 8px; }
   .archive-tools .search input { font-size: 16px; }
-  .archive .tag, .arc-open span { display: none; }
+  .archive .arc-open span { display: none; }
   .archive .arc-open { padding: 10px; }
   .arc-open .icon { width: 16px; height: 16px; }
   .archive-row { grid-template-columns: 32px minmax(0, 1fr) auto; padding-right: 0; }
-  .archive .session-row { padding-right: 8px; }
+  .archive .session-row { gap: var(--space-xs); padding-right: 8px; }
+  .archive .session-row .tag {
+    flex-shrink: 0;
+    max-width: 42%;
+    padding: 2px 5px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   .archive :is(select, .arc-action, .arc-action.arc-primary) { padding-inline: 8px; font-size: 12px; }
   .archive-footer, .archive-pager, .archive-tools, .arc-download { gap: var(--space-xs); }
   .arc-selection { flex: 1; font-size: var(--label-size); }
