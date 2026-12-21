@@ -82,7 +82,7 @@ lasr safety-lab --port 8766
 - Everything runs locally; state is written to the SQLite event store passed with `--db` and the per-run workspace directory.
 - Bundled offline skills, taxonomy data, and dashboard assets are included in the installed package under `src/lasr/data` and `src/lasr/dashboard_assets`.
 - Browser automation (`.[browser]`) is optional; HTTP tooling works without it.
-- `lasr waf-bench` runs deterministic loopback scenarios covering browser challenge handoff, WAF ladder, pacing, surface recon, playbooks, and proxy/TLS identity.
+- `lasr waf-bench` runs deterministic loopback scenarios covering browser challenge handoff, WAF ladder, pacing, surface recon, playbooks, and proxy/TLS identity. Install `.[browser,fingerprint]` for the full score; the browser and TLS scenarios need those extras.
 - `lasr waf-live` probes one live URL for WAF signals; add `--no-browser` for an HTTP-only probe.
 
 ## Full development tree
