@@ -164,7 +164,8 @@ class OpenAICompatibleProvider:
                  sleep: Callable[[float], None] = time.sleep,
                  extra_headers: Mapping[str, str] | None = None,
                  reasoning_effort: str | None = None,
-                 tokenizer: Any = None):
+                 tokenizer: Any = None,
+                 profile_name: str = ""):
         if not model:
             raise ValueError("LLM model is required (LASR_LLM_MODEL or --model)")
         if timeout <= 0:
@@ -185,6 +186,7 @@ class OpenAICompatibleProvider:
             reasoning_effort = os.environ.get("LASR_LLM_REASONING_EFFORT", "")
         self.reasoning_effort = reasoning_effort.strip()
         self.tokenizer = tokenizer
+        self.profile_name = profile_name
 
     @classmethod
     def from_env(cls, *, model: str | None = None, base_url: str | None = None,

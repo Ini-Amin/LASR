@@ -22,21 +22,27 @@ from __future__ import annotations
 import json
 import os
 import socket
+import tempfile
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
-from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from typing import Any, Callable
+from urllib.parse import parse_qs, unquote, urlsplit
 
+from . import provider_settings
 from .coverage import analyze_hunt
 from .dashboard_view import project_workspace, search_sessions
+from .provider_settings import SettingsError
+from .providers import ProviderStore
 from .store import EventStore
 
 STEER_COMMANDS = ("message", "pause", "resume", "stop")
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+SAFETY_DEMO_KEYS = ("status", "rounds", "llm_calls", "tool_calls",
+                    "blackboard", "lab_requests", "offline", "elapsed_seconds")
 WORKSPACE_ASSETS = {
     "/assets/favicon.svg": ("favicon.svg", "image/svg+xml"),
     "/assets/workspace.css": ("workspace.css", "text/css; charset=utf-8"),
@@ -46,6 +52,8 @@ WORKSPACE_ASSETS = {
     "/assets/insights.mjs": ("insights.mjs", "text/javascript; charset=utf-8"),
     "/assets/autonomous.css": ("autonomous.css", "text/css; charset=utf-8"),
     "/assets/autonomous.mjs": ("autonomous.mjs", "text/javascript; charset=utf-8"),
+    "/assets/settings.css": ("settings.css", "text/css; charset=utf-8"),
+    "/assets/settings.mjs": ("settings.mjs", "text/javascript; charset=utf-8"),
     "/assets/controls.mjs": ("controls.mjs", "text/javascript; charset=utf-8"),
     "/assets/mission-workspace.css": (
         "mission-workspace.css",
@@ -904,7 +912,8 @@ class DashboardServer:
 
     def __init__(self, db_path: str | Path, *, host: str = "127.0.0.1",
                  port: int = 0, control_dir: str | Path | None = None,
-                 run_id: str | None = None, poll_interval: float = 0.5):
+                 run_id: str | None = None, poll_interval: float = 0.5,
+                 providers_path: str | Path | None = None):
         if host not in LOOPBACK_HOSTS:
             raise ValueError("dashboard binds loopback only (127.0.0.1, localhost, or ::1)")
         self.db_path = Path(db_path)
@@ -912,6 +921,8 @@ class DashboardServer:
         self.port = int(port)
         self.run_id = run_id
         self.control = ControlPlane(self.db_path, control_dir)
+        self.providers_path = (Path(providers_path)
+                               if providers_path is not None else None)
         self.poll_interval = max(0.05, float(poll_interval))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -956,6 +967,24 @@ class DashboardServer:
         finally:
             store.close()
 
+    def provider_store(self) -> ProviderStore:
+        if self.providers_path is not None:
+            return ProviderStore(self.providers_path)
+        return ProviderStore()
+
+    def latest_provider_health(self) -> dict[str, Any]:
+        """Read ``provider_health`` from the latest recorded hunt summary."""
+        store = EventStore(self.db_path)
+        try:
+            events = store.events_by_type("hunt.summary")
+        finally:
+            store.close()
+        if not events:
+            return {}
+        payload = events[-1].payload
+        health = payload.get("provider_health") if isinstance(payload, dict) else None
+        return health if isinstance(health, dict) else {}
+
     def workspace_snapshot(self, run_id: str | None = None) -> dict[str, Any]:
         """Read a session without modifying the running dashboard's selection."""
         store = EventStore(self.db_path)
@@ -970,6 +999,15 @@ class DashboardServer:
             return project_workspace(events, snapshot)
         finally:
             store.close()
+
+
+def _safety_demo_summary() -> dict[str, Any]:
+    from .safety_lab import run_safety_demo
+    with tempfile.TemporaryDirectory(prefix="lasr-safety-demo-") as tmp:
+        result = run_safety_demo(Path(tmp) / "demo.db", Path(tmp) / "workspace")
+    summary = {key: result.get(key) for key in SAFETY_DEMO_KEYS}
+    summary["ok"] = result.get("status") == "finished"
+    return summary
 
 
 def _is_loopback_hostname(hostname: str | None) -> bool:
@@ -1052,6 +1090,129 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         return payload
 
+    def _send_service(self, action: Callable[[], Any]) -> None:
+        try:
+            result = action()
+        except SettingsError as exc:
+            self._send_json(exc.status, {"error": str(exc)})
+        except Exception:
+            self._send_json(500, {"error": "unexpected server error"})
+        else:
+            self._send_json(200, result)
+
+    def _handle_settings_get(self, path: str) -> bool:
+        if path == "/api/settings":
+            store = self.dashboard.provider_store()
+            health = self.dashboard.latest_provider_health()
+            self._send_service(lambda: provider_settings.redacted_settings(
+                store, runtime_health=health))
+            return True
+        if path == "/api/routing":
+            store = self.dashboard.provider_store()
+            self._send_service(
+                lambda: provider_settings.get_routing(store))
+            return True
+        prefix = "/api/connections/"
+        if path.startswith(prefix) and path.endswith("/models"):
+            raw_name = path[len(prefix):-len("/models")]
+            if raw_name and "/" not in raw_name:
+                name = unquote(raw_name)
+                store = self.dashboard.provider_store()
+                self._send_service(lambda: provider_settings.connection_models(
+                    store, name))
+                return True
+        return False
+
+    def _handle_settings_post(self, path: str,
+                              payload: dict[str, Any]) -> bool:
+        store = self.dashboard.provider_store()
+        if path == "/api/setup":
+            reviewer = payload.get("reviewer_enabled", True)
+            connection_draft: Any = payload.get("connection")
+            model_draft: Any = payload.get("model")
+            self._send_service(lambda: provider_settings.atomic_setup(
+                store, connection_draft, model_draft, reviewer))
+            return True
+        if path == "/api/connections":
+            self._send_service(
+                lambda: provider_settings.create_connection(store, payload))
+            return True
+        if path == "/api/connections/probe":
+            self._send_service(
+                lambda: provider_settings.probe_connection(store, payload))
+            return True
+        if path == "/api/models":
+            self._send_service(
+                lambda: provider_settings.create_model(store, payload))
+            return True
+        if path == "/api/safety-demo":
+            self._send_service(_safety_demo_summary)
+            return True
+        prefix = "/api/connections/"
+        if path.startswith(prefix) and path.endswith("/clone"):
+            raw_name = path[len(prefix):-len("/clone")]
+            if raw_name and "/" not in raw_name:
+                name = unquote(raw_name)
+                self._send_service(lambda: provider_settings.clone_connection(
+                    store, name, payload))
+                return True
+        prefix = "/api/models/"
+        if path.startswith(prefix) and path.endswith("/test"):
+            raw_name = path[len(prefix):-len("/test")]
+            if raw_name and "/" not in raw_name:
+                name = unquote(raw_name)
+                self._send_service(
+                    lambda: provider_settings.test_model(store, name))
+                return True
+        return False
+
+    def _handle_settings_put(self, path: str,
+                             payload: dict[str, Any]) -> bool:
+        store = self.dashboard.provider_store()
+        if path == "/api/routing":
+            self._send_service(
+                lambda: provider_settings.save_routing(store, payload))
+            return True
+        prefix = "/api/connections/"
+        if path.startswith(prefix):
+            raw_name = path[len(prefix):]
+            if raw_name and "/" not in raw_name:
+                name = unquote(raw_name)
+                self._send_service(
+                    lambda: provider_settings.update_connection(
+                        store, name, payload))
+                return True
+        prefix = "/api/models/"
+        if path.startswith(prefix):
+            raw_name = path[len(prefix):]
+            if raw_name and "/" not in raw_name:
+                name = unquote(raw_name)
+                self._send_service(
+                    lambda: provider_settings.update_model(
+                        store, name, payload))
+                return True
+        return False
+
+    def _handle_settings_delete(self, path: str) -> bool:
+        store = self.dashboard.provider_store()
+        prefix = "/api/connections/"
+        if path.startswith(prefix):
+            raw_name = path[len(prefix):]
+            if raw_name and "/" not in raw_name:
+                name = unquote(raw_name)
+                self._send_service(
+                    lambda: provider_settings.delete_connection(store, name))
+                return True
+        prefix = "/api/models/"
+        if path.startswith(prefix):
+            raw_name = path[len(prefix):]
+            if raw_name and "/" not in raw_name:
+                name = unquote(raw_name)
+                self._send_service(
+                    lambda: provider_settings.delete_model(store, name))
+                return True
+        return False
+
     def do_GET(self) -> None:  # noqa: N802
         if not self._check_origin():
             return
@@ -1103,6 +1264,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._stream_events()
         elif path == "/api/health":
             self._send_json(200, {"ok": True})
+        elif self._handle_settings_get(path):
+            pass
         else:
             self._send_json(404, {"error": "not found"})
 
@@ -1143,6 +1306,27 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
                 return
             self._send_json(200, {"decided": True, "decision": decision})
+            return
+        if self._handle_settings_post(path, payload):
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_PUT(self) -> None:  # noqa: N802
+        if not self._check_origin():
+            return
+        path = urlsplit(self.path).path
+        payload = self._read_json()
+        if payload is None:
+            return
+        if self._handle_settings_put(path, payload):
+            return
+        self._send_json(404, {"error": "not found"})
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        if not self._check_origin():
+            return
+        path = urlsplit(self.path).path
+        if self._handle_settings_delete(path):
             return
         self._send_json(404, {"error": "not found"})
 
@@ -1192,10 +1376,12 @@ class _Handler(BaseHTTPRequestHandler):
 def serve_dashboard(db_path: str | Path, *, host: str = "127.0.0.1",
                     port: int = 8787, control_dir: str | Path | None = None,
                     run_id: str | None = None,
-                    poll_interval: float = 0.5) -> None:
+                    poll_interval: float = 0.5,
+                    providers_path: str | Path | None = None) -> None:
     server = DashboardServer(db_path, host=host, port=port,
                              control_dir=control_dir, run_id=run_id,
-                             poll_interval=poll_interval)
+                             poll_interval=poll_interval,
+                             providers_path=providers_path)
     print(f"LASR dashboard listening on {server.base_url}")
     print(f"Ledger: {server.db_path}  Control: {server.control.dir}")
     try:

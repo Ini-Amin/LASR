@@ -23,7 +23,9 @@ from .llm import OpenAICompatibleProvider
 from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
                         preset_defaults, resolve_fallback_provider,
                         resolve_hunt_providers, resolve_provider_for_role,
-                        resolve_reviewer_provider, check_profile)
+                        resolve_reviewer_enabled, resolve_reviewer_provider,
+                        resolve_specialist_specs, resolve_worker_specs,
+                        check_profile)
 from .redaction import finalize_report_draft
 from .reliability import DiskBudget
 from .replay import replay_context
@@ -294,7 +296,8 @@ def _provider_from_spec(spec, timeout: float | None):
         model=spec.model, base_url=spec.base_url, api_key=spec.api_key,
         timeout=timeout if timeout is not None else float(
             os.environ.get("LASR_LLM_TIMEOUT", "120")),
-        reasoning_effort=spec.reasoning_effort or None)
+        reasoning_effort=spec.reasoning_effort or None,
+        profile_name=getattr(spec, "profile_name", ""))
 
 
 def _add_provider(sub: argparse._SubParsersAction) -> None:
@@ -1666,6 +1669,7 @@ def main() -> None:
                 args.mode = "team"
             if not args.goal:
                 raise ValueError("--goal is required unless --resume is given")
+            reviewer_enabled = resolve_reviewer_enabled(args)
             config = HuntConfig(
                 goal=args.goal, target=args.target, scope=args.scope,
                 identify=args.identify, max_steps=args.max_steps,
@@ -1696,7 +1700,7 @@ def main() -> None:
                 frontier_limit=args.frontier_limit,
                 frontier_gate_conclude=args.frontier_gate_conclude,
                 max_rabbit_hole_calls=args.max_rabbit_hole_calls,
-                reviewer_enabled=not args.no_reviewer,
+                reviewer_enabled=reviewer_enabled,
                 reviewer_max_calls=args.reviewer_max_calls,
                 reviewer_batch_size=args.reviewer_batch_size,
                 max_cost_usd=args.max_cost_usd,
@@ -1761,7 +1765,7 @@ def main() -> None:
                     spec = resolve_provider_for_role("worker", args)
                     provider = _provider_from_spec(spec, args.llm_timeout)
                     reviewer_provider = None
-                    if not args.no_reviewer:
+                    if reviewer_enabled:
                         reviewer_spec = resolve_reviewer_provider(args, spec)
                         if not reviewer_spec.model:
                             raise ValueError(
@@ -1777,8 +1781,27 @@ def main() -> None:
                     planner_spec, worker_spec = resolve_hunt_providers(args)
                     planner = _provider_from_spec(planner_spec, args.llm_timeout)
                     worker = _provider_from_spec(worker_spec, args.llm_timeout)
+                    worker_specs = resolve_worker_specs(args, worker_spec)
+                    worker_providers = [worker]
+                    for extra_spec in worker_specs[1:]:
+                        worker_providers.append(
+                            _provider_from_spec(extra_spec, args.llm_timeout))
+                    profile_providers = {
+                        spec.profile_name: provider
+                        for spec, provider in zip(worker_specs, worker_providers)
+                        if getattr(spec, "profile_name", "")
+                    }
+                    specialist_providers = {}
+                    for expert_name, expert_spec in resolve_specialist_specs(
+                            args).items():
+                        provider = profile_providers.get(
+                            getattr(expert_spec, "profile_name", ""))
+                        if provider is None:
+                            provider = _provider_from_spec(
+                                expert_spec, args.llm_timeout)
+                        specialist_providers[expert_name] = provider
                     reviewer_provider = None
-                    if not args.no_reviewer:
+                    if reviewer_enabled:
                         reviewer_spec = resolve_reviewer_provider(args, worker_spec)
                         if not reviewer_spec.model:
                             raise ValueError(
@@ -1789,7 +1812,9 @@ def main() -> None:
                     summary = TeamEngine(
                         planner, worker, store, config,
                         reviewer_provider=reviewer_provider,
-                        fallback_provider=fallback_provider).run()
+                        fallback_provider=fallback_provider,
+                        worker_providers=worker_providers,
+                        specialist_providers=specialist_providers).run()
             finally:
                 store.close()
         except ValueError as exc:

@@ -408,6 +408,7 @@ class TeamSummary:
     degradations: list[dict[str, Any]] = field(default_factory=list)
     settlement: dict[str, Any] = field(default_factory=dict)
     provider_health: dict[str, Any] = field(default_factory=dict)
+    worker_models: list[str] = field(default_factory=list)
     runtime: dict[str, Any] = field(default_factory=dict)
     resumed_from: str = ""
     manifest: dict[str, Any] = field(default_factory=dict)
@@ -458,6 +459,7 @@ class TeamSummary:
             "degradations": self.degradations,
             "settlement": self.settlement,
             "provider_health": self.provider_health,
+            "worker_models": self.worker_models,
             "runtime": self.runtime,
         }
 
@@ -533,7 +535,9 @@ class TeamEngine:
                  extra_planner_tool_handler: Any = None,
                  reviewer_provider: Any = None,
                  repair_provider: Any = None,
-                 fallback_provider: Any = None):
+                 fallback_provider: Any = None,
+                 worker_providers: list[Any] | None = None,
+                 specialist_providers: dict[str, Any] | None = None):
         # Injection points for benchmark adapters (e.g. Sec-ACE): a custom
         # tool executor + schemas replace the default http/browser/shell
         # toolset, prompt templates replace the hunt prompts, and extra
@@ -555,8 +559,11 @@ class TeamEngine:
                            else Path("lasr-runs") / self.run_id))
         self.tokenizer = resolve_tokenizer(
             config.tokenizer, model=getattr(worker_provider, "model", ""))
+        pool_sources = list(worker_providers) if worker_providers else [worker_provider]
+        specialist_sources = list((specialist_providers or {}).values())
         for candidate in (planner_provider, worker_provider, reviewer_provider,
-                          repair_provider, fallback_provider):
+                          repair_provider, fallback_provider, *pool_sources,
+                          *specialist_sources):
             if candidate is not None:
                 try:
                     candidate.tokenizer = self.tokenizer
@@ -580,7 +587,31 @@ class TeamEngine:
         self._disk_pressure = False
         self._fallback_provider = fallback_provider
         self.planner = self._wrap_provider(planner_provider, "planner")
-        self.worker = self._wrap_provider(worker_provider, "worker")
+        raw_pool = list(worker_providers) if worker_providers else [worker_provider]
+        if not raw_pool:
+            raw_pool = [worker_provider]
+        wrapped_by_identity: dict[int, Any] = {}
+        self.worker_pool: list[Any] = []
+        for raw_provider in raw_pool:
+            wrapped = wrapped_by_identity.get(id(raw_provider))
+            if wrapped is None:
+                wrapped = self._wrap_provider(raw_provider, "worker")
+                wrapped_by_identity[id(raw_provider)] = wrapped
+            self.worker_pool.append(wrapped)
+        self.worker = self.worker_pool[0]
+        self.worker_models = [getattr(provider, "model", "")
+                              for provider in self.worker_pool]
+        self.specialist_providers: dict[str, Any] = {}
+        for name, raw_provider in (specialist_providers or {}).items():
+            if raw_provider is None:
+                continue
+            wrapped = wrapped_by_identity.get(id(raw_provider))
+            if wrapped is None:
+                wrapped = self._wrap_provider(raw_provider, "worker")
+                wrapped_by_identity[id(raw_provider)] = wrapped
+            clean_name = str(name).strip()
+            self.specialist_providers[clean_name] = wrapped
+            self.specialist_providers.setdefault(clean_name.lower(), wrapped)
         self.reviewer_provider = self._wrap_provider(reviewer_provider, "reviewer")
         self.repair_provider = self._wrap_provider(
             repair_provider if repair_provider is not None else reviewer_provider,
@@ -968,6 +999,28 @@ class TeamEngine:
                                ("repair", self.repair_provider)):
             if provider is not None:
                 health[role] = provider_health(provider)
+        seen_providers: set[int] = set()
+        seen_profiles: set[str] = set()
+        extra: list[tuple[str, Any]] = []
+        for index, provider in enumerate(self.worker_pool):
+            extra.append((f"worker:{index}", provider))
+        for name, provider in sorted(self.specialist_providers.items()):
+            extra.append((f"specialist:{name}", provider))
+        for fallback_key, provider in extra:
+            if id(provider) in seen_providers:
+                continue
+            seen_providers.add(id(provider))
+            profile_name = str(getattr(provider, "profile_name", "") or "")
+            if profile_name:
+                if profile_name in seen_profiles:
+                    continue
+                seen_profiles.add(profile_name)
+                key = profile_name if profile_name not in health else f"{profile_name}:{len(health)}"
+            else:
+                key = fallback_key
+                if key in health:
+                    continue
+            health[key] = provider_health(provider)
         return health
 
     def _blackboard(self) -> Blackboard:
@@ -1845,9 +1898,11 @@ class TeamEngine:
     def _run_intent(self, intent: Intent, budget: _SharedBudget,
                     slot: int = 0) -> None:
         config = self.config
+        worker_provider = (self.worker_pool[slot % len(self.worker_pool)]
+                           if self.worker_pool else self.worker)
         context = {"role": "worker", "intent_id": intent.id,
                    "worker_id": f"worker-{slot}",
-                   "model": getattr(self.worker, "model", "")}
+                   "model": getattr(worker_provider, "model", "")}
         self.store.append("hunt.intent_claimed", {
             "run_id": self.run_id, "intent_id": intent.id, "title": intent.title,
             "attempt": intent.attempts, "worker_id": context["worker_id"]})
@@ -1873,6 +1928,18 @@ class TeamEngine:
             if not intent.specialist:
                 intent.specialist = specialist.name
         specialist_block = specialist.render()
+        for candidate in (specialist.name, str(intent.specialist or "").lower()):
+            override = self.specialist_providers.get(candidate)
+            if override is not None:
+                worker_provider = override
+                break
+        context["model"] = getattr(worker_provider, "model", "")
+        self.store.append("hunt.worker_assigned", {
+            "run_id": self.run_id, "intent_id": intent.id,
+            "worker_id": context["worker_id"],
+            "model": context["model"],
+            "profile": str(getattr(worker_provider, "profile_name", "") or ""),
+            "specialist": specialist.name})
         source_line = ""
         if self.source_index is not None and self.source_index.entries:
             intent_text = f"{intent.title} {intent.instruction}"
@@ -2009,9 +2076,9 @@ class TeamEngine:
                     intent.facts_written = self.tools.count_for_intent(intent.id)
                     self._write_status()
                     return
-                response = self._chat("worker", self.worker, messages,
+                response = self._chat("worker", worker_provider, messages,
                                       worker_schemas, budget, intent_id=intent.id)
-                worker_settlement = getattr(self.worker, "last_settlement", None) or {}
+                worker_settlement = getattr(worker_provider, "last_settlement", None) or {}
                 try:
                     intent_budget.record(
                         tokens=int(response.input_tokens) + int(response.output_tokens),
@@ -2353,6 +2420,7 @@ class TeamEngine:
             "identify": f"{self.identify[0]}: {self.identify[1]}",
             "planner_model": getattr(self.planner, "model", ""),
             "worker_model": getattr(self.worker, "model", ""),
+            "worker_models": list(self.worker_models),
             "workers": config.workers,
             "budgets": {"max_steps_per_intent": config.max_steps,
                         "max_llm_calls": budget.max_llm_calls,
@@ -2651,6 +2719,7 @@ class TeamEngine:
         summary.degraded = bool(self.degrade.events)
         summary.degradations = list(self.degrade.events)
         summary.provider_health = self._provider_health()
+        summary.worker_models = list(self.worker_models)
         summary.runtime = self._runtime_summary()
         summary.elapsed_seconds = time.monotonic() - started
         self._write_status()

@@ -858,7 +858,10 @@ def provider_health(provider: Any) -> dict[str, Any]:
         else:
             health.setdefault("model", getattr(current, "model", ""))
             health.setdefault("provider", getattr(current, "name", ""))
+            health.setdefault("profile", getattr(current, "profile_name", ""))
             break
+    # Wrappers delegate unknown attributes, so profile_name stays visible.
+    health.setdefault("profile", getattr(provider, "profile_name", ""))
     return health
 
 
