@@ -47,6 +47,7 @@ from .knowledge_evaluation import citation_metrics
 from .model_evaluation import (abstention_summary, calibration_report,
                                intent_schema_errors)
 from .observability import RunManifest, prompt_sha256
+from .opplan import OPPlan
 from .leases import MutationLeaseManager
 from .pacing import HostPacer, resolve_guidelines
 from .packs import default_prompt_block
@@ -587,6 +588,17 @@ class TeamEngine:
         self.policy = (PolicyGate.load(config.policy_path)
                        if config.policy_path else None)
         self.roe = RoE.load(config.roe_path) if config.roe_path else None
+        self.opplan: OPPlan | None = None
+        self._opplan_runtime: dict[str, Any] = {}
+        opplan_path = getattr(config, "opplan_path", None)
+        if opplan_path:
+            try:
+                opplan_raw = json.loads(
+                    Path(opplan_path).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                raise ValueError(
+                    f"cannot load OPPLAN {opplan_path}: {exc}") from exc
+            self.opplan = OPPlan.from_dict(opplan_raw)
         self.alerts: list[str] = []
         self.guidelines = resolve_guidelines(config, self.policy)
         self.pacer = HostPacer(self.guidelines, store=store,
@@ -625,6 +637,7 @@ class TeamEngine:
             never_list=self.never_list,
             sandbox_limits=self.sandbox_limits,
             sandbox_backend=config.sandbox_backend or "auto",
+            sandbox_image=getattr(config, "sandbox_image", None),
             source_index=self.source_index,
             lease_manager=MutationLeaseManager(store.path),
             lease_owner="worker")
@@ -847,6 +860,8 @@ class TeamEngine:
             "engagement_budget": (
                 self._budget_ref.book.summary().get("engagement", {})
                 if self._budget_ref is not None else {}),
+            "opplan": (dict(self._opplan_runtime)
+                       if self._opplan_runtime else None),
         }
         if self.proxy is not None:
             runtime["proxy"] = {"url": self.proxy.url, "stats": self.proxy.stats()}
@@ -2214,6 +2229,70 @@ class TeamEngine:
         self._write_status()
 
     # -- main loop ---------------------------------------------------------------
+    def _run_opplan(self, budget: _SharedBudget) -> None:
+        """Execute the operator OPPLAN DAG through the runtime tool gate."""
+        plan = self.opplan
+        if plan is None:
+            return
+        plan_nodes = plan.nodes()
+        self._safe_append("hunt.opplan_loaded", {
+            "run_id": self.run_id, "title": plan.title,
+            "nodes": len(plan_nodes),
+            "schema_version": plan.schema_version})
+        emitted: set[str] = set()
+        iterations = 0
+        limit = sum(node.max_attempts for node in plan_nodes) + 1
+        while True:
+            ready = plan.ready()
+            if not ready:
+                break
+            iterations += 1
+            if iterations > max(1, limit * max(1, len(plan_nodes)) + 1):
+                raise RuntimeError("OPPLAN execution exceeded iteration guard")
+            node = plan.start(ready[0])
+            payload: dict[str, Any] = {
+                "run_id": self.run_id, "id": node.id,
+                "title": node.title, "tool": node.tool,
+                "attempt": node.attempts}
+            try:
+                if node.tool:
+                    result = self._execute_tool(
+                        node.tool, dict(node.args), budget,
+                        {"role": "opplan", "intent_id": f"opplan:{node.id}"})
+                    if isinstance(result, dict):
+                        if result.get("error"):
+                            raise RuntimeError(str(result["error"]))
+                        exit_code = result.get("exit_code")
+                        if isinstance(exit_code, int) and exit_code != 0:
+                            raise RuntimeError(
+                                f"tool exited with code {exit_code}")
+                else:
+                    result = {"status": "done", "title": node.title}
+            except _BudgetStop:
+                raise
+            except Exception as exc:
+                plan.fail(node.id, f"{type(exc).__name__}: {exc}")
+                payload.update({"status": plan.status(node.id),
+                                "error": node.error})
+            else:
+                plan.complete(node.id, result)
+                payload.update({"status": "done", "result": result})
+            emitted.add(node.id)
+            self._safe_append("hunt.opplan_node", payload)
+        for node in plan_nodes:
+            if node.id in emitted:
+                continue
+            emitted.add(node.id)
+            self._safe_append("hunt.opplan_node", {
+                "run_id": self.run_id, "id": node.id, "title": node.title,
+                "tool": node.tool, "attempt": node.attempts,
+                "status": node.status, "error": node.error})
+        summary = plan.summary()
+        self._opplan_runtime = {
+            "title": plan.title, "nodes": len(plan_nodes), **summary}
+        self._safe_append("hunt.opplan_completed", {
+            "run_id": self.run_id, "title": plan.title, **summary})
+
     def run(self) -> TeamSummary:
         config = self.config
         summary = TeamSummary(
@@ -2307,6 +2386,8 @@ class TeamEngine:
         self._prepare_code_graph()
         no_progress_rounds = 0
         try:
+            if self.opplan is not None and not self.resume_state:
+                self._run_opplan(budget)
             for round_number in range(prior_rounds + 1, config.max_rounds + 1):
                 summary.rounds = round_number
                 self._apply_steering(budget)

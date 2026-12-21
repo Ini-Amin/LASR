@@ -44,8 +44,8 @@ from .output import OutputChokePoint
 from .packs import (MAX_READ_CHARS as MAX_PACK_LIBRARY_CHARS,
                     MAX_SEARCH_LIMIT, PackError, get_default_pack_library)
 from .proxy import ForcedProxyHandler, redact_headers as _redact_response_headers
-from .runtime_security import (SandboxLimits, bwrap_argv,
-                               detect_os_sandbox)
+from .runtime_security import (DEFAULT_DOCKER_IMAGE, SandboxLimits,
+                               bwrap_argv, detect_os_sandbox, docker_argv)
 from .secret_hygiene import (contains_operator_secret, redact_value,
                              sanitized_shell_env)
 from .store import EventStore
@@ -1007,6 +1007,7 @@ class ToolExecutor:
     never_list: Any = None
     sandbox_limits: Any = None
     sandbox_backend: str = "none"
+    sandbox_image: str | None = None
     sandbox_info: dict[str, Any] = field(default_factory=dict)
     proxy_url: str | None = None
     proxy_pool: Any = None
@@ -1036,7 +1037,8 @@ class ToolExecutor:
         if self.sandbox_limits is None:
             self.sandbox_limits = SandboxLimits()
         if not self.sandbox_info:
-            self.sandbox_info = detect_os_sandbox(self.sandbox_backend)
+            self.sandbox_info = detect_os_sandbox(
+                self.sandbox_backend, image=self.sandbox_image)
         if self.network_guard is None:
             allow_private = os.environ.get(
                 "LASR_ALLOW_PRIVATE_NETWORKS", "").strip().lower() in {
@@ -1688,10 +1690,18 @@ class ToolExecutor:
         env["LASR_WORKSPACE"] = str(self.workspace)
         child_path = Path(__file__).with_name("codemode_child.py")
         if self.sandbox_info.get("os_sandbox"):
-            inner = [sys.executable, "-I", str(child_path)]
-            ro_paths: list[str | Path] = [Path(__file__).parent, sys.prefix, sys.base_prefix]
-            spawn_argv = bwrap_argv(self.workspace, inner, chdir=script_dir,
-                                    ro_paths=ro_paths, share_net=False)
+            if self.sandbox_info.get("backend") == "docker":
+                inner = ["python3", "-I", str(child_path)]
+                spawn_argv = docker_argv(
+                    self.workspace, inner,
+                    image=str(self.sandbox_info.get("image")
+                              or DEFAULT_DOCKER_IMAGE),
+                    chdir=script_dir, network="none", ro_paths=[child_path])
+            else:
+                inner = [sys.executable, "-I", str(child_path)]
+                ro_paths: list[str | Path] = [Path(__file__).parent, sys.prefix, sys.base_prefix]
+                spawn_argv = bwrap_argv(self.workspace, inner, chdir=script_dir,
+                                        ro_paths=ro_paths, share_net=False)
             spawn_error = "sandbox_unavailable"
         else:
             spawn_argv = [sys.executable, "-I", str(child_path)]
@@ -1704,8 +1714,11 @@ class ToolExecutor:
                 start_new_session=True)
         except OSError as exc:
             if spawn_error == "sandbox_unavailable":
-                return finish("error", "",
-                              error=f"sandbox_unavailable: bwrap spawn failed: {exc}")
+                return finish(
+                    "error", "",
+                    error=f"sandbox_unavailable: "
+                          f"{self.sandbox_info.get('backend') or 'sandbox'} "
+                          f"spawn failed: {exc}")
             return finish("error", "",
                           error=f"codemode_unavailable: {exc}; use normal tools")
         assert proc.stdin is not None and proc.stdout is not None
@@ -2684,7 +2697,14 @@ class ToolExecutor:
         # binary holding the stdout pipe then blocks communicate forever
         # (Sec-ACE heapie deadlock, 16 Dec 2026). Kill the whole group.
         if self.sandbox_info.get("os_sandbox"):
-            argv = bwrap_argv(self.workspace, ["/bin/sh", "-c", command])
+            if self.sandbox_info.get("backend") == "docker":
+                argv = docker_argv(
+                    self.workspace, ["/bin/sh", "-c", command],
+                    image=str(self.sandbox_info.get("image")
+                              or DEFAULT_DOCKER_IMAGE),
+                    network="host")
+            else:
+                argv = bwrap_argv(self.workspace, ["/bin/sh", "-c", command])
             proc = subprocess.Popen(
                 argv, shell=False, cwd=self.workspace, env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

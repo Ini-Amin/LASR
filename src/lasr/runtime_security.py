@@ -11,7 +11,10 @@ open files, optional process count) plus a bounded shell output cap. They
 limit accidents and runaway commands; they are not container or OS
 isolation. An optional bubblewrap backend (``--sandbox-backend``) can wrap
 shell commands with a read-only system bind, a read-write workspace, and a
-private ``/tmp``; it falls back honestly to ``none`` when unavailable.
+private ``/tmp``; it falls back honestly to ``none`` when unavailable. The
+optional ``docker`` backend runs commands in an ephemeral container with the
+workspace bind-mounted read-write and only a ``/bin/sh`` image; codemode runs
+with networking disabled.
 """
 from __future__ import annotations
 
@@ -355,16 +358,26 @@ class SandboxLimits:
         return "; ".join(parts) + "; "
 
 
-SANDBOX_BACKENDS = ("none", "auto", "bwrap")
+SANDBOX_BACKENDS = ("none", "auto", "bwrap", "docker")
+DEFAULT_DOCKER_IMAGE = "python:3.12-slim"
 
 
-def detect_os_sandbox(preferred: str = "none") -> dict[str, Any]:
+def _docker_unavailable(requested: str, reason: str, image: str) -> dict[str, Any]:
+    return {"requested": requested, "backend": "none", "available": False,
+            "os_sandbox": False, "required": True, "failed": True,
+            "reason": reason, "image": image}
+
+
+def detect_os_sandbox(preferred: str = "none", *,
+                      image: str | None = None) -> dict[str, Any]:
     """Detect an optional OS sandbox backend; honest when absent.
 
     ``none`` disables OS isolation (POSIX rlimits still apply). ``auto``
     uses bubblewrap when it is installed and its probe succeeds, otherwise
     falls back to ``none`` with a reason. ``bwrap`` requests bubblewrap
     explicitly but still falls back honestly when missing or unusable.
+    ``docker`` requests container isolation and requires a running Docker
+    daemon plus the configured image.
     """
     requested = str(preferred or "none").strip().lower()
     if requested not in SANDBOX_BACKENDS:
@@ -374,6 +387,48 @@ def detect_os_sandbox(preferred: str = "none") -> dict[str, Any]:
         return {"requested": "none", "backend": "none", "available": False,
                 "os_sandbox": False, "required": False, "failed": False,
                 "reason": "disabled by operator"}
+    if requested == "docker":
+        selected_image = str(
+            image or os.environ.get("LASR_SANDBOX_IMAGE", "")
+            or DEFAULT_DOCKER_IMAGE).strip() or DEFAULT_DOCKER_IMAGE
+        path = shutil.which("docker")
+        if not path:
+            return _docker_unavailable(
+                requested, "docker not found on PATH", selected_image)
+        try:
+            info_probe = subprocess.run(
+                [path, "info", "--format", "{{.ServerVersion}}"],
+                capture_output=True, text=True, timeout=5)
+        except Exception as exc:
+            return _docker_unavailable(
+                requested,
+                f"docker probe failed: {type(exc).__name__}: {exc}",
+                selected_image)
+        if info_probe.returncode != 0:
+            detail = (info_probe.stderr or info_probe.stdout or "").strip()[:200]
+            return _docker_unavailable(
+                requested,
+                f"docker probe failed: {detail or info_probe.returncode}",
+                selected_image)
+        try:
+            image_probe = subprocess.run(
+                [path, "image", "inspect", selected_image],
+                capture_output=True, text=True, timeout=5)
+        except Exception as exc:
+            return _docker_unavailable(
+                requested,
+                f"docker image probe failed: {type(exc).__name__}: {exc}",
+                selected_image)
+        if image_probe.returncode != 0:
+            detail = (image_probe.stderr or image_probe.stdout or "").strip()[:200]
+            return _docker_unavailable(
+                requested,
+                f"docker image not found: {selected_image}"
+                + (f" ({detail})" if detail else ""),
+                selected_image)
+        return {"requested": requested, "backend": "docker", "available": True,
+                "os_sandbox": True, "required": True, "failed": False,
+                "reason": "", "image": selected_image}
     required = requested == "bwrap"
     path = shutil.which("bwrap")
     if not path:
@@ -420,4 +475,33 @@ def bwrap_argv(workspace: str | Path, inner_argv: Sequence[str], *,
         seen.add(path)
         args += ["--ro-bind", path, path]
     args += ["--", *[str(part) for part in inner_argv]]
+    return args
+
+
+def docker_argv(workspace: str | Path, inner_argv: Sequence[str], *,
+                image: str = DEFAULT_DOCKER_IMAGE,
+                chdir: str | Path | None = None,
+                network: str = "none",
+                ro_paths: Sequence[str | Path] = ()) -> list[str]:
+    """Build an ephemeral Docker argv with a read-write workspace mount."""
+    workspace = str(Path(workspace).resolve())
+    workdir = str(Path(chdir or workspace).resolve())
+    args = [
+        "docker", "run", "--rm",
+        "--network", str(network),
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--pids-limit", "256",
+        "--user", f"{os.getuid()}:{os.getgid()}",
+        "-v", f"{workspace}:{workspace}:rw,z",
+        "-w", workdir,
+    ]
+    seen: set[str] = {workspace}
+    for raw in ro_paths:
+        path = str(Path(raw).resolve())
+        if path in seen or not os.path.exists(path):
+            continue
+        seen.add(path)
+        args += ["-v", f"{path}:{path}:ro,z"]
+    args += [str(image), *[str(part) for part in inner_argv]]
     return args

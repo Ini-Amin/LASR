@@ -147,6 +147,9 @@ class OPPlan:
     def node(self, node_id: str) -> PlanNode:
         return self._get(node_id)
 
+    def nodes(self) -> list[PlanNode]:
+        return [self._nodes[node_id] for node_id in self._order]
+
     def ready(self) -> list[str]:
         ready: list[str] = []
         for node_id in self._order:
