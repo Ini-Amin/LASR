@@ -366,13 +366,16 @@ class PlaybookRunner:
 
     def run(self, playbook: Playbook | str, *, url: str,
             identity: str = "", params: dict[str, Any] | None = None,
-            dry_run: bool = False) -> dict[str, Any]:
+            dry_run: bool = False,
+            caller_context: dict[str, Any] | None = None) -> dict[str, Any]:
         if isinstance(playbook, str):
             books = builtin_playbooks()
             if playbook not in books:
                 return {"error": "unknown_playbook", "playbook": playbook,
                         "available": sorted(books)}
             playbook = books[playbook]
+        caller_ctx = dict(caller_context or {})
+        reserve_inner = caller_ctx.get("_reserve_inner_tool")
         params = dict(params or {})
         marker = str(params.get("marker") or _marker_for(
             self.run_id, playbook, url, identity))
@@ -391,6 +394,7 @@ class PlaybookRunner:
         stopped = False
         stop_step = ""
         stop_reason: Any = None
+        budget_stopped = False
         for index, step in enumerate(playbook.steps):
             context["prev"] = prev
             resolved_args = resolve_template(step.args_template, context)
@@ -401,10 +405,23 @@ class PlaybookRunner:
                     "dry_run": True, "tool": step.tool,
                     "resolved_args": resolved_args}
             else:
+                if callable(reserve_inner):
+                    budget_error = reserve_inner(step.tool)
+                    if budget_error is not None:
+                        budget_stopped = True
+                        stopped = True
+                        stop_step = step.step_id
+                        stop_reason = str(budget_error.get("error") or "budget_stopped")
+                        break
+                step_context = {
+                    **{k: v for k, v in caller_ctx.items()
+                       if k != "_reserve_inner_tool"},
+                    "role": caller_ctx.get("role") or "playbook",
+                    "playbook": playbook.name,
+                    "step_id": step.step_id,
+                }
                 result = self.tools.execute(
-                    step.tool, resolved_args,
-                    {"role": "playbook", "playbook": playbook.name,
-                     "step_id": step.step_id})
+                    step.tool, resolved_args, step_context)
                 if not isinstance(result, dict):
                     result = {"result": result}
             condition_resolved = resolve_template(step.stop_if, context) \
@@ -438,6 +455,7 @@ class PlaybookRunner:
             "dry_run": bool(dry_run), "steps": step_summaries,
             "steps_run": len(step_summaries), "stopped": stopped,
             "stop_step": stop_step, "stop_reason": stop_reason,
+            "budget_stopped": budget_stopped,
             "finding_hint": playbook.finding_hint,
         }
         self.store.append("playbook.completed", {

@@ -32,6 +32,7 @@ from .providers import (
 )
 from .skills import SpecialistRegistry
 from .store import EventStore
+from .url_policy import AmbiguousURLError, parse_strict_url
 
 DEFAULT_TIMEOUT = 120.0
 DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -102,10 +103,12 @@ class DashboardActions:
     """Owns background hunts and runs model chat over the recorded ledger."""
 
     def __init__(self, db_path: Any, *, evidence_key: str | bytes | None = None,
+                 control_dir: Any = None,
                  provider_factory: Callable[[str, Any, float], Any] | None = None,
                  timeout: float | None = None):
         self.db_path = db_path
         self.evidence_key = evidence_key
+        self.control_dir = control_dir
         self.provider_factory = provider_factory or default_provider_factory
         self._timeout = timeout
         self._lock = threading.RLock()
@@ -249,6 +252,11 @@ class DashboardActions:
         if not goal:
             raise ActionError("goal is required", 400)
         target = str(payload.get("target") or "").strip()
+        if target:
+            try:
+                parse_strict_url(target)
+            except AmbiguousURLError as exc:
+                raise ActionError(f"invalid target URL: {exc}", 400) from exc
         registry = SpecialistRegistry()
         valid_specialists = set(registry.names())
         raw_agents = payload.get("agents")
@@ -337,6 +345,7 @@ class DashboardActions:
             goal=goal,
             target=target or None,
             workspace=workspace,
+            control_dir=self.control_dir,
             mode="team",
             workers=workers,
             max_rounds=max_rounds,

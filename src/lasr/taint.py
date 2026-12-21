@@ -23,9 +23,19 @@ class TaintTracker:
         self.run_id = run_id
 
     def _events(self) -> list[dict[str, Any]]:
-        rows = self.store._db.execute(
-            "SELECT * FROM events WHERE event_type='taint.marked' "
-            "ORDER BY seq").fetchall()
+        if hasattr(self.store, "events_by_type"):
+            return [dict(event.payload or {})
+                    for event in self.store.events_by_type("taint.marked")]
+        lock = getattr(self.store, "_lock", None)
+        if lock is not None:
+            with lock:
+                rows = self.store._db.execute(
+                    "SELECT * FROM events WHERE event_type='taint.marked' "
+                    "ORDER BY seq").fetchall()
+        else:
+            rows = self.store._db.execute(
+                "SELECT * FROM events WHERE event_type='taint.marked' "
+                "ORDER BY seq").fetchall()
         decode = getattr(self.store, "decode_event_row", None)
         if decode is not None:
             return [decode(row) for row in rows]

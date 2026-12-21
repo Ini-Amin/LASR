@@ -295,7 +295,11 @@ class CodemodeToolsMixin(ToolExecutorState):
                     self.workspace, inner,
                     image=str(self.sandbox_info.get("image")
                               or DEFAULT_DOCKER_IMAGE),
-                    chdir=script_dir, network="none", ro_paths=[child_path])
+                    chdir=script_dir, network="none", ro_paths=[child_path],
+                    interactive=True,
+                    env={"LASR_RUN_ID": self.run_id,
+                         "LASR_WORKSPACE": str(self.workspace)},
+                    memory_bytes=self.sandbox_limits.memory_bytes)
             else:
                 inner = [sys.executable, "-I", str(child_path)]
                 ro_paths: list[str | Path] = [Path(__file__).parent, sys.prefix, sys.base_prefix]
@@ -374,9 +378,10 @@ class CodemodeToolsMixin(ToolExecutorState):
                                 "recon_surface", "list_playbooks",
                                 "run_playbook", "attack_chain", "oob_issue",
                                 "oob_poll", "read_file", "write_file",
-                                "record_finding", "add_note",
+                                "record_finding", "abstain", "add_note",
                                 "search_trace", "search_packs", "read_pack",
-                                "fetch_source", "browser"}:
+                                "fetch_source", "knowledge_retrieve",
+                                "browser"}:
                     inner_result: dict[str, Any] = {
                         "error": "tool_not_exposed_in_codemode", "tool": tool}
                 elif inner_calls >= self.codemode_max_inner_calls:

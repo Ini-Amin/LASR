@@ -132,7 +132,7 @@ def compile_state_buckets(
         for index, entry in enumerate(entries):
             if not isinstance(entry, dict):
                 continue
-            raw_id = str(entry.get("id") or f"anon-{index}")
+            raw_id = str(entry.get("id") or f"anon-{bucket}-{index}")
             item_id = f"entry:{raw_id}"
             mandatory = bucket in mandatory_buckets
             plans.append((bucket, index, entry, item_id, mandatory))
@@ -150,7 +150,7 @@ def compile_state_buckets(
             continue
         if item_id in seen:
             continue
-        raw_id = str(entry.get("id") or f"anon-{index}")
+        raw_id = str(entry.get("id") or f"anon-{bucket}-{index}")
         item = _entry_item(entry, raw_id=raw_id,
                            mandatory=item_id in mandatory_ids)
         seen.add(item_id)

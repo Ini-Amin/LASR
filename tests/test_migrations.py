@@ -57,15 +57,15 @@ def test_event_store_uses_versioned_migrations_idempotently(tmp_path):
     try:
         versions = [row[0] for row in store._db.execute(
             "SELECT version FROM schema_migrations ORDER BY version")]
-        assert versions == [1, 2, 3]
-        assert store._db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert versions == [1, 2, 3, 4]
+        assert store._db.execute("PRAGMA user_version").fetchone()[0] == 5
     finally:
         store.close()
     reopened = EventStore(db_path)
     try:
         versions = [row[0] for row in reopened._db.execute(
             "SELECT version FROM schema_migrations ORDER BY version")]
-        assert versions == [1, 2, 3]
+        assert versions == [1, 2, 3, 4]
     finally:
         reopened.close()
 
@@ -89,9 +89,10 @@ def test_migration_status_reports_applied_pending_and_schema(tmp_path):
     store.close()
     ready = migration_status(db_path, STORE_MIGRATIONS,
                              expected_version=SCHEMA_VERSION)
-    assert [item["version"] for item in ready["applied"]] == [1, 2, 3]
+    assert [item["version"] for item in ready["applied"]] == [1, 2, 3, 4]
     assert [item["name"] for item in ready["applied"]] == [
-        "base_schema", "evidence_provenance", "event_payload_encryption"]
+        "base_schema", "evidence_provenance", "event_payload_encryption",
+        "store_crypto_meta"]
     assert ready["pending"] == []
     assert ready["current_schema_version"] == SCHEMA_VERSION
     assert ready["expected_schema_version"] == SCHEMA_VERSION
@@ -109,7 +110,7 @@ def test_cli_migrations_status_json_and_human(tmp_path, monkeypatch, capsys):
         "lasr", "migrations", "status", "--db", str(db_path), "--json"])
     cli.main()
     payload = json.loads(capsys.readouterr().out)
-    assert payload["pending"] == [1, 2, 3]
+    assert payload["pending"] == [1, 2, 3, 4]
     assert payload["current_schema_version"] == 0
     assert payload["up_to_date"] is False
     assert not db_path.exists()

@@ -482,17 +482,30 @@ def docker_argv(workspace: str | Path, inner_argv: Sequence[str], *,
                 image: str = DEFAULT_DOCKER_IMAGE,
                 chdir: str | Path | None = None,
                 network: str = "none",
-                ro_paths: Sequence[str | Path] = ()) -> list[str]:
+                ro_paths: Sequence[str | Path] = (),
+                interactive: bool = False,
+                env: Mapping[str, str] | None = None,
+                memory_bytes: int | None = None) -> list[str]:
     """Build an ephemeral Docker argv with a read-write workspace mount."""
     workspace = str(Path(workspace).resolve())
     workdir = str(Path(chdir or workspace).resolve())
-    args = [
-        "docker", "run", "--rm",
+    args = ["docker", "run", "--rm"]
+    if interactive:
+        args.append("-i")
+    args += [
         "--network", str(network),
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
         "--pids-limit", "256",
         "--user", f"{os.getuid()}:{os.getgid()}",
+    ]
+    if memory_bytes is not None and int(memory_bytes) > 0:
+        args += ["--memory", str(int(memory_bytes))]
+    for key, value in sorted((env or {}).items()):
+        name = str(key).strip()
+        if name:
+            args += ["-e", f"{name}={value}"]
+    args += [
         "-v", f"{workspace}:{workspace}:rw,z",
         "-w", workdir,
     ]

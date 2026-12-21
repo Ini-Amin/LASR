@@ -277,13 +277,21 @@ class ScopedBudgetBook:
 
     def record_usage(self, provider: str, *, tokens: float = 0.0,
                      cost_usd: float = 0.0) -> None:
-        if tokens:
-            self.engagement.record(tokens=tokens)
-        if cost_usd:
-            self.engagement.record(cost_usd=cost_usd)
+        exceeded: ScopedBudgetExceeded | None = None
+        if tokens or cost_usd:
+            try:
+                self.engagement.record(tokens=tokens, cost_usd=cost_usd)
+            except ScopedBudgetExceeded as exc:
+                exceeded = exc
         budget = self.providers.get(provider)
-        if budget is not None:
-            budget.record(tokens=tokens, cost_usd=cost_usd)
+        if budget is not None and (tokens or cost_usd):
+            try:
+                budget.record(tokens=tokens, cost_usd=cost_usd)
+            except ScopedBudgetExceeded as exc:
+                if exceeded is None:
+                    exceeded = exc
+        if exceeded is not None:
+            raise exceeded
 
     def provider_summary(self, provider: str) -> dict[str, Any] | None:
         budget = self.providers.get(provider)

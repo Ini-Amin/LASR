@@ -255,10 +255,15 @@ _SHELL_ALLOWED = {
 _SHELL_NETWORK_INDICATORS = re.compile(
     r"https?://|\b(?:urllib|requests|httpx|socket|http\.client|curl|wget|"
     r"nc|netcat|ssh|scp|ping|dig|nslookup|telnet)\b", re.I)
-_CURL_DANGEROUS = {"-K", "--config", "-x", "--proxy", "--resolve", "--connect-to",
+_CURL_DANGEROUS = {"-K", "--config", "-x", "--proxy", "--proxy1.0",
+                   "--noproxy", "--resolve", "--connect-to",
                    "--unix-socket", "--interface", "--socks4", "--socks5",
                    "--socks5-hostname", "--socks4a", "-L", "--location",
-                   "--location-trusted"}
+                   "--location-trusted", "--next", "-:", "--netrc",
+                   "--netrc-file", "--url-query"}
+_WGET_DANGEROUS = {"-e", "--execute", "--config", "-i", "--input-file",
+                   "--no-proxy", "--max-redirect", "--load-cookies",
+                   "--post-file", "--body-file"}
 _CURL_VALUE_SHORT = set("odAHbcueXmwTFrYy")
 _CURL_VALUE_LONG = {
     "--output", "--data", "--data-raw", "--data-binary", "--data-urlencode",
@@ -311,6 +316,7 @@ class ShellPolicyResult:
     reason: str = ""
     signals: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
+    urls: list[str] = field(default_factory=list)
 
 
 def _strip_heredoc_bodies(command: str) -> str:
@@ -400,6 +406,7 @@ class ShellPolicy:
              "detail": "shell restricted to verifiable commands"}]
         rewritten_segments: list[list[str]] = []
         rewritten_network = False
+        extracted_urls: list[str] = []
         for segment in segments:
             executable = os.path.basename(segment[0])
             if executable not in _SHELL_ALLOWED:
@@ -419,10 +426,11 @@ class ShellPolicy:
                         error="python network access in shell is not verifiable; "
                               "use http_request or curl")
             if executable in {"curl", "wget"}:
-                checked, rewritten, reason, error = self._rewrite_network_command(
+                checked, rewritten, reason, error, seg_urls = self._rewrite_network_command(
                     executable, args, scope, identify)
                 if not checked:
                     return ShellPolicyResult(False, reason=reason, error=error)
+                extracted_urls.extend(seg_urls)
                 segment = [segment[0], *rewritten]
                 rewritten_network = True
                 signals.append({"signal": "identify_header_injected", "weight": 0.5,
@@ -431,24 +439,26 @@ class ShellPolicy:
                                 "detail": "all shell URLs passed strict scope check"})
             rewritten_segments.append(segment)
         if not rewritten_network:
-            return ShellPolicyResult(True, command=command, signals=signals)
+            return ShellPolicyResult(True, command=command, signals=signals,
+                                     urls=extracted_urls)
         rebuilt: list[str] = []
         for index, segment in enumerate(rewritten_segments):
             rebuilt.append(shlex.join(segment))
             if index < len(separators):
                 rebuilt.append(separators[index])
-        return ShellPolicyResult(True, command=" ".join(rebuilt), signals=signals)
+        return ShellPolicyResult(True, command=" ".join(rebuilt), signals=signals,
+                                 urls=extracted_urls)
 
     def _rewrite_network_command(self, executable: str, args: list[str], scope: Any,
-                                 identify: tuple[str, str]) -> tuple[bool, list[str], str, str]:
+                                 identify: tuple[str, str]) -> tuple[bool, list[str], str, str, list[str]]:
         urls: list[str] = []
         cleaned: list[str] = []
         header_name = identify[0].lower()
         index = 0
 
-        def bad_flag(flag: str) -> tuple[bool, list[str], str, str]:
+        def bad_flag(flag: str) -> tuple[bool, list[str], str, str, list[str]]:
             return (False, args, f"{executable}_flag_not_verifiable: {flag}",
-                    f"{executable} flag {flag} can bypass scope; remove it")
+                    f"{executable} flag {flag} can bypass scope; remove it", [])
 
         while index < len(args):
             token = args[index]
@@ -470,7 +480,7 @@ class ShellPolicy:
                             index += 2
                         else:
                             return False, args, "curl_missing_url_value", \
-                                "curl --url requires a URL"
+                                "curl --url requires a URL", []
                         continue
                     if flag == "--header":
                         if has_eq:
@@ -524,7 +534,7 @@ class ShellPolicy:
                         index += 1
                         continue
                     for ch in token[1:]:
-                        if ch in {"K", "L", "x"}:
+                        if ch in {"K", "L", "x", ":"}:
                             return bad_flag("-" + ch)
                         if ch in _CURL_VALUE_SHORT:
                             break
@@ -547,14 +557,23 @@ class ShellPolicy:
                 continue
 
             # wget path
-            if token in {"--execute", "-e"}:
-                return False, args, "wget_execute_not_verifiable", \
-                    "wget --execute can add arbitrary headers; remove it"
+            if token in _WGET_DANGEROUS:
+                if token in {"--execute", "-e"}:
+                    return False, args, "wget_execute_not_verifiable", \
+                        "wget --execute can add arbitrary headers; remove it", []
+                return bad_flag(token)
             if token.startswith("-e") and token != "-e":
                 return False, args, "wget_execute_not_verifiable", \
-                    "wget --execute can add arbitrary headers; remove it"
+                    "wget --execute can add arbitrary headers; remove it", []
+            if token.startswith("-i") and token != "-i":
+                return bad_flag("-i")
             if token.startswith("--"):
                 flag, has_eq, value = token.partition("=")
+                if flag in _WGET_DANGEROUS:
+                    if flag == "--execute":
+                        return False, args, "wget_execute_not_verifiable", \
+                            "wget --execute can add arbitrary headers; remove it", []
+                    return bad_flag(flag)
                 if flag == "--header":
                     if has_eq:
                         if value.lower().startswith(header_name + ":"):
@@ -586,6 +605,14 @@ class ShellPolicy:
                 index += 1
                 continue
             if token.startswith("-") and len(token) > 1:
+                for ch in token[1:]:
+                    if ch in {"e", "i"}:
+                        if ch == "e":
+                            return False, args, "wget_execute_not_verifiable", \
+                                "wget --execute can add arbitrary headers; remove it", []
+                        return bad_flag("-" + ch)
+                    if ch in _WGET_VALUE_SHORT:
+                        break
                 short = token[1]
                 if len(token) == 2 and short in _WGET_VALUE_SHORT \
                         and index + 1 < len(args):
@@ -602,21 +629,21 @@ class ShellPolicy:
         for url in urls:
             if "://" in url and not url.startswith(("http://", "https://")):
                 return False, args, "shell_non_http_url", \
-                    f"shell URL must be http(s): {url}"
+                    f"shell URL must be http(s): {url}", []
             if not url.startswith(("http://", "https://")):
                 return False, args, "shell_url_missing_scheme", \
-                    f"shell URL must include an explicit http(s) scheme: {url}"
+                    f"shell URL must include an explicit http(s) scheme: {url}", []
             ok, reason, parsed = strict_url_allowed(scope, url)
             if not ok:
                 if reason.startswith("ambiguous_url"):
-                    return False, args, reason, f"ambiguous shell URL: {url} ({reason})"
+                    return False, args, reason, f"ambiguous shell URL: {url} ({reason})", []
                 return False, args, "out_of_scope", \
-                    f"shell URL host is outside the hunt scope allowlist: {url}"
+                    f"shell URL host is outside the hunt scope allowlist: {url}", []
         if executable == "curl":
             cleaned = ["-H", f"{identify[0]}: {identify[1]}", *cleaned]
         else:
             cleaned = [f"--header={identify[0]}: {identify[1]}", *cleaned]
-        return True, cleaned, "", ""
+        return True, cleaned, "", "", urls
 
 
 class ExecutionGate:
@@ -901,9 +928,13 @@ class ExecutionGate:
                         if not isinstance(step, dict):
                             continue
                         step_url = str(step.get("url") or args.get("url") or "")
+                        step_method = str(step.get("method") or "GET").upper()
                         if step_url:
-                            ok_step, step_reason, _parsed = strict_url_allowed(
+                            ok_step, step_reason, step_parsed = strict_url_allowed(
                                 self.scope, step_url)
+                            if (not ok_step and step_parsed is not None
+                                    and self.host_registry.is_approved(step_parsed.host)):
+                                ok_step, step_reason = True, ""
                             if not ok_step:
                                 return GateDecision(
                                     tool, risk, "deny", signals, 1.0,
@@ -912,6 +943,50 @@ class ExecutionGate:
                                     effective, error="out_of_scope",
                                     message=step_reason,
                                     taint_labels=active_taint)
+                            assert step_parsed is not None
+                            step_viol = self.never_list.check_host(step_parsed.host)
+                            if step_viol is not None:
+                                signals.append({"signal": "never_list_violation",
+                                                "weight": 1.0,
+                                                "detail": step_viol.message})
+                                return GateDecision(
+                                    tool, risk, "deny", signals, 1.0,
+                                    "never_list_violation",
+                                    ["avoid never-list hosts in setup_steps"],
+                                    effective, error="never_list_violation",
+                                    message=step_viol.message,
+                                    taint_labels=active_taint)
+                            if self.roe is not None:
+                                step_roe = self.roe.evaluate(
+                                    "http_request",
+                                    {"method": step_method, "url": step_url})
+                                if not step_roe.allowed:
+                                    signals.append({"signal": "roe_denied",
+                                                    "weight": 1.0,
+                                                    "detail": step_roe.reason})
+                                    return GateDecision(
+                                        tool, risk, "deny", signals, 1.0,
+                                        step_roe.reason,
+                                        ["adjust setup_steps to satisfy Rules of Engagement"],
+                                        effective, error="roe_denied",
+                                        message=step_roe.reason,
+                                        taint_labels=active_taint)
+                            if self.policy is not None:
+                                step_ok, step_pol_reason, step_pol_reasons = self.policy.check(
+                                    "http_request",
+                                    {"method": step_method, "url": step_url})
+                                if not step_ok:
+                                    signals.append({"signal": "policy_denied",
+                                                    "weight": 1.0,
+                                                    "detail": step_pol_reason,
+                                                    "reasons": step_pol_reasons})
+                                    return GateDecision(
+                                        tool, risk, "deny", signals, 1.0,
+                                        "policy_denied",
+                                        ["adjust setup_steps to satisfy operator policy"],
+                                        effective, error="policy_denied",
+                                        message=step_pol_reason,
+                                        taint_labels=active_taint)
 
         if tool in {"http_request", "identity_diff", "auth_diff", "http_burst"} \
                 and args.get("tls_impersonate") is not None:
@@ -1027,6 +1102,36 @@ class ExecutionGate:
                      "or http_request for network work"],
                     effective, error="shell_policy_violation", message=result.error,
                     taint_labels=active_taint)
+            for shell_url in result.urls:
+                try:
+                    parsed_shell = parse_strict_url(shell_url)
+                except AmbiguousURLError as exc:
+                    return GateDecision(
+                        tool, risk, "deny", signals, 1.0, f"ambiguous_url: {exc}",
+                        ["use an explicit unambiguous http(s) URL in shell commands"],
+                        effective, error="ambiguous_url", message=str(exc),
+                        taint_labels=active_taint)
+                host_viol = self.never_list.check_host(parsed_shell.host)
+                if host_viol is not None:
+                    signals.append({"signal": "never_list_violation", "weight": 1.0,
+                                    "detail": host_viol.message,
+                                    "kind": host_viol.kind,
+                                    "pattern": host_viol.pattern})
+                    return GateDecision(
+                        tool, risk, "deny", signals, 1.0, "never_list_violation",
+                        ["avoid never-list hosts in shell commands"],
+                        effective, error="never_list_violation",
+                        message=host_viol.message, taint_labels=active_taint)
+                if self.roe is not None:
+                    url_roe = self.roe.evaluate("shell", {"url": shell_url})
+                    if not url_roe.allowed:
+                        signals.append({"signal": "roe_denied", "weight": 1.0,
+                                        "detail": url_roe.reason})
+                        return GateDecision(
+                            tool, risk, "deny", signals, 1.0, url_roe.reason,
+                            ["adjust shell URL to satisfy Rules of Engagement"],
+                            effective, error="roe_denied",
+                            message=url_roe.reason, taint_labels=active_taint)
             effective["command"] = result.command
             signals.extend(result.signals)
         elif tool == "fetch_source":

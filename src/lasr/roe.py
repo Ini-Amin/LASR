@@ -12,7 +12,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
+
+from .url_policy import AmbiguousURLError, parse_strict_url
 
 ROE_SCHEMA_VERSION = 1
 _REQUIRED_FIELDS = (
@@ -74,13 +76,27 @@ def _string_list(data: dict[str, Any], field: str, *, required: bool) -> list[st
 
 
 def _normalize_path(raw_path: str) -> str:
-    decoded = unquote(raw_path or "/")
+    decoded = unquote(raw_path or "/").replace("\\", "/")
     if not decoded.startswith("/"):
         decoded = "/" + decoded
     normalized = posixpath.normpath(decoded)
     if not normalized.startswith("/"):
         normalized = "/" + normalized
     return normalized
+
+
+def _path_variants(raw_path: str) -> tuple[str, ...]:
+    raw = (raw_path or "/").replace("\\", "/")
+    once = unquote(raw).replace("\\", "/")
+    twice = unquote(once).replace("\\", "/")
+    variants: set[str] = set()
+    for form in (raw, once, twice):
+        candidate = form if form.startswith("/") else "/" + form
+        normalized = posixpath.normpath(candidate)
+        if not normalized.startswith("/"):
+            normalized = "/" + normalized
+        variants.add(normalized)
+    return tuple(sorted(variants))
 
 
 def _host_matches(host: str, pattern: str) -> bool:
@@ -164,8 +180,7 @@ class RoE:
             "valid_until": self.valid_until.isoformat(),
         }
 
-    def _path_allowed(self, path: str) -> bool:
-        normalized = _normalize_path(path)
+    def _single_path_allowed(self, normalized: str) -> bool:
         for prefix in self.allowed_path_prefixes:
             base = prefix.rstrip("/") or "/"
             if base == "/":
@@ -173,6 +188,10 @@ class RoE:
             if normalized == base or normalized.startswith(base + "/"):
                 return True
         return False
+
+    def _path_allowed(self, path: str) -> bool:
+        return all(self._single_path_allowed(variant)
+                   for variant in _path_variants(path))
 
     def evaluate(self, tool: str, args: dict[str, Any] | None = None,
                  *, now: datetime | None = None) -> RoEDecision:
@@ -195,8 +214,11 @@ class RoE:
 
         url = str(args.get("url") or "")
         if url:
-            parsed = urlsplit(url)
-            host = (parsed.hostname or "").lower().rstrip(".")
+            try:
+                parsed = parse_strict_url(url)
+            except AmbiguousURLError as exc:
+                return RoEDecision(False, False, f"ambiguous URL: {exc}")
+            host = parsed.host.lower().rstrip(".")
             if not host:
                 return RoEDecision(False, False, f"URL host is missing: {url}")
             if not any(_host_matches(host, pattern)
@@ -214,15 +236,6 @@ class RoE:
                 return RoEDecision(
                     False, False,
                     f"path {path!r} is outside RoE allowed_path_prefixes")
-            if "q" in parsed.query:
-                # Query strings can smuggle alternate routes on some stacks;
-                # evaluate them as part of the path conservatively.
-                from urllib.parse import parse_qsl
-                for _key, value in parse_qsl(parsed.query, keep_blank_values=True):
-                    if value.startswith("/") and not self._path_allowed(value):
-                        return RoEDecision(
-                            False, False,
-                            f"path {value!r} is outside RoE allowed_path_prefixes")
 
         if tool in self.approval_required_tools:
             return RoEDecision(

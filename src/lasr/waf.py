@@ -128,15 +128,20 @@ def _split_set_cookie(value: str) -> list[str]:
     current: list[str] = []
     in_expires = False
     for char in text:
-        current.append(char)
         if char == ";":
             in_expires = False
+            current.append(char)
         elif char == ",":
-            if "expires=" in "".join(current).lower() and not in_expires:
+            tail = "".join(current).lower().rsplit(";", 1)[-1]
+            if "expires=" in tail and not in_expires:
                 in_expires = True
+                current.append(char)
                 continue
             pieces.append("".join(current).strip())
             current = []
+            in_expires = False
+        else:
+            current.append(char)
     if current and "".join(current).strip():
         pieces.append("".join(current).strip())
     return [piece for piece in pieces if piece]

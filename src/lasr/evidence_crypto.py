@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+from functools import lru_cache
 import hashlib
 import hmac
 import os
 
 MAGIC = b"LASR-ENC1"
 MAGIC_V2 = b"LASR-ENC2"
+MAGIC_V3 = b"LASR-ENC3"
 SALT_BYTES = 16
 NONCE_BYTES = 16
 TAG_BYTES = 32
@@ -45,12 +47,37 @@ def _legacy_subkeys(key: str | bytes) -> tuple[bytes, bytes]:
     return enc_key, mac_key
 
 
-def _derive_subkeys(key: str | bytes, salt: bytes) -> tuple[bytes, bytes]:
-    raw = _key_bytes(key)
+@lru_cache(maxsize=256)
+def _derive_subkeys_cached(raw: bytes, salt: bytes) -> tuple[bytes, bytes]:
     material = hashlib.scrypt(
         raw, salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P,
         maxmem=SCRYPT_MAXMEM, dklen=64)
     return material[:32], material[32:]
+
+
+def _derive_subkeys(key: str | bytes, salt: bytes) -> tuple[bytes, bytes]:
+    return _derive_subkeys_cached(_key_bytes(key), bytes(salt))
+
+
+def derive_master_key(key: str | bytes, db_salt: bytes) -> bytes:
+    """Derive a per-database scrypt master key once per store open."""
+    raw = _key_bytes(key)
+    salt = bytes(db_salt)
+    if len(salt) < SALT_BYTES:
+        raise ValueError("database salt must be at least 16 bytes")
+    return hashlib.scrypt(
+        raw, salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P,
+        maxmem=SCRYPT_MAXMEM, dklen=32)
+
+
+def _subkeys_from_master(master_key: bytes, salt: bytes) -> tuple[bytes, bytes]:
+    if not isinstance(master_key, (bytes, bytearray, memoryview)) \
+            or len(master_key) < 32:
+        raise ValueError("master_key must be at least 32 bytes")
+    key = bytes(master_key)
+    enc_key = hmac.new(key, b"lasr-v3-enc\x00" + salt, hashlib.sha256).digest()
+    mac_key = hmac.new(key, b"lasr-v3-mac\x00" + salt, hashlib.sha256).digest()
+    return enc_key, mac_key
 
 
 def _keystream(enc_key: bytes, nonce: bytes, length: int) -> bytes:
@@ -92,17 +119,69 @@ def event_payload_aad(event_id: str, event_type: str,
     return (f"event_id={event_id}\x00event_type={event_type}"
             f"\x00created_at={created_at}").encode("utf-8")
 
+def encrypt_with_master_key(plaintext: bytes, master_key: bytes, *,
+                            aad: bytes = b"") -> bytes:
+    """Encrypt with a per-DB scrypt master key and per-record HKDF salt."""
+    if not isinstance(plaintext, (bytes, bytearray, memoryview)):
+        raise TypeError("evidence plaintext must be bytes")
+    if not isinstance(aad, (bytes, bytearray, memoryview)):
+        raise TypeError("evidence aad must be bytes")
+    data = bytes(plaintext)
+    aad_bytes = bytes(aad)
+    salt = os.urandom(SALT_BYTES)
+    nonce = os.urandom(NONCE_BYTES)
+    enc_key, mac_key = _subkeys_from_master(master_key, salt)
+    stream = _keystream(enc_key, nonce, len(data))
+    ciphertext = _xor_bytes(data, stream)
+    tag = hmac.new(
+        mac_key, _tag_material(MAGIC_V3, salt, nonce, aad_bytes, ciphertext),
+        hashlib.sha256).digest()
+    return MAGIC_V3 + salt + nonce + ciphertext + tag
+
+
+def decrypt_with_master_key(envelope: bytes, master_key: bytes, *,
+                            aad: bytes = b"") -> bytes:
+    if not isinstance(envelope, (bytes, bytearray, memoryview)):
+        raise EvidenceDecryptionError("evidence envelope must be bytes")
+    if not isinstance(aad, (bytes, bytearray, memoryview)):
+        raise TypeError("evidence aad must be bytes")
+    data = bytes(envelope)
+    aad_bytes = bytes(aad)
+    header = len(MAGIC_V3) + SALT_BYTES + NONCE_BYTES
+    if not data.startswith(MAGIC_V3) or len(data) < header + TAG_BYTES:
+        raise EvidenceDecryptionError("evidence envelope is truncated or invalid")
+    salt = data[len(MAGIC_V3):len(MAGIC_V3) + SALT_BYTES]
+    nonce = data[len(MAGIC_V3) + SALT_BYTES:header]
+    ciphertext = data[header:-TAG_BYTES]
+    tag = data[-TAG_BYTES:]
+    enc_key, mac_key = _subkeys_from_master(master_key, salt)
+    expected = hmac.new(
+        mac_key, _tag_material(MAGIC_V3, salt, nonce, aad_bytes, ciphertext),
+        hashlib.sha256).digest()
+    if not hmac.compare_digest(tag, expected):
+        raise EvidenceDecryptionError(
+            "evidence authentication failed (wrong key or tampered data)")
+    stream = _keystream(enc_key, nonce, len(ciphertext))
+    return _xor_bytes(ciphertext, stream)
+
+
 def encrypt_event_payload(payload_json: str, key: str | bytes, *,
                           event_id: str, event_type: str,
-                          created_at: str) -> str:
+                          created_at: str,
+                          master_key: bytes | None = None) -> str:
     """Encrypt a canonical event payload JSON string into base64 ASCII text."""
     aad = event_payload_aad(event_id, event_type, created_at)
-    envelope = encrypt_evidence(payload_json.encode("utf-8"), key, aad=aad)
+    raw_bytes = payload_json.encode("utf-8")
+    if master_key is not None:
+        envelope = encrypt_with_master_key(raw_bytes, master_key, aad=aad)
+    else:
+        envelope = encrypt_evidence(raw_bytes, key, aad=aad)
     return base64.b64encode(envelope).decode("ascii")
 
 def decrypt_event_payload(stored: str | bytes, key: str | bytes, *,
                           event_id: str, event_type: str,
-                          created_at: str) -> str:
+                          created_at: str,
+                          master_key: bytes | None = None) -> str:
     """Decrypt an event payload envelope stored as base64 ASCII text."""
     aad = event_payload_aad(event_id, event_type, created_at)
     try:
@@ -111,7 +190,13 @@ def decrypt_event_payload(stored: str | bytes, key: str | bytes, *,
         else:
             raw = str(stored).encode("ascii")
         envelope = base64.b64decode(raw, validate=True)
-        plaintext = decrypt_evidence(envelope, key, aad=aad)
+        if envelope.startswith(MAGIC_V3):
+            if master_key is None:
+                raise EvidenceDecryptionError(
+                    "encrypted event payload requires a derived master key")
+            plaintext = decrypt_with_master_key(envelope, master_key, aad=aad)
+        else:
+            plaintext = decrypt_evidence(envelope, key, aad=aad)
         return plaintext.decode("utf-8")
     except (EvidenceDecryptionError, ValueError, TypeError,
             binascii.Error, UnicodeDecodeError) as exc:
@@ -124,7 +209,9 @@ def is_encrypted_evidence(content: bytes | bytearray | memoryview | None) -> boo
     if not isinstance(content, (bytes, bytearray, memoryview)):
         return False
     data = bytes(content)
-    return data.startswith(MAGIC_V2) or data.startswith(MAGIC)
+    return (data.startswith(MAGIC_V3)
+            or data.startswith(MAGIC_V2)
+            or data.startswith(MAGIC))
 
 
 def encrypt_evidence(plaintext: bytes, key: str | bytes, *,

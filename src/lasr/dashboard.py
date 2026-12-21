@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import tempfile
 import threading
@@ -42,6 +43,10 @@ from .store import EventStore
 
 STEER_COMMANDS = ("message", "pause", "resume", "stop")
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SAFE_EVIDENCE_IMAGE_TYPES = frozenset({
+    "image/png", "image/jpeg", "image/webp", "image/gif",
+})
 SAFETY_DEMO_KEYS = ("status", "rounds", "llm_calls", "tool_calls",
                     "blackboard", "lab_requests", "offline", "elapsed_seconds")
 WORKSPACE_ASSETS = {
@@ -95,6 +100,14 @@ def _atomic_write(path: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _validate_request_id(request_id: Any) -> str:
+    value = str(request_id or "").strip()
+    if not value or not REQUEST_ID_RE.fullmatch(value):
+        raise ValueError(
+            "request_id must be 1-64 characters of letters, digits, '_' or '-'")
+    return value
+
+
 class ApprovalQueue:
     """File-based approval queue shared by the gate, dashboard, and CLI."""
 
@@ -108,14 +121,20 @@ class ApprovalQueue:
         _ensure_dir(self.decisions_dir)
 
     def request(self, payload: dict[str, Any]) -> dict[str, Any]:
-        request_id = str(payload.get("request_id") or uuid.uuid4().hex[:12])
+        raw_id = payload.get("request_id")
+        request_id = (_validate_request_id(raw_id) if raw_id is not None
+                      else uuid.uuid4().hex[:12])
         record = {"request_id": request_id, "created_at": time.time(),
                   **{k: v for k, v in payload.items() if k != "request_id"}}
         _atomic_write(self.pending_dir / f"{request_id}.json", record)
         return record
 
     def decision(self, request_id: str) -> dict[str, Any] | None:
-        path = self.decisions_dir / f"{request_id}.json"
+        try:
+            safe_id = _validate_request_id(request_id)
+        except ValueError:
+            return None
+        path = self.decisions_dir / f"{safe_id}.json"
         if not path.is_file():
             return None
         try:
@@ -125,19 +144,17 @@ class ApprovalQueue:
 
     def decide(self, request_id: str, approved: bool, *,
                reason: str = "", by: str = "operator") -> dict[str, Any]:
-        request_id = str(request_id or "").strip()
-        if not request_id:
-            raise ValueError("request_id is required")
-        existing = self.decision(request_id)
+        safe_id = _validate_request_id(request_id)
+        existing = self.decision(safe_id)
         if existing is not None:
             return existing
-        pending_path = self.pending_dir / f"{request_id}.json"
+        pending_path = self.pending_dir / f"{safe_id}.json"
         if not pending_path.is_file():
-            raise KeyError(f"unknown approval request: {request_id}")
-        record = {"request_id": request_id, "approved": bool(approved),
+            raise KeyError(f"unknown approval request: {safe_id}")
+        record = {"request_id": safe_id, "approved": bool(approved),
                   "reason": str(reason or ""), "by": str(by or "operator"),
                   "decided_at": time.time()}
-        _atomic_write(self.decisions_dir / f"{request_id}.json", record)
+        _atomic_write(self.decisions_dir / f"{safe_id}.json", record)
         return record
 
     def pending(self) -> list[dict[str, Any]]:
@@ -171,7 +188,11 @@ class ApprovalQueue:
             time.sleep(min(max(0.01, poll), remaining))
 
     def cancel(self, request_id: str) -> None:
-        path = self.pending_dir / f"{request_id}.json"
+        try:
+            safe_id = _validate_request_id(request_id)
+        except ValueError:
+            return
+        path = self.pending_dir / f"{safe_id}.json"
         try:
             path.unlink()
         except OSError:
@@ -930,6 +951,7 @@ class DashboardServer:
         self.evidence_key = evidence_key
         self.actions = DashboardActions(
             self.db_path, evidence_key=evidence_key,
+            control_dir=self.control.dir,
             provider_factory=provider_factory, timeout=action_timeout)
         self.poll_interval = max(0.05, float(poll_interval))
         self._stop = threading.Event()
@@ -1054,23 +1076,45 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *args: Any) -> None:
         pass
 
-    def _check_origin(self) -> bool:
+    def _same_dashboard_origin(self, raw_url: str) -> bool:
+        try:
+            parsed = urlsplit(raw_url)
+            port = parsed.port
+        except ValueError:
+            return False
+        if parsed.scheme != "http" or not _is_loopback_hostname(parsed.hostname):
+            return False
+        effective_port = port if port is not None else 80
+        return effective_port == self.dashboard.port
+
+    def _check_origin(self, *, mutating: bool = False) -> bool:
         host_header = self.headers.get("Host", "")
         try:
-            hostname = urlsplit("//" + host_header).hostname
+            parsed_host = urlsplit("//" + host_header)
+            hostname = parsed_host.hostname
+            host_port = parsed_host.port
         except ValueError:
             hostname = None
+            host_port = None
         if not _is_loopback_hostname(hostname):
             self._send_json(403, {"error": "loopback Host header required"})
             return False
+        if host_port is not None and host_port != self.dashboard.port:
+            self._send_json(403, {"error": "dashboard Host port mismatch"})
+            return False
         origin = self.headers.get("Origin")
         if origin:
-            try:
-                parsed = urlsplit(origin)
-            except ValueError:
-                parsed = None
-            if parsed is None or not _is_loopback_hostname(parsed.hostname):
+            if not self._same_dashboard_origin(origin):
                 self._send_json(403, {"error": "loopback Origin required"})
+                return False
+        if mutating:
+            fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if fetch_site in {"cross-site", "same-site"}:
+                self._send_json(403, {"error": "cross-site request blocked"})
+                return False
+            referer = self.headers.get("Referer")
+            if not origin and referer and not self._same_dashboard_origin(referer):
+                self._send_json(403, {"error": "same-origin loopback Referer required"})
                 return False
         return True
 
@@ -1101,6 +1145,12 @@ class _Handler(BaseHTTPRequestHandler):
                          {"Content-Security-Policy": csp})
 
     def _read_json(self) -> dict[str, Any] | None:
+        raw_content_type = (self.headers.get("Content-Type") or "").strip()
+        if raw_content_type:
+            media_type = raw_content_type.split(";", 1)[0].strip().lower()
+            if media_type != "application/json":
+                self._send_json(415, {"error": "Content-Type must be application/json"})
+                return None
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -1297,10 +1347,14 @@ class _Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send_json(500, {"error": "unexpected server error"})
                 return
-            if not media_type.startswith("image/"):
-                self._send_json(415, {"error": "evidence is not an image"})
+            base_type = media_type.split(";", 1)[0].strip().lower()
+            if base_type not in SAFE_EVIDENCE_IMAGE_TYPES:
+                self._send_json(415, {"error": "evidence is not a supported raster image"})
                 return
-            self._send_bytes(200, content, media_type)
+            self._send_bytes(
+                200, content, base_type,
+                {"Content-Security-Policy": "default-src 'none'; sandbox",
+                 "Content-Disposition": "inline"})
         elif path == "/api/sessions":
             params = parse_qs(urlsplit(self.path).query)
             query = (params.get("q") or params.get("query") or [""])[0]
@@ -1331,7 +1385,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if not self._check_origin():
+        if not self._check_origin(mutating=True):
             return
         path = urlsplit(self.path).path
         payload = self._read_json()
@@ -1349,7 +1403,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"queued": True, "command": record})
             return
         if path == "/api/approvals" or path.startswith("/api/approvals/"):
-            request_id = (path.split("/api/approvals/", 1)[1]
+            request_id = (unquote(path.split("/api/approvals/", 1)[1])
                           if path.startswith("/api/approvals/") else "")
             request_id = request_id or str(payload.get("request_id") or "")
             if "approved" not in payload:
@@ -1381,7 +1435,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def do_PUT(self) -> None:  # noqa: N802
-        if not self._check_origin():
+        if not self._check_origin(mutating=True):
             return
         path = urlsplit(self.path).path
         payload = self._read_json()
@@ -1392,7 +1446,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(404, {"error": "not found"})
 
     def do_DELETE(self) -> None:  # noqa: N802
-        if not self._check_origin():
+        if not self._check_origin(mutating=True):
             return
         path = urlsplit(self.path).path
         if self._handle_settings_delete(path):

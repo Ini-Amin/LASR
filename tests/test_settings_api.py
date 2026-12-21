@@ -795,13 +795,20 @@ def test_put_delete_origin_enforcement_and_error_mapping(tmp_path, monkeypatch):
         status, body = _request(
             url + "/api/connections/spare", method="PUT",
             payload={"base_url": "http://127.0.0.1:9998/v1"},
-            headers={"Origin": "http://127.0.0.1:8787"})
+            headers={"Origin": f"http://127.0.0.1:{server.port + 1}"})
+        assert status == 403 and body["error"] == "loopback Origin required"
+        assert providers_path.read_bytes() == before
+
+        status, body = _request(
+            url + "/api/connections/spare", method="PUT",
+            payload={"base_url": "http://127.0.0.1:9998/v1"},
+            headers={"Origin": url})
         assert status == 200
         assert body["connection"]["base_url"] == "http://127.0.0.1:9998/v1"
 
         status, body = _request(
             url + "/api/connections/spare", method="PUT",
-            raw_body=b"{", headers={"Origin": "http://127.0.0.1:8787"})
+            raw_body=b"{", headers={"Origin": url})
         assert status == 400 and body["error"] == "invalid JSON body"
 
         status, body = _request(
@@ -810,7 +817,7 @@ def test_put_delete_origin_enforcement_and_error_mapping(tmp_path, monkeypatch):
         assert status == 403 and body["error"] == "loopback Origin required"
         status, body = _request(
             url + "/api/connections/spare", method="DELETE",
-            headers={"Origin": "http://localhost:8787"})
+            headers={"Origin": f"http://localhost:{server.port}"})
         assert status == 200 and body["ok"] is True
         status, body = _request(url + "/api/connections/spare",
                                 method="DELETE")
