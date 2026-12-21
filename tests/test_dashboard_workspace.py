@@ -5,7 +5,12 @@ import urllib.request
 import pytest
 
 from lasr.dashboard import DashboardServer, build_snapshot
-from lasr.dashboard_view import ACTIVITY_LIMIT, agent_catalog, project_workspace
+from lasr.dashboard_view import (
+    ACTIVITY_LIMIT,
+    SESSION_LIMIT,
+    agent_catalog,
+    project_workspace,
+)
 from lasr.skills import SpecialistRegistry
 from lasr.store import EventStore
 from dashboard_fixtures import seed_review, seed_workspace
@@ -277,6 +282,63 @@ def test_workspace_routes_assets_csp_and_session_selection(tmp_path):
         assert exc.value.code == 404
         assert server.control.steering.pending() == []
         assert server.control.approvals.pending() == []
+    finally:
+        server.close()
+
+
+def test_session_search_endpoint_pages_all_sessions_and_redacts(tmp_path):
+    path = tmp_path / "sessions.db"
+    store = EventStore(path)
+    total = SESSION_LIMIT + 6
+    try:
+        for index in range(total):
+            store.append(
+                "hunt.started",
+                {
+                    "run_id": f"hist-{index:03d}",
+                    "goal": f"Historical review {index} password=secret-{index}",
+                },
+            )
+            if index:
+                store.append(
+                    "hunt.summary",
+                    {"run_id": f"hist-{index:03d}", "status": "finished"},
+                )
+    finally:
+        store.close()
+    server = DashboardServer(path, port=0).start()
+    try:
+        with urllib.request.urlopen(server.base_url + "/api/sessions") as response:
+            first = json.load(response)
+        assert first["page"] == 1 and first["size"] == 5
+        assert first["pages"] == (total + 4) // 5
+        assert first["sessions_total"] == total and first["total"] == total
+        assert len(first["sessions"]) == 5
+        assert first["sessions"][0]["id"] == f"hist-{total - 1:03d}"
+        assert "[REDACTED]" in first["sessions"][0]["title"]
+        assert "secret-" not in json.dumps(first)
+
+        with urllib.request.urlopen(
+            server.base_url + "/api/sessions?q=hist-000&page=1&size=20"
+        ) as response:
+            ancient = json.load(response)
+        assert ancient["total"] == 1
+        assert ancient["sessions"][0]["id"] == "hist-000"
+        assert ancient["sessions"][0]["status"] == "recorded"
+
+        with urllib.request.urlopen(
+            server.base_url + "/api/sessions?query=Historical&page=3&size=20"
+        ) as response:
+            paged = json.load(response)
+        assert paged["page"] == 3
+        assert paged["start"] == 40
+        assert len(paged["sessions"]) == 20
+
+        with urllib.request.urlopen(
+            server.base_url + "/api/sessions?page=0&size=9999"
+        ) as response:
+            clamped = json.load(response)
+        assert clamped["page"] == 1 and clamped["size"] == 50
     finally:
         server.close()
 

@@ -379,32 +379,46 @@
 .auto-queue {
   display: grid;
   gap: 10px;
+  min-width: 0;
 }
 .auto-task {
   border-radius: 14px;
   overflow: hidden;
+  min-width: 0;
 }
 .auto-task-top {
   padding: 13px 15px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 .auto-task-top .mascot {
   width: 36px;
   height: 36px;
+  flex-shrink: 0;
 }
 .auto-task-top > div:nth-child(2) {
   min-width: 0;
-  flex: 1;
+  flex: 1 1 160px;
+  max-width: 100%;
 }
 .auto-task-top strong {
   display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   font-size: 13px;
 }
 .auto-task-top > div:nth-child(2) span {
   display: block;
   margin-top: 2px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   color: #adbec8;
   font-size: var(--label-size);
 }
@@ -414,19 +428,32 @@
   padding: 6px 8px;
   color: #b8d4d7;
   font-size: var(--label-size);
+  flex-shrink: 0;
 }
 .auto-task-detail {
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
   align-items: center;
   gap: 12px;
   padding: 12px 15px;
   border-top: 1px solid var(--line);
   background: #0617202a;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .auto-kv {
   display: grid;
   gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.auto-kv span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .auto-kv span:first-child {
   color: #adc4cd;
@@ -455,6 +482,7 @@
   display: grid;
   border-radius: 17px;
   overflow: hidden;
+  min-width: 0;
 }
 .auto-checkpoint {
   display: grid;
@@ -462,6 +490,12 @@
   gap: 11px;
   padding: 15px 19px;
   border-bottom: 1px solid var(--line);
+  min-width: 0;
+  max-width: 100%;
+}
+.auto-checkpoint > div {
+  min-width: 0;
+  max-width: 100%;
 }
 .auto-checkpoint:last-child {
   border-bottom: 0;
@@ -487,13 +521,34 @@
   color: #deebee;
   font-size: 13px;
   line-height: 1.55;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .auto-checkpoint-meta {
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+  max-width: 100%;
+}
+.auto-checkpoint-meta > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .auto-checkpoint-meta > span:last-child {
   color: #a9c0c9;
   font-size: var(--label-size);
+  text-align: right;
+}
+.auto-checkpoint .auto-link {
+  max-width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 880px) {
   #open-autonomous {
@@ -614,17 +669,26 @@
     flex-wrap: wrap;
     gap: 8px;
   }
+  .auto-task-top > div:nth-child(2) {
+    flex: 1 1 120px;
+  }
   .auto-task-top .auto-pill {
     margin-left: 46px;
   }
   .auto-task-detail {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .auto-task-detail .auto-link,
   .auto-task-detail .auto-note {
     grid-column: 1 / -1;
+    min-width: 0;
+    max-width: 100%;
   }
   .auto-checkpoint {
     padding: 13px;
+    gap: 9px;
+  }
+  .auto-checkpoint-meta {
+    align-items: flex-start;
   }
 }

@@ -60,6 +60,30 @@ pre{background:#faf9f5;padding:18px;border-top:2px solid var(--ink);white-space:
 const $ = id => document.getElementById(id);
 const maxBytes = 4 * 1024 * 1024;
 let generation = 0;
+/* report validation:start */
+const REPORT_FIELDS=["artifact_type","content","source_sha256","output_sha256","redactions_applied","finalized_at"];
+const MAX_JSON_DEPTH=66;
+const MAX_FINALIZED_AT=80;
+function strictJson(text){
+ let v;try{v=JSON.parse(text)}catch{throw Error("Unable to read this JSON file.")}
+ // JSON.parse accepts repeated keys. Track keys in each object before trusting the result.
+ const stack=[];for(const m of text.matchAll(/"(?:\\.|[^"\\])*"\s*:?|[{}\[\]]/g)){
+  const t=m[0];if(t==="{"||t==="["){stack.push(new Set());if(stack.length>MAX_JSON_DEPTH)throw Error("Too many nested levels.")}
+  else if(t==="}"||t==="]")stack.pop();
+  else if(t.endsWith(":")){const k=JSON.parse(t.slice(0,-1)),keys=stack.at(-1);if(keys.has(k))throw Error("Duplicate JSON key.");keys.add(k)}
+ }
+ return v;
+}
+function validFinalizedReport(v){
+ return !!(v&&typeof v==="object"&&!Array.isArray(v)&&
+  Object.keys(v).length===REPORT_FIELDS.length&&REPORT_FIELDS.every(k=>Object.hasOwn(v,k))&&
+  Object.hasOwn(v,"content")&&
+  ["report_draft","completed_task"].includes(v.artifact_type)&&
+  [v.source_sha256,v.output_sha256].every(h=>typeof h==="string"&&/^[0-9a-f]{64}$/.test(h))&&
+  Number.isSafeInteger(v.redactions_applied)&&v.redactions_applied>=0&&
+  typeof v.finalized_at==="string"&&v.finalized_at.length>0&&v.finalized_at.length<MAX_FINALIZED_AT);
+}
+/* report validation:end */
 function reset(message, error=false) {
   $("result").hidden = true;
   $("empty").hidden = false;
@@ -84,16 +108,8 @@ $("file").addEventListener("change", async () => {
     const raw = await file.arrayBuffer();
     if (version !== generation) return;
     if (raw.byteLength > maxBytes) throw Error("File exceeds the 4 MiB limit.");
-    const v = JSON.parse(new TextDecoder("utf-8", {fatal:true}).decode(raw));
-    const fields = ["artifact_type","content","source_sha256","output_sha256","redactions_applied","finalized_at"];
-    const isDigest = s => typeof s === "string" && /^[0-9a-f]{64}$/.test(s);
-    if (!v || typeof v !== "object" || Array.isArray(v) ||
-        Object.keys(v).length !== fields.length ||
-        !fields.every(k => Object.hasOwn(v,k)) ||
-        !["report_draft","completed_task"].includes(v.artifact_type) ||
-        !isDigest(v.source_sha256) || !isDigest(v.output_sha256) ||
-        !Number.isSafeInteger(v.redactions_applied) || v.redactions_applied < 0 ||
-        typeof v.finalized_at !== "string") {
+    const v = strictJson(new TextDecoder("utf-8", {fatal:true}).decode(raw));
+    if (!validFinalizedReport(v)) {
       throw Error("Not a recognized finalized report.");
     }
     const content = JSON.stringify(v.content, null, 2);

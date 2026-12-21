@@ -605,11 +605,20 @@ kbd {
 }
 .entry-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 9px;
   font-size: var(--label-size);
   min-width: 0;
+  max-width: 100%;
   margin-bottom: 9px;
+}
+.entry-meta strong,
+.entry-meta .role {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .entry-meta strong {
   font-size: 12px;
@@ -623,6 +632,7 @@ kbd {
   margin-left: auto;
   font-size: var(--label-size);
   color: var(--faint);
+  flex-shrink: 0;
 }
 .message-text {
   white-space: pre-wrap;
@@ -659,6 +669,16 @@ kbd {
   font-size: 12px;
   color: #c9d6dd;
   list-style: none;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.task-group summary > span:not(.mascot):not(.tag) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .task-group summary .icon {
   width: 14px;
@@ -667,6 +687,7 @@ kbd {
   content: "⌄";
   margin-left: auto;
   color: #8e9faa;
+  flex-shrink: 0;
 }
 .task-group[open] summary:after {
   content: "⌃";
@@ -674,6 +695,10 @@ kbd {
 .task-group summary .mascot {
   width: 24px;
   height: 24px;
+  flex-shrink: 0;
+}
+.task-group summary .tag {
+  flex-shrink: 0;
 }
 .task-group-body {
   padding: 0 14px 7px;
@@ -694,26 +719,40 @@ kbd {
   gap: 10px;
   padding: 13px;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   text-align: left;
   border: 1px solid #b6c9d41a;
   background: #b6c9d40a;
   border-radius: var(--radius-card);
+  overflow-wrap: anywhere;
 }
 .event-card > div {
   flex: 1;
   min-width: 0;
+  max-width: 100%;
 }
 .event-card strong {
   font-size: 12px;
   display: block;
   font-weight: 500;
   line-height: 1.5;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .event-card small {
   display: block;
   font-size: var(--label-size);
   color: var(--faint);
   margin-top: 4px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .event-kind {
   display: none;
@@ -721,9 +760,11 @@ kbd {
 .event-card .icon {
   width: 14px;
   color: #9fc9c5;
+  flex-shrink: 0;
 }
 .event-card .tag {
   align-self: center;
+  flex-shrink: 0;
 }
 .no-click {
   cursor: default;
@@ -757,10 +798,17 @@ kbd {
   border-radius: 7px;
   font-size: var(--label-size);
   padding: 5px 8px;
+  max-width: 100%;
+  min-width: 0;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .source-chip .icon {
   width: 11px;
   height: 11px;
+  flex-shrink: 0;
 }
 .conversation-break {
   display: flex;
@@ -1246,8 +1294,13 @@ kbd {
   border-radius: 14px;
   background:
     radial-gradient(ellipse at center, #79a7b016, transparent), #11232d45;
-  overflow: hidden;
-  touch-action: pan-y;
+  overflow: visible;
+  touch-action: none;
+  cursor: grab;
+  max-width: 100%;
+}
+.graph-canvas:active {
+  cursor: grabbing;
 }
 .graph-canvas .graph-label {
   fill: #d0e1e8;
@@ -1271,15 +1324,25 @@ kbd {
 }
 .graph-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: var(--label-size);
   color: #9eb5c2;
   margin: 9px 0;
+  min-width: 0;
+  max-width: 100%;
+}
+.graph-toolbar > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .graph-toolbar .icon-button {
   width: 26px;
   height: 26px;
+  flex-shrink: 0;
 }
 .graph-legend {
   display: flex;
@@ -1339,36 +1402,55 @@ kbd {
 .finding-row {
   display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   text-align: left;
   border: 1px solid var(--line);
   border-radius: 14px;
   background: #bdd8df09;
   padding: 17px;
   margin-bottom: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .finding-row.active {
   border-color: #b8dbd666;
 }
 .finding-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-bottom: 10px;
+  min-width: 0;
+  max-width: 100%;
 }
 .finding-meta small {
   margin-left: auto;
   font-size: var(--label-size);
   color: #b0c5ce;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .finding-row h3 {
   font-size: var(--body-size);
   font-weight: 500;
   line-height: 1.5;
   margin: 8px 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .finding-row p {
   font-size: var(--label-size);
   color: #a7bcc6;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .table-scroll {
   overflow: auto;
@@ -1600,6 +1682,9 @@ dialog::backdrop {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .directory-card {
   text-align: left;
@@ -1609,6 +1694,18 @@ dialog::backdrop {
   background: #c5e1ef08;
   position: relative;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+#team-dialog {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.directory-card > * {
+  min-width: 0;
+  max-width: 100%;
 }
 .directory-card > .mascot {
   width: 68px;
@@ -1622,6 +1719,10 @@ dialog::backdrop {
   font-size: 13px;
   font-weight: 500;
   margin-bottom: 7px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .directory-card small {
   display: block;
@@ -1630,6 +1731,7 @@ dialog::backdrop {
   color: #afc6d1;
   line-height: 1.5;
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .directory-card small + small {
   color: #879fae;
@@ -1964,7 +2066,7 @@ dialog::backdrop {
     font-size: var(--label-size);
   }
   .graph-canvas {
-    height: 290px;
+    height: clamp(190px, 38dvh, 290px);
   }
   .chat-question {
     font-size: 12px;

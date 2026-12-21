@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { answerReport } from "../src/lasr/dashboard_assets/report-lookup.mjs";
-import { graphPositions } from "../src/lasr/dashboard_assets/workspace-graph.mjs";
+import {
+  graphPositions,
+  graphViewBox,
+} from "../src/lasr/dashboard_assets/workspace-graph.mjs";
 import {
   parsePack,
   readPack,
@@ -296,4 +299,21 @@ test("large files are rejected before reading and parse errors omit file content
     readPack({ size: 10, text: () => "private" }, data),
     /^Error: Could not read this file as JSON\.$/,
   );
+});
+
+test("graph viewBox keeps zoom centered and pan inside graph bounds", () => {
+  const fit = graphViewBox(520, 1782, 1, { x: 0, y: 0 });
+  assert.deepEqual(fit, { x: 0, y: 0, width: 520, height: 1782, zoom: 1 });
+  const zoomed = graphViewBox(520, 1782, 1.8, { x: 115.5, y: 396 });
+  assert.equal(zoomed.width, 520 / 1.8);
+  assert.equal(zoomed.height, 1782 / 1.8);
+  assert.equal(zoomed.x, 115.5);
+  assert.equal(zoomed.y, 396);
+  const clamped = graphViewBox(520, 1782, 1.8, { x: 9999, y: -50 });
+  assert.equal(clamped.x, 520 - 520 / 1.8);
+  assert.equal(clamped.y, 0);
+  const out = graphViewBox(520, 1782, 0.6, { x: 99, y: 99 });
+  assert.equal(out.x, 0);
+  assert.equal(out.y, 0);
+  assert.ok(out.width > 520);
 });

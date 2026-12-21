@@ -64,8 +64,9 @@ export function createAutonomous({
       el("h4", { text: title }),
       ...children,
     );
-  const action = (text, onClick) => {
+  const action = (text, onClick, focus = "") => {
     const node = button(text, onClick, "auto-link");
+    if (focus) node.dataset.focus = focus;
     node.append(icon("chevron"));
     return node;
   };
@@ -299,6 +300,15 @@ export function createAutonomous({
             ...tasks.map((task) => {
               const agent = agentFor(task.agent_id);
               const open = selectedTask?.id === task.id;
+              const details = button(
+                open ? "Hide" : "Details",
+                () => {
+                  selected = open ? "" : task.id;
+                  render();
+                },
+                "auto-details",
+              );
+              details.dataset.focus = `auto-details-${task.id}`;
               const item = el(
                 "article",
                 { class: "auto-task " + (open ? "open" : "") },
@@ -311,14 +321,7 @@ export function createAutonomous({
                     label(agent.name + " · " + agent.title),
                   ),
                   pill(statusText(task.status), statusTone(task.status)),
-                  button(
-                    open ? "Hide" : "Details",
-                    () => {
-                      selected = open ? "" : task.id;
-                      render();
-                    },
-                    "auto-details",
-                  ),
+                  details,
                 ),
               );
               if (open) {
@@ -339,8 +342,10 @@ export function createAutonomous({
                       label(count(related.length)),
                     ),
                     related.length
-                      ? action("Open latest activity", () =>
-                          openRecord(String(related.at(-1).seq)),
+                      ? action(
+                          "Open latest activity",
+                          () => openRecord(String(related.at(-1).seq)),
+                          `auto-open-activity-${task.id}`,
                         )
                       : note("No activity record is in the loaded window."),
                   ),
@@ -366,7 +371,10 @@ export function createAutonomous({
         label(count(items.length) + " checkpoints in the loaded activity"),
         el(
           "select",
-          { "aria-label": "Filter checkpoints" },
+          {
+            "aria-label": "Filter checkpoints",
+            "data-focus": "auto-checkpoint-filter",
+          },
           ...[
             ["", "All checkpoints"],
             ["task", "Task updates"],
@@ -411,7 +419,11 @@ export function createAutonomous({
           ),
     ];
   }
-  function render() {
+  function render({ resetScroll = false } = {}) {
+    const active = document.activeElement;
+    const focused =
+      active && content.contains(active) ? active.dataset.focus || "" : "";
+    const scrollTop = content.scrollTop;
     for (const node of nav.children)
       node.setAttribute("aria-pressed", String(node.dataset.page === page));
     const title = pages[page][0];
@@ -450,7 +462,13 @@ export function createAutonomous({
       }
       filter.focus({ preventScroll: true });
     });
-    content.scrollTop = 0;
+    content.scrollTop = resetScroll ? 0 : scrollTop;
+    if (focused) {
+      const target = [...content.querySelectorAll("[data-focus]")].find(
+        (node) => node.dataset.focus === focused,
+      );
+      target?.focus({ preventScroll: true });
+    }
   }
   for (const [id, [name, glyph]] of Object.entries(pages)) {
     const node = button(
@@ -458,13 +476,14 @@ export function createAutonomous({
       () => {
         page = id;
         selected = "";
-        render();
+        render({ resetScroll: true });
         content.focus({ preventScroll: true });
       },
       "auto-nav",
     );
     node.prepend(icon(glyph));
     node.dataset.page = id;
+    node.dataset.focus = `auto-nav-${id}`;
     nav.append(node);
   }
   function open(session, next = "map") {
@@ -474,7 +493,7 @@ export function createAutonomous({
     selected = "";
     document.getElementById("autonomous-session").textContent =
       session.title || session.goal || session.run_id;
-    render();
+    render({ resetScroll: true });
     openDialog("autonomous-dialog");
   }
   function sync(session) {

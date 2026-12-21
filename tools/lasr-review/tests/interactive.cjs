@@ -28,15 +28,33 @@ async function exercise(sample, report) {
     $('#search').value='REV-003';
     $('#search').dispatchEvent(new Event('input',{bubbles:true}));
     check(document.querySelectorAll('tbody tr').length===1,'search');
-    click('tbody button');
+    const rowButton=document.querySelector('tbody button');
+    rowButton.focus();
+    rowButton.click();
     check($('#detail').open && $('#detailtitle').textContent==='REV-003','detail');
+    check(document.activeElement===$('#detail [data-focus="detail:close"]'),'dialog focus');
     click('[data-action=close]');
+    check(document.activeElement===rowButton,'dialog focus restore');
     click('[data-page=overview]');
-    document.querySelector('.pt').dispatchEvent(new MouseEvent('click',{bubbles:true}));
+    const point=document.querySelector('.pt');
+    point.focus();
+    point.dispatchEvent(new MouseEvent('click',{bubbles:true}));
     check($('#detail').open || !!$('#inspector [data-action=dismiss]'),'map');
-    if($('#detail').open)$('#detail').close();
-    click('[data-mode=usage]');
+    if($('#detail').open){
+      check(document.activeElement===$('#detail [data-focus="detail:close"]'),'map dialog focus');
+      click('[data-action=close]');
+      check(document.activeElement===point,'map dialog restore');
+    }else{
+      const dismiss=$('#inspector [data-focus="inspector:dismiss"]');
+      check(document.activeElement===dismiss,'map inspector focus');
+      dismiss.click();
+      check(document.activeElement===point,'map dismiss restore');
+    }
+    const modeButton=document.querySelector('[data-mode=usage]');
+    modeButton.focus();
+    modeButton.click();
     check($('.figure').innerText.includes('Input tokens'),'graph toggle');
+    check(document.activeElement===document.querySelector('[data-mode=usage]'),'mode focus');
     const transfer=new DataTransfer();
     transfer.items.add(file(sample));
     Object.defineProperty($('#picker'),'files',{value:transfer.files});
@@ -46,8 +64,23 @@ async function exercise(sample, report) {
           stats.mean_tokens===90 && stats.mean_microusd===500,'metrics');
     check(!$('private-note') && $('tbody').innerText.includes('<private-note>'),'escape');
     for(const name of ['metrics','usage','cases','overview']) {
-      click('[data-page='+name+']');
-      bounds();
+      const navButton=document.querySelector('[data-page='+name+']');
+      if(navButton.getClientRects().length){
+        navButton.focus();
+        navButton.click();
+        bounds();
+        check(document.activeElement===document.querySelector('[data-page='+name+']'),'nav focus');
+      }else{
+        navButton.click();
+        bounds();
+      }
+    }
+    const nextPage=document.querySelector('.pag [data-focus="pager:next"]');
+    if(nextPage && !nextPage.disabled){
+      nextPage.focus();
+      nextPage.click();
+      check(document.activeElement && !!document.activeElement.closest('.pag'),'pager focus');
+      click('[data-page=overview]');
     }
     let downloaded;
     HTMLAnchorElement.prototype.click=function(){downloaded=this.download};
