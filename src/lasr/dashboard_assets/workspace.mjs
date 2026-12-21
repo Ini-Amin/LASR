@@ -1249,6 +1249,7 @@ function renderSessions() {
   const result = historyState;
   const query = result.query.trim();
   const count = result.total;
+  const noSessions = result.sessionsTotal === 0;
   const range = count
     ? `${result.start + 1}–${result.start + result.rows.length} of ${count}`
     : "0";
@@ -1256,14 +1257,17 @@ function renderSessions() {
   $("history-range").textContent = result.loading
     ? "Reading sessions…"
     : showResults
-      ? [
-          `${range} ${query ? (count === 1 ? "match" : "matches") : "sessions"}`,
-          query && `${result.sessionsTotal} sessions searched`,
-        ].filter(Boolean).join(" · ")
+      ? noSessions
+        ? "0 sessions"
+        : [
+            `${range} ${query ? (count === 1 ? "match" : "matches") : "sessions"}`,
+            query && `${result.sessionsTotal} sessions searched`,
+          ].filter(Boolean).join(" · ")
       : "";
-  $("history-page").textContent = showResults
-    ? `Page ${result.page} of ${result.pages}`
-    : "";
+  $("history-page").textContent =
+    showResults && !noSessions ? `Page ${result.page} of ${result.pages}` : "";
+  $("history-pager").hidden = !showResults || noSessions;
+  $("history-footer").hidden = !showResults || noSessions;
   $("history-prev").disabled = !showResults || result.page <= 1;
   $("history-next").disabled = !showResults || result.page >= result.pages;
   const list = $("sessions-list");
@@ -1286,7 +1290,7 @@ function renderSessions() {
     if (!result.total) {
       list.append(el("p", {
         class: "arc-empty",
-        text: query
+        text: query && !noSessions
           ? `No sessions match this search across all ${result.sessionsTotal} sessions.`
           : "No saved sessions yet.",
       }));
