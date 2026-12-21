@@ -174,6 +174,36 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
              "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536}},
             ["url"]),
+    _schema("auth_diff",
+            "Auth/stateful differential probe across operator-configured "
+            "identities. For each identity, optional setup_steps run first "
+            "under that identity (for example login) so session cookies "
+            "persist, then the main request runs. Compares status and body "
+            "hashes and checks allowed_identities/denied_identities "
+            "expectations; a denied identity receiving 2xx is flagged as "
+            "unauthorized_access. include_anonymous adds an unauthenticated "
+            "baseline. Every inner request passes the normal gate, scope, "
+            "evidence, and budget checks.",
+            {"method": {"type": "string", "description": "HTTP method for the main request, default GET"},
+             "url": {"type": "string", "description": "Absolute http(s) URL on an in-scope host"},
+             "identities": {"type": "array", "items": {"type": "string"},
+                            "description": "Identity names to compare (default: all configured)"},
+             "include_anonymous": {"type": "boolean", "default": False,
+                                   "description": "Also run an unauthenticated baseline"},
+             "setup_steps": {"type": "array", "items": {"type": "object"},
+                             "description": "Per-identity requests to run before the main request, each {method, url, headers?, body?}"},
+             "denied_identities": {"type": "array", "items": {"type": "string"},
+                                   "description": "Identities expected to be denied (401/403); any 2xx is unauthorized_access"},
+             "allowed_identities": {"type": "array", "items": {"type": "string"},
+                                    "description": "Identities expected to succeed; failure is reported as missing_access"},
+             "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+             "body": {"type": "string", "description": "Request body (text)"},
+             "follow_redirects": {"type": "boolean", "default": True},
+             "tls_impersonate": {"type": "string",
+                                 "description": "Optional curl_cffi TLS fingerprint profile"},
+             "timeout": {"type": "number", "description": "Seconds, max 120", "default": 30},
+             "max_bytes": {"type": "integer", "description": "Response body cap", "default": 65536}},
+            ["url"]),
     _schema("http_burst",
             "Send a bounded burst of identical HTTP requests (default 5, max "
             "50) to one in-scope URL for rate-limit or race testing. Each "
@@ -506,6 +536,9 @@ CODEMODE_SCHEMA = _schema(
     "Run a short Python script that calls LASR tools as functions: "
     "http_request(method, url, headers=None, body=None, identity=None), "
     "identity_diff(url, identities=None, method='GET', headers=None, body=None), "
+    "auth_diff(url, identities=None, method='GET', headers=None, body=None, "
+    "include_anonymous=False, setup_steps=None, denied_identities=None, "
+    "allowed_identities=None), "
     "http_burst(url, count=5, method='GET', headers=None, body=None, identity=None, delay_ms=0), "
     "recon_surface(url, identity=None, timeout=30, max_bytes=65536), "
     "list_playbooks(), run_playbook(name, url, identity=None, params=None, dry_run=False), "
@@ -1155,8 +1188,8 @@ class ToolExecutor:
             "message": decision.message or decision.reason,
             "signals": decision.signals, "next_steps": decision.next_steps,
         }
-        if name in {"http_request", "identity_diff", "http_burst", "oob_poll",
-                    "recon_surface", "run_playbook"} \
+        if name in {"http_request", "identity_diff", "auth_diff", "http_burst",
+                    "oob_poll", "recon_surface", "run_playbook"} \
                 and decision.error in {"out_of_scope", "ambiguous_url"}:
             url = str(arguments.get("url") or "")
             host = ""
@@ -1270,6 +1303,7 @@ class ToolExecutor:
         handler = {
             "http_request": self._http_request,
             "identity_diff": self._identity_diff,
+            "auth_diff": self._auth_diff,
             "http_burst": self._http_burst,
             "recon_surface": self._recon_surface,
             "list_playbooks": self._list_playbooks,
@@ -1770,7 +1804,8 @@ class ToolExecutor:
                     break
                 tool = str(message.get("tool") or "")
                 inner_args = message.get("args") or {}
-                if tool not in {"http_request", "identity_diff", "http_burst",
+                if tool not in {"http_request", "identity_diff", "auth_diff",
+                                "http_burst",
                                 "recon_surface", "list_playbooks",
                                 "run_playbook", "attack_chain", "oob_issue",
                                 "oob_poll", "read_file", "write_file",
@@ -2419,6 +2454,139 @@ class ToolExecutor:
             "run_id": self.run_id, "method": method, "url": url,
             "identities": names, "same_status": same_status,
             "same_body": same_body, "different": different,
+            "responses": responses,
+        }
+        self.store.append("identity.diff", payload)
+        return payload
+
+    def _auth_diff(self, args: dict[str, Any],
+                   context: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self.identities is None or not self.identities.names():
+            return {"error": "no_identities",
+                    "message": "no operator identity config is loaded"}
+        raw = args.get("identities")
+        if raw is None:
+            requested = list(self.identities.names())
+        elif isinstance(raw, str):
+            requested = [part.strip() for part in raw.split(",") if part.strip()]
+        else:
+            requested = [str(item).strip() for item in raw if str(item).strip()]
+        if args.get("include_anonymous") and "anonymous" not in requested:
+            requested.append("anonymous")
+        if len(requested) < 2:
+            return {"error": "need_two_identities",
+                    "message": "auth_diff needs at least two identities"}
+        resolved: list[tuple[str, str]] = []
+        unknown: list[str] = []
+        for name in requested:
+            normalized = normalize_identity_name(name, self.identities)
+            if normalized and not self.identities.has(normalized):
+                unknown.append(name)
+                continue
+            resolved.append((name, normalized))
+        if unknown:
+            return {"error": "unknown_identity",
+                    "message": f"unknown identities: {', '.join(unknown)}",
+                    "unknown": unknown}
+        method = str(args.get("method") or "GET").upper()
+        url = str(args.get("url") or "")
+        passthrough = ("headers", "body", "follow_redirects", "timeout",
+                       "max_bytes", "tls_impersonate")
+        setup_steps = args.get("setup_steps") or []
+        if not isinstance(setup_steps, list) or any(
+                not isinstance(step, dict) for step in setup_steps):
+            return {"error": "invalid_setup_steps",
+                    "message": "setup_steps must be a list of request objects"}
+        denied = args.get("denied_identities") or []
+        allowed = args.get("allowed_identities") or []
+        if isinstance(denied, str):
+            denied = [part.strip() for part in denied.split(",") if part.strip()]
+        if isinstance(allowed, str):
+            allowed = [part.strip() for part in allowed.split(",") if part.strip()]
+        denied_names = {str(item) for item in denied}
+        allowed_names = {str(item) for item in allowed}
+        responses: list[dict[str, Any]] = []
+        for display_name, effective_name in resolved:
+            setup_results: list[dict[str, Any]] = []
+            setup_errors: list[str] = []
+            for step in setup_steps:
+                if display_name == "anonymous" and not effective_name:
+                    break  # unauthenticated baseline runs no auth setup
+                step_method = str(step.get("method") or "GET").upper()
+                step_url = str(step.get("url") or url)
+                step_args: dict[str, Any] = {
+                    "method": step_method, "url": step_url,
+                    "identity": effective_name or "anonymous"}
+                for key in passthrough:
+                    if key in step:
+                        step_args[key] = step[key]
+                step_result = self.execute("http_request", step_args, context)
+                entry = {
+                    "status": step_result.get("status"),
+                    "evidence_sha256": step_result.get("evidence_sha256", ""),
+                    "error": step_result.get("error"),
+                }
+                setup_results.append(entry)
+                if step_result.get("error"):
+                    setup_errors.append(str(step_result.get("error")))
+            request_args: dict[str, Any] = {
+                "method": method, "url": url,
+                "identity": effective_name or "anonymous"}
+            for key in passthrough:
+                if key in args:
+                    request_args[key] = args[key]
+            result = self.execute("http_request", request_args, context)
+            status = result.get("status")
+            success = isinstance(status, int) and 200 <= status < 300
+            responses.append({
+                "identity": display_name,
+                "status": status,
+                "success": success,
+                "evidence_sha256": result.get("evidence_sha256", ""),
+                "byte_length": result.get("byte_length", 0),
+                "error": result.get("error"),
+                "setup": setup_results,
+                "setup_errors": setup_errors,
+            })
+        statuses = {item["status"] for item in responses}
+        digests = {item["evidence_sha256"] for item in responses}
+        errors = [item for item in responses if item.get("error")]
+        same_status = len(statuses) == 1 and not errors
+        same_body = (len(digests) == 1 and not errors
+                     and bool(next(iter(digests))))
+        different = not (same_status and same_body)
+        by_name = {item["identity"]: item for item in responses}
+        violations: list[dict[str, Any]] = []
+        for name in sorted(denied_names):
+            item = by_name.get(name)
+            if item is not None and item.get("success"):
+                violations.append({
+                    "identity": name, "kind": "denied_identity_succeeded",
+                    "status": item.get("status")})
+        for name in sorted(allowed_names):
+            item = by_name.get(name)
+            if item is not None and not item.get("success"):
+                violations.append({
+                    "identity": name, "kind": "allowed_identity_failed",
+                    "status": item.get("status"), "error": item.get("error")})
+        if any(v["kind"] == "denied_identity_succeeded" for v in violations):
+            verdict = "unauthorized_access"
+        elif any(v["kind"] == "allowed_identity_failed" for v in violations):
+            verdict = "missing_access"
+        elif denied_names or allowed_names:
+            verdict = "access_control_ok"
+        else:
+            verdict = "inconclusive"
+        payload = {
+            "run_id": self.run_id, "tool": "auth_diff",
+            "method": method, "url": url,
+            "identities": [name for name, _effective in resolved],
+            "setup_steps": len(setup_steps),
+            "same_status": same_status, "same_body": same_body,
+            "different": different, "verdict": verdict,
+            "violations": violations,
+            "accessible_by": [item["identity"] for item in responses
+                              if item.get("success")],
             "responses": responses,
         }
         self.store.append("identity.diff", payload)

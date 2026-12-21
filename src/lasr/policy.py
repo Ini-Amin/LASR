@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-HTTP_TOOLS = {"http_request", "identity_diff", "http_burst", "oob_poll"}
+HTTP_TOOLS = {"http_request", "identity_diff", "auth_diff", "http_burst", "oob_poll"}
 
 
 class PolicyGate:
@@ -113,7 +113,7 @@ class PolicyGate:
 
     def record(self, tool: str, args: dict[str, Any]) -> None:
         target = self._http_target(tool, args)
-        if target is None or tool in {"identity_diff", "http_burst", "oob_poll"}:
+        if target is None or tool in {"identity_diff", "auth_diff", "http_burst", "oob_poll"}:
             return  # inner http_request calls are counted individually
         _method, url = target
         parsed = urlsplit(url)

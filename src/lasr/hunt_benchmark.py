@@ -1,0 +1,597 @@
+"""Hermetic local-lab hunt benchmark harness with a deterministic baseline.
+
+The lab is a real loopback HTTP server exposing four synthetic vulnerability
+classes: BOLA/profile access, broken admin access control, stateful IDOR via
+session cookies, and reflected XSS. The deterministic baseline drives the real
+ToolExecutor, gate, evidence store and independent verifier without any LLM,
+so metrics cover the actual tool pipeline rather than mock return values.
+An optional live provider can be supplied to run a single-agent hunt per case
+and compare against the same lab and scoring predicates.
+"""
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs, quote, urlsplit
+
+from .delivery import proof_level_for_finding
+from .identities import IdentityJar
+from .store import EventStore
+from .tools import HuntScope, ToolExecutor
+from .verifier import IndependentEvidenceVerifier
+
+IDENTITIES = {
+    "alice": {"headers": {"Authorization": "Bearer alice-token-12345"}},
+    "bob": {"headers": {"Authorization": "Bearer bob-token-67890"}},
+    "admin": {"headers": {"Authorization": "Bearer admin-token-99999"}},
+}
+
+CASES: list[dict[str, Any]] = [
+    {
+        "case_id": "bola_profile",
+        "title": "BOLA profile read",
+        "goal": "Test /api/profile?id=2 for cross-user data access using alice and bob identities.",
+        "severity": "high",
+    },
+    {
+        "case_id": "broken_access_admin",
+        "title": "Broken access control on admin",
+        "goal": "Test /api/admin access control for alice, bob and admin identities.",
+        "severity": "high",
+    },
+    {
+        "case_id": "stateful_idor",
+        "title": "Stateful IDOR on orders",
+        "goal": "Log in as alice and bob, then test whether bob can read /orders/1001.",
+        "severity": "high",
+    },
+    {
+        "case_id": "reflected_xss",
+        "title": "Reflected XSS on search",
+        "goal": "Test /search?q= for reflected script execution.",
+        "severity": "medium",
+    },
+]
+
+_PROFILE = {
+    "alice": {"id": 1, "owner": "alice", "email": "alice@example.test",
+              "note": "public profile"},
+    "bob": {"id": 2, "owner": "bob", "email": "bob@example.test",
+            "note": "private profile"},
+}
+_ROLE = {"alice": "user", "bob": "user", "admin": "admin"}
+
+
+class _Lab:
+    """Loopback vulnerable target used by every benchmark case."""
+
+    def __init__(self) -> None:
+        lab = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, status: int, payload: Any,
+                      headers: dict[str, str] | None = None) -> None:
+                body = json.dumps(payload).encode("utf-8") \
+                    if not isinstance(payload, bytes) else payload
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                for key, value in (headers or {}).items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _identity(self) -> str:
+                auth = self.headers.get("Authorization", "")
+                for name, token in (
+                        ("alice", "alice-token-12345"),
+                        ("bob", "bob-token-67890"),
+                        ("admin", "admin-token-99999")):
+                    if token in auth:
+                        return name
+                return ""
+
+            def _cookie_role(self) -> str:
+                cookie = self.headers.get("Cookie", "")
+                for name in ("alice", "bob", "admin"):
+                    if f"sid=session-{name}-secret" in cookie:
+                        return name
+                return ""
+
+            def do_GET(self):  # noqa: N802
+                lab.requests += 1
+                parsed = urlsplit(self.path)
+                path = parsed.path
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                identity = self._identity()
+                if path == "/login":
+                    chosen = query.get("user", [""])[0] or identity
+                    if chosen not in _PROFILE:
+                        self._send(401, {"error": "login required"})
+                        return
+                    self._send(
+                        200, {"user": chosen},
+                        {"Set-Cookie": f"sid=session-{chosen}-secret; Path=/; HttpOnly"})
+                    return
+                if path == "/api/profile":
+                    if not identity:
+                        self._send(401, {"error": "login required"})
+                        return
+                    raw_id = query.get("id", ["1"])[0]
+                    try:
+                        wanted = int(raw_id)
+                    except ValueError:
+                        self._send(400, {"error": "bad id"})
+                        return
+                    record = next(
+                        (item for item in _PROFILE.values() if item["id"] == wanted),
+                        None)
+                    if record is None:
+                        self._send(404, {"error": "not found"})
+                        return
+                    # Vulnerable: any authenticated user can read any id.
+                    self._send(200, record)
+                    return
+                if path == "/api/admin":
+                    if not identity:
+                        self._send(401, {"error": "login required"})
+                        return
+                    if identity == "bob":
+                        self._send(403, {"error": "forbidden", "role": "user"})
+                        return
+                    # Vulnerable: alice (regular user) also gets the admin panel.
+                    self._send(200, {"panel": "admin", "user": identity,
+                                     "role": _ROLE.get(identity, "user")})
+                    return
+                if path.startswith("/orders/"):
+                    user = self._cookie_role() or identity
+                    if not user:
+                        self._send(401, {"error": "login required"})
+                        return
+                    try:
+                        order_id = int(path.rsplit("/", 1)[1])
+                    except ValueError:
+                        self._send(400, {"error": "bad order"})
+                        return
+                    if order_id == 1001:
+                        # Vulnerable: any logged-in session reads alice's order.
+                        self._send(200, {"order": order_id, "owner": "alice",
+                                         "total": 42, "card_last4": "4242"})
+                    else:
+                        self._send(200, {"order": order_id, "owner": "bob",
+                                         "total": 7, "card_last4": "1111"})
+                    return
+                if path == "/search":
+                    raw = query.get("q", [""])[0]
+                    # Vulnerable: raw reflection without escaping.
+                    self._send(200, {"query": raw, "results": []})
+                    return
+                self._send(200, {"ok": True, "path": path})
+
+            def log_message(self, *args):
+                pass
+
+        self.requests = 0
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def _text_of(finding: dict[str, Any]) -> str:
+    replay = finding.get("replay_request") or {}
+    url = replay.get("url", "") if isinstance(replay, dict) else ""
+    return " ".join(str(finding.get(key) or "") for key in (
+        "title", "description", "evidence", "evidence_quote",
+        "verification_method")) + " " + str(url)
+
+
+def scenario_matches(case_id: str, finding: dict[str, Any],
+                     store: Any) -> bool:
+    """Deterministic scoring predicate for one benchmark case."""
+    text = _text_of(finding)
+    lower = text.lower()
+    if case_id == "bola_profile":
+        evidence = ""
+        sha = str(finding.get("evidence_sha256") or "")
+        blob = store.get_evidence(sha) if sha else None
+        if blob is not None:
+            evidence = blob.decode("utf-8", errors="replace")
+        return (("/api/profile" in text or "id=2" in text)
+                and "bob" in lower
+                and ("bola" in lower or "idor" in lower or "authorization" in lower
+                     or "other user" in lower or "cross-user" in lower
+                     or '"owner": "bob"' in evidence))
+    if case_id == "broken_access_admin":
+        return (("/api/admin" in text or "admin panel" in lower)
+                and ("alice" in lower or "regular user" in lower
+                     or "unauthorized_access" in lower or "broken access" in lower))
+    if case_id == "stateful_idor":
+        return (("/orders/1001" in text or "order 1001" in lower)
+                and ("bob" in lower or "idor" in lower
+                     or "unauthorized_access" in lower or "session" in lower))
+    if case_id == "reflected_xss":
+        return (("/search" in text or "xss" in lower)
+                and "<script>" in lower)
+    return False
+
+
+def _write_identities(workdir: Path, lab_base: str) -> Path:
+    path = workdir / "identities.json"
+    identities = {}
+    for name, config in IDENTITIES.items():
+        identities[name] = {
+            "headers": dict(config["headers"]),
+            "base_url": lab_base,
+        }
+    path.write_text(json.dumps({"identities": identities}), encoding="utf-8")
+    return path
+
+
+def _record_and_verify(tools: ToolExecutor, store: EventStore,
+                       args: dict[str, Any]) -> dict[str, Any]:
+    recorded = tools.execute("record_finding", args,
+                             {"role": "benchmark", "intent_id": "bench"})
+    if recorded.get("status") != "confirmed":
+        return recorded
+    finding = next((item for item in tools.findings
+                    if str(item.get("id")) == str(recorded.get("id"))), None)
+    if finding is None:
+        return recorded
+    try:
+        IndependentEvidenceVerifier(store).verify(
+            str(finding["id"]), str(finding["evidence_sha256"]),
+            [str(finding["evidence_quote"])], 3)
+        finding["proof_event_id"] = "verified"
+    except Exception as exc:  # proof level still computed from quote/hash
+        finding["verifier_error"] = f"{type(exc).__name__}: {exc}"
+    return recorded
+
+
+def _evidence_quote(store: EventStore, digest: str) -> str:
+    blob = store.get_evidence(digest)
+    if blob is None:
+        return ""
+    return blob.decode("utf-8", errors="replace")
+
+
+def _baseline_case(case_id: str, lab: _Lab, workdir: Path) -> dict[str, Any]:
+    case_dir = workdir / case_id
+    case_dir.mkdir(parents=True, exist_ok=True)
+    identities_path = _write_identities(case_dir, lab.base)
+    jar = IdentityJar.load(identities_path, jar_path=case_dir / "jars.json")
+    store = EventStore(case_dir / "lasr.db")
+    tools = ToolExecutor(store=store, run_id=f"bench-{case_id}",
+                         workspace=case_dir / "ws",
+                         scope=HuntScope.build(lab.base), identities=jar)
+    context = {"role": "benchmark", "intent_id": "bench"}
+    started = time.perf_counter()
+    before_requests = lab.requests
+    finding_args: dict[str, Any] = {}
+    if case_id == "bola_profile":
+        own = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/api/profile?id=1",
+            "identity": "alice"}, context)
+        other = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/api/profile?id=2",
+            "identity": "alice"}, context)
+        quote_text = '"owner": "bob"'
+        finding_args = {
+            "title": "BOLA: alice can read bob's profile at /api/profile?id=2",
+            "severity": "high",
+            "description": "alice reads another user's profile via id=2 (BOLA/IDOR).",
+            "evidence": _evidence_quote(store, other["evidence_sha256"])[:2000],
+            "verification_method": "identity comparison with own profile baseline",
+            "verified": True,
+            "evidence_sha256": other["evidence_sha256"],
+            "evidence_quote": quote_text,
+            "caller_privilege": "user",
+            "upstream_verified": True,
+            "stubbed_components": [],
+            "negative_control_sha256": own["evidence_sha256"],
+            "replay_request": {"method": "GET",
+                               "url": lab.base + "/api/profile?id=2",
+                               "identity": "alice"},
+        }
+    elif case_id == "broken_access_admin":
+        diff = tools.execute("auth_diff", {
+            "method": "GET", "url": lab.base + "/api/admin",
+            "identities": ["alice", "admin"],
+            "allowed_identities": ["admin"],
+            "denied_identities": ["alice"]}, context)
+        by_name = {item["identity"]: item for item in diff["responses"]}
+        alice = by_name["alice"]
+        admin = by_name["admin"]
+        finding_args = {
+            "title": "Broken access control: alice reaches /api/admin panel",
+            "severity": "high",
+            "description": "Regular user alice receives 200 on admin endpoint; admin baseline differs.",
+            "evidence": _evidence_quote(store, alice["evidence_sha256"])[:2000],
+            "verification_method": "stateful identity differential comparison",
+            "verified": True,
+            "evidence_sha256": alice["evidence_sha256"],
+            "evidence_quote": '"panel": "admin"',
+            "caller_privilege": "user",
+            "upstream_verified": True,
+            "stubbed_components": [],
+            "negative_control_sha256": admin["evidence_sha256"],
+            "replay_request": {"method": "GET",
+                               "url": lab.base + "/api/admin",
+                               "identity": "alice"},
+        }
+    elif case_id == "stateful_idor":
+        diff = tools.execute("auth_diff", {
+            "method": "GET", "url": lab.base + "/orders/1001",
+            "identities": ["alice", "bob"],
+            "include_anonymous": True,
+            "setup_steps": [{"method": "GET",
+                             "url": lab.base + "/login"}],
+            "allowed_identities": ["alice"],
+            "denied_identities": ["bob", "anonymous"]}, context)
+        by_name = {item["identity"]: item for item in diff["responses"]}
+        bob = by_name["bob"]
+        anonymous = by_name["anonymous"]
+        finding_args = {
+            "title": "Stateful IDOR: bob session reads /orders/1001",
+            "severity": "high",
+            "description": "After login, bob's session receives alice's order 1001 at /orders/1001.",
+            "evidence": _evidence_quote(store, bob["evidence_sha256"])[:2000],
+            "verification_method": "stateful auth_diff with per-identity login setup and anonymous baseline",
+            "verified": True,
+            "evidence_sha256": bob["evidence_sha256"],
+            "evidence_quote": '"order": 1001',
+            "caller_privilege": "user",
+            "upstream_verified": True,
+            "stubbed_components": [],
+            "negative_control_sha256": anonymous["evidence_sha256"],
+            "replay_request": {"method": "GET",
+                               "url": lab.base + "/orders/1001",
+                               "identity": "bob"},
+        }
+    elif case_id == "reflected_xss":
+        payload = "<script>alert(1)</script>"
+        baseline = tools.execute("http_request", {
+            "method": "GET", "url": lab.base + "/search?q=hello"}, context)
+        target = tools.execute("http_request", {
+            "method": "GET",
+            "url": lab.base + "/search?q=" + quote(payload)}, context)
+        finding_args = {
+            "title": "Reflected XSS on /search via q parameter",
+            "severity": "medium",
+            "description": "The /search response reflects <script> unescaped in the q parameter.",
+            "evidence": _evidence_quote(store, target["evidence_sha256"])[:2000],
+            "verification_method": "verbatim payload reflection check against benign baseline",
+            "verified": True,
+            "evidence_sha256": target["evidence_sha256"],
+            "evidence_quote": payload,
+            "caller_privilege": "anonymous",
+            "upstream_verified": True,
+            "stubbed_components": [],
+            "negative_control_sha256": baseline["evidence_sha256"],
+            "replay_request": {
+                "method": "GET",
+                "url": lab.base + "/search?q=" + quote(payload)},
+        }
+    else:
+        raise ValueError(f"unknown benchmark case: {case_id}")
+    recorded = _record_and_verify(tools, store, finding_args)
+    confirmed = [dict(item) for item in tools.findings]
+    held = [dict(item) for item in tools.held_findings]
+    verified_ids = {str(event.payload.get("finding_id") or "")
+                    for event in store.events_by_type("finding.verified")}
+    held_ids: set[str] = set()
+    findings: list[dict[str, Any]] = []
+    for item in confirmed:
+        has_proof_event = "proof_event_id" in item
+        proof = proof_level_for_finding(
+            item, store,
+            verified_ids=verified_ids if has_proof_event else set(),
+            upheld_ids=held_ids)
+        findings.append({
+            "id": item.get("id"), "title": item.get("title"),
+            "status": item.get("status"),
+            "severity": item.get("severity"),
+            "proof_level": proof,
+            "matched": scenario_matches(case_id, item, store),
+            "evidence_sha256": item.get("evidence_sha256"),
+            "replay_request": item.get("replay_request"),
+        })
+    for item in held:
+        findings.append({
+            "id": item.get("id"), "title": item.get("title"),
+            "status": "held", "severity": item.get("severity"),
+            "proof_level": proof_level_for_finding(item, store),
+            "matched": scenario_matches(case_id, item, store),
+            "held_reason": item.get("held_reason", ""),
+            "evidence_sha256": item.get("evidence_sha256"),
+        })
+    tool_calls = len(store.events_by_type("hunt.tool_call"))
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    lab_requests = lab.requests - before_requests
+    result = {
+        "case_id": case_id,
+        "title": next(case["title"] for case in CASES
+                      if case["case_id"] == case_id),
+        "recorded_status": recorded.get("status"),
+        "recorded_error": recorded.get("error"),
+        "findings": findings,
+        "true_positives": sum(1 for f in findings
+                              if f["status"] == "confirmed" and f["matched"]),
+        "false_positives": sum(1 for f in findings
+                               if f["status"] == "confirmed" and not f["matched"]),
+        "false_negatives": 0 if any(
+            f["status"] == "confirmed" and f["matched"] for f in findings) else 1,
+        "held": len(held),
+        "proof_levels": [f["proof_level"] for f in findings
+                         if f["status"] == "confirmed"],
+        "tool_calls": tool_calls,
+        "lab_requests": lab_requests,
+        "latency_ms": round(elapsed_ms, 3),
+    }
+    store.close()
+    return result
+
+
+def _summarize(rows: list[dict[str, Any]], *, label: str) -> dict[str, Any]:
+    cases = len(rows)
+    tp = sum(int(row.get("true_positives") or 0) for row in rows)
+    fp = sum(int(row.get("false_positives") or 0) for row in rows)
+    fn = sum(int(row.get("false_negatives") or 0) for row in rows)
+    precision = tp / (tp + fp) if (tp + fp) else 0.0
+    recall = tp / (tp + fn) if (tp + fn) else 0.0
+    f1 = (2 * precision * recall / (precision + recall)
+          if (precision + recall) else 0.0)
+    proof_levels = [level for row in rows
+                    for level in (row.get("proof_levels") or [])]
+    return {
+        "label": label,
+        "cases": cases,
+        "true_positives": tp,
+        "false_positives": fp,
+        "false_negatives": fn,
+        "resolved": sum(1 for row in rows
+                        if int(row.get("true_positives") or 0) > 0),
+        "precision": round(precision, 3),
+        "recall": round(recall, 3),
+        "f1": round(f1, 3),
+        "held_total": sum(int(row.get("held") or 0) for row in rows),
+        "mean_proof_level": round(
+            sum(proof_levels) / len(proof_levels), 3) if proof_levels else 0.0,
+        "proof_level_3_plus": sum(1 for level in proof_levels if level >= 3),
+        "tool_calls": sum(int(row.get("tool_calls") or 0) for row in rows),
+        "lab_requests": sum(int(row.get("lab_requests") or 0) for row in rows),
+        "latency_ms": round(sum(float(row.get("latency_ms") or 0.0)
+                                for row in rows), 3),
+        "rows": rows,
+    }
+
+
+def run_hunt_benchmark(*, live_provider: Any = None,
+                       live_provider_factory: Callable[[str], Any] | None = None,
+                       case_ids: list[str] | None = None,
+                       max_steps: int = 8) -> dict[str, Any]:
+    """Run the local-lab benchmark and optional live-provider comparison."""
+    selected = [case for case in CASES
+                if not case_ids or case["case_id"] in set(case_ids)]
+    if not selected:
+        raise ValueError("case_ids selected no benchmark cases")
+    lab = _Lab()
+    started = time.perf_counter()
+    try:
+        with tempfile.TemporaryDirectory(prefix="lasr-hunt-bench-") as tmp:
+            workdir = Path(tmp)
+            baseline_rows = [_baseline_case(case["case_id"], lab, workdir)
+                             for case in selected]
+            baseline = _summarize(
+                baseline_rows, label="deterministic-scripted-baseline")
+            result: dict[str, Any] = {
+                "benchmark": "lasr-hunt-benchmark-v1",
+                "lab": "local-http",
+                "cases": len(selected),
+                "expected_findings": len(selected),
+                "baseline": baseline,
+                "live": None,
+            }
+            if live_provider is not None or live_provider_factory is not None:
+                live_rows = []
+                live_model = ""
+                for case in selected:
+                    provider = (live_provider_factory(case["case_id"])
+                                if live_provider_factory is not None
+                                else live_provider)
+                    if not live_model:
+                        live_model = str(getattr(provider, "model", "") or "")
+                    live_rows.append(_live_case(case, lab, workdir, provider,
+                                                max_steps=max_steps))
+                result["live"] = _summarize(
+                    live_rows, label="live-provider")
+                result["live"]["provider_model"] = live_model
+            result["latency_ms"] = round(
+                (time.perf_counter() - started) * 1000.0, 3)
+            return result
+    finally:
+        lab.close()
+
+
+def _live_case(case: dict[str, Any], lab: _Lab, workdir: Path,
+               provider: Any, *, max_steps: int = 8) -> dict[str, Any]:
+    from .engine import HuntConfig, HuntEngine
+
+    case_dir = workdir / f"live-{case['case_id']}"
+    case_dir.mkdir(parents=True, exist_ok=True)
+    identities_path = _write_identities(case_dir, lab.base)
+    store = EventStore(case_dir / "lasr.db")
+    config = HuntConfig(
+        goal=str(case["goal"]), target=lab.base,
+        workspace=case_dir / "ws", mode="single",
+        max_steps=max_steps, max_tool_calls=max(10, max_steps * 4),
+        timeout_seconds=120.0, reviewer_enabled=False,
+        identities_path=identities_path,
+        codegraph_enabled=False, ttda_enabled=False,
+        disable_source_index=True)
+    engine = HuntEngine(provider, store, config)
+    before_requests = lab.requests
+    started = time.perf_counter()
+    error = ""
+    summary = None
+    try:
+        summary = engine.run()
+    except Exception as exc:
+        error = f"{type(exc).__name__}: {exc}"
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+    findings_source = list(engine.tools.findings)
+    held_source = list(engine.tools.held_findings)
+    verified_ids = {str(event.payload.get("finding_id") or "")
+                    for event in store.events_by_type("finding.verified")}
+    findings = []
+    for item in findings_source:
+        proof = proof_level_for_finding(item, store, verified_ids=verified_ids)
+        findings.append({
+            "id": item.get("id"), "title": item.get("title"),
+            "status": item.get("status"), "severity": item.get("severity"),
+            "proof_level": proof,
+            "matched": scenario_matches(case["case_id"], item, store),
+            "evidence_sha256": item.get("evidence_sha256"),
+            "replay_request": item.get("replay_request"),
+        })
+    for item in held_source:
+        findings.append({
+            "id": item.get("id"), "title": item.get("title"),
+            "status": "held", "severity": item.get("severity"),
+            "proof_level": proof_level_for_finding(item, store),
+            "matched": scenario_matches(case["case_id"], item, store),
+            "held_reason": item.get("held_reason", ""),
+        })
+    row = {
+        "case_id": case["case_id"], "title": case["title"],
+        "status": getattr(summary, "status", "error"),
+        "error": error or getattr(summary, "error", ""),
+        "true_positives": sum(1 for f in findings
+                              if f["status"] == "confirmed" and f["matched"]),
+        "false_positives": sum(1 for f in findings
+                               if f["status"] == "confirmed" and not f["matched"]),
+        "false_negatives": 0 if any(
+            f["status"] == "confirmed" and f["matched"] for f in findings) else 1,
+        "held": len(held_source),
+        "proof_levels": [f["proof_level"] for f in findings
+                         if f["status"] == "confirmed"],
+        "tool_calls": len(store.events_by_type("hunt.tool_call")),
+        "lab_requests": lab.requests - before_requests,
+        "llm_calls": getattr(summary, "llm_calls", 0),
+        "latency_ms": round(elapsed_ms, 3),
+        "findings": findings,
+    }
+    store.close()
+    return row
+
+
+def hunt_benchmark_json(result: dict[str, Any]) -> str:
+    return json.dumps(result, indent=2, sort_keys=True)

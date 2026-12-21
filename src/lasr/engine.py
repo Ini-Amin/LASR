@@ -48,6 +48,7 @@ from .runtime_context import (COMPILED_STATE_PREFIX, compile_state_buckets,
 from .runtime_security import NeverList, SandboxLimits
 from .secret_hygiene import redact_value
 from .store import EventStore
+from .target_memory import load_target_memory, render_target_memory
 from .tools import HuntScope, ToolExecutor, parse_identify_header, single_tool_schemas
 from .task_runtime import CapabilityRegistry, CapabilitySpec
 from .trust_runtime import TrustRuntime
@@ -777,7 +778,7 @@ class HuntEngine:
         read_only_tools = self.read_only_tools = {
             "read_file", "search_trace", "trace_search", "search_packs",
             "read_pack", "fetch_source", "knowledge_retrieve",
-            "identity_diff", "oob_poll", "browser",
+            "identity_diff", "auth_diff", "oob_poll", "browser",
         }
         for schema in single_tool_schemas(codemode=bool(config.codemode)):
             function = schema.get("function") or {}
@@ -803,6 +804,8 @@ class HuntEngine:
             "indexed": False, "nodes": 0, "skipped": 0,
             "commit": "", "error": ""}
         self.proxy: RecordingProxy | None = None
+        self._target_memory: dict[str, Any] = {}
+        self._target_memory_block = ""
         if config.record_proxy:
             self.proxy = RecordingProxy(
                 store=store, run_id=self.run_id, scope=self.scope,
@@ -811,6 +814,34 @@ class HuntEngine:
                                       "host_registry", None),
                 never_list=self.never_list, port=config.proxy_port).start()
             self.tools.proxy_url = self.proxy.url
+
+    def _refresh_target_memory(self) -> str:
+        """Load bounded prior-run knowledge for this target from the store."""
+        try:
+            memory = load_target_memory(
+                self.store,
+                [self.config.target, *self.scope.allowed_hosts],
+                exclude_run_id=self.run_id)
+            block = render_target_memory(
+                memory, max_chars=min(3000, max(
+                    800, int(self.config.snapshot_char_cap * 0.4))))
+        except Exception as exc:
+            memory = {}
+            block = ""
+            self.degrade.record("target_memory_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+        self._target_memory = memory
+        self._target_memory_block = block
+        if memory.get("runs"):
+            self._safe_append("hunt.memory_loaded", {
+                "run_id": self.run_id,
+                "targets": memory.get("targets", []),
+                "runs": int(memory.get("runs") or 0),
+                "findings": len(memory.get("findings") or []),
+                "facts": len(memory.get("facts") or []),
+                "hypotheses": len(memory.get("hypotheses") or []),
+                "truncated": bool(memory.get("truncated"))})
+        return block
 
     def _prepare_code_graph(self) -> None:
         graph, root, graph_store, info = prepare_code_graph(
@@ -1247,6 +1278,7 @@ class HuntEngine:
                     "model": getattr(self.provider, "model", "")})
         graph_line = self._graph_context(
             config.goal, role="single", intent_id=None)
+        memory_line = self._refresh_target_memory()
         system_message = {"role": "system", "content": SYSTEM_PROMPT.format(
             goal=config.goal, target=config.target or "(see scope)",
             scope=", ".join(self.scope.allowed_hosts),
@@ -1256,6 +1288,7 @@ class HuntEngine:
             + "\n\n" + self.guidelines.prompt_block()
             + source_line
             + (("\n\n" + graph_line) if graph_line else "")
+            + (("\n\n" + memory_line) if memory_line else "")
             + (("\n\n" + default_prompt_block()) if default_prompt_block() else "")
             + (CODEMODE_GUIDANCE if config.codemode else "")}
         restored_messages = (self.resume_state or {}).get("messages") or []

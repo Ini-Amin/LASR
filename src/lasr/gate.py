@@ -708,7 +708,8 @@ class ExecutionGate:
             return "medium"
         if tool in {"write_file", "save_script"}:
             return "medium"
-        if tool in {"http_request", "fetch_source", "identity_diff", "http_burst",
+        if tool in {"http_request", "fetch_source", "identity_diff",
+                    "auth_diff", "http_burst",
                     "oob_poll", "recon_surface", "run_playbook"}:
             # GET is not assumed read-only: real apps give it side effects.
             return "medium"
@@ -855,7 +856,7 @@ class ExecutionGate:
                                 "detail": f"operator identity {identity_name!r}"})
             elif raw_identity:
                 effective["identity"] = ""
-        elif tool == "identity_diff":
+        elif tool in {"identity_diff", "auth_diff"}:
             if self.identities is None or not self.identities.names():
                 signals.append({"signal": "no_identities", "weight": 1.0,
                                 "detail": "no identity config is loaded"})
@@ -863,7 +864,7 @@ class ExecutionGate:
                     tool, risk, "deny", signals, 1.0, "no_identities",
                     ["pass --identities with an operator identity config"],
                     effective, error="no_identities",
-                    message="identity_diff needs an operator identity config",
+                    message=f"{tool} needs an operator identity config",
                     taint_labels=active_taint)
             raw = args.get("identities")
             if raw is None:
@@ -872,7 +873,17 @@ class ExecutionGate:
                 names = [part.strip() for part in raw.split(",") if part.strip()]
             else:
                 names = [str(item).strip() for item in raw if str(item).strip()]
-            unknown = [name for name in names if not self.identities.has(name)]
+            if tool == "auth_diff":
+                if args.get("include_anonymous") \
+                        and "anonymous" not in names:
+                    names = [*names, "anonymous"]
+                unknown = [
+                    name for name in names
+                    if not self.identities.has(name)
+                    and normalize_identity_name(name, self.identities)]
+            else:
+                unknown = [name for name in names
+                           if not self.identities.has(name)]
             if unknown:
                 signals.append({"signal": "unknown_identity", "weight": 1.0,
                                 "detail": f"unknown identities: {', '.join(unknown)}"})
@@ -883,8 +894,26 @@ class ExecutionGate:
                     message=f"unknown identities: {', '.join(unknown)}",
                     taint_labels=active_taint)
             effective["identities"] = names
+            if tool == "auth_diff":
+                steps = args.get("setup_steps")
+                if isinstance(steps, list):
+                    for step in steps:
+                        if not isinstance(step, dict):
+                            continue
+                        step_url = str(step.get("url") or args.get("url") or "")
+                        if step_url:
+                            ok_step, step_reason, _parsed = strict_url_allowed(
+                                self.scope, step_url)
+                            if not ok_step:
+                                return GateDecision(
+                                    tool, risk, "deny", signals, 1.0,
+                                    step_reason,
+                                    ["use in-scope absolute http(s) URLs in setup_steps"],
+                                    effective, error="out_of_scope",
+                                    message=step_reason,
+                                    taint_labels=active_taint)
 
-        if tool in {"http_request", "identity_diff", "http_burst"} \
+        if tool in {"http_request", "identity_diff", "auth_diff", "http_burst"} \
                 and args.get("tls_impersonate") is not None:
             try:
                 tls_profile = normalize_impersonate(args.get("tls_impersonate"))
@@ -912,7 +941,7 @@ class ExecutionGate:
             violation = self.never_list.check_path(
                 str(args.get("path") or ""), cwd=self.workspace)
         elif tool in {"http_request", "browser", "fetch_source", "identity_diff",
-                      "http_burst", "oob_poll", "recon_surface",
+                      "auth_diff", "http_burst", "oob_poll", "recon_surface",
                       "run_playbook"}:
             url = (source_entry.source_url if tool == "fetch_source"
                    and source_entry is not None else str(args.get("url") or ""))
@@ -935,8 +964,8 @@ class ExecutionGate:
                 effective, error="never_list_violation",
                 message=violation.message, taint_labels=active_taint)
 
-        if tool in {"http_request", "identity_diff", "http_burst", "oob_poll",
-                    "recon_surface", "run_playbook"}:
+        if tool in {"http_request", "identity_diff", "auth_diff", "http_burst",
+                    "oob_poll", "recon_surface", "run_playbook"}:
             url = str(args.get("url") or "")
             ok, reason, parsed = strict_url_allowed(self.scope, url)
             if not ok and parsed is not None and self.host_registry.is_approved(parsed.host):

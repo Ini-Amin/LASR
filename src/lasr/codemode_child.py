@@ -140,6 +140,25 @@ def main() -> None:
             payload["tls_impersonate"] = tls_impersonate
         return rpc.call("identity_diff", payload)
 
+    def auth_diff(url, identities=None, method="GET", headers=None, body=None,
+                  include_anonymous=False, setup_steps=None,
+                  denied_identities=None, allowed_identities=None,
+                  follow_redirects=True, timeout=30, max_bytes=65536,
+                  tls_impersonate=None):
+        payload = {
+            "method": method, "url": url, "headers": headers, "body": body,
+            "follow_redirects": follow_redirects, "timeout": timeout,
+            "max_bytes": max_bytes}
+        for key, value in (("identities", identities),
+                           ("include_anonymous", include_anonymous),
+                           ("setup_steps", setup_steps),
+                           ("denied_identities", denied_identities),
+                           ("allowed_identities", allowed_identities),
+                           ("tls_impersonate", tls_impersonate)):
+            if value is not None and value is not False:
+                payload[key] = value
+        return rpc.call("auth_diff", payload)
+
     def http_burst(url, count=5, method="GET", headers=None, body=None,
                    identity=None, delay_ms=0, follow_redirects=True,
                    timeout=30, max_bytes=65536, tls_impersonate=None):
@@ -319,6 +338,7 @@ def main() -> None:
         "__builtins__": safe_builtins,
         "http_request": http_request,
         "identity_diff": identity_diff,
+        "auth_diff": auth_diff,
         "http_burst": http_burst,
         "recon_surface": recon_surface,
         "list_playbooks": list_playbooks,

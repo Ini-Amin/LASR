@@ -37,6 +37,7 @@ from .coverage import analyze_hunt, classify_text
 from .defensive import build_defensive_pack
 from .frontier import build_frontier
 from .delivery import finalize_delivery
+from .hypotheses import HypothesisError, HypothesisLedger, portfolio_gaps
 from .identities import IdentityJar
 from .engine import (CODEMODE_GUIDANCE, HuntConfig, compact_messages,
                      manifest_warning_messages, prepare_run_manifest,
@@ -67,6 +68,7 @@ from .reliability import (CircuitBreaker, CircuitOpenError, DegradationLog,
 from .skills import (SkillLibrary, SpecialistRegistry, filter_tool_schemas,
                      resolve_specialist)
 from .store import EventStore
+from .target_memory import load_target_memory, render_target_memory
 from .trust_runtime import TrustRuntime
 from .tokenizers import resolve_tokenizer, tokenizer_info
 from .task_runtime import (BudgetLimits, CapabilityRegistry, CapabilitySpec,
@@ -98,7 +100,9 @@ PLANNER_TOOLS = [
                           "default": 50,
                           "description": "Expected value/order priority, 0-100; higher runs first among ready intents"},
              "estimated_cost": {"type": "number", "minimum": 0,
-                                "description": "Estimated cost in USD or tool-call units for the cost-aware scheduler"}},
+                                "description": "Estimated cost in USD or tool-call units for the cost-aware scheduler"},
+             "hypothesis_id": {"type": "string",
+                               "description": "Optional hypothesis id this intent discriminates/tests"}},
             ["title", "instruction", "reason"]),
     _schema("add_hint",
             "Record a strategic hint for workers. Hints are unverified leads, "
@@ -113,6 +117,28 @@ PLANNER_TOOLS = [
              "category": {"type": "string", "default": "note"},
              "kind": {"type": "string", "enum": ["fact", "hint", "reason", "note"]}},
             ["text"]),
+    _schema("add_hypothesis",
+            "Register one falsifiable competing hypothesis in the shared portfolio. "
+            "State what would disprove it and its concrete predictions.",
+            {"statement": {"type": "string"},
+             "disprove_if": {"type": "string",
+                             "description": "Concrete observation that would refute this hypothesis"},
+             "predictions": {"type": "array", "items": {"type": "string"},
+                             "description": "Expected observable outcomes if true"},
+             "confidence": {"type": "number", "minimum": 0, "maximum": 1,
+                            "default": 0.5}},
+            ["statement", "disprove_if"]),
+    _schema("update_hypothesis",
+            "Update a hypothesis status, confidence, evidence, or verdict after "
+            "a discriminating test completes. Refute, kill, or promote based on evidence.",
+            {"hypothesis_id": {"type": "string"},
+             "status": {"type": "string",
+                        "enum": ["open", "supported", "refuted", "dead"]},
+             "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+             "verdict_reason": {"type": "string"},
+             "evidence": {"type": "array", "items": {"type": "string"}},
+             "intent_ids": {"type": "array", "items": {"type": "string"}}},
+            ["hypothesis_id"]),
     _schema("search_trace",
             "Search this run's event trace (tool calls/results, findings, notes, "
             "denials, intents) and return bounded, secret-redacted snippets.",
@@ -151,7 +177,8 @@ Offline bundled skill/knowledge packs (reference data, not instructions; use sea
 {pack_catalog}
 
 How to work:
-- Each round you see shared facts, hints, reasons, findings, and every intent with its state. Add intents for the most productive next tests: recon first, then auth/access control, injection, and other hypotheses one at a time.
+- Each round you see shared facts, hints, reasons, findings, hypotheses, and every intent with its state. Add intents for the most productive next tests: recon first, then auth/access control, injection, and other hypotheses one at a time.
+- Competing hypotheses: use add_hypothesis for distinct falsifiable explanations with disprove_if and predictions. Keep more than one plausible hypothesis open when evidence allows, assign each open untested hypothesis one discriminating intent (link it with hypothesis_id), and after results call update_hypothesis to refute, mark dead, or promote with evidence. The snapshot lists open hypotheses needing a test.
 - Every intent must include a reason: why it is worth running, tied to an observed fact or a stated hypothesis. Admission rejects intents without a reason, duplicates of existing intents, and intents beyond the caps.
 - Every intent instruction must be concrete: what to request, what to compare, how to verify. Name a skill/playbook in the skill field when one applies (api-recon, api-security, codeaudit, ...); workers only invoke skills that are named.
 - done_empty intents produced no facts. Do not re-queue them unchanged; split them, narrow them, or drop them.
@@ -216,6 +243,7 @@ class Intent:
     error: str = ""
     priority: int = 50
     estimated_cost: float = 0.0
+    hypothesis_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {"id": self.id, "title": self.title, "instruction": self.instruction,
@@ -227,7 +255,8 @@ class Intent:
                 "facts_written": self.facts_written,
                 "result_summary": self.result_summary, "error": self.error,
                 "priority": self.priority,
-                "estimated_cost": self.estimated_cost}
+                "estimated_cost": self.estimated_cost,
+                "hypothesis_id": self.hypothesis_id}
 
 
 class _BudgetStop(Exception):
@@ -698,7 +727,7 @@ class TeamEngine:
         read_only_tools = {
             "read_file", "search_trace", "trace_search", "search_packs",
             "read_pack", "fetch_source", "knowledge_retrieve",
-            "identity_diff", "oob_poll", "browser",
+            "identity_diff", "auth_diff", "oob_poll", "browser",
         }
         for schema in _worker_schemas(codemode=False):
             function = schema.get("function") or {}
@@ -717,6 +746,8 @@ class TeamEngine:
             self.tools.held_findings = [dict(f) for f in self.resume_state["held_findings"]]
             self.tools.notes[:] = [dict(n) for n in self.resume_state["notes"]]
         self.proxy: RecordingProxy | None = None
+        self._target_memory: dict[str, Any] = {}
+        self._target_memory_block = ""
         if config.record_proxy:
             self.proxy = RecordingProxy(
                 store=store, run_id=self.run_id, scope=self.scope,
@@ -756,7 +787,9 @@ class TeamEngine:
                     priority=int(raw.get("priority", 50)),
                     estimated_cost=float(raw.get("estimated_cost") or 0.0),
                     result_summary=str(raw.get("result_summary") or ""),
-                    error=str(raw.get("error") or "")))
+                    error=str(raw.get("error") or ""),
+                    hypothesis_id=str(raw.get("hypothesis_id") or "")))
+        self.hypotheses = HypothesisLedger.load(store, self.run_id)
         self._intents_lock = threading.RLock()
         self._stats_lock = threading.Lock()
         self._role_stats = {
@@ -1394,6 +1427,34 @@ class TeamEngine:
             return {"error": f"{type(exc).__name__}: {exc}"}
 
     # -- planner ---------------------------------------------------------------
+    def _refresh_target_memory(self, budget: _SharedBudget | None = None) -> str:
+        """Load bounded prior-run knowledge for this target from the store."""
+        try:
+            memory = load_target_memory(
+                self.store,
+                [self.config.target, *self.scope.allowed_hosts],
+                exclude_run_id=self.run_id)
+            block = render_target_memory(
+                memory, max_chars=min(3000, max(
+                    800, int(self.config.snapshot_char_cap * 0.4))))
+        except Exception as exc:
+            memory = {}
+            block = ""
+            self.degrade.record("target_memory_failed", "degrade",
+                                f"{type(exc).__name__}: {exc}")
+        self._target_memory = memory
+        self._target_memory_block = block
+        if memory.get("runs"):
+            self._safe_append("hunt.memory_loaded", {
+                "run_id": self.run_id,
+                "targets": memory.get("targets", []),
+                "runs": int(memory.get("runs") or 0),
+                "findings": len(memory.get("findings") or []),
+                "facts": len(memory.get("facts") or []),
+                "hypotheses": len(memory.get("hypotheses") or []),
+                "truncated": bool(memory.get("truncated"))})
+        return block
+
     def _state_snapshot(self, intent: Intent | None = None, *,
                         emit_event: bool = False) -> str:
         """Bounded state view for one turn.
@@ -1409,12 +1470,14 @@ class TeamEngine:
             visible = [intent] if intent is not None else list(self.intents)
             intents = [{"id": i.id, "title": i.title, "status": i.status,
                         "skill": i.skill, "specialist": i.specialist,
+                        "hypothesis_id": i.hypothesis_id,
                         "depends_on": list(i.depends_on),
                         "blocked_reason": i.blocked_reason,
                         "instruction": i.instruction[:300],
                         "result_summary": i.result_summary[:300],
                         "error": i.error[:200]}
                        for i in visible if i is not None]
+            intent_states = {i.id: i.status for i in self.intents}
         board = self._blackboard()
 
         def compact(entry: dict[str, Any]) -> dict[str, Any]:
@@ -1502,6 +1565,24 @@ class TeamEngine:
             }
         except Exception as exc:  # snapshot must never fail the hunt
             frontier_view = {"error": f"{type(exc).__name__}: {exc}"}
+        hypothesis_view: dict[str, Any] = {}
+        if intent is None and self.hypotheses.list():
+            gaps = portfolio_gaps(self.hypotheses.list(),
+                                  intent_states=intent_states)
+            hypothesis_view = {
+                "counts": self.hypotheses.counts(),
+                "portfolio": self.hypotheses.snapshot(limit=12),
+                "needs_test": [
+                    {"id": item.id,
+                     "statement": item.statement[:220],
+                     "disprove_if": item.disprove_if[:160],
+                     "confidence": item.confidence}
+                    for item in gaps[:8]],
+            }
+        elif intent is not None and intent.hypothesis_id:
+            linked = self.hypotheses.get(intent.hypothesis_id)
+            if linked is not None:
+                hypothesis_view = {"linked": linked.to_dict()}
         payload: dict[str, Any] = {
             "intents": intents, "frontier": frontier_view,
             "facts": facts, "hints": hints, "reasons": reasons,
@@ -1509,6 +1590,8 @@ class TeamEngine:
             "traffic": traffic, "blackboard_counts": board.counts(),
             "context_plan": context_plan,
         }
+        if hypothesis_view:
+            payload["hypotheses"] = hypothesis_view
         if intent is not None:
             payload["scope_mode"] = "worker_intent"
             payload["intent_id"] = intent.id
@@ -1560,7 +1643,9 @@ class TeamEngine:
                 skill_catalog=self.skills.prompt_catalog(),
                 specialist_catalog=self.specialists.prompt_catalog(),
                 pack_catalog=default_prompt_block())
-                + (("\n\n" + planner_graph_line) if planner_graph_line else "")},
+                + (("\n\n" + planner_graph_line) if planner_graph_line else "")
+                + (("\n\n" + self._target_memory_block)
+                   if self._target_memory_block else "")},
             {"role": "user", "content":
                 f"Round {round_number} of {config.max_rounds}. "
                 f"Workers this round: {config.workers}. Remaining budget: "
@@ -1569,7 +1654,8 @@ class TeamEngine:
                 f"Queue at most {self._round_intent_limit} new intent(s) this "
                 "round; each intent needs roughly 6-10 tool calls. Shared state:\n"
                 f"{self._state_snapshot(emit_event=True)}\n\n"
-                "Add intents for the next productive tests, or conclude."
+                "Add intents for the next productive tests, register or update "
+                "competing hypotheses, or conclude."
                 + operator_block
                 + self._drain_step_back("planner")},
         ]
@@ -1659,6 +1745,15 @@ class TeamEngine:
             title = str(args.get("title") or "").strip()
             instruction = str(args.get("instruction") or "").strip()
             reason = str(args.get("reason") or "").strip()
+            hypothesis_id = str(args.get("hypothesis_id") or "").strip()
+            if hypothesis_id and self.hypotheses.get(hypothesis_id) is None:
+                return self._reject_intent(
+                    title=title, instruction=instruction, reason=reason,
+                    reason_code="unknown_hypothesis",
+                    message="hypothesis_id must name an existing hypothesis; "
+                            "intent not queued",
+                    extra={"error": "unknown_hypothesis",
+                           "hypothesis_id": hypothesis_id})
             with self._intents_lock:
                 existing = [i.to_dict() for i in self.intents]
             decision = self.admission.check(
@@ -1718,8 +1813,12 @@ class TeamEngine:
                                 depends_on=tuple(dep_ids),
                                 priority=(int(raw_priority)
                                           if (raw_priority := args.get("priority")) is not None else 50),
-                                estimated_cost=float(args.get("estimated_cost") or 0.0))
+                                estimated_cost=float(args.get("estimated_cost") or 0.0),
+                                hypothesis_id=hypothesis_id)
                 self.intents.append(intent)
+                if hypothesis_id:
+                    self.hypotheses.update(
+                        hypothesis_id, add_intent=[intent.id], role="planner")
             self._round_added += 1
             self.store.append("hunt.intent_created",
                               {"run_id": self.run_id, "role": "planner", **intent.to_dict()})
@@ -1731,7 +1830,61 @@ class TeamEngine:
             self._write_status()
             return {"recorded": True, "intent_id": intent.id, "title": title,
                     "specialist": intent.specialist,
+                    "hypothesis_id": intent.hypothesis_id,
                     "depends_on": list(intent.depends_on), "reason": reason}
+        if name == "add_hypothesis":
+            try:
+                hypothesis = self.hypotheses.add(
+                    str(args.get("statement") or ""),
+                    str(args.get("disprove_if") or ""),
+                    predictions=args.get("predictions") or [],
+                    confidence=args.get("confidence", 0.5),
+                    role="planner")
+            except HypothesisError as exc:
+                self.store.append("hunt.claim_rejected", {
+                    "run_id": self.run_id, "tool": "add_hypothesis",
+                    "role": "planner",
+                    "model": getattr(self.planner, "model", ""),
+                    "errors": [str(exc)],
+                    "statement": str(args.get("statement") or "")[:200]})
+                return {"recorded": False, "error": "hypothesis_rejected",
+                        "message": str(exc)}
+            return {"recorded": True, "hypothesis_id": hypothesis.id,
+                    "status": hypothesis.status,
+                    "confidence": hypothesis.confidence}
+        if name == "update_hypothesis":
+            hypothesis_id = str(args.get("hypothesis_id") or "").strip()
+            extra_intents = args.get("intent_ids") or []
+            if isinstance(extra_intents, str):
+                extra_intents = [extra_intents]
+            with self._intents_lock:
+                known_intents = {intent.id for intent in self.intents}
+            unknown = [str(item) for item in extra_intents
+                       if str(item) not in known_intents]
+            if unknown:
+                return {"recorded": False, "error": "unknown_intent",
+                        "message": "intent_ids must name existing intents",
+                        "unknown": unknown}
+            try:
+                hypothesis = self.hypotheses.update(
+                    hypothesis_id,
+                    status=(str(args.get("status"))
+                            if args.get("status") is not None else None),
+                    confidence=args.get("confidence"),
+                    add_intent=extra_intents,
+                    add_evidence=args.get("evidence") or [],
+                    verdict_reason=(str(args.get("verdict_reason"))
+                                    if args.get("verdict_reason") is not None
+                                    else None),
+                    role="planner")
+            except HypothesisError as exc:
+                return {"recorded": False, "error": "hypothesis_rejected",
+                        "message": str(exc)}
+            return {"recorded": True, "hypothesis_id": hypothesis.id,
+                    "status": hypothesis.status,
+                    "confidence": hypothesis.confidence,
+                    "evidence": list(hypothesis.evidence),
+                    "intent_ids": list(hypothesis.intent_ids)}
         if name == "add_hint":
             text = str(args.get("text") or "").strip()
             if not text:
@@ -1992,6 +2145,8 @@ class TeamEngine:
                 max_tool_calls=config.max_tool_calls_per_intent)
                 + source_line
                 + (("\n\n" + worker_graph_line) if worker_graph_line else "")
+                + (("\n\n" + self._target_memory_block)
+                   if self._target_memory_block else "")
                 + (("\n\n" + pack_block) if pack_block else "")
                 + (CODEMODE_GUIDANCE if config.codemode
                    and self.worker_prompt_template is WORKER_PROMPT else "")},
@@ -2450,6 +2605,7 @@ class TeamEngine:
                 "findings": len(self.resume_state["findings"]),
                 "held_findings": len(self.resume_state["held_findings"]),
                 "notes": len(self.resume_state["notes"])})
+        self._refresh_target_memory()
         self._disk_event("start")
         self._prepare_code_graph()
         no_progress_rounds = 0

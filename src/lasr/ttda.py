@@ -74,6 +74,7 @@ TOOL_CAPABILITY_CLASSES = {
     "http_request": "target_http",
     "browser": "target_http",
     "identity_diff": "active_probe",
+    "auth_diff": "active_probe",
     "http_burst": "active_probe",
     "oob_issue": "active_probe",
     "oob_poll": "passive_observation",
