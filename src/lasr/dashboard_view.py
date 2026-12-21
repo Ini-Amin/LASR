@@ -23,6 +23,8 @@ ACTIVITY_LIMIT = 300
 SESSION_LIMIT = 100
 TEXT_LIMIT = 6000
 TOOL_LIMIT = 120
+BROWSER_ACTION_LIMIT = 200
+BROWSER_SCREENSHOT_LIMIT = 60
 GRAPH_LIMIT = 80
 VALIDATION_LIMIT = 20
 CONTROL_LIMIT = 20
@@ -392,7 +394,8 @@ def _activity_text(event_type: str, p: dict[str, Any]) -> tuple[str, str]:
     return "", ""
 
 
-def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+def project_workspace(events: list[Any], snapshot: dict[str, Any], *,
+                      report_chat_available: bool = False) -> dict[str, Any]:
     """Project one run and redact a browser-facing copy; never rewrite evidence.
 
     Unscoped events are intentionally excluded from the new workspace. Role and
@@ -406,6 +409,8 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
     finding_agents: dict[str, str] = {}
     activity = []
     tool_activity = []
+    browser_actions: list[dict[str, Any]] = []
+    screenshots: list[dict[str, Any]] = []
     validations: deque[dict[str, Any]] = deque(maxlen=VALIDATION_LIMIT)
     validation_total = observation_total = 0
     finished = any(e.event_type == "hunt.summary" for e in selected)
@@ -461,6 +466,47 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
                     "created_at": event.created_at,
                 }
             )
+        if etype == "hunt.browser_action":
+            digest = _text(p.get("evidence_sha256"), 64)
+            valid_digest = bool(re.fullmatch(r"[0-9a-f]{64}", digest))
+            entry = {
+                "seq": event.seq,
+                "action": _text(p.get("action"), 80),
+                "agent_id": agent_id,
+                "role": _text(p.get("role"), 100),
+                "intent_id": intent_id,
+                "worker_id": _text(p.get("worker_id"), 100),
+                "tab_id": _text(p.get("tab_id"), 120),
+                "url": _text(p.get("url"), 600),
+                "error": _text(p.get("error"), 200),
+                "created_at": event.created_at,
+                "evidence_sha256": digest if valid_digest else "",
+                "path": _text(p.get("path"), 300),
+                "byte_length": (
+                    p.get("byte_length")
+                    if type(p.get("byte_length")) is int
+                    and 0 <= p.get("byte_length") < 2**53
+                    else 0
+                ),
+            }
+            browser_actions.append(entry)
+            if (
+                entry["action"] == "screenshot"
+                and valid_digest
+                and len(screenshots) < BROWSER_SCREENSHOT_LIMIT
+            ):
+                screenshots.append(
+                    {
+                        "seq": event.seq,
+                        "evidence_sha256": digest,
+                        "url": entry["url"],
+                        "worker_id": entry["worker_id"],
+                        "intent_id": intent_id,
+                        "path": entry["path"],
+                        "byte_length": entry["byte_length"],
+                        "created_at": event.created_at,
+                    }
+                )
         if profile is not None:
             profile["events"] += 1
             profile["last_seen"] = event.created_at
@@ -520,6 +566,8 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
                 item[key] = _text(item[key])
         findings.append(item)
     sessions, total_sessions = list_sessions(events)
+    last_seq = selected[-1].seq if selected else 0
+    last_event_at = selected[-1].created_at if selected else ""
     public = {
         "run_id": run_id,
         "title": session_title(snapshot["goal"], snapshot["target"] or run_id),
@@ -527,10 +575,16 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
         "target": snapshot["target"],
         "status": snapshot["status"],
         "finished": finished,
+        "live": {
+            "status": snapshot["status"],
+            "running": snapshot["status"] == "running" and not finished,
+            "last_seq": last_seq,
+            "last_event_at": last_event_at,
+        },
         "mode": snapshot["mode"],
         "counts": snapshot["counts"],
-        "last_seq": selected[-1].seq if selected else 0,
-        "last_event_at": selected[-1].created_at if selected else "",
+        "last_seq": last_seq,
+        "last_event_at": last_event_at,
         "agents": list(profiles.values()),
         "activity": activity[-ACTIVITY_LIMIT:],
         "activity_total": len(activity),
@@ -547,10 +601,15 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any]) -> dict[str, 
         "exploration": _graph_view(snapshot["graphs"]["exploration"]),
         "tool_activity": tool_activity[-TOOL_LIMIT:],
         "tool_activity_total": len(tool_activity),
+        "browser": {
+            "actions": browser_actions[-BROWSER_ACTION_LIMIT:],
+            "total": len(browser_actions),
+            "screenshots": screenshots,
+        },
         "capabilities": {
-            "report_chat": "local_lookup",
+            "report_chat": "model" if report_chat_available else "local_lookup",
             "terminal": "recorded_metadata",
-            "browser": "unavailable",
+            "browser": "recorded" if browser_actions else "unavailable",
             "steering": "control_queue",
             "approvals": "control_queue",
         },

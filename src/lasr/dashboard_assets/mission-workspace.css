@@ -773,6 +773,209 @@ body {
   color: #b5b5ba;
 }
 
+.browser-screenshots {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-bottom: 1px solid #ffffff0e;
+}
+
+.browser-shot {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.browser-shot a {
+  display: block;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-input);
+}
+
+.browser-shot img {
+  display: block;
+  width: 100%;
+  max-height: 360px;
+  height: auto;
+  object-fit: contain;
+}
+
+.browser-shot-meta {
+  display: grid;
+  gap: 2px;
+}
+
+.browser-shot-meta strong {
+  color: #d7d7db;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.browser-shot-meta small,
+.browser-action small {
+  color: var(--faint);
+  font-size: var(--label-size);
+}
+
+.browser-actions-wrap {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+
+.browser-actions {
+  display: grid;
+  gap: 8px;
+  max-height: 280px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.browser-action {
+  display: grid;
+  gap: 3px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: var(--label-size);
+}
+
+.browser-action strong {
+  color: #dcdce0;
+  font-weight: 500;
+  text-transform: capitalize;
+}
+
+.browser-action-url {
+  color: #a9a9b1;
+  overflow-wrap: anywhere;
+}
+
+.hunt-form {
+  display: grid;
+  gap: 12px;
+}
+
+.hunt-form > label,
+.hunt-grid label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: var(--label-size);
+}
+
+.hunt-form textarea,
+.hunt-form input[type="text"],
+.hunt-form input[type="number"] {
+  width: 100%;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-control);
+  border-radius: 10px;
+  background: var(--surface-input);
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.hunt-form textarea {
+  resize: vertical;
+}
+
+.hunt-agents-fieldset {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.hunt-agents-fieldset legend {
+  padding: 0 6px;
+  color: var(--muted);
+  font-size: var(--label-size);
+}
+
+.hunt-hint {
+  margin: 0;
+  color: var(--faint);
+  font-size: var(--label-size);
+}
+
+.hunt-agents {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.hunt-agent-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.hunt-agent-option:has(input:checked) {
+  border-color: #a0e5ce;
+  background: #a0e5ce12;
+}
+
+.hunt-agent-option input {
+  accent-color: #a0e5ce;
+}
+
+.hunt-agent-option .mascot {
+  flex: none;
+  width: 34px;
+  height: 34px;
+}
+
+.hunt-agent-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hunt-agent-text strong {
+  color: #e6e6e9;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.hunt-agent-text small {
+  color: var(--faint);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.hunt-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.hunt-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  .hunt-agents {
+    grid-template-columns: 1fr;
+  }
+}
+
 .files-row {
   display: flex;
   align-items: center;
@@ -798,6 +1001,7 @@ body {
 #insights-dialog,
 #sessions-dialog,
 #team-dialog,
+#hunt-dialog,
 #help-dialog,
 #detail-dialog {
   border-color: var(--border-control);

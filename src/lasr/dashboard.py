@@ -34,6 +34,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import provider_settings
 from .coverage import analyze_hunt
+from .dashboard_actions import ActionError, DIGEST_RE, DashboardActions
 from .dashboard_view import project_workspace, search_sessions
 from .provider_settings import SettingsError
 from .providers import ProviderStore
@@ -914,7 +915,9 @@ class DashboardServer:
                  port: int = 0, control_dir: str | Path | None = None,
                  run_id: str | None = None, poll_interval: float = 0.5,
                  providers_path: str | Path | None = None,
-                 evidence_key: str | bytes | None = None):
+                 evidence_key: str | bytes | None = None,
+                 provider_factory: Callable[[str, Any, float], Any] | None = None,
+                 action_timeout: float | None = None):
         if host not in LOOPBACK_HOSTS:
             raise ValueError("dashboard binds loopback only (127.0.0.1, localhost, or ::1)")
         self.db_path = Path(db_path)
@@ -925,6 +928,9 @@ class DashboardServer:
         self.providers_path = (Path(providers_path)
                                if providers_path is not None else None)
         self.evidence_key = evidence_key
+        self.actions = DashboardActions(
+            self.db_path, evidence_key=evidence_key,
+            provider_factory=provider_factory, timeout=action_timeout)
         self.poll_interval = max(0.05, float(poll_interval))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -951,6 +957,7 @@ class DashboardServer:
         self.server.server_close()
         if self._thread is not None:
             self._thread.join(timeout=2.0)
+        self.actions.close()
 
     def snapshot(self) -> dict[str, Any]:
         store = EventStore(self.db_path, evidence_key=self.evidence_key)
@@ -998,7 +1005,27 @@ class DashboardServer:
                 raise KeyError("Unknown session")
             snapshot = build_snapshot(
                 store, selected, events=scoped, control=self.control)
-            return project_workspace(events, snapshot)
+            chat_available = self.actions.chat_available(self.provider_store())
+            return project_workspace(
+                events, snapshot, report_chat_available=chat_available)
+        finally:
+            store.close()
+
+    def evidence_blob(self, digest: str,
+                      run_id: str = "") -> tuple[bytes, str]:
+        """Return one screenshot blob, enforcing run provenance."""
+        store = EventStore(self.db_path, evidence_key=self.evidence_key)
+        try:
+            provenance = store.evidence_provenance(digest)
+            if run_id and not any(
+                    row.get("run_id") == run_id for row in provenance):
+                raise KeyError("Unknown evidence")
+            if not provenance and run_id:
+                raise KeyError("Unknown evidence")
+            record = store.get_evidence_with_media_type(digest)
+            if record is None:
+                raise KeyError("Unknown evidence")
+            return record
         finally:
             store.close()
 
@@ -1097,6 +1124,16 @@ class _Handler(BaseHTTPRequestHandler):
             result = action()
         except SettingsError as exc:
             self._send_json(exc.status, {"error": str(exc)})
+        except Exception:
+            self._send_json(500, {"error": "unexpected server error"})
+        else:
+            self._send_json(200, result)
+
+    def _send_action(self, action: Callable[[], Any]) -> None:
+        try:
+            result = action()
+        except ActionError as exc:
+            self._send_json(exc.status, {"error": str(exc), **exc.extra})
         except Exception:
             self._send_json(500, {"error": "unexpected server error"})
         else:
@@ -1242,6 +1279,28 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "Unknown session"})
                 return
             self._send_json(200, snapshot)
+        elif path == "/api/team":
+            self._send_service(lambda: self.dashboard.actions.team_catalog(
+                self.dashboard.provider_store()))
+        elif path.startswith("/api/evidence/"):
+            digest = path[len("/api/evidence/"):]
+            if not DIGEST_RE.fullmatch(digest):
+                self._send_json(404, {"error": "Unknown evidence"})
+                return
+            run_id = parse_qs(urlsplit(self.path).query).get("run_id", [""])[0]
+            try:
+                content, media_type = self.dashboard.evidence_blob(
+                    digest, run_id[:200])
+            except KeyError:
+                self._send_json(404, {"error": "Unknown evidence"})
+                return
+            except Exception:
+                self._send_json(500, {"error": "unexpected server error"})
+                return
+            if not media_type.startswith("image/"):
+                self._send_json(415, {"error": "evidence is not an image"})
+                return
+            self._send_bytes(200, content, media_type)
         elif path == "/api/sessions":
             params = parse_qs(urlsplit(self.path).query)
             query = (params.get("q") or params.get("query") or [""])[0]
@@ -1308,6 +1367,14 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": str(exc)})
                 return
             self._send_json(200, {"decided": True, "decision": decision})
+            return
+        if path == "/api/hunt":
+            self._send_action(lambda: self.dashboard.actions.launch_hunt(
+                self.dashboard.provider_store(), payload))
+            return
+        if path == "/api/chat":
+            self._send_action(lambda: self.dashboard.actions.chat(
+                self.dashboard.provider_store(), payload))
             return
         if self._handle_settings_post(path, payload):
             return

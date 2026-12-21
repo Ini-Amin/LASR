@@ -210,7 +210,9 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
                  repair_provider: Any = None,
                  fallback_provider: Any = None,
                  worker_providers: list[Any] | None = None,
-                 specialist_providers: dict[str, Any] | None = None):
+                 specialist_providers: dict[str, Any] | None = None,
+                 run_id: str | None = None,
+                 allowed_specialists: list[str] | None = None):
         # Injection points for benchmark adapters (e.g. Sec-ACE): a custom
         # tool executor + schemas replace the default http/browser/shell
         # toolset, prompt templates replace the hunt prompts, and extra
@@ -220,7 +222,8 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
         self.config = config
         self.scope = HuntScope.build(config.target, config.scope)
         self.identify = parse_identify_header(config.identify)
-        self.run_id = uuid.uuid4().hex[:12]
+        self._allowed_specialists = allowed_specialists
+        self.run_id = str(run_id) if run_id else uuid.uuid4().hex[:12]
         self.resume_state: dict[str, Any] | None = None
         if config.resume_run_id:
             from .sessions import load_run_state
@@ -408,6 +411,26 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
         self.planner_prompt_template = planner_prompt_template or PLANNER_PROMPT
         self.skills = SkillLibrary.load(config.skills_dir)
         self.specialists = SpecialistRegistry.load(config.skills_dir)
+        if allowed_specialists is not None:
+            allowed = {str(name).strip().lower()
+                       for name in allowed_specialists if str(name).strip()}
+            allowed_skills: set[str] = set()
+            selected_specialists = {
+                name: specialist
+                for name, specialist in self.specialists.specialists.items()
+                if name in allowed}
+            for specialist in selected_specialists.values():
+                allowed_skills.update(
+                    str(skill).strip().lower()
+                    for skill in getattr(specialist, "skills", ()) or ()
+                    if str(skill).strip())
+            if selected_specialists:
+                self.specialists = SpecialistRegistry(selected_specialists)
+                selected_skills = {
+                    name: skill for name, skill in self.skills.skills.items()
+                    if name.lower() in allowed_skills}
+                if selected_skills:
+                    self.skills = SkillLibrary(selected_skills)
         self.extra_planner_tools = extra_planner_tools or []
         self.extra_planner_tool_handler = extra_planner_tool_handler
         self.intents: list[Intent] = []
