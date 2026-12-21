@@ -21,22 +21,29 @@ The `artex` pack contains LASR-authored taxonomy quick maps only.
 
 | Pack | Title | Items | Coverage labels |
 |---|---|---|---|
-| `plumb` | LASR offensive audit experts | 104 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
+| `plumb` | LASR offensive audit experts and playbooks | 124 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
 | `decepticon` | LASR C2, SOC, DFIR, and operations skills | 48 | `c2=true`, `soc=true`, `dfir=true`, `offensive_audit=true` |
 | `pojun` | LASR domain knowledge packs | 11 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
 | `redcat` | LASR C2/SOC/DFIR field library | 45 | `c2=true`, `soc=true`, `dfir=true`, `offensive_audit=true` |
 | `artex` | LASR issue taxonomy quick maps | 4 | `c2=false`, `soc=false`, `dfir=false`, `taxonomy=true` |
 
-Current bundled total: 212 manifest-listed items.
+Current bundled total: 232 manifest-listed items.
 
 ### `plumb`
 
 Contains 51 original offensive audit expert profiles. Each expert has an
 `AGENTS.md` methodology and a `checks.md` verification checklist, plus a
-shared `common/overview.md` and `experts/roster.json`. The bundle covers
-offensive web, source, and binary audit methodology only. Audit search hits
-containing C2 or SOC vocabulary are routing or evidence-channel labels, not
-C2/SOC tradecraft.
+shared `common/overview.md` and `experts/roster.json`. It also ships 20 dense,
+bounded testing playbooks under `playbooks/` covering OAuth/OIDC, JWT, IDOR
+and BOLA, authorization differentials, SQL injection and ORM, SSTI, command
+injection, GraphQL, file upload, path traversal, SSRF, race conditions, CORS
+and CSRF chains, cache poisoning with request smuggling, XSS context
+matrices, open redirect token chains, API mass assignment, NoSQL injection,
+XXE and deserialization, and subdomain takeover. Each playbook
+names inputs, test order, verification proof, false positives, and safety
+limits. The bundle covers offensive web, source, and binary audit methodology
+only. Audit search hits containing C2 or SOC vocabulary are routing or
+evidence-channel labels, not C2/SOC tradecraft.
 
 ### `decepticon`
 

@@ -188,8 +188,18 @@ def test_bundled_packs_are_lasr_authored_and_have_no_third_party_files():
     assert plumb["coverage"]["offensive_audit"] is True
     assert sum(1 for item in lib.items(pack="plumb")
                if item.kind == "expert") == 51
-    assert len(lib.items(pack="plumb")) >= 100
+    assert sum(1 for item in lib.items(pack="plumb")
+               if item.kind == "playbook") == 20
+    assert len(lib.items(pack="plumb")) == 124
     assert plumb["license_files"] == [] and plumb["notice_files"] == []
+    hits = lib.search("OAuth OIDC PKCE", pack="plumb", limit=3)
+    assert hits and hits[0]["id"] == (
+        "plumb/playbooks/oauth-oidc-misconfig.md")
+    read = lib.read("plumb/playbooks/sqli-orm-quick.md",
+                    query="time differential", max_chars=800)
+    assert read["kind"] == "playbook"
+    assert "time" in read["content"].lower()
+    assert read["sha256"] and read["source_commit"] == "lasr-original-v1"
 
     decepticon = lib.get_pack("decepticon")
     assert decepticon["coverage"]["c2"] is True

@@ -229,6 +229,23 @@ class BudgetLedger:
             "COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens, "
             f"COALESCE(SUM(cost_usd),0) AS cost_usd FROM usage_ledger{where}", params).fetchone()
         summary = dict(row)
+        if objective_id is not None:
+            confirmed_findings = held_findings = 0
+            for event in self.store.events_by_type("hunt.finding"):
+                payload = event.payload or {}
+                if str(payload.get("run_id") or "") != objective_id:
+                    continue
+                status = str(payload.get("status") or "").lower()
+                if status == "confirmed":
+                    confirmed_findings += 1
+                elif status == "held":
+                    held_findings += 1
+            cost_usd = float(summary.get("cost_usd", 0.0) or 0.0)
+            summary["confirmed_findings"] = confirmed_findings
+            summary["held_findings"] = held_findings
+            summary["cost_per_confirmed_finding_usd"] = (
+                round(cost_usd / confirmed_findings, 6)
+                if confirmed_findings else None)
         rows = self.store._db.execute(
             f"SELECT metadata_json FROM usage_ledger{where}", params).fetchall()
         estimated_calls = provider_reported_calls = 0

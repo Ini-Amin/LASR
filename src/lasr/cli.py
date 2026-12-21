@@ -717,6 +717,52 @@ def _cmd_state_graph(args: argparse.Namespace) -> None:
     for edge in data["edges"][:limit]:
         print(f"  edge {edge['source']} -[{edge['relation']}]-> {edge['target']}")
 
+def _add_chains(sub: argparse._SubParsersAction) -> None:
+    chains = sub.add_parser(
+        "chains",
+        help="inspect the derived attack-chain graph for a run")
+    chains.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    chains.add_argument("--run-id", help="run id (default: latest hunt run)")
+    chains.add_argument("--limit", type=int, default=10,
+                        help="maximum chains to print in text mode")
+    chains.add_argument("--json", action="store_true",
+                        help="emit the full chain graph as JSON")
+
+def _cmd_chains(args: argparse.Namespace) -> None:
+    from .playbooks import derive_attack_chains
+
+    store = EventStore(args.db)
+    try:
+        run_id = args.run_id
+        if not run_id:
+            events = store.events_by_type(["hunt.started", "hunt.summary"])
+            for event in reversed(events):
+                candidate = str((event.payload or {}).get("run_id") or "")
+                if candidate:
+                    run_id = candidate
+                    break
+        graph = derive_attack_chains(store, run_id or "")
+    finally:
+        store.close()
+    data = graph
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return
+    summary = data.get("summary") or {}
+    print(f"Run: {run_id or '(none)'}")
+    print(f"Nodes: {summary.get('nodes', 0)}  Edges: {summary.get('edges', 0)}  "
+          f"Chains: {data.get('count', 0)}")
+    nodes = {str(node.get("id") or ""): node
+             for node in data.get("nodes") or []}
+    for chain in (data.get("chains") or [])[:max(1, int(args.limit))]:
+        labels = []
+        for node_id in chain.get("nodes") or []:
+            node = nodes.get(node_id) or {}
+            labels.append(f"{node.get('kind', '?')}:{node.get('label', node_id)}")
+        print(f"  [{len(chain.get('nodes') or [])}] "
+              f"{' > '.join(labels)} "
+              f"classes={','.join(chain.get('classes') or [])}")
+
 def _add_delivery(sub: argparse._SubParsersAction) -> None:
     delivery = sub.add_parser(
         "delivery",
@@ -824,6 +870,13 @@ def _cmd_usage(args: argparse.Namespace) -> None:
         print(f"output_tokens: {summary['output_tokens']}")
         print(f"cached_input_tokens: {summary['cached_input_tokens']}")
         print(f"cost_usd: {summary['cost_usd']:.6f}")
+        if "confirmed_findings" in summary:
+            per_finding = summary.get("cost_per_confirmed_finding_usd")
+            per_text = (f"{per_finding:.6f}" if per_finding is not None
+                        else "n/a")
+            print(f"confirmed_findings: {summary['confirmed_findings']}  "
+                  f"held_findings: {summary.get('held_findings', 0)}  "
+                  f"cost_per_confirmed_finding_usd: {per_text}")
         accounting = summary.get("token_accounting") or {}
         if accounting:
             print(f"token_accounting: {accounting.get('status', 'unknown')} "
@@ -1349,6 +1402,7 @@ def main() -> None:
     _add_blackboard(sub)
     _add_coverage(sub)
     _add_state_graph(sub)
+    _add_chains(sub)
     _add_delivery(sub)
     _add_usage(sub)
     _add_cleanup(sub)
@@ -1678,6 +1732,8 @@ def main() -> None:
         _cmd_coverage(args)
     elif args.command == "state-graph":
         _cmd_state_graph(args)
+    elif args.command == "chains":
+        _cmd_chains(args)
     elif args.command == "delivery":
         _cmd_delivery(args)
     elif args.command == "usage":

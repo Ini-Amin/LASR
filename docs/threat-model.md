@@ -43,6 +43,8 @@ Operator secret values from secret-named environment variables are redacted at i
 
 Because non-secret raw telemetry is preserved, keep the event database and logs access-controlled. Do not place live credentials in free-text metadata or operational logs; environment-based redaction is a safety net, not permission to log secrets.
 
+Event payloads are currently stored as plaintext JSON in the SQLite `events.payload_json` column. That includes raw headers, cookies, URLs, notes, and findings after ingestion-time secret-family redaction. Evidence blobs have an explicit encryption path and `encrypted` marker, but event payloads do not yet use it. Protect the database file with filesystem permissions and disk encryption; do not assume the event ledger is encrypted at rest.
+
 ## Operator protection increment
 
 Local evidence previews verify the complete SHA-256 digest and escape nonliteral bytes without opening or executing content. Explicit report export writes only finalized JSON to a private POSIX directory and refuses overwrite. These controls do not identify honeypots or provide a malware scanner. Reports still require human review before sharing.

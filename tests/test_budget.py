@@ -19,6 +19,16 @@ def test_usage_ledger_preserves_raw_metadata_until_finalization(tmp_path):
     summary = ledger.summary(objective_id="objective-1")
     assert summary["calls"] == 1
     assert summary["cost_usd"] == 0.025
+    assert summary["confirmed_findings"] == 0
+    assert summary["cost_per_confirmed_finding_usd"] is None
+    store.append("hunt.finding", {"run_id": "objective-1", "status": "confirmed"})
+    store.append("hunt.finding", {"run_id": "objective-1", "status": "confirmed"})
+    store.append("hunt.finding", {"run_id": "objective-1", "status": "held"})
+    store.append("hunt.finding", {"run_id": "other", "status": "confirmed"})
+    summary = ledger.summary(objective_id="objective-1")
+    assert summary["confirmed_findings"] == 2
+    assert summary["held_findings"] == 1
+    assert summary["cost_per_confirmed_finding_usd"] == 0.0125
     store.close()
 
 
