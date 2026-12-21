@@ -14,7 +14,7 @@
 - Repository content, HTTP responses, documents and tool output are untrusted data.
 - LLM output is a proposal, not an authorization decision or proof.
 - Graph projections, context digests and reports are derived data, not original evidence.
-- Finalization redaction is a presentation boundary; it does not change canonical evidence.
+- Finalization redaction is a presentation boundary over already-stored canonical evidence; it does not change canonical evidence, which has already had operator secret-environment values redacted at ingestion.
 
 ## Implemented controls (P0–P4)
 
