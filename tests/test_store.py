@@ -3,7 +3,7 @@ from lasr.store import EventStore
 
 def test_evidence_provenance_is_recorded_and_schema_versioned(tmp_path):
     store = EventStore(tmp_path / "provenance.db")
-    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 4
     digest = store.put_evidence(
         b"HTTP/1.1 200 OK", "text/plain", run_id="run-1",
         tool="http_request", tool_call_id="call-7")
@@ -30,7 +30,7 @@ def test_legacy_store_is_migrated_with_evidence_provenance_table(tmp_path):
     db.commit()
     db.close()
     store = EventStore(path)
-    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert store._db.execute("PRAGMA user_version").fetchone()[0] == 4
     columns = [row["name"] for row in
                store._db.execute("PRAGMA table_info(evidence_provenance)")]
     assert columns == ["id", "sha256", "run_id", "tool", "tool_call_id",

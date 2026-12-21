@@ -58,7 +58,7 @@ class BudgetLedger:
         all_rows = self.store._db.execute("SELECT * FROM events WHERE seq>? ORDER BY seq", (cursor,)).fetchall()
         for event in all_rows:
             if event["event_type"] == "usage.recorded":
-                payload = json.loads(event["payload_json"])
+                payload = self.store.decode_event_row(event)
                 self.store._db.execute(
                     "INSERT OR IGNORE INTO usage_ledger(event_id,objective_id,provider,model,input_tokens,output_tokens,cached_input_tokens,cost_usd,created_at,metadata_json) "
                     "VALUES(?,?,?,?,?,?,?,?,?,?)",

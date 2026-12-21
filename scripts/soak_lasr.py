@@ -278,7 +278,8 @@ def run_soak(args: argparse.Namespace) -> dict[str, Any]:
             control_dir = workspace_root / "control"
             dashboard = DashboardServer(
                 db_path, host="127.0.0.1", port=0, run_id=RUN_ID,
-                control_dir=control_dir, poll_interval=0.05).start()
+                control_dir=control_dir, poll_interval=0.05,
+                evidence_key=args.evidence_key or None).start()
             try:
                 dashboard_done, dashboard_errors = _dashboard_phase(
                     dashboard, args.dashboard_requests, samples)

@@ -11,14 +11,15 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .evidence_crypto import (EvidenceDecryptionError,
-                              decrypt_evidence, encrypt_evidence,
+                              decrypt_event_payload, decrypt_evidence,
+                              encrypt_event_payload, encrypt_evidence,
                               evidence_aad)
 from .migrations import Migration, MigrationRunner, MigrationError
 from .models import EventRecord
 from .secret_hygiene import redact_value, secret_values
 
 GENESIS = "0" * 64
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 STORE_BASE_MIGRATION = Migration(1, "base_schema", """
                 CREATE TABLE IF NOT EXISTS events (
@@ -133,7 +134,13 @@ STORE_PROVENANCE_MIGRATION = Migration(2, "evidence_provenance", """
                     ON evidence_provenance(sha256);
             """)
 
-STORE_MIGRATIONS = (STORE_BASE_MIGRATION, STORE_PROVENANCE_MIGRATION)
+STORE_PAYLOAD_ENCRYPTION_MIGRATION = Migration(3, "event_payload_encryption", """
+                ALTER TABLE events
+                    ADD COLUMN payload_encrypted INTEGER NOT NULL DEFAULT 0;
+            """)
+
+STORE_MIGRATIONS = (STORE_BASE_MIGRATION, STORE_PROVENANCE_MIGRATION,
+                    STORE_PAYLOAD_ENCRYPTION_MIGRATION)
 
 
 
@@ -229,7 +236,8 @@ class EventStore:
                 self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_objective ON usage_ledger(objective_id, created_at)")
                 self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage_ledger(provider, created_at)")
                 self._db.execute("CREATE INDEX IF NOT EXISTS idx_reservations_status_expiry ON budget_reservations(status, expires_at)")
-            runner.apply([STORE_PROVENANCE_MIGRATION])
+            runner.apply([STORE_PROVENANCE_MIGRATION,
+                          STORE_PAYLOAD_ENCRYPTION_MIGRATION])
             with self._db:
                 version = int(self._db.execute("PRAGMA user_version").fetchone()[0])
                 if version < SCHEMA_VERSION:
@@ -252,20 +260,31 @@ class EventStore:
                     existing = self._db.execute(
                         "SELECT * FROM events WHERE idempotency_key=?", (idempotency_key,)).fetchone()
                     if existing is not None:
-                        if existing["event_type"] != event_type or existing["payload_json"] != payload_json:
+                        if existing["event_type"] != event_type:
+                            raise IdempotencyConflict("idempotency key was already used with a different event")
+                        existing_payload = self._decode_event_row(existing)
+                        if _canonical(existing_payload) != payload_json:
                             raise IdempotencyConflict("idempotency key was already used with a different event")
                         self._db.commit()
                         return EventRecord(int(existing["seq"]), existing["event_id"], existing["event_type"],
-                                           existing["created_at"], json.loads(existing["payload_json"]),
+                                           existing["created_at"], existing_payload,
                                            existing["previous_hash"], existing["event_hash"], existing["idempotency_key"])
                 event_id, created_at = str(uuid.uuid4()), _utc_now()
+                stored_payload = payload_json
+                payload_encrypted = 0
+                if self._evidence_key is not None:
+                    stored_payload = encrypt_event_payload(
+                        payload_json, self._evidence_key,
+                        event_id=event_id, event_type=event_type,
+                        created_at=created_at)
+                    payload_encrypted = 1
                 row = self._db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
                 previous_hash = row["event_hash"] if row else GENESIS
-                material = _event_hash_material(previous_hash, event_id, event_type, created_at, payload_json, idempotency_key)
+                material = _event_hash_material(previous_hash, event_id, event_type, created_at, stored_payload, idempotency_key)
                 event_hash = hashlib.sha256(material.encode()).hexdigest()
                 cursor = self._db.execute(
-                    "INSERT INTO events(event_id,event_type,created_at,payload_json,previous_hash,event_hash,idempotency_key) VALUES(?,?,?,?,?,?,?)",
-                    (event_id, event_type, created_at, payload_json, previous_hash, event_hash, idempotency_key))
+                    "INSERT INTO events(event_id,event_type,created_at,payload_json,previous_hash,event_hash,idempotency_key,payload_encrypted) VALUES(?,?,?,?,?,?,?,?)",
+                    (event_id, event_type, created_at, stored_payload, previous_hash, event_hash, idempotency_key, payload_encrypted))
                 seq = int(cursor.lastrowid or 0)
                 self._db.commit()
             except Exception:
@@ -278,14 +297,30 @@ class EventStore:
             raise ValueError("after_seq must be >= 0 and limit must be >= 1")
         with self._lock:
             rows = self._db.execute("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (after_seq, limit)).fetchall()
-        return [EventRecord(int(r["seq"]), r["event_id"], r["event_type"], r["created_at"],
-                            json.loads(r["payload_json"]), r["previous_hash"], r["event_hash"],
-                            r["idempotency_key"]) for r in rows]
+        return [self._row_to_event(r) for r in rows]
 
-    @staticmethod
-    def _row_to_event(row: sqlite3.Row) -> EventRecord:
+    def _decode_event_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        keys = row.keys()
+        encrypted = bool(int(row["payload_encrypted"])) if "payload_encrypted" in keys else False
+        raw = row["payload_json"]
+        if encrypted:
+            if self._evidence_key is None:
+                raise EvidenceDecryptionError(
+                    "encrypted event payload requires LASR_EVIDENCE_KEY or "
+                    "an EventStore evidence_key")
+            raw = decrypt_event_payload(
+                raw, self._evidence_key,
+                event_id=str(row["event_id"]), event_type=str(row["event_type"]),
+                created_at=str(row["created_at"]))
+        return json.loads(raw)
+
+    def decode_event_row(self, row: sqlite3.Row) -> dict[str, Any]:
+        """Decode one raw events row, decrypting when the row is encrypted."""
+        return self._decode_event_row(row)
+
+    def _row_to_event(self, row: sqlite3.Row) -> EventRecord:
         return EventRecord(int(row["seq"]), row["event_id"], row["event_type"], row["created_at"],
-                           json.loads(row["payload_json"]), row["previous_hash"], row["event_hash"],
+                           self._decode_event_row(row), row["previous_hash"], row["event_hash"],
                            row["idempotency_key"])
 
     def events_by_type(self, event_type: str | Iterable[str]) -> list[EventRecord]:

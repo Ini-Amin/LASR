@@ -43,7 +43,7 @@ Operator secret values from secret-named environment variables are redacted at i
 
 Because non-secret raw telemetry is preserved, keep the event database and logs access-controlled. Do not place live credentials in free-text metadata or operational logs; environment-based redaction is a safety net, not permission to log secrets.
 
-Event payloads are currently stored as plaintext JSON in the SQLite `events.payload_json` column. That includes raw headers, cookies, URLs, notes, and findings after ingestion-time secret-family redaction. Evidence blobs have an explicit encryption path and `encrypted` marker, but event payloads do not yet use it. Protect the database file with filesystem permissions and disk encryption; do not assume the event ledger is encrypted at rest.
+By default event payloads are stored as plaintext JSON in the SQLite `events.payload_json` column. That includes raw headers, cookies, URLs, notes, and findings after ingestion-time secret-family redaction. Evidence blobs and event payloads share an opt-in authenticated encryption path: setting `LASR_EVIDENCE_KEY` (or passing `evidence_key` to `EventStore`) encrypts new blobs and new event payloads with explicit `encrypted` / `payload_encrypted` markers; reads decrypt them transparently while legacy plaintext rows stay readable. Without a key, protect the database file with filesystem permissions and disk encryption; do not assume the event ledger is encrypted at rest.
 
 ## Operator protection increment
 
