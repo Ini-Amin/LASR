@@ -769,9 +769,66 @@ def _profile_spec(profile: ProviderProfile, role: str, args: Any,
     return ResolvedProvider(profile.name, base_url, key, model, effort, source)
 
 
+@dataclass(frozen=True)
+class HuntPlan:
+    planner: ResolvedProvider
+    workers: tuple[ResolvedProvider, ...]
+    reviewer: ResolvedProvider | None
+    fallback: ResolvedProvider | None
+    reviewer_enabled: bool
+    source: str = ""
+
+
+def _routing_has_content(routing: Mapping[str, Any] | None) -> bool:
+    if not isinstance(routing, Mapping):
+        return False
+    if str(routing.get("planner") or "").strip():
+        return True
+    if str(routing.get("reviewer") or "").strip():
+        return True
+    if str(routing.get("fallback") or "").strip():
+        return True
+    workers = routing.get("workers")
+    if isinstance(workers, list) and any(str(item).strip() for item in workers):
+        return True
+    specialists = routing.get("specialists")
+    return isinstance(specialists, Mapping) and bool(specialists)
+
+
+def _active_routing(store: ProviderStore, env: Mapping[str, str]) -> dict[str, Any] | None:
+    routing = store.routing()
+    if routing is None or not _routing_has_content(routing):
+        return None
+    profiles = store.profiles()
+    connections = store.connections()
+    errors = routing_errors(routing, profiles, connections, strict_keys=False, env=env)
+    if errors:
+        raise ValueError("saved routing is invalid: " + "; ".join(errors))
+    return _merge_routing(routing)
+
+
+def _legacy_spec(role: str, args: Any, env: Mapping[str, str]) -> ResolvedProvider:
+    base = getattr(args, "model", None) or env.get("LASR_LLM_MODEL", "")
+    if role == "planner":
+        model = (getattr(args, "planner_model", None)
+                 or env.get("LASR_PLANNER_MODEL") or base)
+    elif role == "reviewer":
+        model = (getattr(args, "reviewer_model", None)
+                 or env.get("LASR_REVIEWER_MODEL")
+                 or getattr(args, "worker_model", None)
+                 or env.get("LASR_WORKER_MODEL") or base)
+    else:
+        model = (getattr(args, "worker_model", None)
+                 or env.get("LASR_WORKER_MODEL") or base)
+    base_url = (getattr(args, "base_url", None)
+                or env.get("LASR_LLM_BASE_URL") or "https://api.openai.com/v1")
+    return ResolvedProvider("", base_url, env.get("LASR_LLM_API_KEY", ""), model,
+                            env.get("LASR_LLM_REASONING_EFFORT", ""), "legacy_env")
+
+
 def resolve_provider_for_role(role: str, args: Any, *, env: Mapping[str, str] | None = None,
                               store: ProviderStore | None = None) -> ResolvedProvider:
-    """Resolve one role: role flag > common flag > legacy env > default profile > error."""
+    """Resolve one role: role flag > common flag > legacy env > routing > default > error."""
     env = os.environ if env is None else env
     store = store or ProviderStore()
     role_flag = getattr(args, f"{role}_provider", None)
@@ -788,22 +845,23 @@ def resolve_provider_for_role(role: str, args: Any, *, env: Mapping[str, str] | 
         return _profile_spec(profile, role, args, env, source=source)
 
     if _env_has_legacy_config(env):
-        base = getattr(args, "model", None) or env.get("LASR_LLM_MODEL", "")
+        return _legacy_spec(role, args, env)
+
+    routing = _active_routing(store, env)
+    if routing is not None:
         if role == "planner":
-            model = (getattr(args, "planner_model", None)
-                     or env.get("LASR_PLANNER_MODEL") or base)
-        elif role == "reviewer":
-            model = (getattr(args, "reviewer_model", None)
-                     or env.get("LASR_REVIEWER_MODEL")
-                     or getattr(args, "worker_model", None)
-                     or env.get("LASR_WORKER_MODEL") or base)
+            target = str(routing.get("planner") or "")
+        elif role == "worker":
+            workers = routing.get("workers") or [""]
+            target = str(workers[0] or "")
         else:
-            model = (getattr(args, "worker_model", None)
-                     or env.get("LASR_WORKER_MODEL") or base)
-        base_url = (getattr(args, "base_url", None)
-                    or env.get("LASR_LLM_BASE_URL") or "https://api.openai.com/v1")
-        return ResolvedProvider("", base_url, env.get("LASR_LLM_API_KEY", ""), model,
-                                env.get("LASR_LLM_REASONING_EFFORT", ""), "legacy_env")
+            target = str(routing.get("reviewer") or "")
+            if not target:
+                workers = routing.get("workers") or [""]
+                target = str(workers[0] or "")
+        profile = store.get(target)
+        if profile is not None:
+            return _profile_spec(profile, role, args, env, source="routing")
 
     profile = store.default_profile()
     if profile is not None:
@@ -812,6 +870,68 @@ def resolve_provider_for_role(role: str, args: Any, *, env: Mapping[str, str] | 
     raise ValueError(
         "no LLM provider configured. Run `lasr init` to create a provider profile, "
         "or set LASR_LLM_BASE_URL / LASR_LLM_API_KEY / LASR_LLM_MODEL.")
+
+
+def resolve_worker_specs(args: Any, worker_spec: ResolvedProvider, *,
+                         env: Mapping[str, str] | None = None,
+                         store: ProviderStore | None = None) -> list[ResolvedProvider]:
+    """Resolve ordered worker pool entries; keeps explicit flags single."""
+    env = os.environ if env is None else env
+    store = store or ProviderStore()
+    if getattr(args, "provider", None) or getattr(args, "worker_provider", None):
+        return [worker_spec]
+    if _env_has_legacy_config(env):
+        return [worker_spec]
+    routing = _active_routing(store, env)
+    if routing is None:
+        return [worker_spec]
+    specs: list[ResolvedProvider] = []
+    for raw_name in routing.get("workers") or []:
+        name = str(raw_name or "")
+        profile = store.get(name)
+        if profile is None:
+            continue
+        specs.append(_profile_spec(profile, "worker", args, env, source="routing"))
+    return specs or [worker_spec]
+
+
+def resolve_specialist_specs(args: Any, *, env: Mapping[str, str] | None = None,
+                             store: ProviderStore | None = None) -> dict[str, ResolvedProvider]:
+    env = os.environ if env is None else env
+    store = store or ProviderStore()
+    if getattr(args, "provider", None) or getattr(args, "worker_provider", None):
+        return {}
+    if _env_has_legacy_config(env):
+        return {}
+    routing = _active_routing(store, env)
+    if routing is None:
+        return {}
+    specs: dict[str, ResolvedProvider] = {}
+    specialists = routing.get("specialists")
+    if isinstance(specialists, Mapping):
+        for specialist_name, raw_name in specialists.items():
+            profile = store.get(str(raw_name or ""))
+            if profile is None:
+                continue
+            specs[str(specialist_name).strip()] = _profile_spec(
+                profile, "worker", args, env, source="routing")
+    return specs
+
+
+def resolve_reviewer_enabled(args: Any, *, env: Mapping[str, str] | None = None,
+                             store: ProviderStore | None = None) -> bool:
+    env = os.environ if env is None else env
+    store = store or ProviderStore()
+    if getattr(args, "no_reviewer", False):
+        return False
+    if getattr(args, "reviewer_provider", None) or getattr(args, "reviewer_model", None):
+        return True
+    if _env_has_legacy_config(env):
+        return True
+    routing = _active_routing(store, env)
+    if routing is not None:
+        return bool(routing.get("reviewer_enabled", True))
+    return True
 
 
 def resolve_hunt_providers(args: Any, *, env: Mapping[str, str] | None = None,
@@ -831,11 +951,28 @@ def resolve_hunt_providers(args: Any, *, env: Mapping[str, str] | None = None,
 def resolve_reviewer_provider(args: Any, worker_spec: ResolvedProvider, *,
                               env: Mapping[str, str] | None = None,
                               store: ProviderStore | None = None) -> ResolvedProvider:
-    """Resolve the reviewer role: explicit provider flag, else worker transport + reviewer model."""
+    """Resolve reviewer: explicit flag, legacy behavior, routing, else follow worker."""
     env = os.environ if env is None else env
     store = store or ProviderStore()
     if getattr(args, "reviewer_provider", None) or getattr(args, "provider", None):
         return resolve_provider_for_role("reviewer", args, env=env, store=store)
+    if not _env_has_legacy_config(env):
+        routing = _active_routing(store, env)
+        if routing is not None:
+            reviewer_name = str(routing.get("reviewer") or "").strip()
+            if reviewer_name:
+                profile = store.get(reviewer_name)
+                if profile is not None:
+                    base_model = getattr(args, "model", None) or env.get("LASR_LLM_MODEL") or ""
+                    model = (getattr(args, "reviewer_model", None)
+                             or env.get("LASR_REVIEWER_MODEL")
+                             or base_model
+                             or profile.reviewer_model or profile.model)
+                    base_url = getattr(args, "base_url", None) or profile.base_url
+                    return ResolvedProvider(
+                        profile.name, base_url, profile.resolve_api_key(env), model,
+                        env.get("LASR_LLM_REASONING_EFFORT") or profile.reasoning_effort,
+                        "routing")
     model = (getattr(args, "reviewer_model", None) or env.get("LASR_REVIEWER_MODEL")
              or worker_spec.model)
     return ResolvedProvider(worker_spec.profile_name, worker_spec.base_url,
@@ -845,7 +982,7 @@ def resolve_reviewer_provider(args: Any, worker_spec: ResolvedProvider, *,
 
 def resolve_fallback_provider(args: Any, *, env: Mapping[str, str] | None = None,
                               store: ProviderStore | None = None) -> ResolvedProvider | None:
-    """Resolve an optional fallback provider: profile flag or LASR_FALLBACK_* env."""
+    """Resolve optional fallback: flag > env > saved routing > none."""
     env = os.environ if env is None else env
     store = store or ProviderStore()
     name = getattr(args, "fallback_provider", None)
@@ -868,12 +1005,51 @@ def resolve_fallback_provider(args: Any, *, env: Mapping[str, str] | None = None
                 or env.get("LASR_FALLBACK_BASE_URL"))
     model = (getattr(args, "fallback_model", None)
              or env.get("LASR_FALLBACK_MODEL"))
-    if not base_url and not model:
+    if base_url or model:
+        if not base_url or not model:
+            raise ValueError(
+                "fallback requires both a base URL and a model "
+                "(--fallback-provider, or LASR_FALLBACK_BASE_URL and LASR_FALLBACK_MODEL).")
+        return ResolvedProvider("", base_url, env.get("LASR_FALLBACK_API_KEY", ""),
+                                model, env.get("LASR_LLM_REASONING_EFFORT", ""),
+                                "fallback_env")
+    if _env_has_legacy_config(env):
         return None
-    if not base_url or not model:
-        raise ValueError(
-            "fallback requires both a base URL and a model "
-            "(--fallback-provider, or LASR_FALLBACK_BASE_URL and LASR_FALLBACK_MODEL).")
-    return ResolvedProvider("", base_url, env.get("LASR_FALLBACK_API_KEY", ""),
-                            model, env.get("LASR_LLM_REASONING_EFFORT", ""),
-                            "fallback_env")
+    routing = _active_routing(store, env)
+    if routing is not None:
+        fallback_name = str(routing.get("fallback") or "").strip()
+        if fallback_name:
+            profile = store.get(fallback_name)
+            if profile is not None:
+                routed_model = (getattr(args, "fallback_model", None)
+                                or env.get("LASR_FALLBACK_MODEL") or profile.model)
+                if not routed_model:
+                    raise ValueError(
+                        f"fallback profile {fallback_name!r} has no model; "
+                        "pass --fallback-model.")
+                return ResolvedProvider(
+                    profile.name, profile.base_url, profile.resolve_api_key(env),
+                    routed_model, env.get("LASR_LLM_REASONING_EFFORT")
+                    or profile.reasoning_effort, "routing_fallback")
+    return None
+
+
+def resolve_hunt_plan(args: Any, *, env: Mapping[str, str] | None = None,
+                      store: ProviderStore | None = None) -> HuntPlan:
+    """Resolve the complete hunt provider plan with CLI precedence."""
+    env = os.environ if env is None else env
+    store = store or ProviderStore()
+    planner, worker = resolve_hunt_providers(args, env=env, store=store)
+    workers = resolve_worker_specs(args, worker, env=env, store=store)
+    for spec in workers:
+        if not spec.model:
+            raise ValueError(
+                "no model configured for the worker. Pass --worker-model or --model, "
+                "set LASR_LLM_MODEL, or run `lasr init` to pick a model from /models.")
+    enabled = resolve_reviewer_enabled(args, env=env, store=store)
+    reviewer = (resolve_reviewer_provider(args, workers[0], env=env, store=store)
+                if enabled else None)
+    fallback = resolve_fallback_provider(args, env=env, store=store)
+    return HuntPlan(planner=planner, workers=tuple(workers), reviewer=reviewer,
+                    fallback=fallback, reviewer_enabled=enabled,
+                    source=planner.source)
