@@ -138,6 +138,9 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="operator JSON policy file (mode 600) for HTTP/tool "
                            "rules, request caps, canary overrides, and program "
                            "pacing guidelines (default LASR_POLICY)")
+    hunt.add_argument("--roe",
+                      help="rules of engagement JSON contract (fail-closed scope, "
+                           "method, path, tool, and approval constraints)")
     hunt.add_argument("--program-name", default="",
                       help="program name shown in role prompts and runtime summary")
     hunt.add_argument("--scanner-allowed", action=argparse.BooleanOptionalAction,
@@ -1343,6 +1346,21 @@ def main() -> None:
                             help="also run the offline safety demo")
     quickstart.add_argument("--db", default="lasr-safety-demo.db")
 
+    opplan = sub.add_parser(
+        "opplan", help="validate an OPPLAN DAG and show readiness/status")
+    opplan.add_argument("--file", required=True, help="OPPLAN JSON file path")
+    opplan.add_argument("--json", action="store_true", help="emit JSON")
+
+    vulnintel = sub.add_parser(
+        "vulnintel", help="offline vulnerability intelligence enrichment (KEV/EPSS/GHSA)")
+    vsub = vulnintel.add_subparsers(dest="vulnintel_command", required=True)
+    venrich = vsub.add_parser("enrich", help="merge GHSA advisories with KEV/EPSS")
+    venrich.add_argument("--ghsa", required=True,
+                         help="GHSA advisories JSON file (list)")
+    venrich.add_argument("--kev", help="CISA KEV catalog JSON file")
+    venrich.add_argument("--epss", help="EPSS scores CSV file")
+    venrich.add_argument("--json", action="store_true", help="emit JSON")
+
     args = parser.parse_args()
     if args.command == "demo":
         run_demo(args.db, args.token_budget)
@@ -1476,6 +1494,51 @@ def main() -> None:
         from .safety_lab import run_safety_demo
         print(json.dumps(run_safety_demo(args.db, args.workspace),
                          indent=2, sort_keys=True))
+    elif args.command == "opplan":
+        from .opplan import OPPlan, PlanError
+        try:
+            raw_plan = json.loads(Path(args.file).read_text(encoding="utf-8"))
+            opplan_plan = OPPlan.from_dict(raw_plan)
+        except (OSError, json.JSONDecodeError, PlanError) as exc:
+            print(f"lasr opplan: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        opplan_payload = opplan_plan.to_dict()
+        if args.json:
+            print(json.dumps(opplan_payload, indent=2, sort_keys=True))
+            return
+        opplan_counts = opplan_payload["counts"]
+        print(f"OPPLAN: {opplan_payload['title'] or '(untitled)'}")
+        print("Counts: " + ", ".join(
+            f"{name}={opplan_counts[name]}" for name in (
+                "pending", "running", "done", "failed", "blocked")))
+        print("Ready: " + (", ".join(opplan_payload["ready"]) or "(none)"))
+        if opplan_payload["failed"]:
+            print("Failed: " + ", ".join(opplan_payload["failed"]))
+        if opplan_payload["blocked"]:
+            print("Blocked: " + ", ".join(opplan_payload["blocked"]))
+    elif args.command == "vulnintel":
+        from .vulnintel import (VulnIntelError, enrich, load_epss,
+                                load_ghsa, load_kev)
+        try:
+            advisories = load_ghsa(args.ghsa)
+            kev = load_kev(args.kev) if args.kev else {}
+            epss = load_epss(args.epss) if args.epss else {}
+            vuln_records = enrich(advisories, kev=kev, epss=epss)
+        except (VulnIntelError, OSError, json.JSONDecodeError) as exc:
+            print(f"lasr vulnintel: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        vuln_payload = {"schema_version": 1, "count": len(vuln_records),
+                        "vulnerabilities": vuln_records}
+        if args.json:
+            print(json.dumps(vuln_payload, indent=2, sort_keys=True))
+        else:
+            print(f"Vulnerabilities: {vuln_payload['count']}")
+            for record in vuln_records:
+                print(
+                    f"  {record['ghsa']} {record['cve'] or '-'} "
+                    f"priority={record['priority_score']:.2f} "
+                    f"kev={record['kev']} epss={record['epss']} "
+                    f"cvss={record['cvss_score']}")
     elif args.command == "quickstart":
         print("LASR beginner path:")
         print("  1. lasr init --smoke        configure a provider and run the offline smoke hunt")
@@ -1626,6 +1689,7 @@ def main() -> None:
                 disposable_writes=args.disposable_writes,
                 identities_path=args.identities,
                 policy_path=args.policy,
+                roe_path=args.roe,
                 program_name=args.program_name,
                 scanner_allowed=args.scanner_allowed,
                 automation_allowed=args.automation_allowed,

@@ -68,6 +68,8 @@ lasr demo --db ./lasr-demo.db
 lasr benchmark
 lasr waf-bench
 lasr waf-live --url https://example.test
+lasr opplan --file plan.json --json
+lasr vulnintel enrich --ghsa advisories.json --kev kev.json --epss epss.csv --json
 lasr sessions list --db ./lasr.db
 lasr sessions show RUN_ID --db ./lasr.db
 lasr dashboard --db ./lasr.db --port 8787
@@ -84,6 +86,11 @@ lasr safety-lab --port 8766
 - Browser automation (`.[browser]`) is optional; HTTP tooling works without it.
 - `lasr waf-bench` runs deterministic loopback scenarios covering browser challenge handoff, WAF ladder, pacing, surface recon, playbooks, and proxy/TLS identity. Install `.[browser,fingerprint]` for the full score; the browser and TLS scenarios need those extras.
 - `lasr waf-live` probes one live URL for WAF signals; add `--no-browser` for an HTTP-only probe.
+- Rules of Engagement: pass `--roe roe.json` to `lasr hunt` for a fail-closed contract covering hosts, methods, path prefixes, allowed/denied tools, approval-required tools, and the validity window. Missing or malformed fields fail closed.
+- OPPLAN: `lasr opplan --file plan.json` validates a dependency DAG, rejects cycles and unknown dependencies, and reports ready, failed, and blocked nodes.
+- Output quarantine: untrusted tool results with prompt-injection signals carry `_quarantine` metadata at the output choke point, with actions `allow`, `wrap`, or `quarantine`.
+- Vulnerability intelligence: `lasr vulnintel enrich` merges local GHSA advisories with CISA KEV and EPSS files offline and ranks them by priority.
+- SQLite schema changes run through versioned migrations recorded in `schema_migrations`.
 
 ## Full development tree
 

@@ -51,6 +51,7 @@ from .leases import MutationLeaseManager
 from .pacing import HostPacer, resolve_guidelines
 from .packs import default_prompt_block
 from .policy import PolicyGate
+from .roe import RoE
 from .llm import LLMError, is_refusal_finish_reason
 from .dashboard import ControlPlane, SteeringController
 from .proxy import RecordingProxy
@@ -585,6 +586,7 @@ class TeamEngine:
             "repair")
         self.policy = (PolicyGate.load(config.policy_path)
                        if config.policy_path else None)
+        self.roe = RoE.load(config.roe_path) if config.roe_path else None
         self.alerts: list[str] = []
         self.guidelines = resolve_guidelines(config, self.policy)
         self.pacer = HostPacer(self.guidelines, store=store,
@@ -609,7 +611,7 @@ class TeamEngine:
         self.tools = tool_executor or ToolExecutor(
             store=store, run_id=self.run_id, workspace=workspace,
             scope=self.scope, identify=self.identify, browser=self.browser,
-            identities=self.identities, policy=self.policy,
+            identities=self.identities, policy=self.policy, roe=self.roe,
             proxy_pool=config.proxy_pool,
             pacing_guidelines=self.guidelines, pacer=self.pacer,
             oob_base=config.oob_base,

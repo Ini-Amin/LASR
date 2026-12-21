@@ -13,89 +13,14 @@ from typing import Any, Iterable
 from .evidence_crypto import (EvidenceDecryptionError,
                               decrypt_evidence, encrypt_evidence,
                               evidence_aad)
+from .migrations import Migration, MigrationRunner, MigrationError
 from .models import EventRecord
 from .secret_hygiene import redact_value, secret_values
 
 GENESIS = "0" * 64
 SCHEMA_VERSION = 3
 
-
-class IdempotencyConflict(ValueError):
-    """An idempotency key was reused for a different event payload."""
-
-
-def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def _event_hash_material(previous_hash: str, event_id: str, event_type: str,
-                         created_at: str, payload_json: str, idempotency_key: str | None) -> str:
-    parts = [previous_hash, event_id, event_type, created_at, payload_json]
-    if idempotency_key is not None:
-        parts.append(idempotency_key)
-    return "\n".join(parts)
-
-
-def select_run_id(events: list[Any], run_id: str | None = None) -> str:
-    """Pick the requested run id, else the latest hunt run in the ledger."""
-    if run_id:
-        return run_id
-    for event in reversed(events):
-        payload = event.payload or {}
-        if event.event_type == "hunt.started" and payload.get("run_id"):
-            return str(payload["run_id"])
-    for event in reversed(events):
-        payload = event.payload or {}
-        if payload.get("run_id"):
-            return str(payload["run_id"])
-    return ""
-
-
-class EventStore:
-    """Append-only event log and content-addressed evidence store."""
-
-    def __init__(self, path: str | Path, *,
-                 evidence_key: str | bytes | None = None):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        if evidence_key is None:
-            env_key = os.environ.get("LASR_EVIDENCE_KEY", "")
-            evidence_key = env_key if env_key.strip() else None
-        elif isinstance(evidence_key, str) and not evidence_key.strip():
-            evidence_key = None
-        self._evidence_key: bytes | None = (
-            evidence_key.encode("utf-8")
-            if isinstance(evidence_key, str) else evidence_key)
-        if self._evidence_key == b"":
-            self._evidence_key = None
-        self._lock = threading.RLock()
-        self._db = sqlite3.connect(self.path, check_same_thread=False)
-        self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.execute("PRAGMA foreign_keys=ON")
-        self._db.execute("PRAGMA busy_timeout=10000")
-        self._init_schema()
-        if self._evidence_key is not None:
-            for candidate in (self.path, Path(str(self.path) + "-wal"),
-                              Path(str(self.path) + "-shm")):
-                if candidate.exists():
-                    try:
-                        candidate.chmod(0o600)
-                    except OSError:
-                        pass
-
-    def _ensure_column(self, table: str, column: str, definition: str) -> None:
-        names = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
-        if column not in names:
-            self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
-
-    def _init_schema(self) -> None:
-        with self._db:
-            self._db.executescript("""
+STORE_BASE_MIGRATION = Migration(1, "base_schema", """
                 CREATE TABLE IF NOT EXISTS events (
                     seq INTEGER PRIMARY KEY AUTOINCREMENT,
                     event_id TEXT NOT NULL UNIQUE,
@@ -194,34 +119,121 @@ class EventStore:
                 CREATE TRIGGER IF NOT EXISTS snapshots_no_delete BEFORE DELETE ON state_snapshots
                     BEGIN SELECT RAISE(ABORT, 'snapshots are immutable'); END;
             """)
-            # Upgrade databases created by earlier LASR prototypes.
-            self._ensure_column("events", "idempotency_key", "TEXT")
-            self._ensure_column("evidence_blobs", "encrypted",
-                                "INTEGER NOT NULL DEFAULT 0")
-            self._ensure_column("graph_nodes", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
-            self._ensure_column("graph_edges", "graph_kind", "TEXT NOT NULL DEFAULT 'generic'")
-            self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_idempotency_key ON events(idempotency_key) WHERE idempotency_key IS NOT NULL")
-            self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_nodes_kind_type ON graph_nodes(graph_kind, node_type)")
-            self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_kind ON graph_edges(graph_kind)")
-            self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_objective ON usage_ledger(objective_id, created_at)")
-            self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage_ledger(provider, created_at)")
-            self._db.execute("CREATE INDEX IF NOT EXISTS idx_reservations_status_expiry ON budget_reservations(status, expires_at)")
-            version = int(self._db.execute("PRAGMA user_version").fetchone()[0])
-            if version < 2:
-                self._db.executescript("""
-                    CREATE TABLE IF NOT EXISTS evidence_provenance (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        sha256 TEXT NOT NULL,
-                        run_id TEXT NOT NULL DEFAULT '',
-                        tool TEXT NOT NULL DEFAULT '',
-                        tool_call_id TEXT NOT NULL DEFAULT '',
-                        created_at TEXT NOT NULL
-                    );
-                    CREATE INDEX IF NOT EXISTS idx_evidence_provenance_sha
-                        ON evidence_provenance(sha256);
-                """)
-            if version < SCHEMA_VERSION:
-                self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+STORE_PROVENANCE_MIGRATION = Migration(2, "evidence_provenance", """
+                CREATE TABLE IF NOT EXISTS evidence_provenance (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sha256 TEXT NOT NULL,
+                    run_id TEXT NOT NULL DEFAULT '',
+                    tool TEXT NOT NULL DEFAULT '',
+                    tool_call_id TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_evidence_provenance_sha
+                    ON evidence_provenance(sha256);
+            """)
+
+
+
+class IdempotencyConflict(ValueError):
+    """An idempotency key was reused for a different event payload."""
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _event_hash_material(previous_hash: str, event_id: str, event_type: str,
+                         created_at: str, payload_json: str, idempotency_key: str | None) -> str:
+    parts = [previous_hash, event_id, event_type, created_at, payload_json]
+    if idempotency_key is not None:
+        parts.append(idempotency_key)
+    return "\n".join(parts)
+
+
+def select_run_id(events: list[Any], run_id: str | None = None) -> str:
+    """Pick the requested run id, else the latest hunt run in the ledger."""
+    if run_id:
+        return run_id
+    for event in reversed(events):
+        payload = event.payload or {}
+        if event.event_type == "hunt.started" and payload.get("run_id"):
+            return str(payload["run_id"])
+    for event in reversed(events):
+        payload = event.payload or {}
+        if payload.get("run_id"):
+            return str(payload["run_id"])
+    return ""
+
+
+class EventStore:
+    """Append-only event log and content-addressed evidence store."""
+
+    def __init__(self, path: str | Path, *,
+                 evidence_key: str | bytes | None = None):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if evidence_key is None:
+            env_key = os.environ.get("LASR_EVIDENCE_KEY", "")
+            evidence_key = env_key if env_key.strip() else None
+        elif isinstance(evidence_key, str) and not evidence_key.strip():
+            evidence_key = None
+        self._evidence_key: bytes | None = (
+            evidence_key.encode("utf-8")
+            if isinstance(evidence_key, str) else evidence_key)
+        if self._evidence_key == b"":
+            self._evidence_key = None
+        self._lock = threading.RLock()
+        self._db = sqlite3.connect(self.path, check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.execute("PRAGMA busy_timeout=10000")
+        self._init_schema()
+        if self._evidence_key is not None:
+            for candidate in (self.path, Path(str(self.path) + "-wal"),
+                              Path(str(self.path) + "-shm")):
+                if candidate.exists():
+                    try:
+                        candidate.chmod(0o600)
+                    except OSError:
+                        pass
+
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        names = {row["name"] for row in self._db.execute(f"PRAGMA table_info({table})")}
+        if column not in names:
+            self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+    def _init_schema(self) -> None:
+        runner = MigrationRunner(self._db)
+        try:
+            runner.apply([STORE_BASE_MIGRATION])
+            with self._db:
+                # Upgrade databases created by earlier LASR prototypes.
+                self._ensure_column("events", "idempotency_key", "TEXT")
+                self._ensure_column("evidence_blobs", "encrypted",
+                                    "INTEGER NOT NULL DEFAULT 0")
+                self._ensure_column("graph_nodes", "graph_kind",
+                                    "TEXT NOT NULL DEFAULT 'generic'")
+                self._ensure_column("graph_edges", "graph_kind",
+                                    "TEXT NOT NULL DEFAULT 'generic'")
+                self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_events_idempotency_key ON events(idempotency_key) WHERE idempotency_key IS NOT NULL")
+                self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_nodes_kind_type ON graph_nodes(graph_kind, node_type)")
+                self._db.execute("CREATE INDEX IF NOT EXISTS idx_graph_edges_kind ON graph_edges(graph_kind)")
+                self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_objective ON usage_ledger(objective_id, created_at)")
+                self._db.execute("CREATE INDEX IF NOT EXISTS idx_usage_provider ON usage_ledger(provider, created_at)")
+                self._db.execute("CREATE INDEX IF NOT EXISTS idx_reservations_status_expiry ON budget_reservations(status, expires_at)")
+            runner.apply([STORE_PROVENANCE_MIGRATION])
+            with self._db:
+                version = int(self._db.execute("PRAGMA user_version").fetchone()[0])
+                if version < SCHEMA_VERSION:
+                    self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        except MigrationError as exc:
+            raise RuntimeError(f"event store migration failed: {exc}") from exc
 
     def append(self, event_type: str, payload: dict[str, Any],
                idempotency_key: str | None = None) -> EventRecord:
