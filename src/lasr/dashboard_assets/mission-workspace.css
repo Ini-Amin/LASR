@@ -1377,6 +1377,8 @@ dialog.archive::backdrop {
 }
 @media (max-height: 510px) {
   dialog.archive[open] { display: block; overflow-y: auto; }
+  /* Keep archive controls aligned when short screens use a classic scrollbar. */
+  #sessions-dialog { scrollbar-gutter: stable; }
   .archive :is(#sessions-list, #report-body) { overflow: visible; }
 }
 /* Keep inactive panes from painting overlay scrollbars above a modal sheet. */
