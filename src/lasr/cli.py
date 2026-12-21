@@ -24,6 +24,7 @@ from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
                         preset_defaults, resolve_fallback_provider,
                         resolve_hunt_providers, resolve_provider_for_role,
                         resolve_reviewer_enabled, resolve_reviewer_provider,
+                        resolve_specialist_specs, resolve_worker_specs,
                         check_profile)
 from .redaction import finalize_report_draft
 from .reliability import DiskBudget
@@ -1780,6 +1781,25 @@ def main() -> None:
                     planner_spec, worker_spec = resolve_hunt_providers(args)
                     planner = _provider_from_spec(planner_spec, args.llm_timeout)
                     worker = _provider_from_spec(worker_spec, args.llm_timeout)
+                    worker_specs = resolve_worker_specs(args, worker_spec)
+                    worker_providers = [worker]
+                    for extra_spec in worker_specs[1:]:
+                        worker_providers.append(
+                            _provider_from_spec(extra_spec, args.llm_timeout))
+                    profile_providers = {
+                        spec.profile_name: provider
+                        for spec, provider in zip(worker_specs, worker_providers)
+                        if getattr(spec, "profile_name", "")
+                    }
+                    specialist_providers = {}
+                    for expert_name, expert_spec in resolve_specialist_specs(
+                            args).items():
+                        provider = profile_providers.get(
+                            getattr(expert_spec, "profile_name", ""))
+                        if provider is None:
+                            provider = _provider_from_spec(
+                                expert_spec, args.llm_timeout)
+                        specialist_providers[expert_name] = provider
                     reviewer_provider = None
                     if reviewer_enabled:
                         reviewer_spec = resolve_reviewer_provider(args, worker_spec)
@@ -1792,7 +1812,9 @@ def main() -> None:
                     summary = TeamEngine(
                         planner, worker, store, config,
                         reviewer_provider=reviewer_provider,
-                        fallback_provider=fallback_provider).run()
+                        fallback_provider=fallback_provider,
+                        worker_providers=worker_providers,
+                        specialist_providers=specialist_providers).run()
             finally:
                 store.close()
         except ValueError as exc:
