@@ -304,9 +304,28 @@ def check_reader_ux(page):
     page.keyboard.press("Enter")
     expect(summary).to_be_focused()
 
+    collapse = page.locator("#collapse-tools")
+    collapse.focus()
+    page.keyboard.press("Enter")
+    expect(page.locator(".inspector")).to_be_hidden()
+    expect(page.locator("#open-details")).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.locator(".inspector")).to_be_visible()
+
     page.locator("#sessions-button").click()
     choices = page.locator(".arc-check input")
     expect(choices.first).to_be_visible()
+    search_box = page.locator("#session-search")
+    search_y = search_box.bounding_box()["y"]
+    dialog_height = page.locator("#sessions-dialog").bounding_box()["height"]
+    search_box.fill("Earlier")
+    expect(page.locator(".archive-row")).to_have_count(1)
+    expect(page.locator("#history-range")).to_contain_text("1 match")
+    assert abs(search_box.bounding_box()["y"] - search_y) < 1
+    assert abs(page.locator("#sessions-dialog").bounding_box()["height"] - dialog_height) < 1
+    search_box.fill("")
+    expect(page.locator(".archive-row")).to_have_count(2)
+    assert abs(search_box.bounding_box()["y"] - search_y) < 1
     expect(page.locator("#history-compare")).to_be_disabled()
     assert page.locator("#history-compare").evaluate(
         "(el) => getComputedStyle(el).backgroundColor"
@@ -429,6 +448,10 @@ def check_long_goal(tmp):
                         "(el) => el.scrollWidth <= el.clientWidth + 1"
                     ), (row, width)
                 if width <= 700:
+                    expect(page.locator("#connection")).to_be_visible()
+                    expect(page.locator("#connection")).to_have_text("API connected")
+                    connection_box = page.locator("#connection").bounding_box()
+                    assert connection_box and connection_box["width"] >= 5, width
                     page.locator("#search").focus()
                     expect(page.locator("#search")).to_be_focused()
                     expect(page.locator("#suggestions .suggestion").first).to_be_visible()
@@ -449,6 +472,78 @@ def check_long_goal(tmp):
     finally:
         server.close()
 
+def check_populated_archive(tmp):
+    db = Path(tmp) / "populated-archive.db"
+    store = EventStore(db)
+    try:
+        for index in range(7):
+            store.append(
+                "hunt.started",
+                {
+                    "run_id": f"archive-{index}",
+                    "goal": f"Historical review {index}",
+                },
+            )
+            store.append(
+                "hunt.summary",
+                {"run_id": f"archive-{index}", "status": "finished"},
+            )
+    finally:
+        store.close()
+    server = DashboardServer(db, port=0).start()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(
+                executable_path=os.environ.get("LASR_TEST_CHROMIUM") or None,
+                args=["--no-sandbox"],
+            )
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(server.base_url)
+            expect(page.locator("#connection")).to_have_text("API connected")
+            page.get_by_role("button", name="Session history", exact=True).click()
+            expect(page.locator(".archive-row")).to_have_count(5)
+            expect(page.locator("#history-range")).to_have_text("1–5 of 7 sessions")
+            expect(page.locator("#history-page")).to_have_text("Page 1 of 2")
+            search = page.locator("#session-search")
+            search_y = search.bounding_box()["y"]
+            dialog_height = page.locator("#sessions-dialog").bounding_box()["height"]
+            search.fill("Historical review 0")
+            expect(page.locator(".archive-row")).to_have_count(1)
+            expect(page.locator("#sessions-list")).to_contain_text(
+                "Historical review 0"
+            )
+            expect(page.locator("#history-range")).to_contain_text("1 match")
+            assert abs(search.bounding_box()["y"] - search_y) < 1
+            assert abs(
+                page.locator("#sessions-dialog").bounding_box()["height"]
+                - dialog_height
+            ) < 1
+            search.fill("nothing matches this")
+            expect(page.locator("#sessions-list")).to_contain_text(
+                "No sessions match this search across all 7 sessions."
+            )
+            assert abs(search.bounding_box()["y"] - search_y) < 1
+            search.fill("")
+            expect(page.locator(".archive-row")).to_have_count(5)
+            page.locator("#history-next").click()
+            expect(page.locator(".archive-row")).to_have_count(2)
+            expect(page.locator("#history-range")).to_have_text("6–7 of 7 sessions")
+            expect(page.locator("#history-page")).to_have_text("Page 2 of 2")
+            page.locator(".arc-check input").first.check()
+            expect(page.locator("#history-picks")).to_be_visible()
+            expect(page.locator("#history-selection")).to_have_text("1 of 2 selected")
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(search).to_be_visible()
+            assert page.locator("#sessions-dialog").evaluate(
+                "(el) => el.scrollWidth <= el.clientWidth"
+            )
+            assert not errors, errors
+            browser.close()
+    finally:
+        server.close()
+
 def check_empty_archive(tmp):
     server = DashboardServer(Path(tmp) / "empty-archive.db", port=0).start()
     try:
@@ -462,6 +557,17 @@ def check_empty_archive(tmp):
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(server.base_url)
             expect(page.locator("#connection")).to_have_text("API connected")
+            expect(page.locator("#details .terminal-preview-label")).to_have_text(
+                "Terminal · no session selected"
+            )
+            expect(page.locator("#details")).not_to_contain_text("recorded session")
+            page.get_by_role("button", name="Agent directory", exact=True).click()
+            expect(page.locator(".directory-card")).to_have_count(13)
+            expect(page.locator("#all-agents")).to_contain_text("0 activity records")
+            assert page.locator("#all-agents").get_attribute("title").startswith(
+                "No session selected"
+            )
+            page.keyboard.press("Escape")
             page.get_by_role("button", name="Session history", exact=True).click()
             expect(page.locator("#sessions-list")).to_contain_text(
                 "No saved sessions yet."
@@ -772,6 +878,7 @@ def check():
         finally:
             server.close()
         check_long_goal(tmp)
+        check_populated_archive(tmp)
         check_empty_archive(tmp)
 
 

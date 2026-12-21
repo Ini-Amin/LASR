@@ -288,7 +288,20 @@ function chooseAgent(id) {
 
 function renderTeam() {
   $("team-count").textContent = `${agents().length || 13} profiles`;
-  $("activity-count").textContent = state.data?.activity_total || 0;
+  const activityTotal =
+    Number.isSafeInteger(state.data?.activity_total) && state.data.activity_total >= 0
+      ? state.data.activity_total
+      : 0;
+  $("activity-count").textContent = activityTotal;
+  $("activity-count-label").textContent =
+    activityTotal === 1 ? "activity record" : "activity records";
+  $("all-agents").title = state.data?.run_id
+    ? `${activityTotal} recorded activity entries in the selected session`
+    : "No session selected. Activity records appear after choosing a session.";
+  $("all-agents").setAttribute(
+    "aria-label",
+    `Show everyone, ${activityTotal} activity ${activityTotal === 1 ? "record" : "records"}`,
+  );
   $("all-agents").classList.toggle("active", state.agent === "all");
   $("all-agents").setAttribute(
     "aria-current",
@@ -1671,9 +1684,10 @@ $("open-details").addEventListener("click", () => {
   document.querySelector(".workspace").classList.remove("tools-hidden");
   if (matchMedia("(max-width:980px)").matches) openDialog("detail-dialog");
 });
-$("collapse-tools").addEventListener("click", () =>
-  document.querySelector(".workspace").classList.add("tools-hidden"),
-);
+$("collapse-tools").addEventListener("click", () => {
+  document.querySelector(".workspace").classList.add("tools-hidden");
+  $("open-details").focus({ preventScroll: true });
+});
 $("graph-button").addEventListener("click", () => showPanel("graph"));
 $("search").addEventListener("input", () => {
   state.search = $("search").value.trim();
@@ -1828,6 +1842,12 @@ function terminalPreview() {
   const records = state.data?.tool_activity || [];
   const box = el("div", { class: "terminal-preview" });
   box.append(
+    el("div", {
+      class: "terminal-preview-label",
+      text: state.data?.run_id
+        ? "Terminal · recorded session"
+        : "Terminal · no session selected",
+    }),
     el("div", {
       class: "terminal-line line-good",
       text: "lasr / session activity",
