@@ -36,7 +36,7 @@ from .pacing import (HostPacer, ProgramGuidelines, parse_retry_after,
                      request_fingerprint, resolve_guidelines)
 from .finding_policy import normalize_stubbed, validate_finding_controls
 from .gate import ExecutionGate
-from .identities import normalize_identity_name
+from .identities import identity_fingerprint, normalize_identity_name
 from .knowledge import (MAX_SOURCE_BYTES, bundled_source_path, chunk_text,
                         detect_install_suggestion, select_chunks, verify_sha256)
 from .leases import LeaseConflict
@@ -49,8 +49,10 @@ from .runtime_security import (SandboxLimits, bwrap_argv,
 from .secret_hygiene import (contains_operator_secret, redact_value,
                              sanitized_shell_env)
 from .store import EventStore
+from .surface import SurfaceGraph, parse_response, recon_probe_targets
 from . import tls_fingerprint
 from .url_policy import AmbiguousURLError, parse_strict_url
+from .waf import WafResilience
 from .verifier import IndependentEvidenceVerifier, VerificationError
 from .task_runtime import DuplicateActionCache
 from .model_evaluation import finding_schema_errors
@@ -424,6 +426,52 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "List saved named scripts in this run workspace with description, "
             "character count, updated_at and sha256 metadata. Read-only.",
             {}, []),
+    _schema("recon_surface",
+            "Probe a bounded deterministic recon set on one in-scope base URL "
+            "(robots.txt, sitemap.xml, OpenAPI/Swagger, GraphQL introspection) "
+            "through gated inner http_request calls. Parses responses into a "
+            "deduplicated SurfaceGraph, records a surface.inventory event, "
+            "and returns hosts/endpoints/counts. Every inner probe spends "
+            "budget and passes scope, policy, pacing, and evidence gates.",
+            {"url": {"type": "string",
+                     "description": "Absolute http(s) base URL on an in-scope host"},
+             "identity": {"type": "string",
+                          "description": "Optional operator identity applied to probes"},
+             "timeout": {"type": "number",
+                         "description": "Per-probe timeout seconds, max 120",
+                         "default": 30},
+             "max_bytes": {"type": "integer",
+                           "description": "Per-probe body cap",
+                           "default": 65536}},
+            ["url"]),
+    _schema("list_playbooks",
+            "List builtin LASR-authored vulnerability playbooks with name, "
+            "title, vuln_class, preconditions, and ordered step summary. "
+            "Read-only.",
+            {}, []),
+    _schema("run_playbook",
+            "Execute a builtin playbook against one in-scope URL. Each step "
+            "runs through normal tool gates, scope, policy, approval, "
+            "evidence, and pacing; stop conditions can end early. Templates "
+            "{{url}}, {{identity}}, {{marker}}, {{prev.status}}, and "
+            "{{prev.evidence_sha256}} resolve per step. Use dry_run=true to "
+            "resolve args without network calls.",
+            {"name": {"type": "string",
+                      "description": "Builtin playbook name from list_playbooks"},
+             "url": {"type": "string",
+                     "description": "Absolute http(s) URL on an in-scope host"},
+             "identity": {"type": "string",
+                          "description": "Optional operator identity used by steps"},
+             "params": {"type": "object",
+                        "description": "Optional template parameters (for example marker or callback_url)"},
+             "dry_run": {"type": "boolean", "default": False,
+                         "description": "Resolve templates without executing steps"}},
+            ["name", "url"]),
+    _schema("attack_chain",
+            "Derive a deterministic read-only attack-chain graph from recorded "
+            "findings, facts, surface inventory, and playbook results. Returns "
+            "nodes, edges, escalation chains, count, and summary. No network.",
+            {}, []),
 ]
 
 
@@ -459,6 +507,9 @@ CODEMODE_SCHEMA = _schema(
     "http_request(method, url, headers=None, body=None, identity=None), "
     "identity_diff(url, identities=None, method='GET', headers=None, body=None), "
     "http_burst(url, count=5, method='GET', headers=None, body=None, identity=None, delay_ms=0), "
+    "recon_surface(url, identity=None, timeout=30, max_bytes=65536), "
+    "list_playbooks(), run_playbook(name, url, identity=None, params=None, dry_run=False), "
+    "attack_chain(), "
     "oob_issue(label=''), oob_poll(url, headers=None, timeout=30, max_bytes=65536), "
     "read_file(path), write_file(path, content), "
     "record_finding(title, severity, ...), abstain(reason, missing_evidence=[], status=...), "
@@ -957,6 +1008,8 @@ class ToolExecutor:
     sandbox_backend: str = "none"
     sandbox_info: dict[str, Any] = field(default_factory=dict)
     proxy_url: str | None = None
+    proxy_pool: Any = None
+    waf: Any = None
     network_guard: Any = None
     lease_manager: Any = None
     lease_owner: str = "tool"
@@ -1018,6 +1071,11 @@ class ToolExecutor:
             self.pacing_guidelines = self.pacer.guidelines
         if self.pacer is not None:
             self.pacing_guidelines = self.pacer.guidelines
+        if self.proxy_pool is not None and not hasattr(self.proxy_pool, "select"):
+            from .proxy_pool import ProxyPool
+            self.proxy_pool = ProxyPool.from_value(self.proxy_pool)
+        if self.waf is None:
+            self.waf = WafResilience(store=self.store, run_id=self.run_id)
         if self.source_index is None:
             self.source_index = getattr(self.gate, "source_index", None)
         elif getattr(self.gate, "source_index", None) is None:
@@ -1038,6 +1096,11 @@ class ToolExecutor:
             self.browser.host_registry = self.gate.host_registry
         if self.browser is not None and getattr(self.browser, "pacer", None) is None:
             self.browser.pacer = self.pacer
+        if self.browser is not None:
+            if getattr(self.browser, "identities", None) is None:
+                self.browser.identities = self.identities
+            if getattr(self.browser, "waf", None) is None:
+                self.browser.waf = self.waf
 
     def quarantine_intent_findings(self, intent_id: str, reason: str) -> int:
         """Move an intent's confirmed findings to held/suspected_decoy."""
@@ -1084,7 +1147,8 @@ class ToolExecutor:
             "message": decision.message or decision.reason,
             "signals": decision.signals, "next_steps": decision.next_steps,
         }
-        if name in {"http_request", "identity_diff", "http_burst", "oob_poll"} \
+        if name in {"http_request", "identity_diff", "http_burst", "oob_poll",
+                    "recon_surface", "run_playbook"} \
                 and decision.error in {"out_of_scope", "ambiguous_url"}:
             url = str(arguments.get("url") or "")
             host = ""
@@ -1199,6 +1263,10 @@ class ToolExecutor:
             "http_request": self._http_request,
             "identity_diff": self._identity_diff,
             "http_burst": self._http_burst,
+            "recon_surface": self._recon_surface,
+            "list_playbooks": self._list_playbooks,
+            "run_playbook": self._run_playbook,
+            "attack_chain": self._attack_chain,
             "oob_issue": self._oob_issue,
             "oob_poll": self._oob_poll,
             "shell": self._shell,
@@ -1684,8 +1752,10 @@ class ToolExecutor:
                 tool = str(message.get("tool") or "")
                 inner_args = message.get("args") or {}
                 if tool not in {"http_request", "identity_diff", "http_burst",
-                                "oob_issue", "oob_poll", "read_file",
-                                "write_file", "record_finding", "add_note",
+                                "recon_surface", "list_playbooks",
+                                "run_playbook", "attack_chain", "oob_issue",
+                                "oob_poll", "read_file", "write_file",
+                                "record_finding", "add_note",
                                 "search_trace", "search_packs", "read_pack",
                                 "fetch_source", "browser"}:
                     inner_result: dict[str, Any] = {
@@ -1842,12 +1912,56 @@ class ToolExecutor:
             except ValueError as exc:
                 return {"error": "unsupported_tls_impersonate", "url": url,
                         "message": str(exc)}
-            if tls_profile and not tls_fingerprint.is_available():
-                return {"error": "tls_impersonation_unavailable", "url": url,
-                        "profile": tls_profile,
-                        "message": ("curl_cffi is not installed; install the "
-                                    "fingerprint extra (pip install "
-                                    "'lasr-prototype[fingerprint]')")}
+        elif identity is not None and identity.tls_profile:
+            try:
+                tls_profile = tls_fingerprint.normalize_impersonate(
+                    identity.tls_profile)
+            except ValueError as exc:
+                return {"error": "unsupported_tls_impersonate", "url": url,
+                        "message": str(exc)}
+        if tls_profile and not tls_fingerprint.is_available():
+            return {"error": "tls_impersonation_unavailable", "url": url,
+                    "profile": tls_profile,
+                    "message": ("curl_cffi is not installed; install the "
+                                "fingerprint extra (pip install "
+                                "'lasr-prototype[fingerprint]')")}
+        fingerprint = None
+        if identity is not None:
+            fingerprint = identity_fingerprint(identity, tls_profile or "")
+        elif tls_profile:
+            fingerprint = identity_fingerprint(None, tls_profile)
+        if fingerprint and fingerprint.get("applied"):
+            if (fingerprint.get("user_agent")
+                    and not any(str(key).lower() == "user-agent"
+                                for key in headers)):
+                headers["User-Agent"] = fingerprint["user_agent"]
+            if (fingerprint.get("accept_language")
+                    and not any(str(key).lower() == "accept-language"
+                                for key in headers)):
+                headers["Accept-Language"] = fingerprint["accept_language"]
+        proxy_endpoint = None
+        effective_proxy_url = self.proxy_url
+        if self.proxy_pool is not None:
+            prefer_region = identity.proxy_region if identity is not None else ""
+            proxy_endpoint = self.proxy_pool.select(
+                identity=identity_name, host=host, region=prefer_region)
+            effective_proxy_url = (proxy_endpoint.url
+                                   if proxy_endpoint is not None else None)
+        if self.waf is not None:
+            clearance_header = self.waf.cookie_header_for(host)
+            existing_cookie = next(
+                (str(k) for k in headers if str(k).lower() == "cookie"), "")
+            if clearance_header and not existing_cookie:
+                cookie_value = clearance_header
+                if identity is not None:
+                    self.identities.seed_cookies(identity_name, url)
+                    jar = self.identities.jar_for(identity_name)
+                    probe = urllib.request.Request(url)
+                    jar.add_cookie_header(probe)
+                    jar_cookie = probe.get_header("Cookie") or ""
+                    if jar_cookie and clearance_header not in jar_cookie:
+                        cookie_value = clearance_header + "; " + jar_cookie
+                headers["Cookie"] = cookie_value
         if not any(str(key).lower() == "user-agent" for key in headers) \
                 and not tls_profile:
             headers["User-Agent"] = (
@@ -1920,8 +2034,8 @@ class ToolExecutor:
                 return super().redirect_request(req, fp, code, msg, hdrs, newurl)
 
         handlers: list[Any] = []
-        if self.proxy_url:
-            handlers.append(ForcedProxyHandler(self.proxy_url))
+        if effective_proxy_url:
+            handlers.append(ForcedProxyHandler(effective_proxy_url))
         elif self.network_guard is not None:
             handlers.append(GuardedHTTPHandler(self.network_guard, scope))
             handlers.append(GuardedHTTPSHandler(self.network_guard, scope))
@@ -1949,7 +2063,7 @@ class ToolExecutor:
                             method=method, url=url, headers=headers, body=data,
                             timeout=timeout, max_bytes=max_bytes,
                             follow_redirects=follow, profile=tls_profile,
-                            proxy_url=self.proxy_url,
+                            proxy_url=effective_proxy_url,
                             cookie_jar=(self.identities.jar_for(identity_name)
                                         if identity is not None else None),
                             host_allowed=lambda h: bool(
@@ -1957,6 +2071,9 @@ class ToolExecutor:
                                  or registry.is_approved(h or ""))
                                 and _network_allowed(h, None, h or "")))
                     except tls_fingerprint.TransportError as exc:
+                        if self.proxy_pool is not None and proxy_endpoint is not None:
+                            self.proxy_pool.report_failure(
+                                proxy_endpoint, reason="transport_error")
                         return {"error": "request_failed", "url": url,
                                 "message": str(exc) or "curl_cffi transport failed"}
                     status = int(sent["status"])
@@ -1999,6 +2116,9 @@ class ToolExecutor:
                                 **blocked_result, "role": ctx.get("role"),
                                 "intent_id": ctx.get("intent_id")})
                             return blocked_result
+                        if self.proxy_pool is not None and proxy_endpoint is not None:
+                            self.proxy_pool.report_failure(
+                                proxy_endpoint, reason="transport_error")
                         return {"error": "request_failed", "url": url, "message": str(exc)}
             truncated = sent_truncated or len(raw) > max_bytes
             raw = raw[:max_bytes]
@@ -2049,6 +2169,37 @@ class ToolExecutor:
                 pacer.sleep(delay)
                 continue
             break
+        waf_decision = None
+        if self.waf is not None:
+            waf_decision = self.waf.observe(
+                host, status, resp_headers, canary_signals, url=final_url)
+        if self.proxy_pool is not None and proxy_endpoint is not None:
+            proxy_failed = bool(
+                has_blocking_signal(canary_signals)
+                or status in {403, 407, 429, 502, 503, 504}
+                or (waf_decision is not None
+                    and waf_decision.get("blocked")))
+            if proxy_failed:
+                self.proxy_pool.report_failure(
+                    proxy_endpoint, reason=f"http_{status}")
+            elif 200 <= status < 400:
+                self.proxy_pool.report_success(proxy_endpoint)
+        proxy_rotated_to: str | None = None
+        if (waf_decision is not None
+                and waf_decision.get("should_rotate_proxy")
+                and self.proxy_pool is not None):
+            prefer_region = identity.proxy_region if identity is not None else ""
+            rotated = self.proxy_pool.rotate(
+                identity=identity_name, host=host, region=prefer_region)
+            proxy_rotated_to = rotated.url if rotated is not None else None
+            self.store.append("proxy.rotated", {
+                "run_id": self.run_id, "host": host,
+                "identity": identity_name or None,
+                "from": (proxy_endpoint.url
+                         if proxy_endpoint is not None else ""),
+                "to": proxy_rotated_to or "",
+                "region": rotated.region if rotated is not None else "",
+                "reason": "waf_ladder", "action": "rotate_proxy"})
         if canary_signals:
             self.store.append("canary.detected", {
                 "run_id": self.run_id, "source": "http_request",
@@ -2117,8 +2268,88 @@ class ToolExecutor:
             result["retry_history"] = retry_history
         if identity is not None:
             result["identity"] = identity_name
+        if fingerprint and fingerprint.get("applied"):
+            result["_identity_fingerprint"] = fingerprint
+        if self.proxy_pool is not None:
+            proxy_meta = {
+                "url": (proxy_endpoint.url
+                        if proxy_endpoint is not None else ""),
+                "region": (proxy_endpoint.region
+                           if proxy_endpoint is not None else ""),
+                "label": (proxy_endpoint.label
+                          if proxy_endpoint is not None else ""),
+                "selected": proxy_endpoint is not None,
+            }
+            if proxy_rotated_to:
+                proxy_meta["rotated_to"] = proxy_rotated_to
+            result["_proxy"] = proxy_meta
+        elif effective_proxy_url:
+            result["_proxy"] = {
+                "url": effective_proxy_url, "region": "", "label": "",
+                "selected": True}
         if canary_signals:
             result["_canary"] = canary_signals
+        if waf_decision is not None and (
+                waf_decision.get("blocked")
+                or waf_decision.get("state") not in {"clear", "detected"}
+                or waf_decision.get("action") not in {"none", ""}
+                or waf_decision.get("clearance_cached")):
+            result["_waf"] = waf_decision
+        if not args.get("_skip_surface_ingest"):
+            try:
+                inventory = parse_response(
+                    final_url or url, status, resp_headers,
+                    raw.decode("utf-8", "replace"))
+            except Exception:
+                inventory = None
+            if inventory is not None and (
+                    inventory.get("recognized")
+                    or inventory.get("endpoints")):
+                self.store.append("surface.inventory", {
+                    "run_id": self.run_id, "url": final_url or url,
+                    "status": status, "document": inventory["document"],
+                    "source": inventory["source"],
+                    "evidence_sha256": digest,
+                    "hosts": inventory["hosts"],
+                    "endpoints": inventory["endpoints"],
+                    "counts": inventory["counts"]})
+                result["_surface"] = {
+                    "document": inventory["document"],
+                    "source": inventory["source"],
+                    "hosts": inventory["counts"]["hosts"],
+                    "endpoints": inventory["counts"]["endpoints"]}
+        if (waf_decision is not None and waf_decision.get("should_handoff")
+                and self.browser is not None
+                and not args.get("_waf_replayed")
+                and args.get("waf_handoff", True)):
+            handoff_args = {
+                "action": "solve", "url": final_url or url,
+                "identity": identity_name,
+                "vendor": waf_decision.get("vendor") or "",
+            }
+            solve = self._browser(handoff_args, ctx)
+            handoff: dict[str, Any] = {
+                "attempted": True,
+                "cleared": bool(solve.get("cleared")),
+                "vendor": solve.get("vendor", ""),
+                "clearance_cookie_names": solve.get(
+                    "clearance_cookie_names", []),
+                "error": solve.get("error"),
+            }
+            if solve.get("evidence_sha256"):
+                handoff["evidence_sha256"] = solve["evidence_sha256"]
+            if solve.get("cleared"):
+                replay_args = {**args, "_waf_replayed": True}
+                replay = self.execute("http_request", replay_args, ctx)
+                if isinstance(replay, dict):
+                    replay["_waf_handoff"] = {
+                        **handoff, "replayed": True,
+                        "replay_status": replay.get("status")}
+                    return replay
+            handoff["replayed"] = False
+            result["_waf_handoff"] = handoff
+            waf_decision["handoff"] = handoff
+            result["_waf"] = waf_decision
         if (dedupe_key is not None and pacer is not None
                 and status not in pacer.guidelines.block_statuses
                 and not has_blocking_signal(canary_signals)):
@@ -2258,6 +2489,120 @@ class ToolExecutor:
         if callable(reserve):
             return reserve(tool)
         return None
+
+    def _list_playbooks(self, args: dict[str, Any],
+                        context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .playbooks import builtin_playbooks
+        books = builtin_playbooks()
+        items = []
+        for name in sorted(books):
+            book = books[name]
+            items.append({
+                "name": book.name, "title": book.title,
+                "vuln_class": book.vuln_class,
+                "description": book.description,
+                "preconditions": list(book.preconditions),
+                "steps": [{"step_id": step.step_id, "tool": step.tool}
+                          for step in book.steps],
+                "step_count": len(book.steps),
+                "finding_hint": book.finding_hint})
+        return {"playbooks": items, "count": len(items)}
+
+    def _run_playbook(self, args: dict[str, Any],
+                      context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .playbooks import PlaybookRunner, builtin_playbooks
+        books = builtin_playbooks()
+        name = str(args.get("name") or "").strip()
+        if name not in books:
+            return {"error": "unknown_playbook", "playbook": name,
+                    "available": sorted(books)}
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        raw_params = args.get("params")
+        params = dict(raw_params) if isinstance(raw_params, dict) else {}
+        runner = PlaybookRunner(self, self.store, self.run_id)
+        return runner.run(
+            books[name], url=url,
+            identity=str(args.get("identity") or ""),
+            params=params, dry_run=bool(args.get("dry_run")))
+
+    def _attack_chain(self, args: dict[str, Any],
+                      context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .playbooks import derive_attack_chains
+        return derive_attack_chains(self.store, self.run_id)
+
+    def _recon_surface(self, args: dict[str, Any],
+                       context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        graph = SurfaceGraph()
+        graph.add_host(parsed.netloc.lower())
+        targets = recon_probe_targets(url)
+        probe_results: list[dict[str, Any]] = []
+        budget_stopped = False
+        for target in targets:
+            budget_error = self._reserve_inner(context, "http_request")
+            if budget_error is not None:
+                if not probe_results:
+                    return budget_error
+                budget_stopped = True
+                break
+            request_args: dict[str, Any] = {
+                "method": target["method"], "url": target["url"],
+                "_skip_surface_ingest": True}
+            for key in ("headers", "body"):
+                if target.get(key) is not None:
+                    request_args[key] = target[key]
+            for key in ("identity", "timeout", "max_bytes"):
+                if args.get(key) is not None:
+                    request_args[key] = args[key]
+            inner_context = {**context}
+            inner_context.pop("_reserve_inner_tool", None)
+            inner_context["_no_dedupe"] = True
+            result = self.execute("http_request", request_args, inner_context)
+            entry: dict[str, Any] = {
+                "purpose": target.get("purpose", ""),
+                "method": target["method"], "url": target["url"]}
+            if result.get("error"):
+                entry["error"] = result["error"]
+                probe_results.append(entry)
+                continue
+            inventory = parse_response(
+                str(result.get("url") or target["url"]),
+                int(result.get("status") or 0),
+                result.get("headers") or {},
+                result.get("body") or "")
+            graph.merge_inventory(inventory)
+            entry.update({
+                "status": result.get("status"),
+                "document": inventory["document"],
+                "endpoints": inventory["counts"]["endpoints"],
+                "evidence_sha256": result.get("evidence_sha256", "")})
+            probe_results.append(entry)
+        graph_dict = graph.to_dict()
+        self.store.append("surface.inventory", {
+            "run_id": self.run_id, "url": url, "source": "recon_surface",
+            "document": "recon", "hosts": graph_dict["hosts"],
+            "endpoints": graph_dict["endpoints"],
+            "counts": graph_dict["counts"],
+            "probes": len(probe_results),
+            "budget_stopped": budget_stopped,
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id")})
+        return {
+            "url": url, "run_id": self.run_id,
+            "probes": probe_results, "budget_stopped": budget_stopped,
+            "hosts": graph_dict["hosts"],
+            "endpoints": graph_dict["endpoints"],
+            "endpoint_rows": graph_dict["endpoint_rows"],
+            "counts": graph_dict["counts"]}
 
     def _oob_issue(self, args: dict[str, Any],
                    context: dict[str, Any] | None = None) -> dict[str, Any]:

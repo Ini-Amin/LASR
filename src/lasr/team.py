@@ -610,6 +610,7 @@ class TeamEngine:
             store=store, run_id=self.run_id, workspace=workspace,
             scope=self.scope, identify=self.identify, browser=self.browser,
             identities=self.identities, policy=self.policy,
+            proxy_pool=config.proxy_pool,
             pacing_guidelines=self.guidelines, pacer=self.pacer,
             oob_base=config.oob_base,
             codemode_enabled=bool(config.codemode),

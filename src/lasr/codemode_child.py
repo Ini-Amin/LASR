@@ -157,6 +157,26 @@ def main() -> None:
             payload["tls_impersonate"] = tls_impersonate
         return rpc.call("http_burst", payload)
 
+    def recon_surface(url, identity=None, timeout=30, max_bytes=65536):
+        payload = {"url": url, "timeout": timeout, "max_bytes": max_bytes}
+        if identity is not None:
+            payload["identity"] = identity
+        return rpc.call("recon_surface", payload)
+
+    def list_playbooks():
+        return rpc.call("list_playbooks", {})
+
+    def run_playbook(name, url, identity=None, params=None, dry_run=False):
+        payload = {"name": name, "url": url, "dry_run": dry_run}
+        if identity is not None:
+            payload["identity"] = identity
+        if params is not None:
+            payload["params"] = dict(params)
+        return rpc.call("run_playbook", payload)
+
+    def attack_chain():
+        return rpc.call("attack_chain", {})
+
     def oob_issue(label=""):
         return rpc.call("oob_issue", {"label": label})
 
@@ -300,6 +320,10 @@ def main() -> None:
         "http_request": http_request,
         "identity_diff": identity_diff,
         "http_burst": http_burst,
+        "recon_surface": recon_surface,
+        "list_playbooks": list_playbooks,
+        "run_playbook": run_playbook,
+        "attack_chain": attack_chain,
         "oob_issue": oob_issue,
         "oob_poll": oob_poll,
         "read_file": read_file,

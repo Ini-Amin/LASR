@@ -706,7 +706,7 @@ class ExecutionGate:
         if tool in {"write_file", "save_script"}:
             return "medium"
         if tool in {"http_request", "fetch_source", "identity_diff", "http_burst",
-                    "oob_poll"}:
+                    "oob_poll", "recon_surface", "run_playbook"}:
             # GET is not assumed read-only: real apps give it side effects.
             return "medium"
         if tool == "browser":
@@ -892,7 +892,8 @@ class ExecutionGate:
             violation = self.never_list.check_path(
                 str(args.get("path") or ""), cwd=self.workspace)
         elif tool in {"http_request", "browser", "fetch_source", "identity_diff",
-                      "http_burst", "oob_poll"}:
+                      "http_burst", "oob_poll", "recon_surface",
+                      "run_playbook"}:
             url = (source_entry.source_url if tool == "fetch_source"
                    and source_entry is not None else str(args.get("url") or ""))
             if url:
@@ -914,7 +915,8 @@ class ExecutionGate:
                 effective, error="never_list_violation",
                 message=violation.message, taint_labels=active_taint)
 
-        if tool in {"http_request", "identity_diff", "http_burst", "oob_poll"}:
+        if tool in {"http_request", "identity_diff", "http_burst", "oob_poll",
+                    "recon_surface", "run_playbook"}:
             url = str(args.get("url") or "")
             ok, reason, parsed = strict_url_allowed(self.scope, url)
             if not ok and parsed is not None and self.host_registry.is_approved(parsed.host):
@@ -943,7 +945,7 @@ class ExecutionGate:
         elif tool == "browser":
             action = str(args.get("action") or "").lower()
             url = str(args.get("url") or "")
-            if action in {"goto", "new_tab"} and url:
+            if action in {"goto", "new_tab", "solve"} and url:
                 ok, reason, parsed = strict_url_allowed(self.scope, url)
                 if not ok and parsed is not None and self.host_registry.is_approved(parsed.host):
                     ok, reason = True, ""

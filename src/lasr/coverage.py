@@ -130,6 +130,13 @@ def parse_tool_assets(tool: str, arguments: dict[str, Any]) -> list[dict[str, An
             assets.append({"kind": "endpoint", "host": host, "method": "GET",
                            "path": path, "params": params,
                            "url": str(args.get("url") or "")})
+    elif tool in {"recon_surface", "run_playbook"}:
+        parsed = _split_url(str(args.get("url") or ""))
+        if parsed is not None:
+            host, path, params = parsed
+            assets.append({"kind": "endpoint", "host": host, "method": "GET",
+                           "path": path, "params": params,
+                           "url": str(args.get("url") or "")})
     elif tool == "shell":
         for url in _shell_urls(str(args.get("command") or "")):
             parsed = _split_url(url)
@@ -644,6 +651,42 @@ def analyze_hunt(store: Any, run_id: str | None = None,
             if sha:
                 evidence_node = ensure_evidence(sha)
                 asset.add_edge(finding_node, evidence_node, "proven_by")
+        elif etype == "surface.inventory":
+            for host in payload.get("hosts") or []:
+                normalized_host = str(host or "").strip().lower()
+                if normalized_host:
+                    ensure_host(normalized_host)
+            for spec in payload.get("endpoints") or []:
+                if not isinstance(spec, dict):
+                    continue
+                spec_host = str(spec.get("host") or "").strip().lower()
+                if not spec_host:
+                    continue
+                spec_method = str(spec.get("method") or "GET").upper()
+                spec_path = normalize_path(str(spec.get("path") or "/"))
+                raw_params = spec.get("params") or []
+                surface_params: list[tuple[str, str]] = []
+                if isinstance(raw_params, (list, tuple)):
+                    for param in raw_params:
+                        if isinstance(param, dict):
+                            name = str(param.get("name") or "").strip()
+                            location = str(param.get("location") or "query")
+                        elif isinstance(param, (list, tuple)) and param:
+                            name = str(param[0] or "").strip()
+                            location = str(param[1] if len(param) > 1
+                                           else "query")
+                        else:
+                            name = str(param or "").strip()
+                            location = "query"
+                        if name:
+                            surface_params.append((name, location))
+                row = ensure_endpoint(spec_host, spec_method, spec_path,
+                                      surface_params, seed=True)
+                node = asset.nodes.get(f"endpoint:{row}")
+                if node is not None:
+                    source = str(spec.get("source") or "").strip()
+                    if source:
+                        node["attributes"]["surface_source"] = source
         elif etype == "hunt.scope_denied":
             denied_count += 1
             host = str(payload.get("host") or "")

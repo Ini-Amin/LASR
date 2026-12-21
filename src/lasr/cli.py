@@ -258,6 +258,12 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                            "tool HTTP/shell traffic through it")
     hunt.add_argument("--proxy-port", type=int, default=0,
                       help="loopback port for the recording proxy (0 = ephemeral)")
+    hunt.add_argument("--proxy-pool", default=None,
+                      help="comma-separated proxy URLs or region=URL entries "
+                           "for sticky identity/host rotation (default LASR_PROXY_POOL)")
+    hunt.add_argument("--proxy-file", default=None,
+                      help="JSON or line-based proxy pool config file "
+                           "(default LASR_PROXY_FILE)")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -1204,6 +1210,12 @@ def main() -> None:
                            help="record label; synthetic/offline are not official scores")
     benchmark.add_argument("--notes", default="", help="free-form note stored with the record")
 
+    waf_bench = sub.add_parser(
+        "waf-bench",
+        help="run the deterministic local WAF and pentest benchmark")
+    waf_bench.add_argument("--json", action="store_true",
+                           help="print the benchmark summary as JSON")
+
     evaluate = sub.add_parser(
         "evaluate",
         help="deterministic knowledge utilization, retrieval, and model "
@@ -1332,6 +1344,10 @@ def main() -> None:
                                       notes=args.notes)
             print(f"Recorded benchmark: {args.record} "
                   f"(record_hash={record['record_hash']})", file=sys.stderr)
+    elif args.command == "waf-bench":
+        from .waf_benchmark import run_waf_benchmark
+        result = run_waf_benchmark()
+        print(json.dumps(result, indent=2, sort_keys=True))
     elif args.command == "evaluate":
         from .knowledge import SourceIndex
         from .knowledge_evaluation import (citation_metrics, knowledge_ablation,
@@ -1616,6 +1632,8 @@ def main() -> None:
                 sandbox_backend=args.sandbox_backend,
                 record_proxy=args.record_proxy,
                 proxy_port=args.proxy_port,
+                proxy_pool=args.proxy_pool,
+                proxy_file=args.proxy_file,
                 resume_run_id=args.resume)
             fallback_spec = resolve_fallback_provider(args)
             fallback_provider = (_provider_from_spec(fallback_spec, args.llm_timeout)

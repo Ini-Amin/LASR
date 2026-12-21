@@ -50,6 +50,113 @@ class Identity:
     name: str
     headers: dict[str, str] = field(default_factory=dict)
     cookies: dict[str, str] = field(default_factory=dict)
+    tls_profile: str = ""
+    user_agent: str = ""
+    accept_language: str = ""
+    locale: str = ""
+    timezone: str = ""
+    viewport: str = ""
+    proxy_region: str = ""
+
+
+FINGERPRINT_FIELDS = (
+    "tls_profile", "user_agent", "accept_language", "locale",
+    "timezone", "viewport", "proxy_region",
+)
+
+# Coherent per-profile defaults. Explicit operator fields always win.
+_PROFILE_DEFAULTS: dict[str, dict[str, str]] = {
+    "chrome": {
+        "user_agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/131.0.0.0 Safari/537.36"),
+        "accept_language": "en-US,en;q=0.9",
+        "locale": "en-US",
+        "timezone": "America/New_York",
+        "viewport": "1366x768",
+    },
+    "chrome_android": {
+        "user_agent": ("Mozilla/5.0 (Linux; Android 14; Pixel 8) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/131.0.0.0 Mobile Safari/537.36"),
+        "accept_language": "en-US,en;q=0.9",
+        "locale": "en-US",
+        "timezone": "UTC",
+        "viewport": "412x915",
+    },
+    "firefox": {
+        "user_agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) "
+                       "Gecko/20100101 Firefox/133.0"),
+        "accept_language": "en-US,en;q=0.5",
+        "locale": "en-US",
+        "timezone": "America/New_York",
+        "viewport": "1366x768",
+    },
+    "safari": {
+        "user_agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                       "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                       "Version/18.1 Safari/605.1.15"),
+        "accept_language": "en-US,en;q=0.9",
+        "locale": "en-US",
+        "timezone": "America/Los_Angeles",
+        "viewport": "1440x900",
+    },
+    "safari_ios": {
+        "user_agent": ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) "
+                       "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                       "Version/18.1 Mobile/15E148 Safari/604.1"),
+        "accept_language": "en-US,en;q=0.9",
+        "locale": "en-US",
+        "timezone": "America/Los_Angeles",
+        "viewport": "390x844",
+    },
+    "edge": {
+        "user_agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                       "AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"),
+        "accept_language": "en-US,en;q=0.9",
+        "locale": "en-US",
+        "timezone": "America/New_York",
+        "viewport": "1366x768",
+    },
+}
+
+
+def identity_fingerprint(identity: Any, tls_profile: str = "") -> dict[str, Any]:
+    """Derive a coherent fingerprint view for one identity and TLS profile.
+
+    Explicit operator fields win; missing fields fall back to the matching
+    browser profile defaults when a known profile is present. ``applied`` is
+    false when neither the identity nor the request asked for fingerprinting.
+    """
+    fields: dict[str, Any] = {}
+    if isinstance(identity, Identity):
+        fields = {key: getattr(identity, key, "") for key in FINGERPRINT_FIELDS}
+    elif isinstance(identity, dict):
+        nested = identity.get("fingerprint")
+        if isinstance(nested, dict):
+            fields.update({key: nested.get(key, "")
+                           for key in FINGERPRINT_FIELDS})
+        fields.update({key: identity.get(key, fields.get(key, ""))
+                       for key in FINGERPRINT_FIELDS})
+    requested_profile = str(tls_profile or "").strip().lower()
+    profile = (requested_profile
+               or str(fields.get("tls_profile") or "").strip().lower())
+    defaults = _PROFILE_DEFAULTS.get(profile, {})
+    explicit = bool(requested_profile) or any(
+        str(fields.get(key) or "").strip() for key in FINGERPRINT_FIELDS)
+    result: dict[str, Any] = {}
+    for key in FINGERPRINT_FIELDS:
+        if key == "tls_profile":
+            result[key] = profile
+        elif key == "proxy_region":
+            result[key] = str(fields.get(key) or "").strip()
+        else:
+            value = str(fields.get(key) or "").strip()
+            result[key] = value or str(defaults.get(key) or "")
+    result["applied"] = explicit
+    result["derived_from_profile"] = bool(profile and defaults)
+    return result
 
 
 class IdentityJar:
@@ -87,8 +194,26 @@ class IdentityJar:
                        for k, v in (item.get("headers") or {}).items()}
             cookies = {str(k): str(v)
                        for k, v in (item.get("cookies") or {}).items()}
-            identities[name] = Identity(name=name, headers=headers,
-                                        cookies=cookies)
+            fingerprint = dict(item.get("fingerprint") or {}) \
+                if isinstance(item.get("fingerprint"), dict) else {}
+            def fp(key: str, default: str = "") -> str:
+                value = item.get(key, fingerprint.get(key, default))
+                if isinstance(value, dict) and key == "viewport":
+                    width = value.get("width")
+                    height = value.get("height")
+                    if width is not None and height is not None:
+                        return f"{width}x{height}"
+                    return default
+                return str(value or default)
+            identities[name] = Identity(
+                name=name, headers=headers, cookies=cookies,
+                tls_profile=fp("tls_profile"),
+                user_agent=fp("user_agent"),
+                accept_language=fp("accept_language"),
+                locale=fp("locale"),
+                timezone=fp("timezone"),
+                viewport=fp("viewport"),
+                proxy_region=fp("proxy_region"))
         if jar_path is None and isinstance(data, dict) and data.get("jar_path"):
             jar_path = path.parent / str(data["jar_path"])
         try:
@@ -107,7 +232,90 @@ class IdentityJar:
         return str(name or "") in self._identities
 
     def jar_for(self, name: str) -> http.cookiejar.CookieJar:
-        return self._jars[str(name)]
+        key = str(name)
+        if key not in self._jars:
+            self._jars[key] = http.cookiejar.CookieJar()
+        return self._jars[key]
+
+    def import_cookies(self, name: str, cookie_items: Any,
+                       url: str | None = None) -> list[str]:
+        """Import browser cookies into an identity jar and persist it.
+
+        Cookie items may be browser exports (dicts with ``name``/``value``
+        plus optional domain/path/secure/expires) or a plain mapping.
+        Returns imported cookie names in deterministic order.
+        """
+        key = str(name or "")
+        if not key:
+            return []
+        jar = self.jar_for(key)
+        default_host = ""
+        if url:
+            try:
+                default_host = (urlsplit(url).hostname or "")
+            except ValueError:
+                default_host = ""
+        entries: list[dict[str, Any]] = []
+        if isinstance(cookie_items, dict):
+            if "name" in cookie_items and "value" in cookie_items:
+                entries.append(dict(cookie_items))
+            else:
+                entries.extend({"name": k, "value": v}
+                               for k, v in cookie_items.items())
+        elif isinstance(cookie_items, (list, tuple)):
+            for item in cookie_items:
+                if isinstance(item, dict):
+                    entries.append(dict(item))
+                elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                    entries.append({"name": item[0], "value": item[1]})
+        imported: list[str] = []
+        for item in entries:
+            cookie_name = str(item.get("name") or "").strip()
+            if not cookie_name:
+                continue
+            domain = str(item.get("domain") or default_host or "").strip()
+            if not domain:
+                continue
+            path = str(item.get("path") or "/")
+            secure = bool(item.get("secure", False))
+            expires_raw = item.get("expires")
+            expires: int | None = None
+            if expires_raw not in (None, "", -1, "-1"):
+                try:
+                    value_num = int(float(expires_raw))
+                    if value_num > 0:
+                        expires = value_num
+                except (TypeError, ValueError):
+                    expires = None
+            domain_initial_dot = domain.startswith(".")
+            cookie_domain = domain.lstrip(".") if not domain_initial_dot else domain
+            try:
+                jar.set_cookie(http.cookiejar.Cookie(
+                    version=0, name=cookie_name,
+                    value=str(item.get("value") or ""),
+                    port=None, port_specified=False,
+                    domain=cookie_domain,
+                    domain_specified=True,
+                    domain_initial_dot=domain_initial_dot,
+                    path=path, path_specified=True, secure=secure,
+                    expires=expires, discard=expires is None,
+                    comment=None, comment_url=None,
+                    rest={"HttpOnly": "True"}
+                    if item.get("httpOnly") or item.get("httponly") else {},
+                    rfc2109=False))
+            except (TypeError, ValueError):
+                continue
+            if cookie_name not in imported:
+                imported.append(cookie_name)
+        if imported:
+            self.save()
+        return sorted(imported)
+
+    def cookie_names(self, name: str) -> list[str]:
+        jar = self._jars.get(str(name))
+        if jar is None:
+            return []
+        return sorted(cookie.name for cookie in jar)
 
     def seed_cookies(self, name: str, url: str) -> None:
         """Add configured initial cookies to the jar for this request host."""

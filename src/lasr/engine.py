@@ -280,6 +280,8 @@ class HuntConfig:
     sandbox_backend: str | None = None
     record_proxy: bool = False
     proxy_port: int = 0
+    proxy_pool: Any = None
+    proxy_file: str | Path | None = None
     resume_run_id: str | None = None
 
     def __post_init__(self) -> None:
@@ -344,6 +346,21 @@ class HuntConfig:
             env_policy = os.environ.get("LASR_POLICY", "").strip()
             if env_policy:
                 self.policy_path = env_policy
+        if self.proxy_file is None:
+            env_proxy_file = os.environ.get("LASR_PROXY_FILE", "").strip()
+            if env_proxy_file:
+                self.proxy_file = env_proxy_file
+        if self.proxy_file is not None and self.proxy_pool is None:
+            from .proxy_pool import ProxyPool
+            self.proxy_pool = ProxyPool.from_file(self.proxy_file)
+        elif (self.proxy_pool is not None
+              and not hasattr(self.proxy_pool, "select")):
+            from .proxy_pool import ProxyPool
+            self.proxy_pool = ProxyPool.from_value(self.proxy_pool)
+        elif (self.proxy_pool is None
+              and os.environ.get("LASR_PROXY_POOL", "").strip()):
+            from .proxy_pool import ProxyPool
+            self.proxy_pool = ProxyPool.from_value(None)
 
         def _env_opt(name: str) -> str | None:
             raw = os.environ.get(name, "").strip()
@@ -708,6 +725,7 @@ class HuntEngine:
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
                                   scope=self.scope, identify=self.identify,
                                   identities=self.identities,
+                                  proxy_pool=config.proxy_pool,
                                   policy=self.policy,
                                   pacing_guidelines=self.guidelines,
                                   pacer=self.pacer,

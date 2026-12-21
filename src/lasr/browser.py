@@ -36,6 +36,7 @@ from urllib.parse import urlsplit
 from .canary import detect_canary
 from .network_guard import NetworkGuard
 from .identities import REDACTED, SECRET_HEADERS
+from .waf import clearance_from_browser, infer_vendor_from_cookie_names
 from .secret_hygiene import redact_secrets
 
 MAX_TEXT_CHARS = 20_000
@@ -287,6 +288,23 @@ class CamoufoxBackend:
     def current_url(self, page: Any) -> str:
         return page.url if page else ""
 
+    def cookies(self, page: Any = None) -> list[dict[str, Any]]:
+        """Export context cookies (shared context, so page is optional)."""
+        if self._context is None:
+            return []
+        try:
+            return list(self._context.cookies() or [])
+        except Exception:
+            return []
+
+    def add_cookies(self, cookies: list[dict[str, Any]]) -> None:
+        if self._context is None or not cookies:
+            return
+        try:
+            self._context.add_cookies(cookies)
+        except Exception:
+            pass
+
     def close(self) -> None:
         try:
             if self._context is not None:
@@ -345,7 +363,9 @@ class BrowserTool:
                  max_tabs: int = 8,
                  canary_config: dict[str, Any] | None = None,
                  proxy_url: str | None = None,
-                 network_guard: Any = None):
+                 network_guard: Any = None,
+                 identities: Any = None,
+                 waf: Any = None):
         self.store = store
         self.run_id = run_id
         self.workspace = Path(workspace)
@@ -353,6 +373,8 @@ class BrowserTool:
         self.host_registry: Any = None
         self.identify = identify
         self.canary_config = canary_config
+        self.identities = identities
+        self.waf = waf
         self.pacer: Any = None
         self._backend = backend
         self.proxy_url = proxy_url
@@ -465,14 +487,14 @@ class BrowserTool:
             "forms": self._forms, "eval": self._eval,
             "screenshot": self._screenshot, "new_tab": self._new_tab,
             "close_tab": self._close_tab, "list_tabs": self._list_tabs,
-            "network": self._network,
+            "network": self._network, "solve": self._solve,
         }.get(action)
         if handler is None:
             return {"error": "unknown_browser_action", "action": action,
                     "allowed": ["goto", "click", "fill", "press", "text",
                                 "links", "forms", "eval", "screenshot",
                                 "new_tab", "close_tab", "list_tabs",
-                                "network"]}
+                                "network", "solve"]}
         if action == "network":
             self._drain_network(action, context)
         try:
@@ -716,6 +738,170 @@ class BrowserTool:
                     self.pacer.observe(host, record.get("status"),
                                        record.get("headers"), signals)
         return {"count": len(records), "evidence_sha256": digest}
+
+    # -- challenge handoff ---------------------------------------------------
+    def _seed_identity_in_browser(self, backend: Any, identity_name: str,
+                                  url: str) -> int:
+        if not identity_name or self.identities is None:
+            return 0
+        if not self.identities.has(identity_name):
+            return 0
+        add = getattr(backend, "add_cookies", None)
+        if add is None:
+            return 0
+        self.identities.seed_cookies(identity_name, url)
+        jar = self.identities.jar_for(identity_name)
+        page_host = (urlsplit(url).hostname or "").lower()
+        items: list[dict[str, Any]] = []
+        for cookie in list(jar):
+            domain = str(cookie.domain or "").lstrip(".").lower()
+            if page_host and domain and domain != page_host \
+                    and not page_host.endswith("." + domain):
+                continue
+            items.append({
+                "name": cookie.name, "value": cookie.value,
+                "domain": cookie.domain or page_host,
+                "path": cookie.path or "/", "secure": bool(cookie.secure),
+            })
+        if not items:
+            return 0
+        try:
+            self._thread.call(lambda: add(items))
+            return len(items)
+        except Exception:
+            return 0
+
+    def _export_browser_cookies(self, backend: Any, worker_key: str,
+                                tab_id: str | None) -> list[dict[str, Any]]:
+        fn = getattr(backend, "cookies", None)
+        if fn is None:
+            return []
+
+        def dispatch() -> list[dict[str, Any]]:
+            _resolved, page = self._resolve_tab(
+                backend, worker_key, tab_id, create=False)
+            return [dict(item) for item in (fn(page) or [])
+                    if isinstance(item, dict)]
+
+        try:
+            return list(self._thread.call(dispatch))
+        except Exception:
+            return []
+
+    def _solve(self, args: dict[str, Any],
+               context: dict[str, Any]) -> dict[str, Any]:
+        """Browser challenge handoff: navigate, wait for clearance, sync."""
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        if not self._host_allowed(parsed.hostname):
+            return self._scope_denied(url, parsed.hostname)
+        identity_name = str(args.get("identity") or "")
+        vendor = str(args.get("vendor") or "").strip().lower()
+        try:
+            wait_seconds = float(args.get("wait_seconds", 5.0))
+        except (TypeError, ValueError):
+            wait_seconds = 5.0
+        wait_seconds = max(0.0, min(wait_seconds, 30.0))
+        backend = self._ensure_backend()
+        worker_key = self._worker_key(context)
+        seeded = self._seed_identity_in_browser(backend, identity_name, url)
+        goto_result = self._goto(
+            {k: v for k, v in args.items()
+             if k not in {"identity", "wait_seconds", "vendor"}}, context)
+        if isinstance(goto_result, dict) and goto_result.get("error"):
+            return goto_result
+        final_url = str((goto_result or {}).get("url") or url) \
+            if isinstance(goto_result, dict) else url
+        final_host = urlsplit(final_url).hostname or parsed.hostname
+        tab_id = (goto_result.get("tab_id")
+                  if isinstance(goto_result, dict) else None)
+        deadline = time.monotonic() + wait_seconds
+        cookies: list[dict[str, Any]] = []
+        clearance: list[dict[str, str]] = []
+        while True:
+            cookies = self._export_browser_cookies(backend, worker_key, tab_id)
+            effective_vendor = vendor or infer_vendor_from_cookie_names(
+                [item.get("name") for item in cookies])
+            clearance = clearance_from_browser(cookies, effective_vendor)
+            if not clearance and effective_vendor:
+                clearance = clearance_from_browser(cookies, "")
+            if clearance or time.monotonic() >= deadline:
+                break
+            time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
+        effective_vendor = vendor or infer_vendor_from_cookie_names(
+            [item.get("name") for item in cookies]) or infer_vendor_from_cookie_names(
+                [item.get("name") for item in clearance])
+        clearance_names = sorted({item["name"] for item in clearance})
+        synced_identities: list[str] = []
+        imported_names: set[str] = set()
+        if self.identities is not None and cookies:
+            targets = ([identity_name] if identity_name
+                       else self.identities.names())
+            for target in targets:
+                imported = self.identities.import_cookies(
+                    target, cookies, url=final_url)
+                if imported:
+                    synced_identities.append(target)
+                    imported_names.update(imported)
+        safe_cookies = [{
+            "name": str(item.get("name") or ""),
+            "domain": str(item.get("domain") or ""),
+            "path": str(item.get("path") or "/"),
+            "secure": bool(item.get("secure", False)),
+        } for item in cookies]
+        evidence_blob = json.dumps({
+            "url": final_url, "vendor": effective_vendor,
+            "cleared": bool(clearance),
+            "clearance_cookie_names": clearance_names,
+            "cookie_names": sorted(str(item.get("name") or "")
+                                   for item in safe_cookies),
+            "cookies": safe_cookies,
+            "synced_identities": synced_identities,
+        }, sort_keys=True).encode("utf-8")
+        digest = self.store.put_evidence(
+            evidence_blob, "application/json", run_id=self.run_id,
+            tool="browser",
+            tool_call_id=str(context.get("_tool_call_id")
+                             or context.get("call_id") or ""))
+        waf_decision = None
+        if self.waf is not None and clearance and final_host:
+            waf_decision = self.waf.record_clearance(
+                final_host, clearance, vendor=effective_vendor,
+                source="browser_solve")
+        event_payload = {
+            "run_id": self.run_id, "url": final_url, "host": final_host,
+            "vendor": effective_vendor, "cleared": bool(clearance),
+            "clearance_cookie_names": clearance_names,
+            "cookie_count": len(cookies),
+            "seeded_cookie_count": seeded,
+            "synced_identities": synced_identities,
+            "synced_cookie_count": len(imported_names),
+            "identity": identity_name or None,
+            "evidence_sha256": digest,
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id"),
+        }
+        self.store.append("browser.challenge_solved", event_payload)
+        return {
+            "action": "solve", "url": final_url,
+            "status": (goto_result.get("status")
+                       if isinstance(goto_result, dict) else None),
+            "cleared": bool(clearance),
+            "vendor": effective_vendor,
+            "clearance_cookie_names": clearance_names,
+            "cookie_count": len(cookies),
+            "seeded_cookie_count": seeded,
+            "synced_identities": synced_identities,
+            "synced_cookie_count": len(imported_names),
+            "storage_cookie_names": sorted(
+                str(item.get("name") or "") for item in safe_cookies),
+            "evidence_sha256": digest,
+            "waf": (waf_decision if waf_decision is not None else None),
+            "tab_id": tab_id,
+        }
 
     def _network(self, args: dict[str, Any],
                  context: dict[str, Any]) -> dict[str, Any]:
