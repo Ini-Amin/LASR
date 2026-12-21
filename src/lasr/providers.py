@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
+from . import __version__
+
 DEFAULT_CONFIG_DIR = Path(os.environ.get("LASR_CONFIG_DIR", Path.home() / ".config" / "lasr"))
 CONFIG_FILENAME = "providers.json"
 
@@ -673,7 +675,8 @@ def fetch_models(base_url: str, api_key: str = "", *, timeout: float = 10.0,
                  transport: GetTransport | None = None) -> list[str]:
     """GET /models and return model ids. Errors are guiding, never include the key."""
     url = _models_url(base_url)
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json",
+               "User-Agent": f"lasr-runtime/{__version__}"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     getter = transport or _urllib_get

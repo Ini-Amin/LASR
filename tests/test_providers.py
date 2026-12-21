@@ -248,3 +248,14 @@ def test_cli_init_with_fake_server(tmp_path):
         assert saved.base_url == server.base_url
     finally:
         server.close()
+
+def test_fetch_models_sends_explicit_user_agent():
+    captured = {}
+
+    def transport(url, headers, timeout):
+        captured.update(headers)
+        return 200, {}, b'{"data": [{"id": "m1"}]}'
+
+    assert fetch_models("http://gateway.test/v1", "key", transport=transport) == ["m1"]
+    assert captured["User-Agent"].startswith("lasr-runtime/")
+    assert captured["Authorization"] == "Bearer key"
