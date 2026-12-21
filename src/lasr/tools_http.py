@@ -1,0 +1,1000 @@
+"""HTTP, browser, playbook, recon, and OOB tools."""
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import urllib.request
+from contextlib import nullcontext
+from typing import Any
+from urllib.parse import urlsplit
+
+from . import tls_fingerprint
+from .canary import detect_canary, has_blocking_signal
+from .identities import identity_fingerprint, normalize_identity_name
+from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
+                            NetworkBlockedError)
+from .pacing import parse_retry_after, request_fingerprint
+from .proxy import ForcedProxyHandler, redact_headers as _redact_response_headers
+from .surface import SurfaceGraph, parse_response, recon_probe_targets
+from .tools_base import (MAX_BURST_REQUESTS, MAX_HTTP_BYTES,
+                         ToolExecutorState)
+
+
+class HttpToolsMixin(ToolExecutorState):
+    def _browser(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        if self.browser is None:
+            return {"error": "browser_unavailable",
+                    "message": "browser tool is only wired in team mode"}
+        return self.browser.execute(args, context)
+
+    def _blocked_network(self, host: str | None, port: int | None,
+                         context: dict[str, Any] | None, *, tool: str,
+                         url: str) -> dict[str, Any] | None:
+        guard = self.network_guard
+        if guard is None:
+            return None
+        ok, reason = guard.check(host, port, scope=self.scope)
+        if ok:
+            return None
+        ctx = context or {}
+        result: dict[str, Any] = {
+            "error": reason, "reason": reason, "host": host or "", "url": url,
+            "message": f"network guard blocked destination: {reason}"}
+        self.store.append("hunt.network_blocked", {
+            "run_id": self.run_id, "tool": tool, **result,
+            "role": ctx.get("role"), "intent_id": ctx.get("intent_id"),
+            **({"via": ctx["via"], "script_id": ctx.get("script_id")}
+               if ctx.get("via") else {})})
+        return result
+
+    def _http_request(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        method = str(args.get("method") or "GET").upper()
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        ctx = context or {}
+        if not (self.scope.allows(parsed.hostname)
+                or self.gate.host_registry.is_approved(parsed.hostname or "")):
+            denial = {"error": "out_of_scope", "denied": True, "url": url,
+                      "host": parsed.hostname, "allowed_hosts": list(self.scope.allowed_hosts),
+                      "message": "host is outside the hunt scope allowlist"}
+            self.store.append("hunt.scope_denied", {
+                "run_id": self.run_id, **denial,
+                "role": ctx.get("role"), "intent_id": ctx.get("intent_id"),
+                **({"via": ctx["via"], "script_id": ctx.get("script_id")}
+                   if ctx.get("via") else {})})
+            return denial
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if (method not in {"GET", "HEAD", "OPTIONS"}
+                and host in self._honeypot_read_only_hosts):
+            self.store.append("honeypot.read_only_denied", {
+                "run_id": self.run_id, "host": host, "url": url,
+                "method": method, "role": ctx.get("role"),
+                "intent_id": ctx.get("intent_id"),
+                "reason": ("host observed as a weak honeypot lure; "
+                           "only read-only requests are allowed")})
+            return {
+                "error": "honeypot_read_only", "host": host, "url": url,
+                "method": method,
+                "message": ("host was flagged by a structured honeypot "
+                            "signal; only read-only requests are allowed")}
+        try:
+            guard_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        except ValueError:
+            guard_port = None
+        blocked = self._blocked_network(host, guard_port, ctx,
+                                        tool="http_request", url=url)
+        if blocked is not None:
+            return blocked
+        pacer = self.pacer or getattr(self.gate, "pacer", None)
+        if pacer is not None:
+            paused = pacer.paused(host)
+            if paused is not None:
+                return {
+                    "error": "host_paused", "host": host, "url": url,
+                    "retry_after_seconds": paused["retry_after_seconds"],
+                    "paused_until": paused["paused_until"],
+                    "consecutive_blocks": paused["consecutive_blocks"],
+                    "message": (f"host {host} is paused after repeated blocks; "
+                                f"retry in {paused['retry_after_seconds']}s")}
+        headers: dict[str, str] = {}
+        raw_headers = args.get("headers") or {}
+        if isinstance(raw_headers, dict):
+            for key, value in raw_headers.items():
+                if str(key).lower() == self.identify[0].lower():
+                    continue  # identification header is operator-controlled
+                headers[str(key)] = str(value)
+        headers[self.identify[0]] = self.identify[1]
+        raw_identity = str(args.get("identity") or "").strip()
+        identity_name = normalize_identity_name(raw_identity, self.identities)
+        identity = None
+        if identity_name:
+            if self.identities is None or not self.identities.has(identity_name):
+                return {"error": "unknown_identity", "identity": identity_name,
+                        "message": "identity is not configured by the operator"}
+            identity = self.identities.get(identity_name)
+            for key, value in identity.headers.items():
+                if str(key).lower() == self.identify[0].lower():
+                    continue
+                headers[str(key)] = str(value)
+            headers[self.identify[0]] = self.identify[1]
+        tls_profile: str | None = None
+        if args.get("tls_impersonate") is not None:
+            try:
+                tls_profile = tls_fingerprint.normalize_impersonate(
+                    args.get("tls_impersonate"))
+            except ValueError as exc:
+                return {"error": "unsupported_tls_impersonate", "url": url,
+                        "message": str(exc)}
+        elif identity is not None and identity.tls_profile:
+            try:
+                tls_profile = tls_fingerprint.normalize_impersonate(
+                    identity.tls_profile)
+            except ValueError as exc:
+                return {"error": "unsupported_tls_impersonate", "url": url,
+                        "message": str(exc)}
+        if tls_profile and not tls_fingerprint.is_available():
+            return {"error": "tls_impersonation_unavailable", "url": url,
+                    "profile": tls_profile,
+                    "message": ("curl_cffi is not installed; install the "
+                                "fingerprint extra (pip install "
+                                "'lasr-prototype[fingerprint]')")}
+        fingerprint = None
+        if identity is not None:
+            fingerprint = identity_fingerprint(identity, tls_profile or "")
+        elif tls_profile:
+            fingerprint = identity_fingerprint(None, tls_profile)
+        if fingerprint and fingerprint.get("applied"):
+            if (fingerprint.get("user_agent")
+                    and not any(str(key).lower() == "user-agent"
+                                for key in headers)):
+                headers["User-Agent"] = fingerprint["user_agent"]
+            if (fingerprint.get("accept_language")
+                    and not any(str(key).lower() == "accept-language"
+                                for key in headers)):
+                headers["Accept-Language"] = fingerprint["accept_language"]
+        proxy_endpoint = None
+        effective_proxy_url = self.proxy_url
+        if self.proxy_pool is not None:
+            prefer_region = identity.proxy_region if identity is not None else ""
+            proxy_endpoint = self.proxy_pool.select(
+                identity=identity_name, host=host, region=prefer_region)
+            effective_proxy_url = (proxy_endpoint.url
+                                   if proxy_endpoint is not None else None)
+        if self.waf is not None:
+            clearance_header = self.waf.cookie_header_for(host)
+            existing_cookie = next(
+                (str(k) for k in headers if str(k).lower() == "cookie"), "")
+            if clearance_header and not existing_cookie:
+                cookie_value = clearance_header
+                if identity is not None:
+                    self.identities.seed_cookies(identity_name, url)
+                    jar = self.identities.jar_for(identity_name)
+                    probe = urllib.request.Request(url)
+                    jar.add_cookie_header(probe)
+                    jar_cookie = probe.get_header("Cookie") or ""
+                    if jar_cookie and clearance_header not in jar_cookie:
+                        cookie_value = clearance_header + "; " + jar_cookie
+                headers["Cookie"] = cookie_value
+        if not any(str(key).lower() == "user-agent" for key in headers) \
+                and not tls_profile:
+            headers["User-Agent"] = (
+                "LASR-hunt/0.6 (autonomous security research)")
+        body = args.get("body")
+        data = body.encode() if isinstance(body, str) and body else None
+        timeout = max(1.0, min(float(args.get("timeout") or 30), 120.0))
+        max_bytes = max(1024, min(int(args.get("max_bytes") or 65536), MAX_HTTP_BYTES))
+        follow = bool(args.get("follow_redirects", True))
+        scope, run_id, store = self.scope, self.run_id, self.store
+        registry = self.gate.host_registry
+        tools_self = self
+
+        def _network_allowed(candidate_host: str | None, port: int | None,
+                             redirect_url: str) -> bool:
+            guard = tools_self.network_guard
+            if guard is None:
+                return True
+            allowed, block_reason = guard.check(candidate_host, port,
+                                                scope=scope)
+            if allowed:
+                return True
+            store.append("hunt.network_blocked", {
+                "run_id": run_id, "tool": "http_request_redirect",
+                "error": block_reason, "reason": block_reason,
+                "host": candidate_host or "",
+                "url": redirect_url,
+                "message": (f"network guard blocked destination: "
+                            f"{block_reason}")})
+            return False
+
+        dedupe_key = None
+        if (pacer is not None and not ctx.get("_no_dedupe") and not tls_profile
+                and method in {"GET", "HEAD"}
+                and pacer.guidelines.dedupe_window_seconds > 0):
+            dedupe_key = request_fingerprint(method, url, body, identity_name,
+                                             headers)
+            cached = pacer.dedupe_lookup(host, dedupe_key)
+            if cached is not None:
+                self.store.append("http.deduped", {
+                    "run_id": run_id, "host": host, "url": url,
+                    "method": method,
+                    "evidence_sha256": cached.get("evidence_sha256", ""),
+                    "role": ctx.get("role"), "intent_id": ctx.get("intent_id")})
+                return {**cached, "_deduped": True,
+                        "deduped_from_evidence_sha256": cached.get(
+                            "evidence_sha256", "")}
+
+        class _RedirectHandler(urllib.request.HTTPRedirectHandler):
+            max_redirections = 5
+
+            def redirect_request(self, req, fp, code, msg, hdrs, newurl):  # noqa: ANN001
+                if not follow:
+                    return None
+                redirect_parts = urlsplit(newurl)
+                host = redirect_parts.hostname
+                if not (scope.allows(host) or registry.is_approved(host or "")):
+                    store.append("hunt.scope_denied", {
+                        "run_id": run_id, "error": "out_of_scope_redirect", "denied": True,
+                        "url": newurl, "host": host,
+                        "allowed_hosts": list(scope.allowed_hosts)})
+                    return None
+                try:
+                    redirect_port = redirect_parts.port or (
+                        443 if redirect_parts.scheme == "https" else 80)
+                except ValueError:
+                    redirect_port = None
+                if not _network_allowed(host, redirect_port, newurl):
+                    return None
+                return super().redirect_request(req, fp, code, msg, hdrs, newurl)
+
+        handlers: list[Any] = []
+        if effective_proxy_url:
+            handlers.append(ForcedProxyHandler(effective_proxy_url))
+        elif self.network_guard is not None:
+            handlers.append(GuardedHTTPHandler(self.network_guard, scope))
+            handlers.append(GuardedHTTPSHandler(self.network_guard, scope))
+        handlers.append(_RedirectHandler())
+        if identity is not None and not tls_profile:
+            self.identities.seed_cookies(identity_name, url)
+            handlers.append(urllib.request.HTTPCookieProcessor(
+                self.identities.jar_for(identity_name)))
+        opener = None if tls_profile else urllib.request.build_opener(*handlers)
+        started = time.monotonic()
+        max_retries = (max(0, int(pacer.guidelines.max_retries))
+                       if pacer is not None else 0)
+        retries = 0
+        retry_history: list[dict[str, Any]] = []
+        sent_truncated = False
+        while True:
+            sent_truncated = False
+            slot = pacer.slot(host) if pacer is not None else nullcontext()
+            with slot:
+                if tls_profile:
+                    if identity is not None:
+                        self.identities.seed_cookies(identity_name, url)
+                    try:
+                        sent = tls_fingerprint.send_curl_cffi(
+                            method=method, url=url, headers=headers, body=data,
+                            timeout=timeout, max_bytes=max_bytes,
+                            follow_redirects=follow, profile=tls_profile,
+                            proxy_url=effective_proxy_url,
+                            cookie_jar=(self.identities.jar_for(identity_name)
+                                        if identity is not None else None),
+                            host_allowed=lambda h: bool(
+                                (scope.allows(h)
+                                 or registry.is_approved(h or ""))
+                                and _network_allowed(h, None, h or "")))
+                    except tls_fingerprint.TransportError as exc:
+                        if self.proxy_pool is not None and proxy_endpoint is not None:
+                            self.proxy_pool.report_failure(
+                                proxy_endpoint, reason="transport_error")
+                        return {"error": "request_failed", "url": url,
+                                "message": str(exc) or "curl_cffi transport failed"}
+                    status = int(sent["status"])
+                    resp_headers = dict(sent["headers"])
+                    final_url = str(sent["final_url"])
+                    raw = bytes(sent["body"])
+                    sent_truncated = bool(sent.get("truncated"))
+                    blocked_redirect = sent.get("blocked_redirect")
+                    if blocked_redirect:
+                        store.append("hunt.scope_denied", {
+                            "run_id": run_id,
+                            "error": "out_of_scope_redirect", "denied": True,
+                            "url": blocked_redirect.get("url", ""),
+                            "host": blocked_redirect.get("host", ""),
+                            "allowed_hosts": list(scope.allowed_hosts)})
+                else:
+                    request = urllib.request.Request(
+                        url, data=data, headers=headers, method=method)
+                    try:
+                        assert opener is not None
+                        with opener.open(request, timeout=timeout) as response:
+                            status, resp_headers, final_url = response.status, dict(response.headers.items()), response.geturl()
+                            raw = response.read(max_bytes + 1)
+                    except urllib.error.HTTPError as exc:
+                        status = exc.code
+                        resp_headers = dict(exc.headers.items()) if exc.headers else {}
+                        final_url = exc.geturl() or url
+                        raw = exc.read(max_bytes + 1) if exc.fp else b""
+                    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                        blocked_error = getattr(exc, "reason", None)
+                        if isinstance(blocked_error, NetworkBlockedError):
+                            reason = blocked_error.reason
+                            blocked_result = {
+                                "error": reason, "reason": reason,
+                                "host": host, "url": url,
+                                "message": (f"network guard blocked destination: "
+                                            f"{reason}")}
+                            self.store.append("hunt.network_blocked", {
+                                "run_id": self.run_id, "tool": "http_request",
+                                **blocked_result, "role": ctx.get("role"),
+                                "intent_id": ctx.get("intent_id")})
+                            return blocked_result
+                        if self.proxy_pool is not None and proxy_endpoint is not None:
+                            self.proxy_pool.report_failure(
+                                proxy_endpoint, reason="transport_error")
+                        return {"error": "request_failed", "url": url, "message": str(exc)}
+            truncated = sent_truncated or len(raw) > max_bytes
+            raw = raw[:max_bytes]
+            digest = self._put_evidence(
+                raw, resp_headers.get("Content-Type", "application/octet-stream"),
+                "http_request", ctx)
+            canary_config = getattr(getattr(self.gate, "policy", None), "canary", None)
+            canary_signals = detect_canary(
+                status=status, headers=resp_headers,
+                body=raw.decode("utf-8", "replace"), url=final_url,
+                config=canary_config)
+            will_retry = (status in (429, 503) and retries < max_retries
+                          and pacer is not None)
+            policy_args: dict[str, Any] = {"method": method, "url": url}
+            if identity_name:
+                policy_args["identity"] = identity_name
+            if will_retry and self.policy is not None:
+                try:
+                    allowed, _reason, _reasons = self.policy.check(
+                        "http_request", policy_args)
+                except Exception:
+                    allowed = True
+                if not allowed:
+                    will_retry = False
+            pacing_info = (pacer.observe(host, status, resp_headers,
+                                         canary_signals,
+                                         retry=retries > 0,
+                                         defer_retry_after=will_retry)
+                           if pacer is not None else {})
+            if will_retry and not pacing_info.get("paused_by_block"):
+                assert pacer is not None
+                lower_headers = {str(k).lower(): str(v)
+                                 for k, v in resp_headers.items()}
+                retry_after = parse_retry_after(lower_headers.get("retry-after"))
+                delay = pacer.retry_delay(host, retries + 1, retry_after)
+                pacer.record_retry(host, retries + 1, status, delay, retry_after)
+                retry_history.append({
+                    "attempt": retries + 1, "status": status,
+                    "delay_seconds": round(float(delay), 3),
+                    "retry_after_seconds": retry_after,
+                    "evidence_sha256": digest})
+                retries += 1
+                if self.policy is not None:
+                    try:
+                        self.policy.record("http_request", policy_args)
+                    except Exception:
+                        pass
+                pacer.sleep(delay)
+                continue
+            break
+        waf_decision = None
+        if self.waf is not None:
+            waf_decision = self.waf.observe(
+                host, status, resp_headers, canary_signals, url=final_url)
+        if self.proxy_pool is not None and proxy_endpoint is not None:
+            proxy_failed = bool(
+                has_blocking_signal(canary_signals)
+                or status in {403, 407, 429, 502, 503, 504}
+                or (waf_decision is not None
+                    and waf_decision.get("blocked")))
+            if proxy_failed:
+                self.proxy_pool.report_failure(
+                    proxy_endpoint, reason=f"http_{status}")
+            elif 200 <= status < 400:
+                self.proxy_pool.report_success(proxy_endpoint)
+        proxy_rotated_to: str | None = None
+        if (waf_decision is not None
+                and waf_decision.get("should_rotate_proxy")
+                and self.proxy_pool is not None):
+            prefer_region = identity.proxy_region if identity is not None else ""
+            rotated = self.proxy_pool.rotate(
+                identity=identity_name, host=host, region=prefer_region)
+            proxy_rotated_to = rotated.url if rotated is not None else None
+            self.store.append("proxy.rotated", {
+                "run_id": self.run_id, "host": host,
+                "identity": identity_name or None,
+                "from": (proxy_endpoint.url
+                         if proxy_endpoint is not None else ""),
+                "to": proxy_rotated_to or "",
+                "region": rotated.region if rotated is not None else "",
+                "reason": "waf_ladder", "action": "rotate_proxy"})
+        if canary_signals:
+            self.store.append("canary.detected", {
+                "run_id": self.run_id, "source": "http_request",
+                "url": final_url, "status": status,
+                "identity": identity_name or None,
+                "evidence_sha256": digest, "signals": canary_signals})
+        discovered = []
+        for candidate in (final_url, *(v for k, v in resp_headers.items()
+                                        if k.lower() == "location")):
+            host_candidate = urlsplit(candidate).hostname if candidate else None
+            if host_candidate and not self.scope.allows(host_candidate):
+                discovered.append(host_candidate)
+        if discovered:
+            registry.record_discovered(discovered, source="http_response")
+        # Raw exchange capture: verbatim request/response headers and cookie
+        # values are kept in a local evidence blob for replay/inspection.
+        # The model-visible result below stays redacted; report
+        # finalization redacts the raw capture before anything is shared.
+        exchange_raw_cookies: dict[str, str] = {}
+        for source_headers in (headers, resp_headers):
+            for key, value in source_headers.items():
+                lowered = str(key).lower()
+                if lowered in {"cookie", "set-cookie"}:
+                    exchange_raw_cookies[lowered] = str(value)
+        exchange = {
+            "method": method, "url": url, "final_url": final_url,
+            "status": status, "identity": identity_name or None,
+            "tls_impersonate": tls_profile,
+            "request_headers": {str(k): str(v) for k, v in headers.items()},
+            "response_headers": {str(k): str(v)
+                                 for k, v in resp_headers.items()},
+            "raw_cookies": exchange_raw_cookies,
+            "request_body_sha256": (
+                hashlib.sha256(data).hexdigest() if data else ""),
+            "response_body_sha256": digest,
+        }
+        exchange_digest = self._put_evidence(
+            json.dumps(exchange, sort_keys=True).encode("utf-8"),
+            "application/json", "http.exchange", ctx)
+        if identity is not None:
+            try:
+                self.identities.save()
+            except OSError:
+                pass
+            result_headers = self.identities.redact_headers(resp_headers)
+            self.store.append("identity.request", {
+                "run_id": self.run_id, "identity": identity_name,
+                "url": final_url, "status": status,
+                "evidence_sha256": digest,
+                "exchange_evidence_sha256": exchange_digest,
+                "cookie_count": len(list(
+                    self.identities.jar_for(identity_name)))})
+        else:
+            result_headers = _redact_response_headers(resp_headers)
+        result = {"status": status, "url": final_url, "headers": result_headers,
+                  "body": raw.decode("utf-8", "replace"), "truncated": truncated,
+                  "byte_length": len(raw), "evidence_sha256": digest,
+                  "exchange_evidence_sha256": exchange_digest,
+                  "elapsed_seconds": round(time.monotonic() - started, 3),
+                  "retries": retries, "pacing": pacing_info}
+        if tls_profile:
+            result["tls_impersonation"] = {
+                "profile": tls_profile, "applied": True,
+                "backend": "curl_cffi"}
+        if retry_history:
+            result["retry_history"] = retry_history
+        if identity is not None:
+            result["identity"] = identity_name
+        if fingerprint and fingerprint.get("applied"):
+            result["_identity_fingerprint"] = fingerprint
+        if self.proxy_pool is not None:
+            proxy_meta = {
+                "url": (proxy_endpoint.url
+                        if proxy_endpoint is not None else ""),
+                "region": (proxy_endpoint.region
+                           if proxy_endpoint is not None else ""),
+                "label": (proxy_endpoint.label
+                          if proxy_endpoint is not None else ""),
+                "selected": proxy_endpoint is not None,
+            }
+            if proxy_rotated_to:
+                proxy_meta["rotated_to"] = proxy_rotated_to
+            result["_proxy"] = proxy_meta
+        elif effective_proxy_url:
+            result["_proxy"] = {
+                "url": effective_proxy_url, "region": "", "label": "",
+                "selected": True}
+        if canary_signals:
+            result["_canary"] = canary_signals
+        if waf_decision is not None and (
+                waf_decision.get("blocked")
+                or waf_decision.get("state") not in {"clear", "detected"}
+                or waf_decision.get("action") not in {"none", ""}
+                or waf_decision.get("clearance_cached")):
+            result["_waf"] = waf_decision
+        if not args.get("_skip_surface_ingest"):
+            try:
+                inventory = parse_response(
+                    final_url or url, status, resp_headers,
+                    raw.decode("utf-8", "replace"))
+            except Exception:
+                inventory = None
+            if inventory is not None and (
+                    inventory.get("recognized")
+                    or inventory.get("endpoints")):
+                self.store.append("surface.inventory", {
+                    "run_id": self.run_id, "url": final_url or url,
+                    "status": status, "document": inventory["document"],
+                    "source": inventory["source"],
+                    "evidence_sha256": digest,
+                    "hosts": inventory["hosts"],
+                    "endpoints": inventory["endpoints"],
+                    "counts": inventory["counts"]})
+                result["_surface"] = {
+                    "document": inventory["document"],
+                    "source": inventory["source"],
+                    "hosts": inventory["counts"]["hosts"],
+                    "endpoints": inventory["counts"]["endpoints"]}
+        if (waf_decision is not None and waf_decision.get("should_handoff")
+                and self.browser is not None
+                and not args.get("_waf_replayed")
+                and args.get("waf_handoff", True)):
+            handoff_args = {
+                "action": "solve", "url": final_url or url,
+                "identity": identity_name,
+                "vendor": waf_decision.get("vendor") or "",
+            }
+            solve = self._browser(handoff_args, ctx)
+            handoff: dict[str, Any] = {
+                "attempted": True,
+                "cleared": bool(solve.get("cleared")),
+                "vendor": solve.get("vendor", ""),
+                "clearance_cookie_names": solve.get(
+                    "clearance_cookie_names", []),
+                "error": solve.get("error"),
+            }
+            if solve.get("evidence_sha256"):
+                handoff["evidence_sha256"] = solve["evidence_sha256"]
+            if solve.get("cleared"):
+                replay_args = {**args, "_waf_replayed": True}
+                replay = self.execute("http_request", replay_args, ctx)
+                if isinstance(replay, dict):
+                    replay["_waf_handoff"] = {
+                        **handoff, "replayed": True,
+                        "replay_status": replay.get("status")}
+                    return replay
+            handoff["replayed"] = False
+            result["_waf_handoff"] = handoff
+            waf_decision["handoff"] = handoff
+            result["_waf"] = waf_decision
+        if (dedupe_key is not None and pacer is not None
+                and status not in pacer.guidelines.block_statuses
+                and not has_blocking_signal(canary_signals)):
+            pacer.dedupe_remember(host, dedupe_key, result)
+        return result
+
+    def _identity_diff(self, args: dict[str, Any],
+                       context: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self.identities is None or not self.identities.names():
+            return {"error": "no_identities",
+                    "message": "no operator identity config is loaded"}
+        raw = args.get("identities")
+        if raw is None:
+            names = self.identities.names()
+        elif isinstance(raw, str):
+            names = [part.strip() for part in raw.split(",") if part.strip()]
+        else:
+            names = [str(item).strip() for item in raw if str(item).strip()]
+        if len(names) < 2:
+            return {"error": "need_two_identities",
+                    "message": "identity_diff needs at least two identities"}
+        method = str(args.get("method") or "GET").upper()
+        url = str(args.get("url") or "")
+        responses: list[dict[str, Any]] = []
+        for name in names:
+            request_args: dict[str, Any] = {
+                "method": method, "url": url, "identity": name}
+            for key in ("headers", "body", "follow_redirects", "timeout",
+                        "max_bytes", "tls_impersonate"):
+                if key in args:
+                    request_args[key] = args[key]
+            result = self.execute("http_request", request_args, context)
+            responses.append({
+                "identity": name,
+                "status": result.get("status"),
+                "evidence_sha256": result.get("evidence_sha256", ""),
+                "byte_length": result.get("byte_length", 0),
+                "error": result.get("error"),
+            })
+        statuses = {item["status"] for item in responses}
+        digests = {item["evidence_sha256"] for item in responses}
+        errors = [item for item in responses if item.get("error")]
+        same_status = len(statuses) == 1 and not errors
+        same_body = (len(digests) == 1 and not errors
+                     and bool(next(iter(digests))))
+        different = not (same_status and same_body)
+        payload = {
+            "run_id": self.run_id, "method": method, "url": url,
+            "identities": names, "same_status": same_status,
+            "same_body": same_body, "different": different,
+            "responses": responses,
+        }
+        self.store.append("identity.diff", payload)
+        return payload
+
+    def _auth_diff(self, args: dict[str, Any],
+                   context: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self.identities is None or not self.identities.names():
+            return {"error": "no_identities",
+                    "message": "no operator identity config is loaded"}
+        raw = args.get("identities")
+        if raw is None:
+            requested = list(self.identities.names())
+        elif isinstance(raw, str):
+            requested = [part.strip() for part in raw.split(",") if part.strip()]
+        else:
+            requested = [str(item).strip() for item in raw if str(item).strip()]
+        if args.get("include_anonymous") and "anonymous" not in requested:
+            requested.append("anonymous")
+        if len(requested) < 2:
+            return {"error": "need_two_identities",
+                    "message": "auth_diff needs at least two identities"}
+        resolved: list[tuple[str, str]] = []
+        unknown: list[str] = []
+        for name in requested:
+            normalized = normalize_identity_name(name, self.identities)
+            if normalized and not self.identities.has(normalized):
+                unknown.append(name)
+                continue
+            resolved.append((name, normalized))
+        if unknown:
+            return {"error": "unknown_identity",
+                    "message": f"unknown identities: {', '.join(unknown)}",
+                    "unknown": unknown}
+        method = str(args.get("method") or "GET").upper()
+        url = str(args.get("url") or "")
+        passthrough = ("headers", "body", "follow_redirects", "timeout",
+                       "max_bytes", "tls_impersonate")
+        setup_steps = args.get("setup_steps") or []
+        if not isinstance(setup_steps, list) or any(
+                not isinstance(step, dict) for step in setup_steps):
+            return {"error": "invalid_setup_steps",
+                    "message": "setup_steps must be a list of request objects"}
+        denied = args.get("denied_identities") or []
+        allowed = args.get("allowed_identities") or []
+        if isinstance(denied, str):
+            denied = [part.strip() for part in denied.split(",") if part.strip()]
+        if isinstance(allowed, str):
+            allowed = [part.strip() for part in allowed.split(",") if part.strip()]
+        denied_names = {str(item) for item in denied}
+        allowed_names = {str(item) for item in allowed}
+        responses: list[dict[str, Any]] = []
+        for display_name, effective_name in resolved:
+            setup_results: list[dict[str, Any]] = []
+            setup_errors: list[str] = []
+            for step in setup_steps:
+                if display_name == "anonymous" and not effective_name:
+                    break  # unauthenticated baseline runs no auth setup
+                step_method = str(step.get("method") or "GET").upper()
+                step_url = str(step.get("url") or url)
+                step_args: dict[str, Any] = {
+                    "method": step_method, "url": step_url,
+                    "identity": effective_name or "anonymous"}
+                for key in passthrough:
+                    if key in step:
+                        step_args[key] = step[key]
+                step_result = self.execute("http_request", step_args, context)
+                entry = {
+                    "status": step_result.get("status"),
+                    "evidence_sha256": step_result.get("evidence_sha256", ""),
+                    "error": step_result.get("error"),
+                }
+                setup_results.append(entry)
+                if step_result.get("error"):
+                    setup_errors.append(str(step_result.get("error")))
+            request_args: dict[str, Any] = {
+                "method": method, "url": url,
+                "identity": effective_name or "anonymous"}
+            for key in passthrough:
+                if key in args:
+                    request_args[key] = args[key]
+            result = self.execute("http_request", request_args, context)
+            status = result.get("status")
+            success = isinstance(status, int) and 200 <= status < 300
+            responses.append({
+                "identity": display_name,
+                "status": status,
+                "success": success,
+                "evidence_sha256": result.get("evidence_sha256", ""),
+                "byte_length": result.get("byte_length", 0),
+                "error": result.get("error"),
+                "setup": setup_results,
+                "setup_errors": setup_errors,
+            })
+        statuses = {item["status"] for item in responses}
+        digests = {item["evidence_sha256"] for item in responses}
+        errors = [item for item in responses if item.get("error")]
+        same_status = len(statuses) == 1 and not errors
+        same_body = (len(digests) == 1 and not errors
+                     and bool(next(iter(digests))))
+        different = not (same_status and same_body)
+        by_name = {item["identity"]: item for item in responses}
+        violations: list[dict[str, Any]] = []
+        for name in sorted(denied_names):
+            item = by_name.get(name)
+            if item is not None and item.get("success"):
+                violations.append({
+                    "identity": name, "kind": "denied_identity_succeeded",
+                    "status": item.get("status")})
+        for name in sorted(allowed_names):
+            item = by_name.get(name)
+            if item is not None and not item.get("success"):
+                violations.append({
+                    "identity": name, "kind": "allowed_identity_failed",
+                    "status": item.get("status"), "error": item.get("error")})
+        if any(v["kind"] == "denied_identity_succeeded" for v in violations):
+            verdict = "unauthorized_access"
+        elif any(v["kind"] == "allowed_identity_failed" for v in violations):
+            verdict = "missing_access"
+        elif denied_names or allowed_names:
+            verdict = "access_control_ok"
+        else:
+            verdict = "inconclusive"
+        payload = {
+            "run_id": self.run_id, "tool": "auth_diff",
+            "method": method, "url": url,
+            "identities": [name for name, _effective in resolved],
+            "setup_steps": len(setup_steps),
+            "same_status": same_status, "same_body": same_body,
+            "different": different, "verdict": verdict,
+            "violations": violations,
+            "accessible_by": [item["identity"] for item in responses
+                              if item.get("success")],
+            "responses": responses,
+        }
+        self.store.append("identity.diff", payload)
+        return payload
+
+    def _http_burst(self, args: dict[str, Any],
+                    context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        try:
+            raw_count = args.get("count")
+            count = int(raw_count if raw_count is not None else 5)
+        except (TypeError, ValueError):
+            return {"error": "invalid_count", "message": "count must be an integer"}
+        if count < 1:
+            return {"error": "invalid_count", "message": "count must be >= 1"}
+        count = min(count, MAX_BURST_REQUESTS)
+        try:
+            delay_ms = float(args.get("delay_ms") or 0)
+        except (TypeError, ValueError):
+            delay_ms = 0.0
+        delay_ms = max(0.0, min(delay_ms, 5000.0))
+        method = str(args.get("method") or "GET").upper()
+        results: list[dict[str, Any]] = []
+        budget_stopped = False
+        first_error: str | None = None
+        for index in range(count):
+            budget_error = self._reserve_inner(context, "http_request")
+            if budget_error is not None:
+                if not results:
+                    return budget_error
+                budget_stopped = True
+                break
+            request_args: dict[str, Any] = {"method": method, "url": url}
+            for key in ("headers", "body", "identity", "follow_redirects",
+                        "timeout", "max_bytes", "tls_impersonate"):
+                if key in args:
+                    request_args[key] = args[key]
+            inner_context = {**context}
+            inner_context.pop("_reserve_inner_tool", None)
+            inner_context["_no_dedupe"] = True
+            result = self.execute("http_request", request_args, inner_context)
+            if result.get("error"):
+                if not results:
+                    return result
+                first_error = str(result.get("error"))
+                break
+            results.append({
+                "index": index, "status": result.get("status"),
+                "evidence_sha256": result.get("evidence_sha256", ""),
+                "byte_length": result.get("byte_length", 0),
+                "elapsed_seconds": result.get("elapsed_seconds"),
+                "identity": result.get("identity")})
+            if delay_ms and index < count - 1:
+                time.sleep(delay_ms / 1000.0)
+        statuses = [item["status"] for item in results
+                    if item.get("status") is not None]
+        digests = [item["evidence_sha256"] for item in results
+                   if item.get("evidence_sha256")]
+        payload = {
+            "run_id": self.run_id, "method": method, "url": url,
+            "requested": count, "sent": len(results),
+            "budget_stopped": budget_stopped,
+            "statuses": statuses,
+            "unique_statuses": sorted(set(statuses)),
+            "evidence_hashes": digests, "results": results,
+            "error": first_error,
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id")}
+        self.store.append("http.burst", payload)
+        summary = {"method": method, "url": url, "requested": count,
+                   "sent": len(results), "budget_stopped": budget_stopped,
+                   "statuses": statuses,
+                   "unique_statuses": sorted(set(statuses)),
+                   "results": results}
+        if first_error:
+            summary["error"] = first_error
+        return summary
+
+    def _reserve_inner(self, context: dict[str, Any],
+                       tool: str) -> dict[str, Any] | None:
+        reserve = context.get("_reserve_inner_tool")
+        if callable(reserve):
+            return reserve(tool)
+        return None
+
+    def _list_playbooks(self, args: dict[str, Any],
+                        context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .playbooks import builtin_playbooks
+        books = builtin_playbooks()
+        items = []
+        for name in sorted(books):
+            book = books[name]
+            items.append({
+                "name": book.name, "title": book.title,
+                "vuln_class": book.vuln_class,
+                "description": book.description,
+                "preconditions": list(book.preconditions),
+                "steps": [{"step_id": step.step_id, "tool": step.tool}
+                          for step in book.steps],
+                "step_count": len(book.steps),
+                "finding_hint": book.finding_hint})
+        return {"playbooks": items, "count": len(items)}
+
+    def _run_playbook(self, args: dict[str, Any],
+                      context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .playbooks import PlaybookRunner, builtin_playbooks
+        books = builtin_playbooks()
+        name = str(args.get("name") or "").strip()
+        if name not in books:
+            return {"error": "unknown_playbook", "playbook": name,
+                    "available": sorted(books)}
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        raw_params = args.get("params")
+        params = dict(raw_params) if isinstance(raw_params, dict) else {}
+        runner = PlaybookRunner(self, self.store, self.run_id)
+        return runner.run(
+            books[name], url=url,
+            identity=str(args.get("identity") or ""),
+            params=params, dry_run=bool(args.get("dry_run")))
+
+    def _attack_chain(self, args: dict[str, Any],
+                      context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .playbooks import derive_attack_chains
+        return derive_attack_chains(self.store, self.run_id)
+
+    def _recon_surface(self, args: dict[str, Any],
+                       context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        graph = SurfaceGraph()
+        graph.add_host(parsed.netloc.lower())
+        targets = recon_probe_targets(url)
+        probe_results: list[dict[str, Any]] = []
+        budget_stopped = False
+        for target in targets:
+            budget_error = self._reserve_inner(context, "http_request")
+            if budget_error is not None:
+                if not probe_results:
+                    return budget_error
+                budget_stopped = True
+                break
+            request_args: dict[str, Any] = {
+                "method": target["method"], "url": target["url"],
+                "_skip_surface_ingest": True}
+            for key in ("headers", "body"):
+                if target.get(key) is not None:
+                    request_args[key] = target[key]
+            for key in ("identity", "timeout", "max_bytes"):
+                if args.get(key) is not None:
+                    request_args[key] = args[key]
+            inner_context = {**context}
+            inner_context.pop("_reserve_inner_tool", None)
+            inner_context["_no_dedupe"] = True
+            result = self.execute("http_request", request_args, inner_context)
+            entry: dict[str, Any] = {
+                "purpose": target.get("purpose", ""),
+                "method": target["method"], "url": target["url"]}
+            if result.get("error"):
+                entry["error"] = result["error"]
+                probe_results.append(entry)
+                continue
+            inventory = parse_response(
+                str(result.get("url") or target["url"]),
+                int(result.get("status") or 0),
+                result.get("headers") or {},
+                result.get("body") or "")
+            graph.merge_inventory(inventory)
+            entry.update({
+                "status": result.get("status"),
+                "document": inventory["document"],
+                "endpoints": inventory["counts"]["endpoints"],
+                "evidence_sha256": result.get("evidence_sha256", "")})
+            probe_results.append(entry)
+        graph_dict = graph.to_dict()
+        self.store.append("surface.inventory", {
+            "run_id": self.run_id, "url": url, "source": "recon_surface",
+            "document": "recon", "hosts": graph_dict["hosts"],
+            "endpoints": graph_dict["endpoints"],
+            "counts": graph_dict["counts"],
+            "probes": len(probe_results),
+            "budget_stopped": budget_stopped,
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id")})
+        return {
+            "url": url, "run_id": self.run_id,
+            "probes": probe_results, "budget_stopped": budget_stopped,
+            "hosts": graph_dict["hosts"],
+            "endpoints": graph_dict["endpoints"],
+            "endpoint_rows": graph_dict["endpoint_rows"],
+            "counts": graph_dict["counts"]}
+
+    def _oob_issue(self, args: dict[str, Any],
+                   context: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self.oob.issue(str(args.get("label") or ""), context or {})
+
+    def _oob_poll(self, args: dict[str, Any],
+                  context: dict[str, Any] | None = None) -> dict[str, Any]:
+        context = context or {}
+        url = str(args.get("url") or "")
+        parsed = urlsplit(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            return {"error": "invalid_url", "url": url,
+                    "message": "only absolute http(s) URLs are accepted"}
+        budget_error = self._reserve_inner(context, "http_request")
+        if budget_error is not None:
+            return budget_error
+        request_args: dict[str, Any] = {"method": "GET", "url": url}
+        for key in ("headers", "timeout", "max_bytes"):
+            if key in args:
+                request_args[key] = args[key]
+        inner_context = {**context}
+        inner_context.pop("_reserve_inner_tool", None)
+        inner_context["_no_dedupe"] = True
+        result = self.execute("http_request", request_args, inner_context)
+        if result.get("error"):
+            return result
+        digest = str(result.get("evidence_sha256") or "")
+        blob = self.store.get_evidence(digest) if digest else None
+        if blob is None:
+            return {"error": "oob_feed_evidence_missing", "url": url,
+                    "evidence_sha256": digest}
+        correlation = self.oob.correlate(
+            blob, evidence_sha256=digest, url=url, context=context)
+        self.store.append("oob.poll", {
+            "run_id": self.run_id, "url": url,
+            "status": result.get("status"), "evidence_sha256": digest,
+            "count": correlation["count"], "new": correlation["new"],
+            "matches": correlation["matches"],
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id")})
+        return {"url": url, "status": result.get("status"),
+                "evidence_sha256": digest,
+                "matches": correlation["matches"],
+                "count": correlation["count"],
+                "new": correlation["new"]}

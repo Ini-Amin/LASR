@@ -1,0 +1,163 @@
+"""Operator-trusted shell and workspace file tools."""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from .leases import LeaseConflict
+from .runtime_security import DEFAULT_DOCKER_IMAGE
+from .secret_hygiene import sanitized_shell_env
+from .tools_base import (MAX_FILE_BYTES, MAX_SHELL_CHARS,
+                         ToolExecutorState)
+
+
+class ShellToolsMixin(ToolExecutorState):
+    def _shell(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from . import tools as _tool_runtime
+        command = str(args.get("command") or "")
+        if not command.strip():
+            return {"error": "empty_command"}
+        timeout = max(1.0, min(float(args.get("timeout") or 120), 600.0))
+        env = sanitized_shell_env()
+        env["LASR_RUN_ID"] = self.run_id
+        env["LASR_WORKSPACE"] = str(self.workspace)
+        if self.proxy_url:
+            for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
+                env[key] = self.proxy_url
+            env.pop("no_proxy", None)
+            env.pop("NO_PROXY", None)
+        if self.sandbox_info.get("required") \
+                and not self.sandbox_info.get("os_sandbox"):
+            return {"error": "sandbox_unavailable", "tool": "shell",
+                    "message": ("requested sandbox backend "
+                                f"{self.sandbox_info.get('requested')!r} is "
+                                "unavailable; refusing to run unsandboxed: "
+                                f"{self.sandbox_info.get('reason') or 'unknown reason'}")}
+        limits = self.sandbox_limits
+        command = limits.shell_prefix() + command
+        started = time.monotonic()
+        # Own session/process group plus closed stdin. subprocess.run
+        # timeout only kills the shell; a child script or interactive
+        # binary holding the stdout pipe then blocks communicate forever
+        # (Sec-ACE heapie deadlock, 16 Dec 2026). Kill the whole group.
+        if self.sandbox_info.get("os_sandbox"):
+            if self.sandbox_info.get("backend") == "docker":
+                argv = _tool_runtime.docker_argv(
+                    self.workspace, ["/bin/sh", "-c", command],
+                    image=str(self.sandbox_info.get("image")
+                              or DEFAULT_DOCKER_IMAGE),
+                    network="host")
+            else:
+                argv = _tool_runtime.bwrap_argv(self.workspace, ["/bin/sh", "-c", command])
+            proc = subprocess.Popen(
+                argv, shell=False, cwd=self.workspace, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        else:
+            proc = subprocess.Popen(
+                command, shell=True, cwd=self.workspace, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+            exit_code, timed_out = proc.returncode, False
+        except subprocess.TimeoutExpired:
+            timed_out, exit_code = True, None
+            for sig, grace in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
+                try:
+                    os.killpg(proc.pid, sig)
+                except (ProcessLookupError, PermissionError):
+                    break
+                try:
+                    stdout, stderr = proc.communicate(timeout=grace)
+                    break
+                except subprocess.TimeoutExpired:
+                    stdout, stderr = "", ""
+            else:
+                stdout, stderr = "", ""
+            if proc.poll() is None:
+                try:
+                    stdout, stderr = proc.communicate(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    stdout = stdout or ""
+                    stderr = stderr or ""
+        max_chars = min(MAX_SHELL_CHARS, int(limits.max_output_bytes))
+        result = {"exit_code": exit_code, "timed_out": timed_out,
+                  "status": "timeout" if timed_out else "ok",
+                  "timeout_seconds": timeout,
+                  "stdout": stdout[:max_chars], "stderr": stderr[:max_chars],
+                  "stdout_truncated": len(stdout) > max_chars,
+                  "stderr_truncated": len(stderr) > max_chars,
+                  "elapsed_seconds": round(time.monotonic() - started, 3)}
+        result["evidence_sha256"] = self._put_evidence(
+            (f"status={'timeout' if timed_out else 'ok'} "
+             f"timeout_seconds={timeout} exit_code={exit_code}\n"
+             + stdout + "\n--- stderr ---\n" + stderr).encode(),
+            "text/plain", "shell", context)
+        return result
+
+    def _confined(self, raw_path: str) -> Path:
+        candidate = (self.workspace / raw_path).resolve()
+        if candidate != self.workspace.resolve() and self.workspace.resolve() not in candidate.parents:
+            raise ValueError(f"path escapes the run workspace: {raw_path}")
+        return candidate
+
+    def _read_file(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        path = self._confined(str(args.get("path") or ""))
+        if not path.is_file():
+            return {"error": "not_found", "path": str(args.get("path"))}
+        raw = path.read_bytes()[:MAX_FILE_BYTES + 1]
+        return {"path": str(path.relative_to(self.workspace.resolve())),
+                "content": raw[:MAX_FILE_BYTES].decode("utf-8", "replace"),
+                "truncated": len(raw) > MAX_FILE_BYTES,
+                "evidence_sha256": self._put_evidence(
+                    raw[:MAX_FILE_BYTES], "text/plain", "read_file", context)}
+
+    def _write_file(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        content = str(args.get("content") or "")
+        if len(content.encode()) > MAX_FILE_BYTES:
+            return {"error": "too_large", "max_bytes": MAX_FILE_BYTES}
+        path = self._confined(str(args.get("path") or ""))
+        relative = path.relative_to(self.workspace.resolve()).as_posix()
+        lease: dict[str, Any] | None = None
+        if self.lease_manager is not None:
+            context = context or {}
+            owner = str(context.get("worker_id") or context.get("role")
+                        or self.lease_owner)
+            try:
+                lease = self.lease_manager.acquire(
+                    relative, owner, self.lease_ttl_seconds)
+            except LeaseConflict as exc:
+                self.store.append("hunt.lease_conflict", {
+                    "run_id": self.run_id, "resource": relative,
+                    "owner": owner, "holder": exc.owner,
+                    "expires_at": exc.expires_at})
+                return {"error": "lease_conflict", "resource": relative,
+                        "holder": exc.owner, "expires_at": exc.expires_at,
+                        "message": f"resource {relative} is leased by {exc.owner}"}
+        try:
+            if self.disposable_workspace is not None:
+                self.disposable_workspace.write_text(relative, content)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(
+                    dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                        handle.write(content)
+                    os.replace(tmp_name, path)
+                except Exception:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
+        finally:
+            if lease is not None:
+                self.lease_manager.release(relative, lease["token"])
+        return {"path": relative, "byte_length": len(content.encode())}
