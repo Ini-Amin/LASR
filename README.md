@@ -186,12 +186,31 @@ lasr hunt --planner-provider p1 --worker-provider p2 --target ... --goal ...
 
 Resolution order per role: role provider flag (`--planner-provider` /
 `--worker-provider`), then `--provider`, then legacy `LASR_LLM_*` env vars,
-then the default profile, then a guiding error pointing to `lasr init`.
-Legacy env-only setups keep the exact old behavior. Local gateway presets
-(`ollama`, `lmstudio`, `vllm`, `litellm`, `llamacpp`) fill protocol and
-base URL. `lasr lab --port 8765` serves a loopback lab target for the first
-hunt; `lasr init --smoke` runs an offline scripted hunt against it with no
-API key.
+then saved routing, then the default profile, then a guiding error pointing to
+`lasr init`. Legacy env-only setups keep the exact old behavior. Local
+gateway presets (`ollama`, `lmstudio`, `vllm`, `litellm`, `llamacpp`) fill
+protocol and base URL. `lasr lab --port 8765` serves a loopback lab target for
+the first hunt; `lasr init --smoke` runs an offline scripted hunt against it
+with no API key.
+
+### Dashboard provider settings
+
+The gear button in the live dashboard opens a Settings dialog for the same
+`providers.json` store, with a beginner-friendly Simple setup and an Advanced
+view:
+
+- Simple setup: pick a preset, edit the base URL and optional key, test the
+  connection, load models from `/v1/models`, search the picker, or type a model
+  id manually. Save writes one connection, one model profile, and routing
+  atomically; nothing is written until Save succeeds.
+- Advanced: Connections are reusable endpoints shared by models, Models are
+  profile entries bound to a connection, and Routing selects the planner,
+  worker pool, reviewer, specialist overrides, and fallback. Keys are never
+  returned to the browser; leave a key field blank to keep the saved key.
+- Safe Start: shows a readiness checklist, tests each referenced connection,
+  runs the offline safety demo in a temporary directory, and lists the
+  `lasr safety-lab --port 8766` and scoped `lasr hunt` commands. Only point
+  LASR at hosts you are authorized to test.
 
 ### Resource budgets, fallback, and settlement
 
