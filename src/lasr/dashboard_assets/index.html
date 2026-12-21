@@ -28,6 +28,7 @@
         <button
           class="rail-button selected"
           id="home"
+          data-focus="nav-home"
           aria-label="Workspace"
           title="Workspace"
         >
@@ -36,6 +37,7 @@
         <button
           class="rail-button"
           id="sessions-button"
+          data-focus="nav-history"
           aria-label="Session history"
           title="Session history"
         >
@@ -44,6 +46,7 @@
         <button
           class="rail-button"
           id="directory-button"
+          data-focus="nav-team"
           aria-label="Agent directory"
           title="Agent directory"
         >
@@ -52,6 +55,7 @@
         <button
           class="rail-button"
           id="graph-button"
+          data-focus="nav-graph"
           aria-label="Exploration graph"
           title="Exploration graph"
         >
@@ -60,6 +64,7 @@
         <button
           id="insights-button"
           class="rail-button"
+          data-focus="nav-insights"
           aria-label="Session insights"
           title="Session insights"
           aria-haspopup="dialog"
@@ -70,6 +75,7 @@
         <button
           id="autonomous-button"
           class="rail-button"
+          data-focus="nav-autonomous"
           aria-label="Autonomous flow"
           title="Autonomous flow"
           aria-haspopup="dialog"
@@ -81,6 +87,7 @@
           <button
             class="rail-button"
             id="help-button"
+            data-focus="nav-help"
             aria-label="Workspace help"
             title="Workspace help"
           >
@@ -93,6 +100,7 @@
           <button
             class="session-switch"
             id="session-switch"
+            data-focus="session-switch"
             aria-labelledby="session-action session-name"
           >
             <span class="sr-only" id="session-action">Select session</span>
@@ -105,25 +113,26 @@
             role="group"
             aria-label="Workspace mode"
           >
-            <button data-experience-mode="plan" aria-pressed="false">
+            <button data-experience-mode="plan" data-focus="mode-plan" aria-pressed="false">
               Plan
             </button>
-            <button data-experience-mode="pentest" aria-pressed="true">
+            <button data-experience-mode="pentest" data-focus="mode-pentest" aria-pressed="true">
               Pentest
             </button>
-            <button data-experience-mode="defense" aria-pressed="false">
+            <button data-experience-mode="defense" data-focus="mode-defense" aria-pressed="false">
               Defense
             </button>
           </div>
           <div class="top-actions">
-            <button id="open-autonomous" aria-haspopup="dialog" disabled>
+            <button id="open-autonomous" data-focus="top-autonomous" aria-haspopup="dialog" disabled>
               <span data-icon="route"></span> Autonomous
             </button>
-            <button id="open-insights" aria-haspopup="dialog" disabled>
+            <button id="open-insights" data-focus="top-insights" aria-haspopup="dialog" disabled>
               <span data-icon="insights"></span> Insights
             </button>
             <button
               id="open-review"
+              data-focus="top-review"
               aria-label="Defense review"
               title="Defense review"
               disabled
@@ -137,6 +146,7 @@
             ><button
               id="refresh"
               class="icon-button"
+              data-focus="refresh"
               aria-label="Refresh session"
               title="Refresh"
             >
@@ -144,6 +154,7 @@
             ><button
               id="open-details"
               class="icon-button"
+              data-focus="open-details"
               aria-label="Open workspace tools"
               title="Workspace tools"
             >
@@ -152,7 +163,7 @@
           </div>
         </header>
         <div id="error-banner" class="error-banner" role="alert" hidden>
-          <span id="error-text"></span><button id="retry">Try again</button>
+          <span id="error-text"></span><button id="retry" data-focus="retry">Try again</button>
         </div>
         <div class="workspace-body">
           <main
@@ -165,6 +176,7 @@
                 <button
                   role="tab"
                   id="tab-chat"
+                  data-focus="tab-chat"
                   aria-selected="true"
                   aria-controls="view"
                   data-view="chat"
@@ -174,6 +186,7 @@
                 <button
                   role="tab"
                   id="tab-activity"
+                  data-focus="tab-activity"
                   aria-selected="false"
                   tabindex="-1"
                   aria-controls="view"
@@ -184,6 +197,7 @@
                 <button
                   role="tab"
                   id="tab-findings"
+                  data-focus="tab-findings"
                   aria-selected="false"
                   tabindex="-1"
                   aria-controls="view"
@@ -194,6 +208,7 @@
                 <button
                   role="tab"
                   id="tab-coverage"
+                  data-focus="tab-coverage"
                   aria-selected="false"
                   tabindex="-1"
                   aria-controls="view"
@@ -204,6 +219,7 @@
                 <button
                   role="tab"
                   id="tab-notes"
+                  data-focus="tab-notes"
                   aria-selected="false"
                   tabindex="-1"
                   aria-controls="view"
@@ -216,6 +232,7 @@
                 ><span data-icon="search"></span
                 ><input
                   id="search"
+                  data-focus="search"
                   type="search"
                   placeholder="Search loaded data"
                   aria-label="Search this view"
@@ -227,7 +244,7 @@
               >
             </div>
             <div class="conversation-scroll" id="conversation-scroll">
-              <button id="intro-toggle" aria-expanded="false"
+              <button id="intro-toggle" data-focus="intro-toggle" aria-expanded="false"
                 aria-controls="session-heading session-intro" hidden>
                 <span id="intro-title"></span>
                 <span data-icon="chevron"></span>
@@ -263,7 +280,7 @@
               </section>
               <div class="feed-meta">
                 <span id="view-caption" role="status">Reading saved records…</span
-                ><button id="clear-agent" class="text-button" hidden>
+                ><button id="clear-agent" data-focus="clear-agent" class="text-button" hidden>
                   Show all agents ×
                 </button>
               </div>
@@ -281,7 +298,7 @@
               <div class="suggestions" id="suggestions"></div>
               <div class="draft-undo" id="draft-undo" hidden>
                 <span>Suggestion inserted</span>
-                <button class="text-button" id="undo-insert">Undo</button>
+                <button class="text-button" id="undo-insert" data-focus="undo-insert">Undo</button>
               </div>
               <form id="chat-form" class="composer">
                 <label for="chat-input" class="sr-only"
@@ -297,6 +314,7 @@
                   <button
                     type="button"
                     id="chat-agent"
+                    data-focus="chat-agent"
                     class="agent-picker"
                     aria-label="Choose report specialist"
                   ></button
@@ -304,6 +322,7 @@
                   ><button
                     type="submit"
                     id="chat-send"
+                    data-focus="chat-send"
                     class="send-button"
                     aria-label="Send report question"
                   >
@@ -325,6 +344,7 @@
               <span class="eyebrow">WORKSPACE</span
               ><button
                 id="collapse-tools"
+                data-focus="collapse-tools"
                 class="icon-button"
                 aria-label="Collapse workspace tools"
                 title="Collapse"
@@ -334,22 +354,22 @@
             </div>
             <div id="details"></div>
             <nav class="tool-dock" aria-label="Workspace tools">
-              <button data-panel-target="opplan">
+              <button data-panel-target="opplan" data-focus="dock-opplan">
                 <span data-icon="route"></span><span>Plan</span>
               </button>
-              <button data-panel-target="browser">
+              <button data-panel-target="browser" data-focus="dock-browser">
                 <span data-icon="browser"></span><span>Browser</span>
               </button>
-              <button data-panel-target="terminal">
+              <button data-panel-target="terminal" data-focus="dock-terminal">
                 <span data-icon="terminal"></span><span>Terminal</span>
               </button>
-              <button data-panel-target="graph">
+              <button data-panel-target="graph" data-focus="dock-graph">
                 <span data-icon="graph"></span><span>Graph</span>
               </button>
-              <button data-panel-target="files">
+              <button data-panel-target="files" data-focus="dock-files">
                 <span data-icon="folder"></span><span>Files</span>
               </button>
-              <button data-panel-target="controls">
+              <button data-panel-target="controls" data-focus="dock-controls">
                 <span data-icon="controls"></span><span>Controls</span>
               </button>
             </nav>
@@ -363,15 +383,15 @@
           <span class="archive-kicker">LASR / Library</span>
           <h2 id="sessions-title">Session history</h2>
         </div>
-        <button class="icon-button" data-close aria-label="Close session history">×</button>
+        <button class="icon-button" data-focus="history-close" data-close aria-label="Close session history">×</button>
       </div>
       <div class="archive-tools">
         <label class="search">
           <span data-icon="search"></span>
-          <input id="session-search" type="search" placeholder="Search…"
+          <input id="session-search" data-focus="history-search" type="search" placeholder="Search…"
             aria-label="Search session history" maxlength="200" autofocus />
         </label>
-        <select id="history-size" aria-label="Sessions per page">
+        <select id="history-size" data-focus="history-size" aria-label="Sessions per page">
           <option value="5">5 per page</option>
           <option value="10">10 per page</option>
           <option value="20">20 per page</option>
@@ -381,16 +401,16 @@
       <div id="history-picks" aria-label="Selected summaries" role="group" hidden></div>
       <div id="sessions-list" tabindex="0" aria-label="Saved sessions" role="region"></div>
       <nav class="archive-pager" aria-label="History pages">
-        <button id="history-prev" class="arc-action">Previous</button>
+        <button id="history-prev" data-focus="history-prev" class="arc-action">Previous</button>
         <span id="history-page"></span>
-        <button id="history-next" class="arc-action">Next</button>
+        <button id="history-next" data-focus="history-next" class="arc-action">Next</button>
       </nav>
       <div class="archive-footer">
         <div class="arc-selection">
           <span id="history-selection" role="status">Select two summaries</span>
-          <button class="text-button" id="history-clear" hidden>Clear</button>
+          <button class="text-button" id="history-clear" data-focus="history-clear" hidden>Clear</button>
         </div>
-        <button class="arc-action arc-primary" id="history-compare" aria-label="Compare summaries" disabled>Compare</button>
+        <button class="arc-action arc-primary" id="history-compare" data-focus="history-compare" aria-label="Compare summaries" disabled>Compare</button>
       </div>
     </dialog>
     <dialog id="report-dialog" class="archive" aria-labelledby="report-title">
@@ -399,17 +419,17 @@
           <span class="archive-kicker">LASR / Saved reports</span>
           <h2 id="report-title" tabindex="-1">Report summary</h2>
         </div>
-        <button class="icon-button" data-close aria-label="Close report">×</button>
+        <button class="icon-button" data-focus="report-close" data-close aria-label="Close report">×</button>
       </div>
       <div id="report-body" role="region" aria-label="Saved report details" tabindex="0"></div>
       <div class="archive-footer" id="report-download" hidden>
-        <button class="arc-action" id="report-swap">Swap A / B</button>
+        <button class="arc-action" id="report-swap" data-focus="report-swap">Swap A / B</button>
         <div class="arc-download">
-          <select id="report-format" aria-label="Export format">
+          <select id="report-format" data-focus="report-format" aria-label="Export format">
             <option value="txt">Text (.txt)</option>
             <option value="json">JSON (.json)</option>
           </select>
-          <button class="arc-action arc-primary" id="report-export">Export summary</button>
+          <button class="arc-action arc-primary" id="report-export" data-focus="report-export">Export summary</button>
         </div>
       </div>
       <div id="export-result" role="status"></div>
@@ -424,12 +444,13 @@
         <button
           class="icon-button"
           data-close
+          data-focus="team-close"
           aria-label="Close agent directory"
         >
           ×
         </button>
       </div>
-      <button id="all-agents" class="all-agents">
+      <button id="all-agents" class="all-agents" data-focus="team-all">
         Everyone <span id="activity-count" class="count">0</span>
       </button>
       <div id="directory" class="directory"></div>
@@ -440,6 +461,7 @@
         <button
           class="icon-button"
           data-close
+          data-focus="detail-close"
           aria-label="Close workspace tools"
         >
           ×
@@ -455,6 +477,7 @@
         <button
           class="icon-button"
           aria-label="Close autonomous flow"
+          data-focus="autonomous-close"
           data-close
         >
           ×
@@ -474,7 +497,7 @@
         <span data-icon="insights"></span>
         <h2 id="insights-title">Session insights</h2>
         <span id="insights-session"></span>
-        <button class="icon-button" aria-label="Close insights" data-close>
+        <button class="icon-button" data-focus="insights-close" aria-label="Close insights" data-close>
           ×
         </button>
       </header>
@@ -490,7 +513,7 @@
     <dialog id="help-dialog" aria-labelledby="help-title">
       <div class="dialog-head">
         <h2 id="help-title">About this workspace</h2>
-        <button class="icon-button" data-close aria-label="Close help">
+        <button class="icon-button" data-focus="help-close" data-close aria-label="Close help">
           ×
         </button>
       </div>
@@ -525,8 +548,9 @@
       </p>
       <p>
         In Session history, select two saved summaries to compare them across
-        pages. Use Summary to export a single report summary. Search covers loaded
-        sessions only. This tab remembers your workspace mode and selected view.
+        pages. Use Summary to export a single report summary. Search and pages
+        cover all saved sessions. This tab remembers your workspace mode and
+        selected view.
       </p>
       <p>
         Suggestions insert text into your draft. Use Undo before editing to

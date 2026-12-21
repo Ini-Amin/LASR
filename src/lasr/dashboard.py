@@ -32,7 +32,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from .coverage import analyze_hunt
-from .dashboard_view import project_workspace
+from .dashboard_view import project_workspace, search_sessions
 from .store import EventStore
 
 STEER_COMMANDS = ("message", "pause", "resume", "stop")
@@ -946,6 +946,16 @@ class DashboardServer:
         finally:
             store.close()
 
+    def sessions_page(self, query: str = "", page: Any = 1,
+                      size: Any = 5) -> dict[str, Any]:
+        """Search and page sessions across the full ledger, redacted for UI."""
+        store = EventStore(self.db_path)
+        try:
+            events = store.list_events(limit=1_000_000)
+            return search_sessions(events, query=query, page=page, size=size)
+        finally:
+            store.close()
+
     def workspace_snapshot(self, run_id: str | None = None) -> dict[str, Any]:
         """Read a session without modifying the running dashboard's selection."""
         store = EventStore(self.db_path)
@@ -1069,6 +1079,12 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(404, {"error": "Unknown session"})
                 return
             self._send_json(200, snapshot)
+        elif path == "/api/sessions":
+            params = parse_qs(urlsplit(self.path).query)
+            query = (params.get("q") or params.get("query") or [""])[0]
+            page = params.get("page", ["1"])[0]
+            size = params.get("size", ["5"])[0]
+            self._send_json(200, self.dashboard.sessions_page(query, page, size))
         elif path == "/api/state":
             self._send_json(200, self.dashboard.snapshot())
         elif path == "/api/coverage":

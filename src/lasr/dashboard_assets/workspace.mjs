@@ -1,5 +1,5 @@
-import { answerReport, formatSavedReports, historyPage, reportChanges, savedReport } from "./report-lookup.mjs";
-import { graphSvg } from "./workspace-graph.mjs";
+import { answerReport, formatSavedReports, reportChanges, savedReport } from "./report-lookup.mjs";
+import { graphPositions, graphSvg, graphViewBox } from "./workspace-graph.mjs";
 import { createReview, reviewState } from "./review.mjs";
 import { createInsights } from "./insights.mjs";
 import { createAutonomous } from "./autonomous.mjs";
@@ -105,6 +105,7 @@ const state = {
   review: reviewState(),
   graphNode: "",
   graphZoom: 1,
+  graphPan: { x: 0, y: 0 },
   chatAgent: "reviewer",
   chatDrafts: new Map(),
   steerDraft: "",
@@ -150,10 +151,21 @@ const tag = (text, tone = "") =>
 function stamp(value) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.valueOf())) return el("time", { text: "—" });
+  const now = new Date();
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate();
+  const time = date.toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
   return el("time", {
     datetime: date.toISOString(),
     title: date.toLocaleString(),
-    text: date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    text: sameDay
+      ? time
+      : `${date.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}, ${time}`,
   });
 }
 function button(text, fn, className = "btn") {
@@ -803,6 +815,7 @@ function renderNotes() {
     .slice()
     .reverse()
     .map((note) => {
+      const deleteFocus = `note-delete-${note.id}`;
       const remove = button(
         "Delete",
         () => {
@@ -823,6 +836,7 @@ function renderNotes() {
         },
         "text-button",
       );
+      remove.dataset.focus = deleteFocus;
       return el(
         "article",
         { class: "saved-note" },
@@ -1019,10 +1033,8 @@ function renderView() {
   highlightMatches();
 }
 function selectSession(id) {
+  resetSessionHistory();
   $("sessions-dialog").close();
-  historyIndex = 1;
-  $("session-search").value = "";
-  historySelection.clear();
   state.runId = id;
   state.agent = "all";
   state.finding = "";
@@ -1034,6 +1046,8 @@ function selectSession(id) {
   state.expanded.clear();
   state.panel = "overview";
   state.graphNode = "";
+  state.graphZoom = 1;
+  state.graphPan = { x: 0, y: 0 };
   state.chatAgent = "reviewer";
   state.steerDraft = "";
   state.controlBusy = false;
@@ -1056,11 +1070,56 @@ async function readSavedReport(id, signal) {
   return response.json();
 }
 
-// The history view only pages through the list already provided by the dashboard.
+// Session history is searched and paged on the server across the full ledger.
 const historySelection = new Set();
-let historyIndex = 1;
+const historyCache = new Map();
+let historyRequest;
 let reportRequest;
 let shownReports = [];
+const historyState = {
+  query: "",
+  page: 1,
+  pages: 1,
+  size: 5,
+  rows: [],
+  total: 0,
+  sessionsTotal: 0,
+  start: 0,
+  loading: false,
+  error: "",
+};
+function cacheHistoryRows(rows) {
+  for (const row of rows || []) {
+    if (!row?.id) continue;
+    historyCache.set(row.id, {
+      id: row.id,
+      title: row.title || row.id,
+      status: row.status || "recorded",
+      updated_at: row.updated_at || "",
+      events: Number.isSafeInteger(row.events) ? row.events : 0,
+    });
+  }
+}
+function cacheCurrentSession() {
+  if (!state.data?.run_id) return;
+  historyCache.set(state.data.run_id, {
+    id: state.data.run_id,
+    title: state.data.title || state.data.run_id,
+    status: state.data.finished ? state.data.status || "finished" : "recorded",
+    updated_at: state.data.last_event_at || "",
+    events: state.data.last_seq || 0,
+  });
+}
+function historyMeta(id) {
+  if (state.data?.run_id === id)
+    return {
+      id,
+      title: state.data.title || id,
+      status: state.data.status || "finished",
+      finished: Boolean(state.data.finished),
+    };
+  return historyCache.get(id) || { id, title: id, status: "recorded" };
+}
 
 function reportDate(value) {
   const date = new Date(value);
@@ -1075,11 +1134,12 @@ function updateHistorySelection() {
   const picks = $("history-picks");
   picks.hidden = !count;
   picks.replaceChildren(...[...historySelection].map((id, index) => {
-    const row = state.data.sessions.find((s) => s.id === id);
-    const title = row?.title || id;
-    const duplicate = [...historySelection].some((other) =>
-      other !== id && state.data.sessions.some((s) => s.id === other && s.title === title),
-    );
+    const meta = historyMeta(id);
+    const title = meta.title || id;
+    const duplicate = [...historySelection].some((other) => {
+      if (other === id) return false;
+      return (historyMeta(other).title || other) === title;
+    });
     const name = duplicate ? id + " · " + title : title;
     const side = index === 0 ? "A" : "B";
     const remove = button("×", () => {
@@ -1087,6 +1147,7 @@ function updateHistorySelection() {
       updateHistorySelection();
       (picks.querySelector("button") || $("session-search")).focus();
     }, "pick-remove");
+    remove.dataset.focus = `history-remove-${id}`;
     remove.setAttribute("aria-label", `Remove ${side} · ${name} · ${id}`);
     return el("div", { class: "history-pick", title: `${name} · ${id}` },
       el("b", { text: side }),
@@ -1107,7 +1168,7 @@ function updateHistorySelection() {
 
 function hasSummary(session) {
   return session.id === state.data?.run_id
-    ? state.data.finished
+    ? Boolean(state.data.finished)
     : session.status !== "recorded";
 }
 
@@ -1119,7 +1180,11 @@ function historyRow(session) {
   const row = el("div", { class: "archive-row" });
   const open = el(
     "button",
-    { class: "session-row", title: label },
+    {
+      class: "session-row",
+      title: label,
+      "data-focus": `history-open-${session.id}`,
+    },
     el(
       "div",
       {},
@@ -1136,6 +1201,7 @@ function historyRow(session) {
     const check = el("input", {
       type: "checkbox", value: session.id,
       "aria-label": `Compare ${label}`,
+      "data-focus": `history-check-${session.id}`,
     });
     check.addEventListener("change", () => {
       if (check.checked && historySelection.size < 2)
@@ -1144,6 +1210,7 @@ function historyRow(session) {
       updateHistorySelection();
     });
     const report = button("", () => openReports([session.id]), "arc-open");
+    report.dataset.focus = `history-summary-${session.id}`;
     report.append(icon("file"), el("span", { text: "Summary" }));
     report.title = "View and export summary";
     report.setAttribute("aria-label", `View and export summary for ${label}`);
@@ -1155,52 +1222,153 @@ function historyRow(session) {
 }
 
 function renderSessions() {
-  const rows = state.data?.sessions || [];
-  const query = $("session-search").value;
-  const size = Number($("history-size").value);
-  const result = historyPage(rows, query, historyIndex, size);
-  historyIndex = result.page;
-  for (const id of historySelection)
-    if (!rows.some((s) => s.id === id && hasSummary(s))) historySelection.delete(id);
-  const count = state.data?.sessions_total || rows.length;
-  const range = result.total
-    ? `${result.start + 1}–${result.start + result.rows.length} of ${result.total}`
+  const active = document.activeElement;
+  const focused =
+    active?.closest("#sessions-dialog") && active.dataset?.focus
+      ? active.dataset.focus
+      : "";
+  const result = historyState;
+  const query = result.query.trim();
+  const count = result.total;
+  const range = count
+    ? `${result.start + 1}–${result.start + result.rows.length} of ${count}`
     : "0";
   $("history-range").textContent = [
-    `${range} ${query.trim() ? "matches" : "sessions"}`,
-    count > rows.length && `Latest ${rows.length} of ${count} loaded`,
+    `${range} ${query ? (count === 1 ? "match" : "matches") : "sessions"}`,
+    query && `${result.sessionsTotal} sessions searched`,
   ].filter(Boolean).join(" · ");
   $("history-page").textContent = `Page ${result.page} of ${result.pages}`;
-  $("history-prev").disabled = result.page === 1;
-  $("history-next").disabled = result.page === result.pages;
+  $("history-prev").disabled = result.loading || result.page <= 1;
+  $("history-next").disabled = result.loading || result.page >= result.pages;
   const list = $("sessions-list");
-  list.replaceChildren(...result.rows.map(historyRow));
-  if (!result.total) {
-    list.append(el("p", {
-      class: "arc-empty",
-      text: query.trim() ? "No matches in the loaded sessions." : "No saved sessions yet.",
+  const viewKey = `${result.query}|${result.page}|${result.size}|${result.loading}|${result.error}`;
+  const scrollTop = list.dataset.historyKey === viewKey ? list.scrollTop : 0;
+  list.dataset.historyKey = viewKey;
+  list.setAttribute("aria-busy", String(result.loading));
+  if (result.loading && !result.rows.length) {
+    list.replaceChildren(el("p", {
+      class: "arc-empty", role: "status", text: "Reading sessions…",
     }));
+  } else if (result.error) {
+    const retry = button("Try again", () => loadHistory(), "arc-action");
+    retry.dataset.focus = "history-retry";
+    list.replaceChildren(
+      el("p", { class: "arc-empty", role: "alert", text: result.error }),
+      retry,
+    );
+  } else {
+    list.replaceChildren(...result.rows.map(historyRow));
+    if (!result.total) {
+      list.append(el("p", {
+        class: "arc-empty",
+        text: query
+          ? `No sessions match this search across all ${result.sessionsTotal} sessions.`
+          : "No saved sessions yet.",
+      }));
+    }
   }
-  list.scrollTop = 0;
+  list.scrollTop = scrollTop;
   updateHistorySelection();
+  if (focused) {
+    const target = [...$("sessions-dialog").querySelectorAll("[data-focus]")]
+      .find((node) => node.dataset.focus === focused);
+    if (target) target.focus({ preventScroll: true });
+    else if (document.activeElement === document.body && $("sessions-dialog").open)
+      $("session-search").focus({ preventScroll: true });
+  }
+}
+
+async function loadHistory() {
+  historyRequest?.abort();
+  const controller = new AbortController();
+  historyRequest = controller;
+  historyState.loading = true;
+  historyState.error = "";
+  renderSessions();
+  const params = new URLSearchParams({
+    q: historyState.query,
+    page: String(historyState.page),
+    size: String(historyState.size),
+  });
+  try {
+    const response = await fetch(`/api/sessions?${params}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (historyRequest !== controller) return;
+    if (!Array.isArray(data.sessions)) throw new Error("Invalid session history");
+    historyState.loading = false;
+    historyState.rows = data.sessions;
+    historyState.total =
+      Number.isSafeInteger(data.total) && data.total >= 0
+        ? data.total
+        : data.sessions.length;
+    historyState.sessionsTotal =
+      Number.isSafeInteger(data.sessions_total) && data.sessions_total >= 0
+        ? data.sessions_total
+        : historyState.total;
+    historyState.pages =
+      Number.isSafeInteger(data.pages) && data.pages >= 1 ? data.pages : 1;
+    historyState.page =
+      Number.isSafeInteger(data.page) && data.page >= 1
+        ? Math.min(historyState.pages, data.page)
+        : 1;
+    historyState.start =
+      Number.isSafeInteger(data.start) && data.start >= 0
+        ? data.start
+        : (historyState.page - 1) * historyState.size;
+    cacheHistoryRows(historyState.rows);
+    renderSessions();
+  } catch (error) {
+    if (historyRequest !== controller || error?.name === "AbortError") return;
+    historyState.loading = false;
+    historyState.error =
+      "Session history could not be read. Check the local dashboard and try again.";
+    renderSessions();
+  } finally {
+    if (historyRequest === controller) historyRequest = null;
+  }
 }
 
 function moveHistory(step) {
-  historyIndex += step;
-  renderSessions();
-  if (document.activeElement?.disabled || document.activeElement === document.body)
-    $("sessions-list").focus({ preventScroll: true });
+  const target = Math.min(
+    historyState.pages,
+    Math.max(1, historyState.page + step),
+  );
+  if (target === historyState.page) return;
+  historyState.page = target;
+  loadHistory();
+}
+function resetSessionHistory() {
+  historyRequest?.abort();
+  historyRequest = null;
+  historySelection.clear();
+  historyState.query = "";
+  historyState.page = 1;
+  historyState.pages = 1;
+  historyState.rows = [];
+  historyState.total = 0;
+  historyState.sessionsTotal = 0;
+  historyState.start = 0;
+  historyState.loading = false;
+  historyState.error = "";
+  $("session-search").value = "";
+  updateHistorySelection();
 }
 
 $("history-prev").addEventListener("click", () => moveHistory(-1));
 $("history-next").addEventListener("click", () => moveHistory(1));
 $("history-size").addEventListener("change", () => {
-  historyIndex = 1;
-  renderSessions();
+  historyState.size = Number($("history-size").value) || 5;
+  historyState.page = 1;
+  loadHistory();
 });
 $("session-search").addEventListener("input", () => {
-  historyIndex = 1;
-  renderSessions();
+  historyState.query = $("session-search").value.slice(0, 200);
+  historyState.page = 1;
+  loadHistory();
 });
 $("history-clear").addEventListener("click", () => {
   historySelection.clear();
@@ -1336,6 +1504,7 @@ $("report-export").addEventListener("click", () => {
 function render() {
   insights.sync(state.data);
   autonomous.sync(state.data);
+  cacheCurrentSession();
   const active = document.activeElement;
   const focused = active?.dataset.focus;
   const focusScope = active?.closest("#mobile-details, #details") || document;
@@ -1457,8 +1626,8 @@ $("home").addEventListener("click", () => chooseAgent("all"));
 for (const id of ["directory-button", "chat-agent"])
   $(id).addEventListener("click", () => openDialog("team-dialog"));
 function openSessionHistory() {
-  renderSessions();
   openDialog("sessions-dialog");
+  loadHistory();
 }
 for (const id of ["sessions-button", "session-switch"])
   $(id).addEventListener("click", openSessionHistory);
@@ -1560,9 +1729,14 @@ document.addEventListener("visibilitychange", () => {
 let overviewSource = "";
 function showPanel(panel) {
   const active = document.activeElement;
+  const fromToolTab = Boolean(active?.closest(".tool-tab"));
   if (state.panel === "overview") {
     overviewSource = active?.closest("#details, #mobile-details")
       ? active.dataset.focus || "" : "";
+  }
+  if (state.panel !== panel) {
+    state.graphZoom = 1;
+    state.graphPan = { x: 0, y: 0 };
   }
   if (panel === "review" && state.experienceMode !== "defense") {
     state.experienceMode = "defense";
@@ -1588,9 +1762,37 @@ function showPanel(panel) {
         (node) => node.dataset.focus === overviewSource,
       )
     : null;
-  const next = back || scope.querySelector("button:not(:disabled)");
+  const toolTab = fromToolTab && panel !== "overview"
+    ? scope.querySelector(".tool-tab.active")
+    : null;
+  const next = back || toolTab || scope.querySelector("button:not(:disabled)");
   next?.focus({ preventScroll: true });
   if (back) back.scrollIntoView({ block: "nearest" });
+}
+function changeGraphZoom(nextZoom) {
+  const graph = state.data?.exploration || { nodes: [] };
+  const { width, height } = graphPositions((graph.nodes || []).slice(0, 80));
+  const current = graphViewBox(width, height, state.graphZoom, state.graphPan);
+  const zoom = Math.min(
+    1.8,
+    Math.max(0.6, Math.round(nextZoom * 10) / 10),
+  );
+  const nextWidth = width / zoom;
+  const nextHeight = height / zoom;
+  const centerX = current.x + current.width / 2;
+  const centerY = current.y + current.height / 2;
+  state.graphZoom = zoom;
+  state.graphPan = {
+    x: Math.min(
+      Math.max(0, width - nextWidth),
+      Math.max(0, centerX - nextWidth / 2),
+    ),
+    y: Math.min(
+      Math.max(0, height - nextHeight),
+      Math.max(0, centerY - nextHeight / 2),
+    ),
+  };
+  renderDetails();
 }
 function toolCard(title, name, content, panel, caption = "") {
   const card = el(
@@ -2251,6 +2453,7 @@ function buildPanel() {
       {
         class: `tool-tab${state.panel === id ? " active" : ""}`,
         "aria-pressed": String(state.panel === id),
+        "data-focus": `tool-tab-${id}`,
       },
       icon(glyph),
       name,
@@ -2412,7 +2615,12 @@ function buildPanel() {
       graphSvg(graph, {
         selected: state.graphNode,
         zoom: state.graphZoom,
+        pan: state.graphPan,
         onSelect: select,
+        onPan: (pan) => {
+          state.graphPan = pan;
+          renderDetails();
+        },
       }),
     );
     const toolbar = el(
@@ -2422,32 +2630,31 @@ function buildPanel() {
         text: `${graph.nodes.length}/${graph.nodes_total} nodes · ${graph.edges.length}/${graph.edges_total} edges`,
       }),
     );
-    toolbar.append(
-      button(
-        "−",
-        () => {
-          state.graphZoom = Math.max(0.6, state.graphZoom - 0.2);
-          renderDetails();
-        },
-        "icon-button",
-      ),
-      button(
-        "Fit",
-        () => {
-          state.graphZoom = 1;
-          renderDetails();
-        },
-        "text-button",
-      ),
-      button(
-        "+",
-        () => {
-          state.graphZoom = Math.min(1.8, state.graphZoom + 0.2);
-          renderDetails();
-        },
-        "icon-button",
-      ),
+    const zoomOut = button(
+      "−",
+      () => changeGraphZoom(state.graphZoom - 0.2),
+      "icon-button",
     );
+    zoomOut.dataset.focus = "graph-zoom-out";
+    zoomOut.setAttribute("aria-label", "Zoom out graph");
+    const fit = button(
+      "Fit",
+      () => {
+        state.graphZoom = 1;
+        state.graphPan = { x: 0, y: 0 };
+        renderDetails();
+      },
+      "text-button",
+    );
+    fit.dataset.focus = "graph-fit";
+    const zoomIn = button(
+      "+",
+      () => changeGraphZoom(state.graphZoom + 0.2),
+      "icon-button",
+    );
+    zoomIn.dataset.focus = "graph-zoom-in";
+    zoomIn.setAttribute("aria-label", "Zoom in graph");
+    toolbar.append(zoomOut, fit, zoomIn);
     frag.append(toolbar);
     frag.append(
       el(
@@ -2490,6 +2697,7 @@ function buildPanel() {
         () => select(n.id),
         n.id === state.graphNode ? "active" : "",
       );
+      b.dataset.focus = `graph-list-${n.id}`;
       b.setAttribute("aria-pressed", String(n.id === state.graphNode));
       list.append(b);
     }
@@ -2573,7 +2781,12 @@ function openRecord(id) {
   } else announce("Source is outside the loaded activity window.");
 }
 function sourceButton(source) {
-  const b = el("button", { class: "source-chip" }, icon("file"), source.label);
+  const b = el(
+    "button",
+    { class: "source-chip", "data-focus": `source-${source.kind}-${source.id}` },
+    icon("file"),
+    source.label,
+  );
   b.addEventListener("click", () => {
     if (source.kind === "finding") {
       if (state.data.findings.some((f) => f.id === source.id))

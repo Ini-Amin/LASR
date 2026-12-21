@@ -281,7 +281,7 @@ def agent_catalog() -> dict[str, dict[str, Any]]:
     return profiles
 
 
-def list_sessions(events: list[Any]) -> tuple[list[dict[str, Any]], int]:
+def _all_sessions(events: list[Any]) -> list[dict[str, Any]]:
     sessions: dict[str, dict[str, Any]] = {}
     for event in events:
         p = event.payload
@@ -309,8 +309,50 @@ def list_sessions(events: list[Any]) -> tuple[list[dict[str, Any]], int]:
             )
         elif event.event_type == "hunt.summary":
             session["status"] = _text(p.get("status") or "finished", 80)
-    ordered = sorted(sessions.values(), key=lambda s: s["last_seq"], reverse=True)
+    return sorted(sessions.values(), key=lambda s: s["last_seq"], reverse=True)
+
+def list_sessions(events: list[Any]) -> tuple[list[dict[str, Any]], int]:
+    ordered = _all_sessions(events)
     return ordered[:SESSION_LIMIT], len(ordered)
+
+def search_sessions(
+    events: list[Any],
+    *,
+    query: str = "",
+    page: Any = 1,
+    size: Any = 5,
+) -> dict[str, Any]:
+    """Search the complete session list and redact the browser-facing page."""
+    ordered = _all_sessions(events)
+    term = _text(query, 200).strip().lower()
+    matches = [
+        session
+        for session in ordered
+        if term in f"{session['title']} {session['id']}".lower()
+    ]
+    try:
+        limit = int(size)
+    except (TypeError, ValueError):
+        limit = 5
+    limit = max(1, min(50, limit))
+    try:
+        requested = int(page)
+    except (TypeError, ValueError):
+        requested = 1
+    pages = max(1, math.ceil(len(matches) / limit))
+    current = min(pages, max(1, requested))
+    start = (current - 1) * limit
+    payload = {
+        "sessions": matches[start:start + limit],
+        "sessions_total": len(ordered),
+        "total": len(matches),
+        "page": current,
+        "pages": pages,
+        "size": limit,
+        "start": start,
+        "query": term,
+    }
+    return finalize_report_draft(payload).content
 
 
 def _activity_text(event_type: str, p: dict[str, Any]) -> tuple[str, str]:

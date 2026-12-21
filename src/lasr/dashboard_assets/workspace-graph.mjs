@@ -25,14 +25,42 @@ export function graphPositions(nodes) {
   );
   return { positions, width: 520, height };
 }
+export function graphViewBox(width, height, zoom = 1, pan = { x: 0, y: 0 }) {
+  const safeZoom = Math.min(
+    1.8,
+    Math.max(0.6, Number.isFinite(zoom) ? zoom : 1),
+  );
+  const viewWidth = width / safeZoom;
+  const viewHeight = height / safeZoom;
+  const clamp = (value, max) =>
+    Math.min(
+      Math.max(0, max),
+      Math.max(0, Number.isFinite(value) ? value : 0),
+    );
+  return {
+    x: clamp(pan?.x, width - viewWidth),
+    y: clamp(pan?.y, height - viewHeight),
+    width: viewWidth,
+    height: viewHeight,
+    zoom: safeZoom,
+  };
+}
 export function graphSvg(
   graph,
-  { mini = false, selected = "", zoom = 1, onSelect = () => {} } = {},
+  {
+    mini = false,
+    selected = "",
+    zoom = 1,
+    pan = { x: 0, y: 0 },
+    onSelect = () => {},
+    onPan = null,
+  } = {},
 ) {
   const nodes = (graph?.nodes || []).slice(0, mini ? 12 : 80);
   const { positions, width, height } = graphPositions(nodes);
+  const box = graphViewBox(width, height, zoom, pan);
   const svg = svgEl("svg", {
-    viewBox: `0 0 ${width / zoom} ${height / zoom}`,
+    viewBox: `${box.x} ${box.y} ${box.width} ${box.height}`,
     class: mini ? "graph-mini" : "graph-canvas",
     role: mini ? "img" : "group",
     "aria-label": "Exploration graph: recorded task and tool relationships",
@@ -134,6 +162,71 @@ export function graphSvg(
       });
     }
     svg.append(group);
+  }
+  if (!mini) {
+    let drag = null;
+    let dragged = false;
+    const apply = (nextPan) => {
+      const next = graphViewBox(width, height, box.zoom, nextPan);
+      svg.setAttribute(
+        "viewBox",
+        `${next.x} ${next.y} ${next.width} ${next.height}`,
+      );
+      return { x: next.x, y: next.y };
+    };
+    svg.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const rect = svg.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      drag = {
+        id: event.pointerId,
+        start: { x: event.clientX, y: event.clientY },
+        scale: { x: box.width / rect.width, y: box.height / rect.height },
+        pan: { x: box.x, y: box.y },
+        last: { x: box.x, y: box.y },
+        moved: false,
+      };
+      dragged = false;
+      svg.setPointerCapture?.(event.pointerId);
+    });
+    svg.addEventListener("pointermove", (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const dx = (event.clientX - drag.start.x) * drag.scale.x;
+      const dy = (event.clientY - drag.start.y) * drag.scale.y;
+      const distance =
+        Math.abs(event.clientX - drag.start.x) +
+        Math.abs(event.clientY - drag.start.y);
+      if (!drag.moved && distance > 3) {
+        drag.moved = true;
+        dragged = true;
+      }
+      if (!drag.moved) return;
+      drag.last = apply({
+        x: drag.pan.x - dx,
+        y: drag.pan.y - dy,
+      });
+    });
+    const end = (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const done = drag;
+      drag = null;
+      if (svg.hasPointerCapture?.(event.pointerId))
+        svg.releasePointerCapture(event.pointerId);
+      if (done.moved && onPan) onPan(done.last);
+      else if (!done.moved) dragged = false;
+    };
+    svg.addEventListener("pointerup", end);
+    svg.addEventListener("pointercancel", end);
+    svg.addEventListener(
+      "click",
+      (event) => {
+        if (!dragged) return;
+        dragged = false;
+        event.stopPropagation();
+        event.preventDefault();
+      },
+      true,
+    );
   }
   return svg;
 }
