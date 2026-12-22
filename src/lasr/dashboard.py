@@ -160,10 +160,17 @@ class ApprovalQueue:
     def pending(self) -> list[dict[str, Any]]:
         if not self.pending_dir.is_dir():
             return []
+        decided: set[str] = set()
+        if self.decisions_dir.is_dir():
+            try:
+                decided = {path.stem
+                           for path in self.decisions_dir.glob("*.json")}
+            except OSError:
+                decided = set()
         items: list[dict[str, Any]] = []
         for path in sorted(self.pending_dir.glob("*.json")):
             request_id = path.stem
-            if self.decision(request_id) is not None:
+            if request_id in decided:
                 continue
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
@@ -553,6 +560,72 @@ def _findings_from_events(events: list[Any]) -> list[dict[str, Any]]:
     return list(findings.values())
 
 
+SNAPSHOT_GRAPH_NODES = 400
+SNAPSHOT_GRAPH_EDGES = 400
+SNAPSHOT_LINKS = 200
+
+
+def _compact_graph_payload(graph: dict[str, Any]) -> dict[str, Any]:
+    """Bound graph payloads; the UI only needs ids, labels, and status."""
+    raw_nodes = list(graph.get("nodes") or [])
+    nodes = []
+    for node in raw_nodes[:SNAPSHOT_GRAPH_NODES]:
+        attrs = node.get("attributes") or {}
+        compact_attrs = {}
+        if attrs.get("status"):
+            compact_attrs["status"] = str(attrs["status"])[:80]
+        nodes.append({
+            "id": str(node.get("id") or "")[:300],
+            "type": str(node.get("type") or "")[:80],
+            "label": str(node.get("label") or "")[:240],
+            "attributes": compact_attrs,
+        })
+    node_ids = {node["id"] for node in nodes}
+    raw_edges = list(graph.get("edges") or [])
+    edges = []
+    for edge in raw_edges:
+        source = str(edge.get("source") or "")[:300]
+        target = str(edge.get("target") or "")[:300]
+        if source in node_ids and target in node_ids:
+            edges.append({
+                "source": source,
+                "target": target,
+                "relation": str(edge.get("relation") or "")[:120],
+            })
+            if len(edges) >= SNAPSHOT_GRAPH_EDGES:
+                break
+    return {
+        "kind": str(graph.get("kind") or ""),
+        "nodes": nodes,
+        "edges": edges,
+        "nodes_total": len(raw_nodes),
+        "edges_total": len(raw_edges),
+    }
+
+
+def _compact_matrix_payload(matrix: dict[str, Any]) -> dict[str, Any]:
+    """Keep coverage statuses for the UI without per-cell intent lists."""
+    rows = [str(row) for row in (matrix.get("rows") or [])]
+    columns = [str(column) for column in (matrix.get("columns") or [])]
+    raw_cells = matrix.get("cells") or {}
+    cells = {}
+    for row in rows:
+        source = raw_cells.get(row) or {}
+        cells[row] = {
+            column: {"status": str(
+                (source.get(column) or {}).get("status") or "untested")}
+            for column in columns
+        }
+    return {
+        "rows": rows,
+        "columns": columns,
+        "cells": cells,
+        "counts": matrix.get("counts") or {},
+        "coverage_ratio": matrix.get("coverage_ratio", 0.0),
+        "uncovered": list(matrix.get("uncovered") or []),
+    }
+
+
 def build_snapshot(store: Any, run_id: str | None = None, *,
                    control: ControlPlane | None = None,
                    events: list[Any] | None = None,
@@ -668,12 +741,18 @@ def build_snapshot(store: Any, run_id: str | None = None, *,
         "summary": summary_view,
         "coverage": {
             "summary": analysis.summary,
-            "matrix": analysis.matrix.to_dict(),
+            "matrix": _compact_matrix_payload(analysis.matrix.to_dict()),
         },
         "graphs": {
-            "asset": analysis.asset_graph.to_dict(),
-            "exploration": analysis.exploration_graph.to_dict(),
-            "links": analysis.links,
+            "asset": _compact_graph_payload(analysis.asset_graph.to_dict()),
+            "exploration": _compact_graph_payload(
+                analysis.exploration_graph.to_dict()),
+            "links": [
+                {key: str(link.get(key) or "") for key in
+                 ("source", "target", "relation")}
+                for link in list(analysis.links)[:SNAPSHOT_LINKS]
+            ],
+            "links_total": len(analysis.links),
         },
         "decisions": decisions,
         "approvals": {
@@ -963,6 +1042,9 @@ class DashboardServer:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._started = False
+        self._events_cache: list[Any] = []
+        self._events_seq = 0
+        self._events_lock = threading.Lock()
         self.server = _DashboardHTTPServer((self.host, self.port), _Handler, self)
         self.port = int(self.server.server_address[1])
 
@@ -987,22 +1069,39 @@ class DashboardServer:
             self._thread.join(timeout=2.0)
         self.actions.close()
 
+    def _cached_events(self) -> list[Any]:
+        """Read only newly appended ledger rows; dashboards poll repeatedly."""
+        with self._events_lock:
+            store = EventStore(self.db_path, evidence_key=self.evidence_key)
+            try:
+                latest = store.max_seq()
+                if latest < self._events_seq:
+                    self._events_cache = []
+                    self._events_seq = 0
+                if latest > self._events_seq:
+                    fresh = store.list_events(
+                        after_seq=self._events_seq, limit=1_000_000)
+                    if fresh:
+                        self._events_cache.extend(fresh)
+                        self._events_seq = fresh[-1].seq
+                return list(self._events_cache)
+            finally:
+                store.close()
+
     def snapshot(self) -> dict[str, Any]:
+        events = self._cached_events()
         store = EventStore(self.db_path, evidence_key=self.evidence_key)
         try:
-            return build_snapshot(store, self.run_id, control=self.control)
+            return build_snapshot(store, self.run_id, control=self.control,
+                                  events=events)
         finally:
             store.close()
 
     def sessions_page(self, query: str = "", page: Any = 1,
                       size: Any = 5) -> dict[str, Any]:
         """Search and page sessions across the full ledger, redacted for UI."""
-        store = EventStore(self.db_path, evidence_key=self.evidence_key)
-        try:
-            events = store.list_events(limit=1_000_000)
-            return search_sessions(events, query=query, page=page, size=size)
-        finally:
-            store.close()
+        events = self._cached_events()
+        return search_sessions(events, query=query, page=page, size=size)
 
     def provider_store(self) -> ProviderStore:
         if self.providers_path is not None:
@@ -1024,9 +1123,9 @@ class DashboardServer:
 
     def workspace_snapshot(self, run_id: str | None = None) -> dict[str, Any]:
         """Read a session without modifying the running dashboard's selection."""
+        events = self._cached_events()
         store = EventStore(self.db_path, evidence_key=self.evidence_key)
         try:
-            events = store.list_events(limit=1_000_000)
             selected = select_run_id(events, run_id or self.run_id)
             scoped = [event for event in events if event.payload.get("run_id") == selected]
             if selected and not scoped:

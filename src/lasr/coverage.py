@@ -308,18 +308,18 @@ def analyze_hunt(store: Any, run_id: str | None = None,
     links: list[dict[str, Any]] = []
     link_keys: set[tuple[str, str, str]] = set()
     matrix = CoverageMatrix()
+    link_index: dict[tuple[str, str, str], dict[str, Any]] = {}
 
     def add_link(source: str, target: str, relation: str, **attributes: Any) -> None:
         key = (source, target, relation)
-        if key in link_keys:
-            for link in links:
-                if (link["source"], link["target"], link["relation"]) == key:
-                    link["attributes"].update(attributes)
-                    return
+        existing = link_index.get(key)
+        if existing is not None:
+            existing["attributes"].update(attributes)
             return
-        link_keys.add(key)
-        links.append({"source": source, "target": target,
-                      "relation": relation, "attributes": dict(attributes)})
+        link = {"source": source, "target": target,
+                "relation": relation, "attributes": dict(attributes)}
+        link_index[key] = link
+        links.append(link)
 
     intents: dict[str, dict[str, Any]] = {}
     intent_classes: dict[str, list[str]] = {}

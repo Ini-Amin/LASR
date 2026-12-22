@@ -337,6 +337,12 @@ class EventStore:
             rows = self._db.execute("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (after_seq, limit)).fetchall()
         return [self._row_to_event(r) for r in rows]
 
+    def max_seq(self) -> int:
+        """Return the highest recorded event sequence (0 when empty)."""
+        with self._lock:
+            row = self._db.execute("SELECT MAX(seq) FROM events").fetchone()
+        return int(row[0] or 0) if row is not None else 0
+
     def _decode_event_row(self, row: sqlite3.Row) -> dict[str, Any]:
         keys = row.keys()
         encrypted = bool(int(row["payload_encrypted"])) if "payload_encrypted" in keys else False

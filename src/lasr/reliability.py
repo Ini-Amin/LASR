@@ -681,6 +681,54 @@ class ConcurrencyLimitedProvider:
         return getattr(self._provider, name)
 
 
+class RateLimitedProvider:
+    """Pace provider call starts to a client-side requests-per-minute budget."""
+
+    def __init__(self, provider: Any, max_rpm: float, *,
+                 clock: Callable[[], float] = time.monotonic,
+                 sleep: Callable[[float], None] = time.sleep):
+        if max_rpm <= 0:
+            raise ValueError("max_rpm must be positive")
+        self._provider = provider
+        self.max_rpm = float(max_rpm)
+        self.min_interval = 60.0 / self.max_rpm
+        self._clock = clock
+        self._sleep = sleep
+        self._lock = threading.Lock()
+        self._next_at = 0.0
+        self.call_count = 0
+        self.wait_seconds = 0.0
+
+    @property
+    def model(self) -> str:
+        return getattr(self._provider, "model", "")
+
+    @property
+    def name(self) -> str:
+        return getattr(self._provider, "name", "llm")
+
+    def chat(self, messages: Any, tools: Any = None) -> Any:
+        with self._lock:
+            now = self._clock()
+            wait = max(0.0, self._next_at - now)
+            self._next_at = max(now, self._next_at) + self.min_interval
+            self.call_count += 1
+            self.wait_seconds += wait
+        if wait > 0:
+            self._sleep(wait)
+        return self._provider.chat(messages, tools)
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {"max_rpm": self.max_rpm,
+                    "min_interval_seconds": round(self.min_interval, 4),
+                    "calls": self.call_count,
+                    "wait_seconds": round(self.wait_seconds, 4)}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._provider, name)
+
+
 class CircuitOpenError(LLMError):
     """Raised when the primary provider circuit is open and no fallback exists."""
 
@@ -832,6 +880,7 @@ class FallbackProvider:
 
 
 def wrap_provider(provider: Any, *, max_concurrency: int = 0,
+                  max_rpm: float = 0.0,
                   fallback: Any = None, breaker: CircuitBreaker | None = None,
                   on_event: Callable[[str, dict[str, Any]], None] | None = None,
                   enable_breaker: bool = False) -> Any:
@@ -841,10 +890,15 @@ def wrap_provider(provider: Any, *, max_concurrency: int = 0,
     wrapped = provider
     if max_concurrency and max_concurrency > 0:
         wrapped = ConcurrencyLimitedProvider(wrapped, max_concurrency)
+    if max_rpm and max_rpm > 0:
+        wrapped = RateLimitedProvider(wrapped, max_rpm)
     if fallback is not None or enable_breaker:
         fb = fallback
-        if fb is not None and max_concurrency and max_concurrency > 0:
-            fb = ConcurrencyLimitedProvider(fb, max_concurrency)
+        if fb is not None:
+            if max_concurrency and max_concurrency > 0:
+                fb = ConcurrencyLimitedProvider(fb, max_concurrency)
+            if max_rpm and max_rpm > 0:
+                fb = RateLimitedProvider(fb, max_rpm)
         wrapped = FallbackProvider(wrapped, fb, breaker=breaker, on_event=on_event)
     return wrapped
 
@@ -859,6 +913,9 @@ def provider_health(provider: Any) -> dict[str, Any]:
         if isinstance(current, FallbackProvider):
             health.update(current.stats())
             current = current.primary
+        elif isinstance(current, RateLimitedProvider):
+            health["rate_limit"] = current.stats()
+            current = current._provider
         elif isinstance(current, ConcurrencyLimitedProvider):
             health["concurrency"] = current.stats()
             current = current._provider
