@@ -107,7 +107,8 @@ class AuthorizationContext:
     @classmethod
     def load(cls, path: str | Path) -> "AuthorizationContext":
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-        if data.get("schema_version") != 1:
+        raw_schema = data.get("schema_version")
+        if type(raw_schema) is not int or raw_schema != 1:
             raise ValueError("unsupported authorization scope schema")
         required = ("engagement_id", "authorization_reference", "authorized_by", "authorization_statement")
         if any(not str(data.get(key, "")).strip() for key in required):
@@ -142,9 +143,14 @@ class AuthorizationContext:
         methods = tuple(sorted({x.upper() for x in raw_methods}))
         if not set(methods).issubset({"GET", "HEAD"}):
             raise ValueError("local lab capability only permits GET and HEAD")
-        max_requests = int(data.get("max_requests", 100))
-        requests_per_second = float(data.get("requests_per_second", 1.0))
-        max_response_bytes = int(data.get("max_response_bytes", 256_000))
+        raw_max_req = data.get("max_requests", 100)
+        raw_rps = data.get("requests_per_second", 1.0)
+        raw_max_resp = data.get("max_response_bytes", 256_000)
+        if isinstance(raw_max_req, bool) or isinstance(raw_rps, bool) or isinstance(raw_max_resp, bool):
+            raise ValueError("request limits must not be booleans")
+        max_requests = int(raw_max_req)
+        requests_per_second = float(raw_rps)
+        max_response_bytes = int(raw_max_resp)
         if max_requests < 1 or not math.isfinite(requests_per_second) or requests_per_second <= 0 or max_response_bytes < 1:
             raise ValueError("request limits must be positive and finite")
         return cls(
@@ -181,7 +187,10 @@ class ScopeEnforcer:
         self.context = context
 
     def assert_active(self, now: datetime | None = None) -> None:
-        current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        current = now or datetime.now(timezone.utc)
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        current = current.astimezone(timezone.utc)
         if current < self.context.valid_from or current > self.context.valid_until:
             raise ScopeViolation("authorization is outside its validity window")
 

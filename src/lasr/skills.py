@@ -1024,10 +1024,33 @@ def _canonicalize_semantic_text(text: str) -> str:
     tokens = re.findall(r"[a-z0-9_]+", lowered)
     return " ".join(_SEMANTIC_WORDS.get(token, token) for token in tokens)
 
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^<>]*>")
+
+def _split_endpoint(value: str) -> tuple[str, str]:
+    """Split ``host/path`` into host and path; relative paths have no host."""
+    host, sep, rest = value.partition("/")
+    if not sep:
+        return "", value
+    return host, "/" + rest
+
+def _endpoints_agree(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    left_host, left_path = _split_endpoint(left)
+    right_host, right_path = _split_endpoint(right)
+    if left_path != right_path:
+        return False
+    return not (left_host and right_host and left_host != right_host)
+
 def _extract_endpoint(text: str) -> tuple[str, tuple[str, ...]]:
-    match = re.search(r"https?://[^\s'\"<>)]+", text)
+    # Strip markup first: "</script>" would otherwise look like the path
+    # "/script", and closing tags are the most common "endpoint" in HTML
+    # evidence.
+    cleaned = _HTML_TAG_RE.sub(" ", text)
+    match = re.search(r"https?://[^\s'\"<>)]+", cleaned)
     if not match:
-        match = re.search(r"(?<![\w.])/[A-Za-z0-9_\-./~%]+(?:\?[^\s'\"<>)]*)?", text)
+        match = re.search(r"(?<![\w.])/[A-Za-z0-9_\-./~%]+(?:\?[^\s'\"<>)]*)?",
+                          cleaned)
     if not match:
         return "", ()
     try:
@@ -1036,7 +1059,11 @@ def _extract_endpoint(text: str) -> tuple[str, tuple[str, ...]]:
         return "", ()
     params = tuple(sorted({name for name, _ in
                            parse_qsl(parsed.query, keep_blank_values=True)}))
-    return parsed.path.rstrip("/") or "/", params
+    path = parsed.path.rstrip("/") or "/"
+    host = parsed.netloc.lower()
+    # Keep the host so the same path on two assets does not collapse into one
+    # finding; relative evidence keeps a bare path.
+    return (f"{host}{path}" if host else path), params
 
 def _finding_endpoint(finding: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
     for key in ("evidence", "description", "title"):
@@ -1077,7 +1104,7 @@ def semantic_finding_similarity(left: Mapping[str, Any],
     """
     left_path, left_params = _finding_endpoint(left)
     right_path, right_params = _finding_endpoint(right)
-    if left_path and right_path and left_path != right_path:
+    if left_path and right_path and not _endpoints_agree(left_path, right_path):
         return 0.0
     left_title = str(left.get("title") or "")
     right_title = str(right.get("title") or "")

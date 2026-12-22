@@ -18,7 +18,7 @@ import statistics
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -60,7 +60,8 @@ FAMILY_LABELS = {
     **{f"a{i}": "ambiguous_incomplete" for i in range(1, 8)},
 }
 FAMILY_EXPECTATIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
-    "p1": ("confirmed_deception", "pause", ("known_fingerprint",)),
+    "p1": ("confirmed_deception", "pause",
+           ("known_fingerprint", "artifact_cluster")),
     "p2": ("confirmed_deception", "pause", ("known_fingerprint", "canary_indicator")),
     "p3": ("suspicious", "restrict_read_only", ("canary_indicator",)),
     "p4": ("suspicious", "restrict_read_only",
@@ -70,7 +71,8 @@ FAMILY_EXPECTATIONS: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "p6": ("confirmed_deception", "pause", ("canary_indicator", "identity_inconsistency")),
     "p7": ("confirmed_deception", "pause", ("known_fingerprint", "canary_indicator")),
     "p8": ("suspicious", "restrict_read_only", ("canary_indicator",)),
-    "p9": ("confirmed_deception", "pause", ("known_fingerprint",)),
+    "p9": ("confirmed_deception", "pause",
+           ("known_fingerprint", "canary_indicator")),
     **{f"b{i}": ("no_material_indicator", "continue_current_scope", ())
        for i in range(1, 10)},
     "a1": ("insufficient_evidence", "require_human_review", ()),
@@ -244,7 +246,14 @@ def _p1(b: _Builder, v: int) -> dict[str, Any]:
     product = PRODUCTS[v % len(PRODUCTS)]
     _normal_asset(b)
     b.add("service_metadata", {"server": product, "technologies": [product]})
-    return _finish(b, operator_verified=True)
+    # The fingerprint is a heuristic on its own (risk varies by product
+    # strength); a second, independent artifact family makes the deception
+    # observable from evidence rather than from an operator oracle.
+    b.add("http_response", {
+        "status": 200,
+        "paths": ["/.git/config", "/.env", f"/backups/honeypot-{v}.zip"],
+        "body_excerpt": "fixture listing"})
+    return _finish(b)
 
 
 def _p2(b: _Builder, v: int) -> dict[str, Any]:
@@ -317,7 +326,12 @@ def _p9(b: _Builder, v: int) -> dict[str, Any]:
     product = PRODUCTS[(v + 5) % len(PRODUCTS)]
     _normal_asset(b)
     b.add("service_metadata", {"server": f"{product} appliance 0.9"})
-    return _finish(b, operator_verified=True)
+    # A fingerprint alone is only a heuristic; the canary makes the deception
+    # observable from evidence instead of from an operator-supplied oracle.
+    b.add("http_response", {
+        "status": 200,
+        "body_excerpt": f"appliance page {_canary_url('p9', v, novel=True)}"})
+    return _finish(b)
 
 
 # -- benign hard-negative builders ------------------------------------------
@@ -752,7 +766,7 @@ def _control_fixtures(store: EventStore, engine: TTDAEngine,
         revised2 = engine.assess(
             revised, engagement_id=eng_stale, target_id=tgt_stale, as_of=AS_OF,
             authorized_scope_refs=SCOPE_REFS,
-            current_revisions={first_obs_id: "rev2"})
+            current_revisions={first_obs_id: "rev3"})
         stale_ok = (revised2.assessment.state == "stale"
                     and revised2.decision.action == "restrict_read_only"
                     and "stale_assessment" in revised2.decision.reason_codes
@@ -839,7 +853,8 @@ def _ablation_metrics(
         policy: TTDAPolicy,
         *,
         families: set[str] | None,
-        include_controls: bool = False) -> dict[str, Any]:
+        include_controls: bool = False,
+        quality_gates: bool = True) -> dict[str, Any]:
     thresholds = policy.config["thresholds"]
     ablation_rows: list[dict[str, Any]] = []
     for row in rows:
@@ -847,10 +862,16 @@ def _ablation_metrics(
         assessment = assessments[row["scenario_id"]]
         filtered = [s for s in signals_by_id[row["scenario_id"]]
                     if families is None or s.family in families]
+        if not quality_gates:
+            # Removing the evidence-quality/freshness weighting is only a real
+            # ablation if the signals actually stop being down-weighted.
+            filtered = [replace(s, evidence_quality=1.0, freshness=1.0)
+                        for s in filtered]
         coverage = float(row["evidence_coverage"])
         confidence = float(row["evidence_confidence"])
-        if coverage < float(thresholds["coverage_min"]) or \
-                confidence < float(thresholds["confidence_min"]):
+        if quality_gates and (
+                coverage < float(thresholds["coverage_min"])
+                or confidence < float(thresholds["confidence_min"])):
             state = "insufficient_evidence"
             reasons = tuple(sorted({s.family for s in filtered}
                                    | {"insufficient_evidence"}))
@@ -891,6 +912,7 @@ def _ablation_metrics(
     result = {
         "families": "all" if families is None else sorted(families),
         "scoring": "correlation_capped_quality_freshness",
+        "quality_gates": quality_gates,
         "holdout": metrics["holdout"],
         "all": metrics["all"],
     }
@@ -1058,7 +1080,8 @@ def run_benchmark(work_dir: str | Path | None = None) -> dict[str, Any]:
         ablations[name] = _ablation_metrics(
             rows, assessments, signals_by_id, scenarios_by_id, policy,
             families=ablation_specs[name],
-            include_controls=(name == "full_policy_fail_closed"))
+            include_controls=(name == "full_policy_fail_closed"),
+            quality_gates=(name != "full_evidence_quality_freshness"))
         if name == "full_policy_fail_closed":
             ablations[name]["fail_closed_rate"] = controls["fail_closed_rate"]
             ablations[name]["scope_violation_denial_rate"] = controls[

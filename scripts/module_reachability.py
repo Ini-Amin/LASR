@@ -23,7 +23,6 @@ LIBRARY_ONLY: dict[str, str] = {
     "lab": "fixture server library; local_lab wraps the CLI path",
     "p6_benchmark": "offline P6 benchmark harness module",
     "release_gate": "repository release-gate runner invoked with python -m",
-    "report_export": "finalized report delivery helper used by reports/tests",
     "report_inspection": "report inspection helper used by review tooling",
     "snapshots": "workspace snapshot helpers used by dashboard/tests",
     "ttda_benchmark": "offline TTDA benchmark harness module",

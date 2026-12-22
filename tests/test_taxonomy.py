@@ -75,8 +75,11 @@ def test_record_finding_attaches_taxonomy_and_delivery_keeps_it(tmp_path):
     store = EventStore(tmp_path / "lasr.db")
     tools = ToolExecutor(store=store, run_id="r1", workspace=tmp_path / "ws",
                          scope=HuntScope.build(TARGET))
-    digest = store.put_evidence(b"sql syntax error near quote", "text/plain")
-    store.put_evidence(b"baseline", "text/plain")
+    digest = store.put_evidence(b"sql syntax error near quote", "text/plain",
+                                run_id="r1", tool="http_request",
+                                tool_call_id="c1")
+    store.put_evidence(b"baseline", "text/plain", run_id="r1",
+                       tool="http_request", tool_call_id="c-base")
     result = tools.execute("record_finding", {
         "title": "SQL injection in login",
         "severity": "critical",

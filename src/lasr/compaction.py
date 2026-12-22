@@ -19,16 +19,20 @@ class ExtractiveCompactor:
         if any(item.stale for item in source_items):
             raise ValueError("stale items must be revalidated or excluded before compaction")
         header = "DERIVED DIGEST — summary only; not original evidence. Sources are listed by ID."
+        # A budget barely above the minimum must still yield one reference,
+        # so fall back to a shorter header instead of going negative.
+        if max_chars < len(header) + 40:
+            header = "DERIVED DIGEST — summary only."
         lines: list[str] = [header]
         refs: list[str] = []
         extra_refs: list[str] = []
-        remaining = max_chars - len(header) - 1
+        remaining = max(0, max_chars - len(header) - 1)
         ordered = sorted(source_items, key=lambda x: (x.relevance * x.confidence, x.freshness, x.item_id), reverse=True)
         for item in ordered:
             snippet = (item.summary or item.content).strip().replace("\n", " ")[:240]
             line = f"- [{item.item_id} | {item.category} | {item.trust}] {snippet}"
             if len(line) > remaining:
-                if remaining <= len(f"- [{item.item_id}] …"):
+                if remaining <= len(f"- [{item.item_id}] …") or remaining < 2:
                     continue
                 line = line[:remaining - 1].rstrip() + "…"
             lines.append(line)

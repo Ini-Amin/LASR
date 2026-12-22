@@ -241,8 +241,7 @@ def test_challenge_and_payload_detection_helpers():
 def test_escalation_tracker_caps_and_loop_hints():
     tracker = EscalationTracker(spam_caps={"search_trace": 1, "add_note": 1})
     assert tracker.pre_check("add_note", {"text": "a"}, "i1") is None
-    assert tracker.pre_check("add_note", {"text": "b"}, "i1") is None
-    capped = tracker.pre_check("add_note", {"text": "c"}, "i1")
+    capped = tracker.pre_check("add_note", {"text": "b"}, "i1")
     assert capped["error"] == "spam_cap"
     tracker.post_check("http_request", {"url": "https://t.test/a"},
                        {"status": 200, "body": "ok"}, "i1")

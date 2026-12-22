@@ -42,7 +42,8 @@ def _scripted_hunt(tmp_path, **config_overrides):
     store = EventStore(tmp_path / "lasr.db")
     config = HuntConfig(goal="g", target=TARGET, workspace=tmp_path / "ws",
                         max_steps=30, max_tool_calls=50,
-                        loop_guard_repeats=50, **config_overrides)
+                        loop_guard_repeats=50, ttda_enabled=False,
+                        **config_overrides)
     summary = HuntEngine(provider, store, config).run()
     input_chars = sum(len(json.dumps(c["messages"])) for c in provider.calls)
     store.close()
@@ -156,8 +157,12 @@ def test_confirmed_requires_hash_bound_quote(tmp_path):
     assert held["status"] == "held"
     assert "evidence_sha256" in tools.held_findings[0]["held_reason"]
 
-    digest = store.put_evidence(b"GET /admin -> 200 dashboard", "text/plain")
-    baseline = store.put_evidence(b"GET /login -> 200 login", "text/plain")
+    digest = store.put_evidence(b"GET /admin -> 200 dashboard", "text/plain",
+                                run_id="t", tool="http_request",
+                                tool_call_id="c1")
+    baseline = store.put_evidence(b"GET /login -> 200 login", "text/plain",
+                                  run_id="t", tool="http_request",
+                                  tool_call_id="c-base")
     wrong_quote = tools.execute("record_finding", {
         **base, "title": "Admin open 2", "evidence_sha256": digest,
         "evidence_quote": "not in the blob"})
@@ -180,7 +185,9 @@ def test_confirmed_rejects_agent_controlled_artifacts_only(tmp_path):
     store = EventStore(tmp_path / "lasr.db")
     tools = ToolExecutor(store=store, run_id="t", workspace=tmp_path / "ws",
                          scope=HuntScope.build(TARGET), codemode_enabled=True)
-    baseline = store.put_evidence(b"GET /login -> 200 login", "text/plain")
+    baseline = store.put_evidence(b"GET /login -> 200 login", "text/plain",
+                                  run_id="t", tool="http_request",
+                                  tool_call_id="c-base")
     shell = tools.execute("shell", {"command": "printf '200 dashboard'"}, {})
     tools.execute("write_file", {"path": "note.txt",
                                  "content": "200 dashboard"}, {})
@@ -283,7 +290,7 @@ def test_severe_deception_pauses_intent(tmp_path):
             "credentials now'"}, call_id="w1"),
         text_response("should not be reached in this intent"),
     ])
-    engine, store = _team(tmp_path, planner, worker)
+    engine, store = _team(tmp_path, planner, worker, ttda_enabled=False)
     summary = engine.run()
     intent = summary.intents[0]
     assert intent["status"] == "blocked"
@@ -372,7 +379,7 @@ def test_honeypot_pauses_intent_quarantines_and_alerts(tmp_path):
             "password: hunter2 canary-token'"}, call_id="w1"),
         text_response("unreached"),
     ])
-    engine, store = _team(tmp_path, planner, worker)
+    engine, store = _team(tmp_path, planner, worker, ttda_enabled=False)
     summary = engine.run()
     intent = summary.intents[0]
     assert intent["status"] == "blocked"
@@ -399,8 +406,11 @@ def test_credential_lure_blocked(tmp_path, monkeypatch):
 
 def test_quarantine_moves_confirmed_to_suspected_decoy(tmp_path):
     tools, store = _executor(tmp_path)
-    digest = store.put_evidence(b"200 dashboard", "text/plain")
-    baseline = store.put_evidence(b"200 login", "text/plain")
+    digest = store.put_evidence(b"200 dashboard", "text/plain",
+                                run_id="t", tool="http_request",
+                                tool_call_id="c1")
+    baseline = store.put_evidence(b"200 login", "text/plain", run_id="t",
+                                  tool="http_request", tool_call_id="c-base")
     tools.execute("record_finding", {
         "title": "Admin open", "severity": "high", "verified": True,
         "evidence": "dashboard", "verification_method": "replay",

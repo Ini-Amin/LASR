@@ -20,6 +20,7 @@ import builtins
 import json
 import sys
 import traceback
+import types
 
 ALLOWED_IMPORTS = {
     "math", "json", "re", "collections", "itertools", "statistics",
@@ -30,6 +31,15 @@ BANNED_NAMES = {
     "breakpoint", "help", "globals", "locals", "vars",
     "getattr", "delattr",
 }
+BANNED_IMPORT_NAMES = frozenset({
+    "sys", "os", "builtins", "subprocess", "socket", "importlib",
+    "io", "ctypes", "shutil", "pathlib", "signal", "threading",
+    "multiprocessing", "posix", "nt", "marshal", "pickle",
+})
+BANNED_ATTRIBUTE_NAMES = frozenset({
+    "sys", "os", "builtins", "modules", "globals", "func_globals",
+    "subclasses", "mro",
+})
 EXPOSED_TOOL_NAMES = frozenset({
     "http_request", "identity_diff", "auth_diff", "http_burst",
     "recon_surface", "list_playbooks", "run_playbook", "attack_chain",
@@ -56,12 +66,22 @@ def check_script(code: str) -> str | None:
                     return f"import_not_allowed: {alias.name}"
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            if module not in ALLOWED_IMPORTS:
+            if module not in ALLOWED_IMPORTS and module != "urllib":
                 return f"import_not_allowed: {module}"
+            for alias in node.names:
+                if alias.name == "*":
+                    return f"star_import_not_allowed: {module}"
+                if module == "urllib" and alias.name != "parse":
+                    return f"import_name_not_allowed: {module}.{alias.name}"
+                if alias.name in BANNED_IMPORT_NAMES or alias.name.startswith("_"):
+                    return f"import_name_not_allowed: {alias.name}"
         elif isinstance(node, ast.Name) and node.id in BANNED_NAMES:
             return f"name_not_allowed: {node.id}"
-        elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
-            return f"dunder_access_not_allowed: {node.attr}"
+        elif isinstance(node, ast.Attribute):
+            if node.attr.startswith("__"):
+                return f"dunder_access_not_allowed: {node.attr}"
+            if node.attr in BANNED_ATTRIBUTE_NAMES:
+                return f"attribute_not_allowed: {node.attr}"
     return None
 
 
@@ -395,13 +415,41 @@ def main() -> None:
             payload["senders"] = list(senders)
         return rpc.call("inbox_triager_updates", payload)
 
+    def _wrap_safe_module(mod: Any, fullname: str) -> Any:
+        if not isinstance(mod, types.ModuleType):
+            return mod
+        proxy = types.ModuleType(fullname)
+        for attr in dir(mod):
+            if attr.startswith("_") or attr in BANNED_IMPORT_NAMES:
+                continue
+            try:
+                val = getattr(mod, attr)
+            except Exception:
+                continue
+            if isinstance(val, types.ModuleType):
+                if fullname == "urllib" and attr == "parse":
+                    proxy.parse = _wrap_safe_module(val, "urllib.parse")
+                continue
+            setattr(proxy, attr, val)
+        return proxy
+
     def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
         if level:
             raise ImportError("relative imports are not allowed")
         if name not in ALLOWED_IMPORTS and not any(
                 module.startswith(name + ".") for module in ALLOWED_IMPORTS):
             raise ImportError(f"import_not_allowed: {name}")
-        return builtins.__import__(name, globals, locals, fromlist, level)
+        for req in (fromlist or ()):
+            if req == "*" or (name == "urllib" and req != "parse") \
+                    or req in BANNED_IMPORT_NAMES or str(req).startswith("_"):
+                raise ImportError(f"import_name_not_allowed: {name}.{req}")
+        raw_mod = builtins.__import__(name, globals, locals, fromlist, level)
+        if name == "urllib" and fromlist and "parse" in fromlist:
+            return _wrap_safe_module(raw_mod, "urllib")
+        if name == "urllib.parse" and not fromlist:
+            # Python returns top-level `urllib` for `import urllib.parse`
+            return _wrap_safe_module(raw_mod, "urllib")
+        return _wrap_safe_module(raw_mod, name)
 
     safe_builtins = {
         name: getattr(builtins, name)

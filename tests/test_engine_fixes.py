@@ -213,8 +213,10 @@ def _xss(store, **overrides):
     """XSS finding args with hash-bound evidence blob in the store."""
     digest = store.put_evidence(
         b"response body: <script>alert(1)</script> reflected unescaped",
-        "text/html")
-    baseline = store.put_evidence(b"baseline response", "text/html")
+        "text/html", run_id="t", tool="http_request", tool_call_id="c1")
+    baseline = store.put_evidence(b"baseline response", "text/html",
+                                  run_id="t", tool="http_request",
+                                  tool_call_id="c-base")
     return {**XSS, "evidence_sha256": digest,
             "caller_privilege": "user", "upstream_verified": True,
             "stubbed_components": [], "negative_control_sha256": baseline,
@@ -245,8 +247,12 @@ def test_duplicate_finding_across_workers_deduped(tmp_path):
 
 def test_same_title_different_endpoint_not_deduped(tmp_path):
     tools, store = _executor(tmp_path)
-    digest = store.put_evidence(b"q=x reflected unescaped", "text/html")
-    baseline = store.put_evidence(b"baseline response", "text/html")
+    digest = store.put_evidence(b"q=x reflected unescaped", "text/html",
+                                run_id="t", tool="http_request",
+                                tool_call_id="c1")
+    baseline = store.put_evidence(b"baseline response", "text/html",
+                                  run_id="t", tool="http_request",
+                                  tool_call_id="c-base")
     bound = {"evidence_sha256": digest, "evidence_quote": "q=x reflected",
              "caller_privilege": "user", "upstream_verified": True,
              "stubbed_components": [], "negative_control_sha256": baseline}

@@ -303,17 +303,20 @@ class CodemodeToolsMixin(ToolExecutorState):
         env["LASR_RUN_ID"] = self.run_id
         env["LASR_WORKSPACE"] = str(self.workspace)
         child_path = Path(__file__).with_name("codemode_child.py")
+        spawn_env = env
         if self.sandbox_info.get("os_sandbox"):
             if self.sandbox_info.get("backend") == "docker":
                 inner = ["python3", "-I", str(child_path)]
+                docker_env = {"LASR_RUN_ID": self.run_id,
+                              "LASR_WORKSPACE": str(self.workspace)}
+                spawn_env = {**env, **docker_env}
                 spawn_argv = _tool_runtime.docker_argv(
                     self.workspace, inner,
                     image=str(self.sandbox_info.get("image")
                               or DEFAULT_DOCKER_IMAGE),
                     chdir=script_dir, network="none", ro_paths=[child_path],
                     interactive=True,
-                    env={"LASR_RUN_ID": self.run_id,
-                         "LASR_WORKSPACE": str(self.workspace)},
+                    env=docker_env,
                     memory_bytes=self.sandbox_limits.memory_bytes)
             else:
                 inner = [sys.executable, "-I", str(child_path)]
@@ -328,7 +331,7 @@ class CodemodeToolsMixin(ToolExecutorState):
             proc = subprocess.Popen(
                 spawn_argv,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True, cwd=script_dir, env=env,
+                stderr=subprocess.PIPE, text=True, cwd=script_dir, env=spawn_env,
                 start_new_session=True)
         except OSError as exc:
             if spawn_error == "sandbox_unavailable":
@@ -351,6 +354,12 @@ class CodemodeToolsMixin(ToolExecutorState):
             # Raw fd reads with manual line buffering: a buffered readline
             # can hide already-read lines from select and deadlock the RPC.
             fd = proc.stdout.fileno()
+            err_fd = proc.stderr.fileno() if proc.stderr is not None else None
+            stdout_eof = False
+            stderr_eof = err_fd is None
+            stderr_bytes = bytearray()
+            max_stderr_bytes = 262_144
+            max_buffer_bytes = 2 * 1024 * 1024
             buffer = b""
             pending: list[bytes] = []
             while True:
@@ -359,20 +368,44 @@ class CodemodeToolsMixin(ToolExecutorState):
                     if remaining <= 0:
                         status = "timeout"
                         break
-                    ready, _, _ = select.select([fd], [], [], remaining)
+                    watch_fds = []
+                    if not stdout_eof:
+                        watch_fds.append(fd)
+                    if err_fd is not None and not stderr_eof:
+                        watch_fds.append(err_fd)
+                    if not watch_fds:
+                        status = "error"
+                        error = error or "codemode child exited without a result"
+                        break
+                    ready, _, _ = select.select(watch_fds, [], [], remaining)
                     if not ready:
                         status = "timeout"
                         break
-                    chunk = os.read(fd, 65_536)
-                    if not chunk:
-                        status = "error"
-                        error = "codemode child exited without a result"
-                        break
-                    buffer += chunk
-                    while b"\n" in buffer:
-                        raw_line, buffer = buffer.split(b"\n", 1)
-                        if raw_line.strip():
-                            pending.append(raw_line)
+                    if err_fd is not None and err_fd in ready:
+                        err_chunk = os.read(err_fd, 65_536)
+                        if not err_chunk:
+                            stderr_eof = True
+                        elif len(stderr_bytes) < max_stderr_bytes:
+                            stderr_bytes.extend(
+                                err_chunk[:max_stderr_bytes - len(stderr_bytes)])
+                    if fd in ready:
+                        chunk = os.read(fd, 65_536)
+                        if not chunk:
+                            stdout_eof = True
+                            status = "error"
+                            tail = stderr_bytes.decode("utf-8", "replace")[-500:]
+                            error = (f"codemode child exited without a result"
+                                     + (f": {tail}" if tail else ""))
+                            break
+                        buffer += chunk
+                        if len(buffer) > max_buffer_bytes:
+                            status = "error"
+                            error = "codemode rpc frame exceeded 2 MiB limit"
+                            break
+                        while b"\n" in buffer:
+                            raw_line, buffer = buffer.split(b"\n", 1)
+                            if raw_line.strip():
+                                pending.append(raw_line)
                     continue
                 line = pending.pop(0)
                 message = json.loads(line)
@@ -413,6 +446,9 @@ class CodemodeToolsMixin(ToolExecutorState):
                                          "script_id": script_id}
                         inner_result = self.execute(tool, inner_args,
                                                     inner_context)
+                        if isinstance(inner_result, dict) and inner_result.get("_untrusted"):
+                            if not is_local_trace_read(tool, inner_args):
+                                fresh_untrusted = True
                 try:
                     payload = json.dumps({"id": message.get("id"),
                                           "result": inner_result})
@@ -435,6 +471,12 @@ class CodemodeToolsMixin(ToolExecutorState):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(timeout=5)
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
         if cap_reached and status == "ok":
             status = "cap_reached"
         return finish(status, "".join(stdout_parts), result, error,

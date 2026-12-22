@@ -88,6 +88,15 @@ class SnapshotManager:
             if row is None or row["projection_name"] != graph.projection_name:
                 raise SnapshotVerificationError("snapshot does not belong to this graph projection")
             state = self.load(snapshot_id)
-            graph.load_state(state)
-            graph.set_projection_offset(int(row["last_seq"]))
+            self.store._db.execute("BEGIN IMMEDIATE")
+            try:
+                graph.load_state(state, commit=False)
+                self.store._db.execute(
+                    "INSERT INTO projection_offsets(projection_name,last_seq) VALUES(?,?) "
+                    "ON CONFLICT(projection_name) DO UPDATE SET last_seq=excluded.last_seq",
+                    (graph.projection_name, int(row["last_seq"])))
+                self.store._db.commit()
+            except Exception:
+                self.store._db.rollback()
+                raise
             return graph.project_pending()

@@ -9,6 +9,7 @@ independent untainted observation corroborates it.
 from __future__ import annotations
 
 import ast
+import copy
 import json
 import uuid
 from typing import Any, Protocol
@@ -114,8 +115,26 @@ def _unparse(node: ast.AST) -> str:
         return ""
 
 
+class _BlankStringConstants(ast.NodeTransformer):
+    """Replace string literals so regex scans never match quoted prose."""
+
+    def visit_Constant(self, node: ast.Constant) -> ast.AST:
+        if isinstance(node.value, str):
+            return ast.copy_location(ast.Constant(value=""), node)
+        return node
+
+
+def _unparse_without_strings(node: ast.AST) -> str:
+    try:
+        blanked = _BlankStringConstants().visit(copy.deepcopy(node))
+        ast.fix_missing_locations(blanked)
+        return ast.unparse(blanked)
+    except Exception:
+        return _unparse(node)
+
+
 def _expr_has_source(node: ast.AST) -> bool:
-    text = _unparse(node)
+    text = _unparse_without_strings(node)
     return any(pattern.search(text) for pattern in TAINT_SOURCE_PATTERNS)
 
 
@@ -124,6 +143,31 @@ def _expr_uses_tainted(node: ast.AST, tainted: set[str]) -> bool:
         return False
     return any(isinstance(child, ast.Name) and child.id in tainted
                for child in ast.walk(node))
+
+
+def _call_sink_name(call: ast.Call) -> str:
+    """Match sink patterns against the callable, never the arguments.
+
+    The callable text is suffixed with ``(`` so patterns that require an
+    invocation still match, while prose inside string arguments cannot
+    produce a false sink (``logger.info("avoid eval(x)", value)``).
+    """
+    probe = _unparse_without_strings(call.func) + "("
+    for pattern in TAINT_SINK_PATTERNS:
+        if pattern.search(probe):
+            return _unparse(call.func) or "call"
+    for keyword in call.keywords:
+        if keyword.arg == "shell" and isinstance(keyword.value, ast.Constant) \
+                and keyword.value.value is True:
+            return _unparse(call.func) or "call"
+    return ""
+
+
+def _target_base_names(node: ast.AST) -> list[ast.Name]:
+    """Root names assigned through subscripts/attributes, never indices."""
+    while isinstance(node, (ast.Subscript, ast.Attribute)):
+        node = node.value
+    return [node] if isinstance(node, ast.Name) else []
 
 
 class PythonDataFlowAdapter:
@@ -172,13 +216,19 @@ class PythonDataFlowAdapter:
                          seen: set[tuple[int, int, str]]) -> None:
         if node is None:
             return
+        # Walrus assignments inside an expression taint their target for the
+        # rest of the scope, even though they are not statements.
+        for child in ast.walk(node):
+            if isinstance(child, ast.NamedExpr) and (
+                    _expr_has_source(child.value)
+                    or _expr_uses_tainted(child.value, tainted)):
+                for name in self._assign_targets(child):
+                    tainted.add(name.id)
         for child in ast.walk(node):
             if not isinstance(child, ast.Call):
                 continue
-            call_text = _unparse(child)
-            matched = [pattern for pattern in TAINT_SINK_PATTERNS
-                       if pattern.search(call_text)]
-            if not matched:
+            sink_name = _call_sink_name(child)
+            if not sink_name:
                 continue
             arguments = list(child.args) + [
                 keyword.value for keyword in child.keywords]
@@ -188,7 +238,6 @@ class PythonDataFlowAdapter:
                                for argument in arguments)
             if not direct_source and not tracked_flow:
                 continue
-            sink_name = _unparse(child.func) or "call"
             key = (child.lineno, child.col_offset + 1, sink_name)
             if key in seen:
                 continue
@@ -228,10 +277,20 @@ class PythonDataFlowAdapter:
                                     ast.NamedExpr)):
             targets = [statement.target]
         names: list[ast.Name] = []
+
+        def collect(target: ast.AST) -> None:
+            if isinstance(target, ast.Name):
+                names.append(target)
+            elif isinstance(target, (ast.Tuple, ast.List)):
+                for element in target.elts:
+                    collect(element)
+            elif isinstance(target, ast.Starred):
+                collect(target.value)
+            elif isinstance(target, (ast.Subscript, ast.Attribute)):
+                names.extend(_target_base_names(target))
+
         for target in targets:
-            for node in ast.walk(target):
-                if isinstance(node, ast.Name):
-                    names.append(node)
+            collect(target)
         return names
 
     def _statement_value(self, statement: ast.AST) -> ast.AST | None:
@@ -268,9 +327,17 @@ class PythonDataFlowAdapter:
         if isinstance(statement, (ast.For, ast.AsyncFor)):
             self._scan_expression(statement.iter, tainted, prefix, path,
                                   findings, seen)
-            for target in ast.walk(statement.target):
-                if isinstance(target, ast.Name):
-                    tainted.add(target.id)
+            # Loop targets inherit taint only from a tainted iterable; a
+            # constant tuple of table names stays clean.
+            iter_tainted = (_expr_has_source(statement.iter)
+                            or _expr_uses_tainted(statement.iter, tainted))
+            loop_names = [node for node in ast.walk(statement.target)
+                          if isinstance(node, ast.Name)]
+            for name in loop_names:
+                if iter_tainted:
+                    tainted.add(name.id)
+                else:
+                    tainted.discard(name.id)
             body = set(tainted)
             self._process_block(statement.body, body, prefix, path,
                                 findings, seen)
@@ -338,11 +405,19 @@ class PythonDataFlowAdapter:
         value = self._statement_value(statement)
         if value is not None:
             self._scan_expression(value, tainted, prefix, path, findings, seen)
+            names = self._assign_targets(statement)
             is_tainted = (_expr_has_source(value)
                           or _expr_uses_tainted(value, tainted))
-            if is_tainted:
-                for target in self._assign_targets(statement):
-                    tainted.add(target.id)
+            if isinstance(statement, ast.AugAssign):
+                # ``x += y`` keeps any taint already on ``x``.
+                is_tainted = is_tainted or any(
+                    name.id in tainted for name in names)
+            for name in names:
+                if is_tainted:
+                    tainted.add(name.id)
+                else:
+                    # Reassignment from clean data kills the label.
+                    tainted.discard(name.id)
             return
         for child in ast.iter_child_nodes(statement):
             if isinstance(child, ast.expr):

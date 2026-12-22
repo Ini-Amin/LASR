@@ -94,32 +94,32 @@ def add_vault_parser(sub: argparse._SubParsersAction[Any]) -> None:
     psub = prog.add_subparsers(dest="program_command", required=True)
     pset = psub.add_parser("set", help="create or update a program profile")
     pset.add_argument("slug", help="short program slug (e.g. acme-h1)")
-    pset.add_argument("--name", default="")
-    pset.add_argument("--target", default="")
-    pset.add_argument("--scope", action="append", default=[],
+    pset.add_argument("--name", default=None)
+    pset.add_argument("--target", default=None)
+    pset.add_argument("--scope", action="append", default=None,
                       help="extra in-scope hosts or *.wildcards (repeatable, comma-separated ok)")
-    pset.add_argument("--identify", default="",
+    pset.add_argument("--identify", default=None,
                       help="primary identification header 'Name: Value'")
-    pset.add_argument("--header", action="append", default=[],
+    pset.add_argument("--header", action="append", default=None,
                       help="extra mandatory header 'Name: Value' (repeatable)")
-    pset.add_argument("--secret-header", action="append", default=[],
+    pset.add_argument("--secret-header", action="append", default=None,
                       help="extra secret header 'Name: Value' (masked in logs/reports)")
-    pset.add_argument("--creds", default="",
+    pset.add_argument("--creds", default=None,
                       help="comma-separated vault credential names allowed for this program")
-    pset.add_argument("--mailbox", default="",
+    pset.add_argument("--mailbox", default=None,
                       help="named read-only IMAP mailbox from vault")
-    pset.add_argument("--identities", default="",
+    pset.add_argument("--identities", default=None,
                       help="path to mode-600 identities JSON file")
-    pset.add_argument("--oob-base", default="")
-    pset.add_argument("--proxy-pool", default="",
+    pset.add_argument("--oob-base", default=None)
+    pset.add_argument("--proxy-pool", default=None,
                       help="comma-separated proxy URLs")
     pset.add_argument("--max-rps", type=float, default=None)
     pset.add_argument("--max-concurrency", type=int, default=None)
-    pset.add_argument("--guidelines", default="")
-    pset.add_argument("--notes", default="")
-    pset.add_argument("--roe", default="")
-    pset.add_argument("--policy", default="")
-    pset.add_argument("--approval-mode", default="")
+    pset.add_argument("--guidelines", default=None)
+    pset.add_argument("--notes", default=None)
+    pset.add_argument("--roe", default=None)
+    pset.add_argument("--policy", default=None)
+    pset.add_argument("--approval-mode", default=None)
     psub.add_parser("list", help="list saved program profiles")
     pshow = psub.add_parser("show", help="show one program profile (metadata only)")
     pshow.add_argument("slug")
@@ -290,32 +290,63 @@ def cmd_vault(args: argparse.Namespace) -> None:
                 ok = vault.remove_program(args.slug)
                 print(json.dumps({"removed": ok, "slug": args.slug}, indent=2))
                 return
-            headers: list[HeaderEntry] = []
-            for raw in args.header:
-                hk, hv = parse_header_spec(raw)
-                headers.append(HeaderEntry(hk, hv, secret=is_secret_header_name(hk)))
-            for raw in args.secret_header:
-                hk, hv = parse_header_spec(raw)
-                headers.append(HeaderEntry(hk, hv, secret=True))
+            existing = vault.get_program(args.slug)
+            if args.header is not None or args.secret_header is not None:
+                headers: list[HeaderEntry] = list(existing.headers) if existing else []
+                for raw in args.header or []:
+                    hk, hv = parse_header_spec(raw)
+                    headers.append(HeaderEntry(hk, hv, secret=is_secret_header_name(hk)))
+                for raw in args.secret_header or []:
+                    hk, hv = parse_header_spec(raw)
+                    headers.append(HeaderEntry(hk, hv, secret=True))
+                # A header updated again replaces the prior entry with the same name.
+                deduped: dict[str, HeaderEntry] = {}
+                for entry in headers:
+                    deduped[entry.name] = entry
+                headers = list(deduped.values())
+            else:
+                headers = list(existing.headers) if existing else []
+            def pick(value, attr, default=""):
+                if value is not None:
+                    return value
+                return getattr(existing, attr) if existing is not None else default
+
             profile = ProgramProfile(
                 slug=args.slug,
-                name=args.name or args.slug,
-                target=args.target,
-                scope=tuple(_split_csv(args.scope)),
-                identify=args.identify,
+                name=pick(args.name, "name") or args.slug,
+                target=pick(args.target, "target"),
+                scope=(
+                    tuple(_split_csv(args.scope))
+                    if args.scope is not None
+                    else (existing.scope if existing else ())
+                ),
+                identify=pick(args.identify, "identify"),
                 headers=tuple(headers),
-                credential_names=tuple(_split_csv(args.creds)),
-                mailbox=args.mailbox,
-                identities_path=args.identities,
-                oob_base=args.oob_base,
-                proxy_pool=tuple(_split_csv(args.proxy_pool)),
-                max_rps=args.max_rps,
-                max_concurrency=args.max_concurrency,
-                program_guidelines=args.guidelines,
-                program_notes=args.notes,
-                roe_path=args.roe,
-                policy_path=args.policy,
-                approval_mode=args.approval_mode,
+                credential_names=(
+                    tuple(_split_csv(args.creds))
+                    if args.creds is not None
+                    else (existing.credential_names if existing else ())
+                ),
+                mailbox=pick(args.mailbox, "mailbox"),
+                identities=(existing.identities if existing is not None else {}),
+                identities_path=pick(args.identities, "identities_path"),
+                oob_base=pick(args.oob_base, "oob_base"),
+                proxy_pool=(
+                    tuple(_split_csv(args.proxy_pool))
+                    if args.proxy_pool is not None
+                    else (existing.proxy_pool if existing else ())
+                ),
+                max_rps=(args.max_rps if args.max_rps is not None
+                         else (existing.max_rps if existing else None)),
+                max_concurrency=(args.max_concurrency if args.max_concurrency is not None
+                                 else (existing.max_concurrency if existing else None)),
+                scanner_allowed=(existing.scanner_allowed if existing else None),
+                automation_allowed=(existing.automation_allowed if existing else None),
+                program_guidelines=pick(args.guidelines, "program_guidelines"),
+                program_notes=pick(args.notes, "program_notes"),
+                roe_path=pick(args.roe, "roe_path"),
+                policy_path=pick(args.policy, "policy_path"),
+                approval_mode=pick(args.approval_mode, "approval_mode"),
             )
             saved_prog = vault.set_program(profile)
             print(json.dumps(saved_prog.metadata(), indent=2, sort_keys=True))

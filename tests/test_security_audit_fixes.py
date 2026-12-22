@@ -395,8 +395,9 @@ def test_docker_argv_flags_and_codemode_allowlist(tmp_path: Path):
     assert "-i" in argv
     assert "--memory" in argv
     assert str(128 * 1024 * 1024) in argv
-    assert "-e" in argv
-    assert "HTTP_PROXY=http://127.0.0.1:8080" in argv
+    assert argv.count("-e") == 2
+    assert "HTTP_PROXY" in argv and "LASR_RUN_ID" in argv
+    assert "HTTP_PROXY=http://127.0.0.1:8080" not in argv
 
     store = EventStore(tmp_path / "cm.db")
     try:

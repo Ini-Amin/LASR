@@ -249,7 +249,8 @@ print(r['status'])
     ], model="worker-model")
     store = EventStore(tmp_path / "lasr.db")
     config = HuntConfig(goal="map the surface", target=base + "/",
-                        workspace=tmp_path / "ws", mode="team", workers=1)
+                        workspace=tmp_path / "ws", mode="team", workers=1,
+                        ttda_enabled=False)
     summary = TeamEngine(planner, worker, store, config).run()
 
     assert summary.status == "finished"

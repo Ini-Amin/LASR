@@ -312,7 +312,8 @@ def test_frontier_gate_vetoes_all_untested_conclude(tmp_path):
 
 
 def test_frontier_no_claimable_intents_records_open_frontier(tmp_path):
-    planner = ScriptedProvider(responses=[text_response("nothing to add")],
+    planner = ScriptedProvider(responses=[text_response("nothing to add"),
+                                          text_response("nothing to add")],
                                model="planner-model")
     worker = ScriptedProvider(responses=[], model="worker-model")
     engine, store = _team(tmp_path, planner, worker, max_rounds=2)

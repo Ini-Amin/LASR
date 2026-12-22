@@ -330,6 +330,14 @@ def calibration_report(store: Any, run_id: str | None = None) -> dict[str, Any]:
                     bucket["confidences_uphold"].append(confidence)
                 elif verdict == "downgrade_held":
                     bucket["confidences_downgrade_held"].append(confidence)
+            # Reviewer verdicts are authoritative for precision: a rejected
+            # or downgraded finding is no longer a confirmed finding.
+            reviewed_finding = findings.get(str(payload.get("finding_id") or ""))
+            if reviewed_finding is not None:
+                if verdict in ("downgrade_held", "reject"):
+                    reviewed_finding["status"] = "held"
+                elif verdict == "uphold":
+                    reviewed_finding["status"] = "confirmed"
 
     grouped: dict[str, list[dict[str, Any]]] = {}
     for finding_id in finding_order:
@@ -343,6 +351,11 @@ def calibration_report(store: Any, run_id: str | None = None) -> dict[str, Any]:
         claimed_verified = sum(1 for item in records if item["verified"])
         confirmed = sum(
             1 for item in records if item["status"] == "confirmed")
+        # Precision can never exceed 1: count only confirmed claims that were
+        # also asserted verified, not every confirmed record.
+        confirmed_verified = sum(
+            1 for item in records
+            if item["status"] == "confirmed" and item["verified"])
         held = sum(1 for item in records if item["status"] == "held")
         unsupported = sum(
             1 for item in records
@@ -379,7 +392,7 @@ def calibration_report(store: Any, run_id: str | None = None) -> dict[str, Any]:
             "claimed_verified": claimed_verified,
             "confirmed_findings": confirmed,
             "held_findings": held,
-            "verified_precision": _rate(confirmed, claimed_verified),
+            "verified_precision": _rate(confirmed_verified, claimed_verified),
             "mean_claimed_confidence": mean_confidence,
             "actual_verified_rate": actual_verified_rate,
             "confidence_gap": _round(mean_confidence - actual_verified_rate),

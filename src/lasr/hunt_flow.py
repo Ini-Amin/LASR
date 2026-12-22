@@ -339,7 +339,7 @@ def run_verify_stage(
                 and replay_verified is None):
             context = {
                 "role": "verifier",
-                "intent_id": finding.get("intent_id"),
+                "intent_id": None,
             }
             outcome = verify_replay(
                 tools,

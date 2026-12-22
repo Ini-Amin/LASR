@@ -277,7 +277,8 @@ def test_disposable_writes_flag_routes_write_file_through_guard(tmp_path,
     store = EventStore(tmp_path / "lasr.db")
     config = HuntConfig(goal="g", target=target_server,
                         workspace=tmp_path / "ws", mode="single",
-                        disposable_writes=True, max_steps=1)
+                        disposable_writes=True, max_steps=1,
+                        ttda_enabled=False)
     provider = ScriptedProvider(responses=[text_response("done")])
     engine = HuntEngine(provider, store, config)
     assert engine.tools.disposable_workspace is not None

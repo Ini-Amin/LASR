@@ -79,9 +79,12 @@ class LocalHashingEmbeddingBackend:
         for feature in features:
             digest = hashlib.blake2b(feature.encode("utf-8"),
                                      digest_size=8).digest()
-            value = int.from_bytes(digest, "big")
-            bucket = value % self.dim
-            vector[bucket] += 1.0 if (value & 1) else -1.0
+            # Bucket and sign must come from independent digest bytes: reusing
+            # the low bit made bucket parity decide the sign whenever dim was
+            # even, so unrelated tokens collapsed onto one signed half-space.
+            bucket = int.from_bytes(digest[:4], "big") % self.dim
+            sign = 1.0 if digest[4] & 1 else -1.0
+            vector[bucket] += sign
         norm = math.sqrt(sum(item * item for item in vector))
         if norm:
             vector = [item / norm for item in vector]

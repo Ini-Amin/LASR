@@ -1797,11 +1797,32 @@ $("hunt-form").addEventListener("submit", async (event) => {
   const agents = [...$("hunt-agents").querySelectorAll("input:checked")].map(
     (input) => input.value,
   );
+  const target = $("hunt-target").value.trim();
+  if (!target) {
+    showHuntError("Target URL is required.");
+    $("hunt-target").focus();
+    return;
+  }
+  let parsedTarget = null;
+  try {
+    parsedTarget = new URL(target);
+  } catch {
+    parsedTarget = null;
+  }
+  if (
+    !parsedTarget ||
+    !["http:", "https:"].includes(parsedTarget.protocol) ||
+    !parsedTarget.hostname
+  ) {
+    showHuntError("Target must be an absolute http:// or https:// URL.");
+    $("hunt-target").focus();
+    return;
+  }
   const workers = Number($("hunt-workers").value) || 2;
   const maxRounds = Number($("hunt-rounds").value) || 3;
   const body = {
     goal,
-    target: $("hunt-target").value.trim(),
+    target,
     workers,
     max_rounds: maxRounds,
   };
@@ -2359,9 +2380,11 @@ async function queueControl(command, text = "") {
   state.controlError = "";
   state.controlNotice = "";
   renderDetails();
+  const runId = state.data?.run_id || "";
   try {
-    await postControl("/api/steer", { command, text });
-    if (command === "message") state.steerDraft = "";
+    await postControl("/api/steer", { command, text, run_id: runId });
+    if (command === "message" && state.data?.run_id === runId)
+      state.steerDraft = "";
     const labels = { pause: "Pause", resume: "Resume", stop: "Stop" };
     state.controlNotice =
       command === "message"
@@ -3070,10 +3093,11 @@ function buildPanel() {
   }
   return frag;
 }
-const chatKey = () => `lasr:report-chat:v1:${state.data?.run_id || ""}`;
-function readChat() {
+const chatKey = (id = state.data?.run_id || "") =>
+  `lasr:report-chat:v1:${id}`;
+function readChat(id = state.data?.run_id || "") {
   try {
-    const raw = localStorage.getItem(chatKey());
+    const raw = localStorage.getItem(chatKey(id));
     if (raw === null) return { turns: [], error: "" };
     const turns = JSON.parse(raw);
     if (
@@ -3399,8 +3423,14 @@ $("chat-form").addEventListener("submit", async (event) => {
   if (state.chatBusy) return;
   const q = $("chat-input").value.trim();
   if (!q || !state.data?.run_id) return;
-  const history = readChat();
+  const sessionId = state.data.run_id;
+  const sessionKey = chatKey(sessionId);
+  const sessionAgent = state.chatAgent;
+  const sessionScope = state.agent;
+  const sameSession = () => state.data?.run_id === sessionId;
+  const history = readChat(sessionId);
   const fail = (text) => {
+    if (!sameSession()) return;
     $("chat-error").textContent = text;
     $("chat-error").hidden = false;
   };
@@ -3414,7 +3444,7 @@ $("chat-form").addEventListener("submit", async (event) => {
     );
     return;
   }
-  const local = answerReport(state.data, q, state.agent);
+  const local = answerReport(state.data, q, sessionScope);
   let answerText = local.text;
   let answerSources = local.sources;
   let mode = "local_lookup";
@@ -3432,8 +3462,8 @@ $("chat-form").addEventListener("submit", async (event) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           question: q,
-          run_id: state.data.run_id,
-          agent: state.chatAgent,
+          run_id: sessionId,
+          agent: sessionAgent,
           history: history.turns
             .flatMap((t) => [
               { role: "user", content: t.question },
@@ -3466,25 +3496,27 @@ $("chat-form").addEventListener("submit", async (event) => {
           ? "Model request timed out"
           : error?.message || "Model unavailable";
       mode = "local_lookup";
-      announce("Model unavailable. Answered from local record lookup.");
+      if (sameSession())
+        announce("Model unavailable. Answered from local record lookup.");
     } finally {
       clearTimeout(timer);
       state.chatBusy = false;
+      if (!sameSession()) renderComposer();
     }
   }
   const turn = {
     question: q,
     answer: String(answerText).slice(0, 18000),
     sources: (answerSources || []).slice(0, 15),
-    agent: state.chatAgent,
-    scope: state.agent,
+    agent: sessionAgent,
+    scope: sessionScope,
     at: new Date().toISOString(),
     mode,
     ...(mode === "model" && model ? { model } : {}),
     ...(fallback ? { fallback: String(fallback).slice(0, 200) } : {}),
   };
   try {
-    localStorage.setItem(chatKey(), JSON.stringify([...history.turns, turn]));
+    localStorage.setItem(sessionKey, JSON.stringify([...history.turns, turn]));
   } catch {
     state.chatBusy = false;
     renderComposer();
@@ -3493,8 +3525,12 @@ $("chat-form").addEventListener("submit", async (event) => {
     );
     return;
   }
+  if (!sameSession()) {
+    renderComposer();
+    return;
+  }
   clearInsertion();
-  state.chatDrafts.delete(state.data.run_id);
+  state.chatDrafts.delete(sessionId);
   state.search = "";
   $("search").value = "";
   renderChat();

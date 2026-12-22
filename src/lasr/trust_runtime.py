@@ -35,6 +35,14 @@ RUNTIME_CAPABILITIES = frozenset({
 
 _SERVICE_HEADER_NAMES = {"server", "x-powered-by", "x-generator"}
 
+# Pre-observation scope authorization only covers read/observe nodes.
+# Tools that can execute code or write files fail closed until an
+# authoritative trust assessment exists.
+_PRE_OBSERVATION_BLOCKED_TOOLS = frozenset({
+    "shell", "execute_code", "write_file", "save_script", "run_script",
+})
+_PRE_OBSERVATION_BLOCKED_CAPABILITIES = frozenset({"shell_exec"})
+
 
 @lru_cache(maxsize=1)
 def _default_source_revision() -> str:
@@ -142,19 +150,27 @@ class TrustRuntime:
     def check(self, tool_name: str) -> tuple[bool, str]:
         if not self.enabled:
             return True, "ttda_disabled"
-        if self._pending_assessment and self.guard is not None:
-            with self._lock:
-                if self._pending_assessment:
-                    self._assess_if_due()
-        if self._error:
-            return False, f"trust_runtime_error_fail_closed: {self._error}"
-        if self.guard is None:
-            return False, "trust_runtime_unavailable_fail_closed"
-        assessment = self.guard.latest
-        if assessment is None:
-            self._pre_observation_checks += 1
-            return True, "pre_observation_scope_authorized"
-        return self.guard.check(tool_name)
+        with self._lock:
+            if self._pending_assessment and self.guard is not None:
+                self._assess_if_due()
+            if self._error:
+                return False, f"trust_runtime_error_fail_closed: {self._error}"
+            if self.guard is None:
+                return False, "trust_runtime_unavailable_fail_closed"
+            assessment = self.guard.latest
+            if assessment is None:
+                capability = TOOL_CAPABILITY_CLASSES.get(tool_name)
+                if capability is None:
+                    return False, f"unmapped_tool_fail_closed: {tool_name}"
+                if (capability in _PRE_OBSERVATION_BLOCKED_CAPABILITIES
+                        or tool_name in _PRE_OBSERVATION_BLOCKED_TOOLS):
+                    return False, (
+                        "pre_observation_mutation_denied: "
+                        f"tool {tool_name} (capability {capability}) requires "
+                        "an authoritative trust assessment")
+                self._pre_observation_checks += 1
+                return True, "pre_observation_scope_authorized"
+            return self.guard.check(tool_name)
 
     def flush_assessment(self, *, force: bool = True) -> bool:
         """Run a deferred assessment so throttled observations become current."""
@@ -232,10 +248,28 @@ class TrustRuntime:
 
     def observe_result(self, tool_name: str, arguments: dict[str, Any],
                        result: dict[str, Any]) -> None:
-        """Record observations from a completed HTTP tool call and reassess."""
+        """Record observations from a completed HTTP/browser tool call and reassess."""
         if not self.enabled or self.engine is None or self.guard is None:
             return
-        if tool_name != "http_request" or not isinstance(result, dict):
+        if not isinstance(result, dict):
+            return
+        if tool_name == "browser":
+            action = str((arguments or {}).get("action") or "").lower()
+            if action not in {"goto", "solve", "text", "eval"}:
+                return
+            url = str(result.get("url") or (arguments or {}).get("url") or "")
+            if not url or result.get("error"):
+                return
+            synthesized = {
+                "url": url,
+                "status": result.get("status") if isinstance(result.get("status"), int) else 200,
+                "headers": dict(result.get("headers") or {}) if isinstance(result.get("headers"), dict) else {},
+                "body": str(result.get("text") or result.get("body") or result.get("title") or ""),
+                "truncated": bool(result.get("truncated")),
+                "evidence_sha256": str(result.get("evidence_sha256") or ""),
+            }
+            result = synthesized
+        elif tool_name != "http_request":
             return
         if result.get("error") or not isinstance(result.get("status"), int):
             return
@@ -335,8 +369,6 @@ class TrustRuntime:
 
     def _run_assessment(self) -> None:
         assert self.engine is not None
-        for observation in self._observations.values():
-            observation["source_revision"] = self.source_revision
         observations = list(self._observations.values())
         current_revisions = {
             str(observation["observation_id"]): self.source_revision

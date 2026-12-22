@@ -26,7 +26,8 @@ from lasr.credential_broker import (
 from lasr.engine import HuntConfig, HuntEngine
 from lasr.gate import ShellPolicy
 from lasr.hunt_flow import FLOW_STAGES
-from lasr.imap_client import ReadOnlyImapClient
+from lasr.imap_client import (ReadOnlyImapClient, _quote_mailbox, _uid_key,
+                              parse_rfc822_message)
 from lasr.llm import ScriptedProvider, text_response, tool_call_response
 from lasr.network_guard import NetworkGuard
 from lasr.proxy import RecordingProxy
@@ -592,10 +593,13 @@ def test_five_stage_core_hunt_flow_team_and_single_with_deterministic_verify_and
         db_team = tmp_path / "team.db"
         store = EventStore(db_team)
         try:
-            baseline_sha = store.put_evidence(b'{"status":"baseline"}', "application/json")
+            baseline_sha = store.put_evidence(
+                b'{"status":"baseline"}', "application/json",
+                run_id="flow", tool="http_request", tool_call_id="c-base")
             # Pre-seed proving blob so scripted worker can record a valid finding with replay_request.
             proof_sha = store.put_evidence(
                 b'{"leak":"LEAKED_INTERNAL_RECORD"}', "application/json",
+                run_id="flow", tool="http_request", tool_call_id="c-proof",
             )
             planner = ScriptedProvider(responses=[
                 tool_call_response("add_intent", {
@@ -698,8 +702,12 @@ def test_five_stage_core_hunt_flow_team_and_single_with_deterministic_verify_and
         db_single = tmp_path / "single.db"
         store2 = EventStore(db_single)
         try:
-            baseline2 = store2.put_evidence(b'{"status":"baseline"}', "application/json")
-            stale_proof = store2.put_evidence(b'{"leak":"OLD_STALE_SECRET"}', "application/json")
+            baseline2 = store2.put_evidence(
+                b'{"status":"baseline"}', "application/json",
+                run_id="single", tool="http_request", tool_call_id="c-base")
+            stale_proof = store2.put_evidence(
+                b'{"leak":"OLD_STALE_SECRET"}', "application/json",
+                run_id="single", tool="http_request", tool_call_id="c-proof")
             single_provider = ScriptedProvider(responses=[
                 tool_call_response("record_finding", {
                     "title": "Stale finding",
@@ -794,3 +802,18 @@ def test_vault_and_imap_cli_commands_never_echo_secrets(
     assert "cli-imap-password-888888" not in status_dump
     assert "cli-hdr-secret-999999" not in status_dump
     assert status_out["mode"] == "0o600"
+
+
+def test_unknown_charset_does_not_break_parsing():
+    raw = (b"Subject: charset probe\r\n"
+           b"Content-Type: text/plain; charset=\"x-not-a-charset\"\r\n"
+           b"\r\nhello body\r\n")
+    parsed = parse_rfc822_message(raw, uid="1")
+    assert "hello body" in parsed.text_body
+
+
+def test_mailbox_names_are_quoted_and_uids_sort_numerically():
+    assert _quote_mailbox("INBOX") == "INBOX"
+    assert _quote_mailbox("Bug Bounty/Reports") == '"Bug Bounty/Reports"'
+    assert _quote_mailbox('has"quote') == '"has\\"quote"'
+    assert sorted(["10", "9", "2"], key=_uid_key) == ["2", "9", "10"]

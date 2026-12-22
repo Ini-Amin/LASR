@@ -19,7 +19,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .runtime_security import NeverList
 from .secret_hygiene import redact_secrets
@@ -594,6 +594,19 @@ class ForcedProxyHandler(urllib.request.ProxyHandler):
         self.proxy_url = proxy_url
 
     def proxy_open(self, req: Any, proxy: str, type: str) -> Any:
-        hostport = urlsplit(proxy).netloc
-        req.set_proxy(hostport, "http")
-        return None
+        import base64
+        from urllib.request import _parse_proxy
+        orig_type = req.type
+        proxy_type, user, password, hostport = _parse_proxy(proxy)
+        if proxy_type is None:
+            proxy_type = orig_type
+        if user and password:
+            user_pass = f"{unquote(user)}:{unquote(password)}"
+            creds = base64.b64encode(user_pass.encode()).decode("ascii")
+            req.add_header("Proxy-authorization", "Basic " + creds)
+        hostport = unquote(hostport)
+        req.set_proxy(hostport, proxy_type)
+        if orig_type == proxy_type or orig_type == "https":
+            # https requests tunnel through the plain http handler via CONNECT
+            return None
+        return self.parent.open(req, timeout=req.timeout)

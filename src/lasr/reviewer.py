@@ -10,6 +10,7 @@ quote verification and honeypot quarantine) run before any reviewer call.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any, Callable
 
 from .active_verifier import (minimize_request, removable_fields,
@@ -233,9 +234,32 @@ class FalsificationReviewer:
                     "reviewer_model": getattr(self.provider, "model", "")})
             except Exception:
                 pass
-        if not candidates:
-            return []
         decisions: list[dict[str, Any]] = []
+        # A finding whose evidence blob or verbatim quote is missing cannot be
+        # confirmed: skipping it left it "confirmed" forever. Hold it with a
+        # deterministic verdict instead of dropping it on the floor.
+        for finding in unbound:
+            decision = {
+                "run_id": self.run_id,
+                "finding_id": str(finding["id"]),
+                "title": str(finding.get("title") or ""),
+                "verdict": "downgrade_held",
+                "reasons": [
+                    "unbound evidence: evidence blob or verbatim quote is "
+                    "missing from the store"],
+                "missing_evidence": ["evidence_sha256", "evidence_quote"],
+                "confidence": 1.0,
+                "reviewer_model": "deterministic",
+                "proof_level": 2,
+                "deterministic": True,
+            }
+            decisions.append(decision)
+            try:
+                self.store.append("finding.reviewed", decision)
+            except Exception:
+                pass
+        if not candidates:
+            return decisions
         replay_verified_by_id: dict[str, bool] = {}
         replay_info_by_id: dict[str, dict[str, Any]] = {}
         llm_candidates: list[dict[str, Any]] = []
@@ -339,6 +363,8 @@ class FalsificationReviewer:
                 try:
                     confidence = float(item.get("confidence") or 0.0)
                 except (TypeError, ValueError):
+                    confidence = 0.0
+                if not math.isfinite(confidence):
                     confidence = 0.0
                 confidence = max(0.0, min(1.0, confidence))
                 decision = {

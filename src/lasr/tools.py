@@ -151,6 +151,21 @@ __all__ = [
     "finding_fingerprint",
 ]
 
+def _untrusted_text_blob(value: Any) -> str:
+    """Recursively collect nested string values for untrusted content scans."""
+    parts: list[str] = []
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, (list, tuple, set, frozenset)):
+            stack.extend(item)
+    return "\n".join(parts)
+
+
 @dataclass
 class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                    FindingsToolsMixin, KnowledgeToolsMixin,
@@ -250,10 +265,14 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
             # Shell curl/wget receives ONLY non-secret operator headers (secret
             # program headers stay inside in-process http_request / browser).
             from .credential_broker import is_secret_header_name
+            broker_secret_headers = {
+                name.lower()
+                for name in self.credential_broker.secret_header_names()}
             shell_extra_headers = {
                 **self.credential_broker.non_secret_headers(),
                 **{k: v for k, v in shell_extra_headers.items()
-                   if not is_secret_header_name(k)},
+                   if not is_secret_header_name(k)
+                   and str(k).lower() not in broker_secret_headers},
             }
             if self.imap_client is None and self.credential_broker.mailbox is not None:
                 from .imap_client import ReadOnlyImapClient
@@ -525,6 +544,11 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                 cached = escalation.post_check(
                     name, arguments, cached, context.get("intent_id"),
                     duplicate=True, context=escalation_context)
+            self.store.append("hunt.tool_result", {
+                "run_id": self.run_id, "tool": name,
+                "status": self._result_status(cached),
+                "result": _bounded_for_store(cached),
+                "duplicate": True, **attribution})
             return cached
         handler = {
             "http_request": self._http_request,
@@ -601,8 +625,7 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                     "run_id": self.run_id, "tool": name,
                     "error": f"{type(exc).__name__}: {exc}", **attribution})
         if name in UNTRUSTED_TOOLS:
-            blob = " ".join(str(v) for v in result.values()
-                            if isinstance(v, str))
+            blob = _untrusted_text_blob(result)
             local_trace_read = is_local_trace_read(name, arguments or {})
             if local_trace_read and name in {"shell", "read_file"}:
                 # Reading LASR's own spill/trace replays old target text;

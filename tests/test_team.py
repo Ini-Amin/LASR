@@ -57,6 +57,29 @@ def _worker(*responses):
     return ScriptedProvider(responses=list(responses), model="worker-model")
 
 
+def test_settlement_keeps_paid_response_after_timeout(
+        tmp_path, target_server):
+    import time
+    from types import SimpleNamespace
+
+    from lasr.task_runtime import BudgetLimits
+    from lasr.team import _SharedBudget
+
+    target, _seen = target_server
+    planner = _planner(text_response("settled summary"))
+    engine, store = _team(tmp_path, planner, _worker(), target)
+    budget = _SharedBudget(
+        max_llm_calls=5, max_tool_calls=5,
+        deadline=time.monotonic() - 1.0,
+        engagement=BudgetLimits(max_seconds=1e-9))
+    summary = SimpleNamespace(status="timeout", error="", final_message="")
+    result = engine._settlement_turn(budget, summary)
+    assert result["attempted"] is True
+    assert result["status"] == "ok"
+    assert summary.final_message == "settled summary"
+    store.close()
+
+
 def test_planner_round_cap_scales_with_workers_and_remaining_tools(
         tmp_path, target_server):
     base, _ = target_server
@@ -164,7 +187,8 @@ def test_wrap_up_turn_can_record_via_execute_code(tmp_path, target_server):
             call_id="w2"),
     )
     engine, store = _team(tmp_path, planner, worker, base, workers=1,
-                          max_tool_calls_per_intent=2, max_rounds=1)
+                          max_tool_calls_per_intent=2, max_rounds=1,
+                          ttda_enabled=False)
     summary = engine.run()
     assert summary.intents_by_state == {"done": 1}
     assert summary.blackboard["notes"] == 1

@@ -64,20 +64,42 @@ class MigrationRunner:
         applied = set(self.applied_versions())
         return [item for item in ordered if item.version not in applied]
 
+    @staticmethod
+    def _split_statements(sql: str) -> list[str]:
+        statements: list[str] = []
+        buffer = ""
+        for line in sql.splitlines(keepends=True):
+            buffer += line
+            if sqlite3.complete_statement(buffer):
+                statement = buffer.strip().rstrip(";").strip()
+                if statement:
+                    statements.append(statement)
+                buffer = ""
+        leftover = buffer.strip().rstrip(";").strip()
+        if leftover:
+            statements.append(leftover)
+        return statements
+
     def apply(self, migrations: Iterable[Migration]) -> list[Migration]:
-        pending = self.pending(migrations)
+        ordered = self._validated(migrations)
         applied: list[Migration] = []
-        for migration in pending:
+        for migration in ordered:
             now = datetime.now(timezone.utc).isoformat()
-            escaped_name = migration.name.replace("'", "''")
-            script = (
-                "BEGIN IMMEDIATE;\n"
-                + migration.sql.rstrip()
-                + "\nINSERT INTO schema_migrations(version, name, applied_at) "
-                + f"VALUES ({int(migration.version)}, '{escaped_name}', '{now}');\n"
-                + "COMMIT;")
             try:
-                self.connection.executescript(script)
+                self.connection.execute("BEGIN IMMEDIATE")
+                applied_now = {
+                    int(row[0]) for row in self.connection.execute(
+                        "SELECT version FROM schema_migrations").fetchall()}
+                if migration.version in applied_now:
+                    self.connection.commit()
+                    continue
+                for statement in self._split_statements(migration.sql):
+                    self.connection.execute(statement)
+                self.connection.execute(
+                    "INSERT INTO schema_migrations(version, name, applied_at) "
+                    "VALUES (?, ?, ?)",
+                    (int(migration.version), migration.name, now))
+                self.connection.commit()
             except sqlite3.Error as exc:
                 try:
                     if self.connection.in_transaction:

@@ -283,19 +283,28 @@ def test_providers_urllib_and_private_file_helpers(tmp_path, monkeypatch):
         def read(self):
             return b'{"ok": true}'
 
-    monkeypatch.setattr(providers_mod.urllib.request, "urlopen",
-                        lambda request, timeout=None: FakeResponse())
+    failed: dict[str, object] = {}
+
+    class FakeOpener:
+        def open(self, request, timeout=None):
+            if failed:
+                raise urllib.error.HTTPError(
+                    "http://example.test/v1/models", 404, "not found",
+                    {"X-Err": "1"}, io.BytesIO(b"missing"))
+            return FakeResponse()
+
+    def fake_build_opener(*handlers):
+        assert handlers
+        return FakeOpener()
+
+    monkeypatch.setattr(providers_mod.urllib.request, "build_opener",
+                        fake_build_opener)
     status, headers, raw = _urllib_get("http://example.test/v1/models",
                                        {"Accept": "application/json"}, 1.0)
     assert status == 200 and headers["Content-Type"] == "application/json"
     assert raw == b'{"ok": true}'
 
-    def fail_urlopen(request, timeout=None):
-        raise urllib.error.HTTPError(
-            "http://example.test/v1/models", 404, "not found",
-            {"X-Err": "1"}, io.BytesIO(b"missing"))
-
-    monkeypatch.setattr(providers_mod.urllib.request, "urlopen", fail_urlopen)
+    failed["yes"] = True
     status, headers, raw = _urllib_get("http://example.test/v1/models", {}, 1.0)
     assert status == 404 and headers == {"X-Err": "1"} and raw == b"missing"
 

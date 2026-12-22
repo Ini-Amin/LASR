@@ -466,11 +466,10 @@ class HostPacer:
                     wait = 0.0
                     if state.paused_until > now:
                         wait = state.paused_until - now
-                    elif guidelines.min_delay_ms > 0 \
-                            and state.last_request_at is not None:
-                        wait = (state.last_request_at
-                                + guidelines.min_delay_ms / 1000.0) - now
-                    elif state.current_rps > 0:
+                    # Refill the token bucket independently of the min-delay
+                    # branch; the old elif chain disabled max_rps and adaptive
+                    # WAF backoff whenever a min delay was configured.
+                    if state.current_rps > 0:
                         capacity = float(max(1, guidelines.burst))
                         elapsed = max(0.0, now - state.last_refill)
                         state.tokens = min(
@@ -478,7 +477,13 @@ class HostPacer:
                             state.tokens + elapsed * state.current_rps)
                         state.last_refill = now
                         if state.tokens < 1.0:
-                            wait = (1.0 - state.tokens) / state.current_rps
+                            wait = max(wait, (1.0 - state.tokens)
+                                       / state.current_rps)
+                    if guidelines.min_delay_ms > 0 \
+                            and state.last_request_at is not None:
+                        wait = max(wait, (state.last_request_at
+                                          + guidelines.min_delay_ms / 1000.0)
+                                   - now)
                     if wait <= 0:
                         if state.current_rps > 0:
                             state.tokens = max(0.0, state.tokens - 1.0)

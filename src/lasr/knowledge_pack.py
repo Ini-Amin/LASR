@@ -89,6 +89,7 @@ def _index_from_rows(rows: list[dict[str, Any]]) -> SourceIndex:
             use=str(row["use_text"]),
             when_used=str(row["use_when"]),
             source_url=str(row["source_url"]),
+            version=str(row["version"]),
             sha256=str(row["sha256"]),
             license=str(row["license"]),
             attribution=str(row["attribution"]),

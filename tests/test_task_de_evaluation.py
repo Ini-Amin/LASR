@@ -288,14 +288,16 @@ def test_calibration_report_aggregates_findings_reviews_and_abstentions(tmp_path
         model_b = report["models"]["model-b"]
         assert model_b["claims_total"] == 2
         assert model_b["claimed_verified"] == 2
-        assert model_b["confirmed_findings"] == 2
-        assert model_b["held_findings"] == 0
-        assert model_b["verified_precision"] == 1.0
+        # f4 was downgraded by the reviewer, so it is no longer confirmed.
+        assert model_b["confirmed_findings"] == 1
+        assert model_b["held_findings"] == 1
+        assert model_b["verified_precision"] == 0.5
         assert model_b["mean_claimed_confidence"] == 0.75
-        assert model_b["actual_verified_rate"] == 1.0
-        assert model_b["confidence_gap"] == -0.25
-        assert model_b["unsupported_claim_rate"] == 0.0
+        assert model_b["actual_verified_rate"] == 0.5
+        assert model_b["confidence_gap"] == 0.25
+        assert model_b["unsupported_claim_rate"] == 0.5
         assert model_b["calibration_by_bucket"]["0.8-1.0"]["claimed"] == 1
+        assert model_b["calibration_by_bucket"]["0.8-1.0"]["verified_rate"] == 0.0
         assert model_b["calibration_by_bucket"]["0.4-0.6"]["claimed"] == 1
         assert model_b["calibration_by_bucket"]["0.4-0.6"]["verified_rate"] == 1.0
 

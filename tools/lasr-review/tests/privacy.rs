@@ -57,8 +57,7 @@ fn p01_preview_checks_digest_before_escaping_and_truncating() {
     assert_eq!(serde_json::from_slice::<Value>(&preview.stdout).unwrap()["displayed_bytes"], 4096);
 }
 
-// Mirrored cases from benchmarks/report_privacy.py. The float case is a
-// separate rejection test because the Rust verifier only covers integer JSON.
+// Mirrored cases from benchmarks/report_privacy.py; finite floats are accepted.
 #[test]
 fn p02_finalize_both_kinds_against_synthetic_privacy_cases() {
     let dir = Scratch::new();
@@ -139,7 +138,7 @@ fn p03_refuse_overwrites_symlinks_and_shared_destinations() {
 #[test]
 fn p04_bad_json_never_publishes() {
     let dir = Scratch::new();
-    for data in [r#"{"a":1,"a":2}"#, r#"{"pass_rate":0.8,"error_count":2}"#, "PRIVATE-CANARY"] {
+    for data in [r#"{"a":1,"a":2}"#, r#"{"x":1e999}"#, "PRIVATE-CANARY"] {
         dir.write(data.as_bytes());
         for kind in ["report_draft","completed_task"] {
             let out = dir.run(&["finalize",kind,"source","bad.json"]);

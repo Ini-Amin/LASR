@@ -81,6 +81,19 @@ def test_compile_state_buckets_keeps_mandatory_delta_entries():
     assert any("mandatory context exceeds" in w for w in plan["warnings"])
 
 
+def test_compile_state_buckets_keeps_entries_with_unresolved_refs():
+    buckets = {
+        "facts": [{
+            "id": "f1", "kind": "fact", "text": "FACT kept despite refs",
+            "refs": ["event:not-a-bucket-entry", "evidence:sha"],
+        }],
+    }
+    selected, _findings, plan = compile_state_buckets(
+        buckets, [], char_budget=2000)
+    assert [entry["id"] for entry in selected["facts"]] == ["f1"]
+    assert not plan["warnings"]
+
+
 def test_single_engine_injects_compiled_state_from_notes(tmp_path):
     provider = ScriptedProvider(responses=[
         tool_call_response("add_note",

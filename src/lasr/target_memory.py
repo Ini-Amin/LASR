@@ -147,6 +147,7 @@ def load_target_memory(store: Any, targets: str | Iterable[str | None], *,
             "evidence_sha256": str(payload.get("evidence_sha256") or ""),
             "endpoint": endpoint[:500],
             "caller_privilege": str(payload.get("caller_privilege") or ""),
+            "intent_id": str(payload.get("intent_id") or ""),
         }
 
     for event in events:
@@ -162,6 +163,23 @@ def load_target_memory(store: Any, targets: str | Iterable[str | None], *,
                 add_endpoint((payload.get("replay_request") or {}).get("url"))
         elif etype == "hunt.finding_upgraded":
             add_finding(payload)
+        elif etype in {"finding.reviewed", "honeypot.findings_quarantined"}:
+            if etype == "finding.reviewed":
+                fid = str(payload.get("finding_id") or "")
+                verdict = str(payload.get("verdict") or "")
+                if verdict not in {"downgrade_held", "reject"} or not fid:
+                    continue
+                remove_ids = {fid}
+            else:
+                intent_id = str(payload.get("intent_id") or "")
+                if not intent_id:
+                    continue
+                remove_ids = {str(item.get("id") or "")
+                              for item in findings.values()
+                              if str(item.get("intent_id") or "") == intent_id}
+            for key, item in list(findings.items()):
+                if str(item.get("id") or "") in remove_ids:
+                    findings.pop(key, None)
         elif etype == "hunt.fact":
             text = str(payload.get("text") or "").strip()
             if not text:

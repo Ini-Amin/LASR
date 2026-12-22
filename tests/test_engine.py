@@ -154,7 +154,7 @@ def test_shell_tool_runs_bounded_and_files_confined(tmp_path, target_server):
         tool_call_response("read_file", {"path": "../escape.txt"}, call_id="c3"),
         text_response("done"),
     ])
-    engine, store = _engine(tmp_path, provider, base)
+    engine, store = _engine(tmp_path, provider, base, ttda_enabled=False)
     summary = engine.run()
     assert summary.status == "finished"
     results = [e.payload["result"] for e in store.list_events(limit=100)

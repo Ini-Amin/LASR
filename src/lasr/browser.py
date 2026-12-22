@@ -27,6 +27,9 @@ from __future__ import annotations
 import json
 import os
 import queue
+import select
+import socket
+import socketserver
 import threading
 import time
 from pathlib import Path
@@ -34,7 +37,7 @@ from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 
 from .canary import detect_canary, public_canary_signals
-from .network_guard import NetworkGuard
+from .network_guard import NetworkGuard, connect_pinned_addresses
 from .url_policy import AmbiguousURLError, StrictURL, parse_strict_url
 from .identities import REDACTED, SECRET_HEADERS
 from .waf import clearance_from_browser, infer_vendor_from_cookie_names
@@ -89,6 +92,164 @@ def _ensure_b85_compat() -> None:
 class BrowserPageLimit(RuntimeError):
     pass
 
+class _PinningProxy:
+    """Loopback HTTP/CONNECT proxy that connects only to guard-validated IPs.
+
+    Firefox resolves DNS itself and has no per-host resolver map, so a route
+    guard alone leaves a rebinding window between check and connect. Routing
+    browser traffic through this proxy moves the final resolution into
+    ``NetworkGuard.resolve_checked`` and connects to the validated addresses.
+    """
+
+    MAX_HEAD = 64 * 1024
+
+    def __init__(self, guard: Any, scope: Any):
+        self.guard = guard
+        self.scope = scope
+        proxy = self
+
+        class _Handler(socketserver.BaseRequestHandler):
+            def handle(self) -> None:
+                proxy._serve(self.request)
+
+            def finish(self) -> None:
+                try:
+                    self.request.close()
+                except OSError:
+                    pass
+
+        self._server = socketserver.ThreadingTCPServer(("127.0.0.1", 0),
+                                                     _Handler)
+        self._server.daemon_threads = True
+        self._server.allow_reuse_address = True
+        self.port = int(self._server.server_address[1])
+        self._thread = threading.Thread(target=self._server.serve_forever,
+                                        daemon=True, name="lasr-dns-pin-proxy")
+        self._closed = False
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def start(self) -> "_PinningProxy":
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._server.shutdown()
+        except Exception:
+            pass
+        try:
+            self._server.server_close()
+        except Exception:
+            pass
+
+    @staticmethod
+    def _deny(conn: socket.socket, status: int, reason: str) -> None:
+        try:
+            conn.sendall(
+                f"HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n"
+                "Connection: close\r\n\r\n".encode("ascii"))
+        except OSError:
+            pass
+
+    @staticmethod
+    def _relay(left: socket.socket, right: socket.socket) -> None:
+        sockets = [left, right]
+        while True:
+            try:
+                readable, _, errored = select.select(sockets, [], sockets, 1.0)
+            except (OSError, ValueError):
+                return
+            if errored:
+                return
+            for source in readable:
+                try:
+                    chunk = source.recv(65536)
+                except OSError:
+                    return
+                if not chunk:
+                    return
+                target = right if source is left else left
+                try:
+                    target.sendall(chunk)
+                except OSError:
+                    return
+
+    def _serve(self, client: socket.socket) -> None:
+        try:
+            client.settimeout(60)
+        except OSError:
+            return
+        head = b""
+        while b"\r\n\r\n" not in head:
+            if len(head) > self.MAX_HEAD:
+                self._deny(client, 431, "Request Header Fields Too Large")
+                return
+            try:
+                chunk = client.recv(8192)
+            except OSError:
+                return
+            if not chunk:
+                return
+            head += chunk
+        header_end = head.find(b"\r\n\r\n") + 4
+        head_block, rest = head[:header_end], head[header_end:]
+        try:
+            request_line = head_block.split(b"\r\n", 1)[0].decode("latin-1")
+            method, target, _version = request_line.split(" ", 2)
+        except (UnicodeDecodeError, ValueError):
+            self._deny(client, 400, "Bad Request")
+            return
+        upper_method = method.upper()
+        if upper_method == "CONNECT":
+            parsed = urlsplit("//" + target)
+            host = parsed.hostname
+            port = parsed.port or 443
+        else:
+            parsed = urlsplit(target)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                self._deny(client, 400, "Bad Request")
+                return
+            host = parsed.hostname
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        if not host:
+            self._deny(client, 400, "Bad Request")
+            return
+        allowed, _reason, addresses = self.guard.resolve_checked(
+            host, port, scope=self.scope)
+        if not allowed:
+            self._deny(client, 403, "Forbidden")
+            return
+        try:
+            upstream = connect_pinned_addresses(addresses, port, timeout=15.0)
+        except OSError:
+            self._deny(client, 502, "Bad Gateway")
+            return
+        try:
+            upstream.settimeout(60)
+            if upper_method == "CONNECT":
+                client.sendall(
+                    b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                if rest:
+                    upstream.sendall(rest)
+            else:
+                upstream.sendall(head_block)
+                if rest:
+                    upstream.sendall(rest)
+            self._relay(client, upstream)
+        except OSError:
+            pass
+        finally:
+            try:
+                upstream.close()
+            except OSError:
+                pass
+
 
 def _env_flag(name: str, default: bool) -> bool:
     value = os.environ.get(name)
@@ -124,6 +285,7 @@ class CamoufoxBackend:
         self.extra_headers: dict[str, str] = dict(extra_headers or {})
         self._camoufox: Any = None
         self._context: Any = None
+        self._pinning_proxy: _PinningProxy | None = None
         self._network: list[dict[str, Any]] = []
         self._network_lock = threading.Lock()
         self._network_limit = MAX_NETWORK_BUFFER
@@ -145,13 +307,24 @@ class CamoufoxBackend:
                 "user_data_dir": str(profile) if profile else None}
             if self.proxy_url:
                 launch["proxy"] = {"server": self.proxy_url}
+            elif self.network_guard is not None:
+                pin_proxy = _PinningProxy(self.network_guard, scope).start()
+                self._pinning_proxy = pin_proxy
+                launch["firefox_user_prefs"] = {
+                    "network.proxy.type": 1,
+                    "network.proxy.http": "127.0.0.1",
+                    "network.proxy.http_port": pin_proxy.port,
+                    "network.proxy.ssl": "127.0.0.1",
+                    "network.proxy.ssl_port": pin_proxy.port,
+                    "network.proxy.no_proxies_on": "",
+                    "network.proxy.allow_hijacking_localhost": True,
+                }
             self._camoufox = Camoufox(**launch)
             self._context = self._camoufox.__enter__()
         except Exception as exc:  # missing browser binary, launch failure, ...
             self.close()
             raise BrowserUnavailable(f"{INSTALL_HINT} ({exc})") from exc
         context_headers = {**self.extra_headers, identify[0]: identify[1]}
-        self._context.set_extra_http_headers(context_headers)
 
         def _guard(route: Any) -> None:
             request = route.request
@@ -169,8 +342,9 @@ class CamoufoxBackend:
                     return
             # Context-wide guard: every tab. Scope & RoE apply to main-frame
             # navigations; never-list and network guard apply to every http(s) request.
+            in_scope = bool(host and scope.allows(host))
             if request.is_navigation_request() and request.frame.parent_frame is None:
-                if not scope.allows(host):
+                if not in_scope:
                     route.abort()
                     return
                 if self.roe is not None and parts.scheme in {"http", "https"}:
@@ -190,6 +364,16 @@ class CamoufoxBackend:
                 if not allowed:
                     route.abort()
                     return
+            # Operator identity headers are for in-scope target hosts only and
+            # never for third-party subresources (CDN, analytics, pixels).
+            if context_headers and in_scope and parts.scheme in {"http", "https"}:
+                merged = dict(getattr(request, "headers", None) or {})
+                merged.update(context_headers)
+                try:
+                    route.continue_(headers=merged)
+                except TypeError:
+                    route.continue_()
+                return
             route.continue_()
 
         self._context.route("**/*", _guard)
@@ -363,6 +547,12 @@ class CamoufoxBackend:
         except Exception:
             pass
         self._camoufox = self._context = None
+        if self._pinning_proxy is not None:
+            try:
+                self._pinning_proxy.close()
+            except Exception:
+                pass
+            self._pinning_proxy = None
 
 
 class _BrowserThread:
@@ -959,15 +1149,12 @@ class BrowserTool:
         clearance_names = sorted({item["name"] for item in clearance})
         synced_identities: list[str] = []
         imported_names: set[str] = set()
-        if self.identities is not None and cookies:
-            targets = ([identity_name] if identity_name
-                       else self.identities.names())
-            for target in targets:
-                imported = self.identities.import_cookies(
-                    target, cookies, url=final_url)
-                if imported:
-                    synced_identities.append(target)
-                    imported_names.update(imported)
+        if self.identities is not None and identity_name and clearance:
+            imported = self.identities.import_cookies(
+                identity_name, list(clearance), url=final_url)
+            if imported:
+                synced_identities.append(identity_name)
+                imported_names.update(imported)
         safe_cookies = [{
             "name": str(item.get("name") or ""),
             "domain": str(item.get("domain") or ""),

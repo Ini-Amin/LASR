@@ -292,7 +292,8 @@ def test_team_approval_gate_blocks_and_approves_writes(tmp_path, target_server):
         workspace=tmp_path / "ws", mode="single", max_steps=3,
         approval_mode="ask", approval_timeout=3.0,
         control_dir=tmp_path / "control",
-        reviewer_enabled=False, settlement_enabled=False))
+        reviewer_enabled=False, settlement_enabled=False,
+        ttda_enabled=False))
 
     def approve_pending():
         deadline = time.monotonic() + 5
@@ -326,7 +327,7 @@ def test_team_approval_gate_blocks_and_approves_writes(tmp_path, target_server):
         goal="approval block", target=target_server,
         workspace=tmp_path / "ws-blocked", mode="single", max_steps=2,
         approval_mode="block", reviewer_enabled=False,
-        settlement_enabled=False))
+        settlement_enabled=False, ttda_enabled=False))
     blocked_summary = blocked_engine.run()
     assert blocked_summary.status == "finished"
     assert not (tmp_path / "ws-blocked" / "notes" / "b.txt").exists()

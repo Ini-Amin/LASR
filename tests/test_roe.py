@@ -237,7 +237,7 @@ def test_cli_hunt_roe_e2e_forced_approval_and_tool_denial(
                 "--control-dir", str(control_dir),
                 "--approval-mode", "allow", "--approval-timeout", "5",
                 "--workers", "1", "--max-rounds", "2", "--no-reviewer",
-                "--timeout", "30"])
+                "--no-ttda", "--timeout", "30"])
             cli.main()
             out = capsys.readouterr().out
         finally:

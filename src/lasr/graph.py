@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 from collections import deque
 from datetime import datetime, timezone
@@ -25,11 +26,13 @@ class GraphProjection:
         if row is not None and row["graph_kind"] != self.graph_kind:
             raise ValueError(f"node ID {node_id!r} already belongs to graph {row['graph_kind']!r}")
 
-    def apply_event(self, event_type: str, payload: dict[str, Any], created_at: str | None = None) -> None:
+    def apply_event(self, event_type: str, payload: dict[str, Any], created_at: str | None = None,
+                    *, commit: bool = True) -> None:
         kind = payload.get("graph_kind", "generic")
         if kind != self.graph_kind:
             return
         event_time = created_at or datetime.now(timezone.utc).isoformat()
+        write_ctx = self.store._db if commit else contextlib.nullcontext()
         with self.store._lock:
             if event_type == "graph.node.upserted":
                 existing = self.store._db.execute(
@@ -37,7 +40,7 @@ class GraphProjection:
                 if existing is not None and existing["graph_kind"] != kind:
                     raise ValueError(f"node ID {payload['node_id']!r} conflicts with another graph kind")
                 attrs = json.dumps(payload.get("attributes", {}), sort_keys=True, separators=(",", ":"))
-                with self.store._db:
+                with write_ctx:
                     self.store._db.execute(
                         "INSERT INTO graph_nodes(node_id,node_type,label,attributes_json,source_revision,stale,updated_at,graph_kind) "
                         "VALUES(?,?,?,?,?,0,?,?) ON CONFLICT(node_id) DO UPDATE SET "
@@ -47,27 +50,28 @@ class GraphProjection:
                          payload.get("source_revision"), event_time, kind))
             elif event_type == "graph.edge.upserted":
                 attrs = json.dumps(payload.get("attributes", {}), sort_keys=True, separators=(",", ":"))
-                with self.store._db:
+                with write_ctx:
                     self.store._db.execute(
                         "INSERT INTO graph_edges(source_id,target_id,relation,attributes_json,graph_kind) VALUES(?,?,?,?,?) "
                         "ON CONFLICT(source_id,target_id,relation) DO UPDATE SET attributes_json=excluded.attributes_json,graph_kind=excluded.graph_kind",
                         (payload["source_id"], payload["target_id"], payload["relation"], attrs, kind))
             elif event_type == "graph.node.stale_marked":
-                with self.store._db:
+                with write_ctx:
                     self.store._db.execute(
                         "UPDATE graph_nodes SET stale=1,updated_at=? WHERE node_id=? AND graph_kind=? "
                         "AND source_revision IS NOT NULL AND source_revision != ?",
                         (event_time, payload["node_id"], kind, payload["current_revision"]))
             elif event_type == "graph.node.deleted":
                 node_id = payload["node_id"]
-                with self.store._db:
+                with write_ctx:
                     self.store._db.execute(
                         "DELETE FROM graph_edges WHERE graph_kind=? AND (source_id=? OR target_id=?)",
                         (kind, node_id, node_id))
                     self.store._db.execute("DELETE FROM graph_nodes WHERE node_id=? AND graph_kind=?", (node_id, kind))
 
-    def apply_record(self, event: EventRecord) -> None:
-        self.apply_event(event.event_type, event.payload, event.created_at)
+    def apply_record(self, event: EventRecord, *, commit: bool = True) -> None:
+        self.apply_event(event.event_type, event.payload, event.created_at,
+                         commit=commit)
 
     def _last_seq(self) -> int:
         with self.store._lock:
@@ -93,7 +97,7 @@ class GraphProjection:
         self._set_last_seq(seq)
 
     def project_pending(self, batch_size: int = 500) -> int:
-        """Apply unapplied events. Replaying a batch after a crash is safe because reducers are idempotent."""
+        """Apply unapplied events atomically with their projection offset."""
         if batch_size < 1:
             raise ValueError("batch_size must be positive")
         cursor = self._last_seq()
@@ -103,9 +107,19 @@ class GraphProjection:
             if not batch:
                 break
             for event in batch:
-                self.apply_record(event)
+                with self.store._lock:
+                    self.store._db.execute("BEGIN IMMEDIATE")
+                    try:
+                        self.apply_record(event, commit=False)
+                        self.store._db.execute(
+                            "INSERT INTO projection_offsets(projection_name,last_seq) VALUES(?,?) "
+                            "ON CONFLICT(projection_name) DO UPDATE SET last_seq=excluded.last_seq",
+                            (self.projection_name, event.seq))
+                        self.store._db.commit()
+                    except Exception:
+                        self.store._db.rollback()
+                        raise
                 cursor = event.seq
-                self._set_last_seq(cursor)
                 applied += 1
             if len(batch) < batch_size:
                 break
@@ -127,7 +141,7 @@ class GraphProjection:
                 "SELECT * FROM graph_edges WHERE graph_kind=? ORDER BY source_id,target_id,relation", (self.graph_kind,)).fetchall()]
         return {"graph_kind": self.graph_kind, "nodes": nodes, "edges": edges}
 
-    def load_state(self, state: dict[str, Any]) -> None:
+    def load_state(self, state: dict[str, Any], *, commit: bool = True) -> None:
         if state.get("graph_kind") != self.graph_kind:
             raise ValueError("snapshot graph kind does not match projection")
         nodes, edges = state.get("nodes"), state.get("edges")
@@ -146,8 +160,9 @@ class GraphProjection:
                 raise ValueError("snapshot contains an edge from another graph")
             if edge.get("source_id") not in node_id_set or edge.get("target_id") not in node_id_set:
                 raise ValueError("snapshot edge references a missing node")
+        write_ctx = self.store._db if commit else contextlib.nullcontext()
         with self.store._lock:
-            with self.store._db:
+            with write_ctx:
                 self.store._db.execute("DELETE FROM graph_edges WHERE graph_kind=?", (self.graph_kind,))
                 self.store._db.execute("DELETE FROM graph_nodes WHERE graph_kind=?", (self.graph_kind,))
                 for node in nodes:

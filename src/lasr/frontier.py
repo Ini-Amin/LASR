@@ -70,6 +70,8 @@ def _match_endpoint(value: str, rows: list[str], method: str = "") -> str:
             url_text = url_text[scheme_at:]
         parsed = urlsplit(url_text)
         target_host = (parsed.hostname or "").lower()
+        if parsed.port:
+            target_host = f"{target_host}:{parsed.port}"
         target_path = parsed.path or "/"
     elif rest.startswith("/"):
         if not value_method:
@@ -242,11 +244,13 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
                                              ("text", "category", "verdict")))
             verdict_value = str(payload.get("verdict") or "").lower()
             status_value = payload.get("status")
-            blocked = (verdict_value in {"blocked", "denied", "inaccessible"}
-                       or (isinstance(status_value, int)
-                           and status_value in _BLOCKED_STATUSES)
-                       or is_conclusive_observation(
-                           str(payload.get("text") or ""), verdict_value))
+            safe_verdict = verdict_value in {"not_vulnerable", "safe", "clean"}
+            blocked = (not safe_verdict and (
+                verdict_value in {"blocked", "denied", "inaccessible"}
+                or (isinstance(status_value, int)
+                    and status_value in _BLOCKED_STATUSES)
+                or is_conclusive_observation(
+                    str(payload.get("text") or ""), verdict_value)))
             verdict = "blocked" if blocked else "tested"
             intent_id = str(payload.get("intent_id") or "")
             for vuln_class in classes:

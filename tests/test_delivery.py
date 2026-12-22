@@ -41,8 +41,10 @@ def _tools(tmp_path, run_id="r1"):
 
 def _confirmed(tools, store, *, title="Confirmed issue", quote="hello",
                body=b"hello world", intent_id="i1"):
-    digest = store.put_evidence(body, "text/plain")
-    store.put_evidence(b"baseline", "text/plain")
+    digest = store.put_evidence(body, "text/plain", run_id="r1",
+                                tool="http_request", tool_call_id="c1")
+    store.put_evidence(b"baseline", "text/plain", run_id="r1",
+                       tool="http_request", tool_call_id="c-base")
     result = tools.execute("record_finding", {
         "title": title, "severity": "high", "verified": True,
         "evidence": quote, "verification_method": "replayed request",
@@ -350,8 +352,14 @@ def test_reviewer_batches_caps_failures_unbound_and_traces(tmp_path):
                             "evidence_sha256": "", "evidence_quote": ""})
     unbound_provider = ScriptedProvider(responses=[], model="reviewer-model")
     unbound = FalsificationReviewer(unbound_provider, store3, run_id="r3")
-    assert unbound.review_and_apply(tools3)["decisions"] == []
+    unbound_result = unbound.review_and_apply(tools3)
+    # The model is never called, but the claim must not stay confirmed: a
+    # deterministic verdict holds it instead of silently skipping it.
     assert unbound_provider.calls == []
+    assert [d["finding_id"] for d in unbound_result["decisions"]] == ["unbound"]
+    assert unbound_result["decisions"][0]["verdict"] == "downgrade_held"
+    assert tools3.findings == []
+    assert [f["id"] for f in tools3.held_findings] == ["unbound"]
     skipped = [e for e in store3.list_events(limit=200)
                if e.event_type == "finding.review_skipped"]
     assert any(e.payload.get("reason") == "unbound_evidence" for e in skipped)

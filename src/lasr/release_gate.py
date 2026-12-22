@@ -116,6 +116,54 @@ def _review(root: Path, phase: str) -> None:
             raise ValueError(f"resolution or acceptance rationale missing: {fid}")
 
 
+def _roadmap_declaration(line: str) -> tuple[str | None, str | None, str | None]:
+    """Return (phase, status, error) for a roadmap heading line."""
+    if not (line.startswith("## P") and len(line) > 4 and line[4].isdigit()):
+        return None, None, None
+    rest = line[4:]
+    if " — " not in rest:
+        return None, None, f"invalid roadmap phase heading: {line}"
+    number, text = rest.split(" — ", 1)
+    if len(number) != 1 or not number.isdigit() or number not in "012345678":
+        return None, None, f"invalid roadmap phase heading: {line}"
+    phase = f"P{number}"
+    body = text.rstrip()
+    if " · " not in body:
+        return None, None, f"invalid roadmap phase heading: {line}"
+    title, status = body.rsplit(" · ", 1)
+    if not title.strip():
+        return phase, None, f"invalid roadmap phase heading: {line}"
+    if status not in ("SHIPPED", "PLANNED"):
+        return phase, None, f"invalid roadmap phase heading: {line}"
+    return phase, status, None
+
+
+def _readme_declaration(line: str) -> tuple[str | None, str | None, str | None]:
+    """Return (phase, status, error) for a README status row."""
+    if not (line.startswith("| P") and len(line) > 3 and line[3].isdigit()):
+        return None, None, None
+    rest = line[3:]
+    if " — " not in rest:
+        return None, None, f"invalid README phase row: {line}"
+    number, text = rest.split(" — ", 1)
+    if len(number) != 1 or not number.isdigit() or number not in "012345678":
+        return None, None, f"invalid README phase row: {line}"
+    phase = f"P{number}"
+    if " | **" not in text:
+        return phase, None, f"invalid README phase row: {line}"
+    title, row = text.split(" | **", 1)
+    if "|" in title:
+        return phase, None, f"invalid README phase row: {line}"
+    if "** |" not in row:
+        return phase, None, f"invalid README phase row: {line}"
+    status, _trailing = row.split("** |", 1)
+    if status not in ("SHIPPED", "PLANNED"):
+        return phase, None, f"invalid README phase row: {line}"
+    if not title.strip():
+        return phase, None, f"invalid README phase row: {line}"
+    return phase, status, None
+
+
 def validate(root: Path) -> list[str]:
     """Check release claims and evidence metadata, not the truth of review assertions."""
     root = root.resolve()
@@ -124,38 +172,40 @@ def validate(root: Path) -> list[str]:
     sections: dict[str, Any] = {}
     readme: dict[str, Any] = {}
     try:
-        roadmap_text = (root / "docs/roadmap.md").read_text(encoding="utf-8")
-        readme_text = (root / "README.md").read_text(encoding="utf-8")
-    except (OSError, UnicodeError) as exc:
+        roadmap_text = _read(root, "docs/roadmap.md", "docs").decode("utf-8")
+        readme_text = _read(root, "README.md", ".").decode("utf-8")
+    except (OSError, UnicodeError, ValueError) as exc:
         return [f"cannot read release status documents: {exc}"]
 
     current = None
     for line in roadmap_text.splitlines():
         if line.startswith("## "):
             current = None
-            if re.match(r"^## P\d+\b", line):
-                match = _HEADING.fullmatch(line)
-                if not match or match[1] not in PHASES:
-                    errors.append(f"invalid roadmap phase heading: {line}")
-                    continue
-                phase, status = match.groups()
-                if phase in roadmap:
-                    errors.append(f"duplicate roadmap phase: {phase}")
-                    continue
-                roadmap[phase] = status
-                sections[phase] = []
-                current = phase
+            phase, status, error = _roadmap_declaration(line)
+            if error:
+                errors.append(error)
+                continue
+            if phase is None:
+                continue
+            if phase in roadmap:
+                errors.append(f"duplicate roadmap phase: {phase}")
+            if status is None:
+                continue
+            roadmap[phase] = status
+            sections.setdefault(phase, [])
+            current = phase
         elif current:
             sections[current].append(line)
     for line in readme_text.splitlines():
-        if re.match(r"^\| P\d+\b", line):
-            match = _ROW.match(line)
-            if not match or match[1] not in PHASES:
-                errors.append(f"invalid README phase row: {line}")
-                continue
-            phase, status = match.groups()
-            if phase in readme:
-                errors.append(f"duplicate README phase: {phase}")
+        phase, status, error = _readme_declaration(line)
+        if error:
+            errors.append(error)
+            continue
+        if phase is None:
+            continue
+        if phase in readme:
+            errors.append(f"duplicate README phase: {phase}")
+        if status is not None:
             readme[phase] = status
 
     earlier_planned = False

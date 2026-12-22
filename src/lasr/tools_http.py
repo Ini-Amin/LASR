@@ -350,7 +350,20 @@ class HttpToolsMixin(ToolExecutorState):
                                 (scope.allows(h)
                                  or registry.is_approved(h or ""))
                                 and _network_allowed(h, None, h or "")),
-                            url_allowed=_redirect_allowed)
+                            url_allowed=_redirect_allowed,
+                            network_guard=self.network_guard,
+                            scope=scope)
+                    except tls_fingerprint.NetworkBlockedTransportError as exc:
+                        blocked_result = {
+                            "error": exc.reason, "reason": exc.reason,
+                            "host": exc.host or host,
+                            "url": exc.url or url,
+                            "message": str(exc)}
+                        self.store.append("hunt.network_blocked", {
+                            "run_id": self.run_id, "tool": "http_request",
+                            **blocked_result, "role": ctx.get("role"),
+                            "intent_id": ctx.get("intent_id")})
+                        return blocked_result
                     except tls_fingerprint.TransportError as exc:
                         if self.proxy_pool is not None and proxy_endpoint is not None:
                             self.proxy_pool.report_failure(

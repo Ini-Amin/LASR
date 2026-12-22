@@ -108,7 +108,8 @@ def test_worker_loop_guard_injects_reconsideration_and_records_event_once(tmp_pa
         ], model="worker-model")
         engine, store = _team(tmp_path, planner, worker, lab.base,
                               workers=1, loop_guard_repeats=2,
-                              max_tool_calls=20, max_rounds=2)
+                              max_tool_calls=20, max_rounds=2,
+                              ttda_enabled=False)
         summary = engine.run()
         step_backs = _events(store, "hunt.step_back")
         assert len(step_backs) == 1

@@ -41,6 +41,15 @@ SENSITIVE_REDIRECT_HEADERS = frozenset({
 class TransportError(RuntimeError):
     """Network failure in the optional curl_cffi transport."""
 
+class NetworkBlockedTransportError(TransportError):
+    """The network guard refused a destination hop before connecting."""
+
+    def __init__(self, reason: str, *, host: str = "", url: str = ""):
+        self.reason = reason
+        self.host = host
+        self.url = url
+        super().__init__(f"network guard blocked destination: {reason}")
+
 
 def is_available() -> bool:
     """True when curl_cffi can be imported in this environment."""
@@ -117,25 +126,42 @@ def _read_bounded(response: Any, max_bytes: int) -> tuple[bytes, bool]:
     return raw[:max_bytes], len(raw) > max_bytes
 
 
+def _pinned_curl_options(host: str, port: int, addresses: list[str],
+                         curl_option: Any) -> dict[Any, Any]:
+    entries: list[str] = []
+    for address in addresses:
+        rendered = f"[{address}]" if ":" in address else address
+        entries.append(f"{host}:{port}:{rendered}")
+    if not entries:
+        return {}
+    return {curl_option: entries}
+
 def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                    body: bytes | None, timeout: float, max_bytes: int,
                    follow_redirects: bool, profile: str,
                    proxy_url: str | None = None,
                    cookie_jar: Any = None,
                    host_allowed: Callable[[str], bool],
-                   url_allowed: Callable[[str, str], bool] | None = None) -> dict[str, Any]:
+                   url_allowed: Callable[[str, str], bool] | None = None,
+                   network_guard: Any = None,
+                   scope: Any = None) -> dict[str, Any]:
     """Perform one request (following manual in-scope redirects only).
 
     Returns status, raw headers (duplicates joined), final URL, bounded body,
     truncated flag and ``blocked_redirect`` metadata when a redirect target
-    was outside scope and therefore not followed.
+    was outside scope and therefore not followed. When a ``network_guard`` is
+    supplied, every hop is resolved and validated by the guard and curl is
+    pinned to the validated addresses via ``CurlOpt.RESOLVE`` so a second DNS
+    lookup cannot rebind the destination.
     """
     try:
+        import curl_cffi
         from curl_cffi import requests as curl_requests
     except Exception as exc:  # pragma: no cover - optional dependency
         raise TransportError(
             "curl_cffi is not installed; install the 'fingerprint' extra") from exc
     session: Any = curl_requests.Session()
+    session.trust_env = False
     if cookie_jar is not None:
         session.cookies.jar = cookie_jar
     current_method = method.upper()
@@ -144,8 +170,28 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
     current_headers = dict(headers)
     redirected = 0
     blocked_redirect: dict[str, str] | None = None
+    curl_option = getattr(curl_cffi, "CurlOpt", None)
+    resolve_option = getattr(curl_option, "RESOLVE", None)
     try:
         while True:
+            if network_guard is not None:
+                parts = urlsplit(current_url)
+                hop_host = (parts.hostname or "").lower().rstrip(".")
+                try:
+                    hop_port = parts.port or (
+                        443 if parts.scheme == "https" else 80)
+                except ValueError:
+                    hop_port = 0
+                allowed, reason, addresses = network_guard.resolve_checked(
+                    hop_host, hop_port, scope=scope)
+                if not allowed:
+                    raise NetworkBlockedTransportError(
+                        reason, host=hop_host, url=current_url)
+                if resolve_option is not None and addresses:
+                    options = dict(getattr(session, "curl_options", {}) or {})
+                    options.update(_pinned_curl_options(
+                        hop_host, hop_port, addresses, resolve_option))
+                    session.curl_options = options
             kwargs: dict[str, Any] = {
                 "headers": current_headers,
                 "timeout": timeout,

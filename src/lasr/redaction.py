@@ -24,13 +24,13 @@ _TEXT_PATTERNS = (
     (re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@"),
      r"\1[REDACTED]@"),
     # Other authentication header schemes may contain several parameters.
-    (re.compile(r"(?im)^([ \t]*(?:proxy-)?authorization[ \t]*:)(?![ \t]*(?:Bearer|Basic)[ \t])([ \t]*)[^\r\n]+"),
+    (re.compile(r"(?im)\b((?:proxy-)?authorization[ \t]*:)(?![ \t]*(?:Bearer|Basic)[ \t])([ \t]*)[^\r\n]+"),
      r"\1\2[REDACTED]"),
     # Standalone credential assignments, including token fields.
     (re.compile(r"""(?i)\b((?:session(?:[_-]?(?:id|token))?|sid|token|aws[_-]?secret[_-]?access[_-]?key|signing[_-]?key)\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)"""),
      r"\1[REDACTED]"),
     # Entire cookie header values, not just the first semicolon-delimited field.
-    (re.compile(r"(?im)^([ \t]*(?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*"),
+    (re.compile(r"(?im)\b((?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*"),
      r"\1[REDACTED]"),
     # Authorization schemes with short or padded values.
     (re.compile(r"(?i)\b((?:Bearer|Basic)[ \t]+)[A-Za-z0-9._~+/=-]+"),
@@ -56,8 +56,11 @@ _TEXT_PATTERNS = (
     ),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "[REDACTED]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED]"),
+    (re.compile(r"\bsk_(?:live|test|prod)_[A-Za-z0-9_-]{8,}"), "[REDACTED]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{10,}"), "[REDACTED]"),
+    (re.compile(r"\bxox[bapre]-[A-Za-z0-9-]{8,}"), "[REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
 )
 
@@ -111,11 +114,13 @@ def _redact_final_value(value: Any,
         result: dict[str, Any] = {}
         count = 0
         for key, item in value.items():
+            key_text, key_added = _redact_text(str(key), secrets)
+            count += key_added
             if is_sensitive_field_name(key):
-                result[str(key)] = "[REDACTED]"
+                result[key_text] = "[REDACTED]"
                 count += 1
             else:
-                result[str(key)], added = _redact_final_value(item, secrets)
+                result[key_text], added = _redact_final_value(item, secrets)
                 count += added
         return result, count
     if isinstance(value, (list, tuple)):

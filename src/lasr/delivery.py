@@ -415,7 +415,8 @@ class CompletenessGate:
             return CompletenessResult(False, errors, warnings, 0.0, checks)
         for key in REQUIRED_KEYS:
             require(key in delivery, f"missing required field: {key}")
-        require(delivery.get("schema_version") == DELIVERY_SCHEMA_VERSION,
+        raw_schema = delivery.get("schema_version")
+        require(type(raw_schema) is int and raw_schema == DELIVERY_SCHEMA_VERSION,
                 f"schema_version must be {DELIVERY_SCHEMA_VERSION}")
         require(bool(str(delivery.get("run_id") or "").strip()),
                 "run_id is required")

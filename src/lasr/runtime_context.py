@@ -51,7 +51,8 @@ def _confidence(value: Any, default: float = 0.6) -> float:
 
 
 def _entry_item(entry: Mapping[str, Any], *, raw_id: str,
-                mandatory: bool) -> ContextItem:
+                mandatory: bool,
+                known_entry_ids: set[str] | None = None) -> ContextItem:
     text = str(entry.get("text") or "").strip()
     kind = str(entry.get("kind") or entry.get("category") or "note")
     relevance = {
@@ -65,14 +66,28 @@ def _entry_item(entry: Mapping[str, Any], *, raw_id: str,
     raw_deps = entry.get("depends_on")
     if isinstance(raw_deps, str):
         raw_deps = [raw_deps]
-    if not raw_deps:
-        raw_deps = entry.get("refs") or []
-    if isinstance(raw_deps, str):
-        raw_deps = [raw_deps]
-    depends_on = tuple(
-        f"entry:{dep}" for dep in raw_deps
+    explicit_deps = tuple(
+        f"entry:{dep}" for dep in (raw_deps or [])
         if str(dep).strip() and not str(dep).startswith("entry:")) + tuple(
-        str(dep) for dep in raw_deps if str(dep).startswith("entry:"))
+        str(dep) for dep in (raw_deps or []) if str(dep).startswith("entry:"))
+    # ``refs`` is provenance. It becomes a dependency edge only when the ref
+    # names a selectable entry; an unknown ref must not drop the whole item.
+    raw_refs = entry.get("refs") or []
+    if isinstance(raw_refs, str):
+        raw_refs = [raw_refs]
+    ref_deps: list[str] = []
+    for ref in raw_refs:
+        ref_id = str(ref).strip()
+        if not ref_id:
+            continue
+        if not ref_id.startswith("entry:"):
+            ref_id = f"entry:{ref_id}"
+        if known_entry_ids is not None and ref_id not in known_entry_ids:
+            continue
+        if ref_id not in ref_deps:
+            ref_deps.append(ref_id)
+    depends_on = explicit_deps + tuple(
+        dep for dep in ref_deps if dep not in explicit_deps)
     return ContextItem(
         item_id=f"entry:{raw_id}",
         category=kind,
@@ -143,6 +158,7 @@ def compile_state_buckets(
     seen: set[str] = set()
     skipped: set[tuple[str, int]] = set()
     evidence_to_item: dict[str, str] = {}
+    all_entry_ids = {item_id for _b, _i, _e, item_id, _m in plans}
     for bucket, index, entry, item_id, _mandatory in plans:
         text = str(entry.get("text") or "").strip()
         if not text:
@@ -152,7 +168,8 @@ def compile_state_buckets(
             continue
         raw_id = str(entry.get("id") or f"anon-{bucket}-{index}")
         item = _entry_item(entry, raw_id=raw_id,
-                           mandatory=item_id in mandatory_ids)
+                           mandatory=item_id in mandatory_ids,
+                           known_entry_ids=all_entry_ids)
         seen.add(item_id)
         items.append(item)
         evidence = str(entry.get("evidence_sha256") or "")
@@ -179,11 +196,14 @@ def compile_state_buckets(
         raw_finding_deps = finding.get("depends_on") or finding.get("fact_ids") or []
         if isinstance(raw_finding_deps, str):
             raw_finding_deps = [raw_finding_deps]
+        known_ids = seen | {item.item_id for item in items}
         for dep in raw_finding_deps:
             dep_id = str(dep)
             if dep_id and not dep_id.startswith("entry:"):
                 dep_id = f"entry:{dep_id}"
-            if dep_id and dep_id not in deps_list:
+            # Only link to entries that are actually present; an unknown ref
+            # is provenance noise, not a reason to drop the finding.
+            if dep_id and dep_id in known_ids and dep_id not in deps_list:
                 deps_list.append(dep_id)
         item = _finding_item(finding, raw_id=raw_id,
                              depends_on=tuple(deps_list))

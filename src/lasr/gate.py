@@ -23,6 +23,7 @@ from .http_semantics import method_semantics
 from .identities import normalize_identity_name
 from .knowledge import SourceIndex
 from .pacing import HostPacer, ProgramGuidelines
+from .policy import _shell_command_method
 from .runtime_security import NeverList
 from .secret_hygiene import contains_operator_secret
 from .taint import TaintTracker
@@ -263,10 +264,12 @@ _SHELL_NETWORK_INDICATORS = re.compile(
     r"nc|netcat|ssh|scp|ping|dig|nslookup|telnet)\b", re.I)
 _CURL_DANGEROUS = {"-K", "--config", "-x", "--proxy", "--proxy1.0",
                    "--noproxy", "--resolve", "--connect-to",
-                   "--unix-socket", "--interface", "--socks4", "--socks5",
+                   "--unix-socket", "--abstract-unix-socket",
+                   "--interface", "--socks4", "--socks5",
                    "--socks5-hostname", "--socks4a", "-L", "--location",
                    "--location-trusted", "--next", "-:", "--netrc",
-                   "--netrc-file", "--url-query"}
+                   "--netrc-file", "--url-query", "--doh-url", "--doh-insecure",
+                   "--preproxy", "--haproxy-protocol"}
 _WGET_DANGEROUS = {"-e", "--execute", "--config", "-i", "--input-file",
                    "--no-proxy", "--max-redirect", "--load-cookies",
                    "--post-file", "--body-file", "-r", "--recursive",
@@ -318,6 +321,10 @@ def _canonical_wget_long_option(flag: str) -> str:
 
 def _python_heredoc_has_network_indicator(command: str) -> bool:
     lines = command.splitlines()
+    # `cat <<EOF | python3` feeds python from a non-python header. Treat any
+    # python invocation in the command as the consumer of every heredoc body.
+    python_invoked = bool(re.search(
+        r"(?:^|[;&|(\s])(?:[^\s]*/)?python3?\b", command))
     index = 0
     while index < len(lines):
         line = lines[index]
@@ -328,7 +335,7 @@ def _python_heredoc_has_network_indicator(command: str) -> bool:
         delimiter = match.group(2)
         strip_tabs = "<<-" in match.group(0)
         header = line[:match.start()]
-        is_python = bool(re.search(
+        is_python = python_invoked or bool(re.search(
             r"(?:^|[;&|]\s*|\s)(?:[^\s]*/)?python3?\b", header))
         index += 1
         while index < len(lines):
@@ -351,6 +358,46 @@ class ShellPolicyResult:
     signals: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
     urls: list[str] = field(default_factory=list)
+
+
+def _shell_python_script_has_network(command: str, workspace: Any) -> bool:
+    """Scan workspace python scripts invoked by shell before allowing them."""
+    if workspace is None:
+        return False
+    root = Path(workspace)
+    try:
+        root_resolved = root.resolve()
+    except OSError:
+        return False
+    try:
+        segments = re.split(r"\s*(?:&&|\|\||[;|\n])\s*", command)
+    except re.error:
+        return False
+    for segment in segments:
+        words = segment.strip().split()
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+            words.pop(0)
+        if not words or os.path.basename(words[0]) not in {"python", "python3"}:
+            continue
+        for word in words[1:]:
+            if word.startswith("-") or word in {"-", ""}:
+                continue
+            candidate = Path(word)
+            if not candidate.is_absolute():
+                candidate = root / candidate
+            try:
+                resolved = candidate.resolve()
+                resolved.relative_to(root_resolved)
+            except (OSError, ValueError):
+                continue
+            if resolved.is_file():
+                try:
+                    text = resolved.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if _SHELL_NETWORK_INDICATORS.search(text):
+                    return True
+    return False
 
 
 def _strip_heredoc_bodies(command: str) -> str:
@@ -568,37 +615,54 @@ class ShellPolicy:
                     index += 1
                     continue
                 if token.startswith("-") and len(token) > 1:
-                    if token.startswith("-H"):
-                        value = token[2:]
-                        if value:
-                            if _is_protected_header_arg(value):
-                                index += 1
-                                continue
-                            cleaned.append(token)
-                            index += 1
-                            continue
-                        if index + 1 < len(args) and _is_protected_header_arg(args[index + 1]):
-                            index += 2
-                            continue
-                        if index + 1 < len(args):
-                            cleaned.extend(args[index:index + 2])
-                            index += 2
-                            continue
+                    if token.startswith("--"):
                         cleaned.append(token)
                         index += 1
                         continue
-                    for ch in token[1:]:
+                    pos = 1
+                    out: list[str] = ["-"]
+                    keep_next = False
+                    drop_next = False
+                    while pos < len(token):
+                        ch = token[pos]
                         if ch in {"K", "L", "x", ":"}:
                             return bad_flag("-" + ch)
                         if ch in _CURL_VALUE_SHORT:
+                            rest = token[pos + 1:]
+                            if ch == "H":
+                                if rest:
+                                    if not _is_protected_header_arg(rest):
+                                        out.append("H")
+                                        out.append(rest)
+                                elif index + 1 < len(args) and \
+                                        _is_protected_header_arg(args[index + 1]):
+                                    drop_next = True
+                                else:
+                                    out.append("H")
+                                    keep_next = True
+                                pos = len(token)
+                                break
+                            if rest:
+                                out.append(ch)
+                                out.append(rest)
+                            else:
+                                out.append(ch)
+                                keep_next = True
+                            pos = len(token)
                             break
-                    short = token[1]
-                    if len(token) == 2 and short in _CURL_VALUE_SHORT \
-                            and index + 1 < len(args):
-                        cleaned.extend(args[index:index + 2])
+                        out.append(ch)
+                        pos += 1
+                    new_token = "".join(out)
+                    if new_token != "-":
+                        cleaned.append(new_token)
+                    if keep_next:
+                        if index + 1 < len(args):
+                            cleaned.append(args[index + 1])
                         index += 2
                         continue
-                    cleaned.append(token)
+                    if drop_next:
+                        index += 2
+                        continue
                     index += 1
                     continue
                 if not token.startswith("-"):
@@ -797,6 +861,17 @@ class ExecutionGate:
             return False
         if re.search(r"\bsed\s+(?:-[A-Za-z]*i|--in-place)", command):
             return False
+        if re.search(r"\bsort\b[^|;&]*\s(?:-o|-T)\b|"
+                     r"\bsort\b[^|;&]*--(?:output|compress-program|files0-from)\b",
+                     command):
+            return False
+        if re.search(r"\bfind\b[^|;&]*\s-(?:fprint|fprint0|fprintf|fls)\b",
+                     command):
+            return False
+        if re.search(r"\bxxd\b[^|;&]*\s-r\b", command):
+            return False
+        if re.search(r"\bawk\b[^|;&]*\b(?:system|getline)\b", command):
+            return False
         if re.search(r"\bfind\b[^|;&]*\s-(?:exec|delete|execdir|ok)\b",
                      command):
             return False
@@ -846,7 +921,7 @@ class ExecutionGate:
         if tool == "browser":
             action = str(args.get("action") or "").lower()
             return action in {"click", "fill", "press", "select", "upload",
-                              "type", "drag", "eval", "evaluate"}
+                              "type", "drag", "eval", "evaluate", "solve"}
         if tool in {"write_file", "save_script", "run_script", "execute_code",
                     "identity_diff", "auth_diff", "run_playbook",
                     "credential_status", "inbox_alias",
@@ -869,7 +944,7 @@ class ExecutionGate:
             return "medium"
         if tool == "browser":
             action = str(args.get("action") or "").lower()
-            return "medium" if action in {"click", "fill", "press"} else "low"
+            return "medium" if action in {"click", "fill", "press", "solve"} else "low"
         return "low"
 
     def check(self, tool: str, args: dict[str, Any], context: dict[str, Any] | None = None) -> GateDecision:
@@ -879,6 +954,7 @@ class ExecutionGate:
         signals: list[dict[str, Any]] = []
         effective = dict(args)
         active_taint = self.taint.active(intent_id=context.get("intent_id"))
+        setup_roe_requires_approval = False
         if active_taint:
             signals.append({
                 "signal": "taint_active", "weight": 0.3,
@@ -906,7 +982,8 @@ class ExecutionGate:
                     ["adjust the call to satisfy the Rules of Engagement"],
                     effective, error="roe_denied", message=roe_decision.reason,
                     taint_labels=active_taint)
-            roe_requires_approval = bool(roe_decision.requires_approval)
+            roe_requires_approval = (bool(roe_decision.requires_approval)
+                                     or setup_roe_requires_approval)
             if roe_requires_approval:
                 signals.append({"signal": "roe_approval_required",
                                 "weight": 0.9,
@@ -1098,6 +1175,12 @@ class ExecutionGate:
                                         effective, error="roe_denied",
                                         message=step_roe.reason,
                                         taint_labels=active_taint)
+                                if step_roe.requires_approval:
+                                    setup_roe_requires_approval = True
+                                    signals.append({
+                                        "signal": "roe_approval_required",
+                                        "weight": 0.9,
+                                        "detail": step_roe.reason})
                             if self.policy is not None:
                                 step_ok, step_pol_reason, step_pol_reasons = self.policy.check(
                                     "http_request",
@@ -1139,9 +1222,10 @@ class ExecutionGate:
         if tool == "shell":
             violation = self.never_list.check_shell(
                 str(args.get("command") or ""), cwd=self.workspace)
-        elif tool in {"read_file", "write_file"}:
+        elif tool in {"read_file", "write_file", "inspect_evidence"}:
             violation = self.never_list.check_path(
-                str(args.get("path") or ""), cwd=self.workspace)
+                str(args.get("path") or args.get("sha256_or_path") or ""),
+                cwd=self.workspace)
         elif tool in {"http_request", "browser", "fetch_source", "identity_diff",
                       "auth_diff", "http_burst", "oob_poll", "recon_surface",
                       "run_playbook"}:
@@ -1231,6 +1315,20 @@ class ExecutionGate:
                      "or http_request for network work"],
                     effective, error="shell_policy_violation", message=result.error,
                     taint_labels=active_taint)
+            if _shell_python_script_has_network(
+                    str(args.get("command") or ""), self.workspace):
+                signals.append({"signal": "shell_network_requires_http_request",
+                                "weight": 1.0,
+                                "detail": "python script in workspace uses network"})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0,
+                    "shell_network_requires_http_request",
+                    ["use http_request for network work, not a workspace script"],
+                    effective, error="shell_policy_violation",
+                    message="python script in workspace uses network; use http_request",
+                    taint_labels=active_taint)
+            shell_method = _shell_command_method(
+                str(args.get("command") or ""))
             for shell_url in result.urls:
                 try:
                     parsed_shell = parse_strict_url(shell_url)
@@ -1252,7 +1350,8 @@ class ExecutionGate:
                         effective, error="never_list_violation",
                         message=host_viol.message, taint_labels=active_taint)
                 if self.roe is not None:
-                    url_roe = self.roe.evaluate("shell", {"url": shell_url})
+                    url_roe = self.roe.evaluate(
+                        "shell", {"url": shell_url, "method": shell_method})
                     if not url_roe.allowed:
                         signals.append({"signal": "roe_denied", "weight": 1.0,
                                         "detail": url_roe.reason})
@@ -1261,6 +1360,11 @@ class ExecutionGate:
                             ["adjust shell URL to satisfy Rules of Engagement"],
                             effective, error="roe_denied",
                             message=url_roe.reason, taint_labels=active_taint)
+                    if url_roe.requires_approval:
+                        setup_roe_requires_approval = True
+                        signals.append({"signal": "roe_approval_required",
+                                        "weight": 0.9,
+                                        "detail": url_roe.reason})
             effective["command"] = result.command
             signals.extend(result.signals)
         elif tool == "fetch_source":
@@ -1292,7 +1396,6 @@ class ExecutionGate:
                      "update the policy file"],
                     effective, error="policy_denied", message=policy_reason,
                     taint_labels=active_taint)
-            self.policy.record(tool, effective)
             signals.append({"signal": "policy_allowed", "weight": 0.4,
                             "detail": "operator policy passed"})
 
@@ -1327,6 +1430,8 @@ class ExecutionGate:
                             "detail": approval_reason})
             disposition = "allow" if tool != "shell" else "restrict"
             reason = approval_reason
+        if self.policy is not None:
+            self.policy.record(tool, effective)
         confidence = min(1.0, 0.5 + 0.1 * len(signals))
         return GateDecision(tool, risk, disposition, signals, confidence, reason,
                             [], effective, taint_labels=active_taint)

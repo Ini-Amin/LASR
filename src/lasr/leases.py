@@ -48,14 +48,33 @@ class MutationLeaseManager:
             self._lock_dir.chmod(0o700)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, configure_wal: bool = False) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=10000")
+        if configure_wal:
+            # WAL keeps readers (dashboards, other workers) from blocking the
+            # lease write path and survives crashes without a rollback journal.
+            # Switching journal mode needs a brief exclusive lock and does not
+            # honor busy_timeout, so concurrent first-time openers can collide
+            # here. The mode persists in the database file once set, so retry a
+            # few times and otherwise carry on with the default journal.
+            self._enable_wal(conn)
         return conn
 
+    @staticmethod
+    def _enable_wal(conn: sqlite3.Connection) -> None:
+        for attempt in range(5):
+            try:
+                mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+            except sqlite3.OperationalError:
+                mode = None
+            if str(mode).lower() == "wal":
+                return
+            time.sleep(0.05 * (attempt + 1))
+
     def _init_schema(self) -> None:
-        conn = self._connect()
+        conn = self._connect(configure_wal=True)
         try:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS mutation_leases (
@@ -64,6 +83,14 @@ class MutationLeaseManager:
                     token TEXT NOT NULL,
                     acquired_at REAL NOT NULL,
                     expires_at REAL NOT NULL
+                )
+            """)
+            # Monotonic fence survives release/expiry so a stale holder can
+            # never resurrect an old token after another owner took over.
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS lease_fence (
+                    key TEXT PRIMARY KEY,
+                    value INTEGER NOT NULL
                 )
             """)
         finally:
@@ -130,7 +157,14 @@ class MutationLeaseManager:
             if row is not None and row["expires_at"] > current \
                     and row["owner"] != owner:
                 raise LeaseConflict(resource, row["owner"], row["expires_at"])
-            token = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO lease_fence(key, value) VALUES('fence', 1) "
+                "ON CONFLICT(key) DO UPDATE SET value=value+1")
+            fence = conn.execute(
+                "SELECT value FROM lease_fence WHERE key='fence'").fetchone()[0]
+            # Monotonic prefix plus a random suffix: ordered fencing token
+            # that is still unique across processes.
+            token = f"{int(fence):012d}-{uuid.uuid4().hex}"
             expires = current + float(ttl_seconds)
             conn.execute(
                 "INSERT INTO mutation_leases(resource, owner, token, acquired_at, expires_at) "
@@ -160,6 +194,28 @@ class MutationLeaseManager:
                 (expires, resource, token))
             return {"resource": resource, "owner": row["owner"], "token": token,
                     "acquired_at": row["acquired_at"], "expires_at": expires}
+
+    def assert_held(self, resource: str, token: str,
+                    *, now: float | None = None) -> dict[str, Any]:
+        """Fencing check immediately before a mutation.
+
+        Raises LeaseConflict when the lease expired or another owner acquired
+        it, so a writer cannot clobber a resource after losing its lease.
+        """
+        current = time.time() if now is None else float(now)
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM mutation_leases WHERE resource=?",
+                (resource,)).fetchone()
+        finally:
+            conn.close()
+        if row is None or row["token"] != token:
+            raise LeaseConflict(resource, row["owner"] if row else "",
+                                row["expires_at"] if row else 0.0)
+        if row["expires_at"] <= current:
+            raise LeaseConflict(resource, row["owner"], row["expires_at"])
+        return self._row(row)
 
     def release(self, resource: str, token: str) -> bool:
         with self._transaction(resource) as conn:

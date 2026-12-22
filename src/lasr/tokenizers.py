@@ -56,7 +56,9 @@ class TiktokenTokenizer:
         self.name = f"tiktoken:{self._encoding.name}"
 
     def count(self, text: str) -> int:
-        return len(self._encoding.encode(text))
+        # ``disallowed_special=()`` treats marker text such as
+        # ``<|endoftext|>`` as ordinary tokens instead of raising.
+        return len(self._encoding.encode(text, disallowed_special=()))
 
 
 class HuggingFaceTokenizer:

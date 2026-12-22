@@ -651,6 +651,24 @@ def analyze_hunt(store: Any, run_id: str | None = None,
             if sha:
                 evidence_node = ensure_evidence(sha)
                 asset.add_edge(finding_node, evidence_node, "proven_by")
+        elif etype == "finding.reviewed":
+            fid = str(payload.get("finding_id") or "")
+            verdict = str(payload.get("verdict") or "")
+            node = asset.nodes.get(f"finding:{fid}")
+            if node is not None and verdict in {"downgrade_held", "reject"}:
+                node["attributes"]["status"] = "held"
+                node["attributes"]["held_reason"] = (
+                    "reviewer: " + ", ".join(
+                        str(r) for r in (payload.get("reasons") or [])))[:500]
+        elif etype == "honeypot.findings_quarantined":
+            intent_id = str(payload.get("intent_id") or "")
+            if intent_id:
+                for finding_node in asset.nodes.values():
+                    if (finding_node.get("type") == "finding"
+                            and str((finding_node.get("attributes") or {}).get(
+                                "intent_id") or "") == intent_id):
+                        finding_node.setdefault("attributes", {})["status"] = (
+                            "suspected_decoy")
         elif etype == "surface.inventory":
             for host in payload.get("hosts") or []:
                 normalized_host = str(host or "").strip().lower()

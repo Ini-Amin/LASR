@@ -122,16 +122,20 @@ fn parse(data: &[u8]) -> Result<Value> {
         .map_err(|_| "invalid or ambiguous JSON")
 }
 
-// Deliberately narrow compatibility with Python's sorted, compact, UTF-8 JSON.
-// Float formatting and integers outside serde_json's exact integer range are
-// not portable across these encoders; reject rather than report a false verdict.
+// Compatibility with Python's sorted, compact, UTF-8 JSON. Real JSON numbers
+// (integers and finite floats) are accepted; non-finite numbers and ambiguous
+// duplicate keys are rejected by `parse` before this check.
 fn integer_json(v: &Value, depth: usize) -> Result<()> {
     if depth > 64 {
         return Err("report nesting exceeds 64 levels");
     }
     match v {
-        Value::Number(n) if !n.is_i64() && !n.is_u64() => {
-            Err("report contains numbers outside the supported integer subset")
+        Value::Number(n)
+            if !n.is_i64()
+                && !n.is_u64()
+                && !n.as_f64().is_some_and(f64::is_finite) =>
+        {
+            Err("report contains a non-finite or unsupported number")
         }
         Value::Array(a) => {
             for item in a {
@@ -338,8 +342,13 @@ mod tests {
     }
 
     #[test]
-    fn report_float_rejected() {
-        assert!(verify_report(&report(json!({"x": 1.2}), &"0".repeat(64))).is_err());
+    fn report_float_accepted() {
+        let content = json!({"x": 1.2, "cost_usd": 1800.0});
+        let canonical = serde_json::to_vec(&content).unwrap();
+        assert_eq!(
+            verify_report(&report(content, &digest(&canonical))),
+            Ok(true)
+        );
     }
 
     #[test]

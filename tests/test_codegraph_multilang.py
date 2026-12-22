@@ -6,6 +6,7 @@ import subprocess
 from lasr.codegraph import (CodeGraphIndexer, CodeGraphProjection,
                             ParsedCall, ParsedPythonFile, ParsedSymbol,
                             TreeSitterMultiParser, TreeSitterPythonParser,
+                            extract_imports, graph_context_items,
                             language_for_path)
 from lasr.store import EventStore
 
@@ -170,3 +171,89 @@ def test_semantic_resolver_resolves_relative_ts_imports_and_reexports():
     target = _resolve_import_target(
         app_record["path"], "typescript", relative, records)
     assert target is not None and target["path"] == "src/util.ts"
+
+
+class _FakeNode:
+    def __init__(self, node_type, fields=None, start=0, end=0):
+        self.type = node_type
+        self._fields = fields or {}
+        self.start_byte = start
+        self.end_byte = end
+
+    def child_by_field_name(self, name):
+        return self._fields.get(name)
+
+
+def test_call_name_preserves_constructors_and_receivers():
+    parser = TreeSitterMultiParser(modules={})
+    source = b"new Widget() obj.save()"
+    new_expr = _FakeNode("new_expression",
+                         {"constructor": _FakeNode("identifier", start=4, end=10)})
+    assert parser._call_name(source, new_expr) == "new Widget"
+    java_new = _FakeNode("object_creation_expression",
+                         {"type": _FakeNode("type_identifier", start=4, end=10)})
+    assert parser._call_name(source, java_new) == "new Widget"
+    invocation = _FakeNode("method_invocation", {
+        "object": _FakeNode("identifier", start=13, end=16),
+        "name": _FakeNode("identifier", start=17, end=21)})
+    assert parser._call_name(source, invocation) == "obj.save"
+
+
+def test_multiline_imports_and_block_comments_are_parsed():
+    js = (b"/* import blocked from 'blocked' */\n"
+          b"import {\n  alpha,\n  beta as b,\n} from './mod'\n"
+          b"export { gamma } from './other'\n")
+    imports = {item.module: item for item in extract_imports(js, "javascript")}
+    assert imports["./mod"].names == ("alpha", "beta")
+    assert imports["./mod"].line == 2
+    assert imports["./other"].names == ("gamma",)
+    assert "blocked" not in imports
+
+    rust = (b"use std::collections::{\n    HashMap,\n    HashSet,\n};\n"
+            b"// use fake::Thing;\n")
+    parsed = extract_imports(rust, "rust")
+    assert [(item.module, item.names) for item in parsed] == [
+        ("std::collections", ("HashMap", "HashSet"))]
+
+
+def test_bare_name_resolution_never_crosses_languages():
+    from lasr.codegraph import _SemanticResolver
+    records = [
+        {"path": "app.py", "language": "python", "module_name": "app",
+         "module_id": "code:module:k:app.py",
+         "file_id": "code:file:k:app.py", "imports_metadata": []},
+        {"path": "main.go", "language": "go", "module_name": "main",
+         "module_id": "code:module:k:main.go",
+         "file_id": "code:file:k:main.go", "imports_metadata": []},
+    ]
+    symbols = [
+        {"node_id": "code:symbol:k:app.py:run", "path": "app.py",
+         "qualified_name": "run", "name": "run", "kind": "function"},
+        {"node_id": "code:symbol:k:main.go:run", "path": "main.go",
+         "qualified_name": "run", "name": "run", "kind": "function"},
+    ]
+    resolver = _SemanticResolver(records, symbols)
+    resolved = resolver._resolve_global_bare("run", "python")
+    assert resolved["status"] == "resolved"
+    assert resolved["target"]["node_id"] == "code:symbol:k:app.py:run"
+    ambiguous = resolver._resolve_global_bare("run")
+    assert ambiguous["status"] == "ambiguous"
+
+
+def test_graph_context_items_use_live_file_revision(tmp_path):
+    store = EventStore(tmp_path / "code.db")
+    graph = CodeGraphProjection(store)
+    root = str(tmp_path / "repo")
+    graph.upsert_node("code:file:k:app.py", "file", "app.py",
+                      {"repository_root": root, "path": "app.py"},
+                      source_revision="rev2")
+    graph.upsert_node("code:symbol:k:app.py:run", "function", "run",
+                      {"repository_root": root, "path": "app.py",
+                       "qualified_name": "run"},
+                      source_revision="rev1")
+    items = {item.item_id: item for item in graph_context_items(
+        graph, ["code:symbol:k:app.py:run", "code:file:k:app.py"])}
+    symbol = items["code:symbol:k:app.py:run"]
+    assert symbol.source_revision == "rev1"
+    assert symbol.current_revision == "rev2"
+    store.close()

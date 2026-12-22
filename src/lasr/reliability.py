@@ -412,7 +412,18 @@ class UsageTrackingProvider:
         self._provider = provider
         self.tracker = tracker
         self.role = role
-        self.last_settlement: dict[str, Any] | None = None
+        # One wrapper instance is shared by every worker thread, so the
+        # settlement must be per-thread: a plain attribute would let one
+        # worker read another worker's numbers.
+        self._settlement = threading.local()
+
+    @property
+    def last_settlement(self) -> dict[str, Any] | None:
+        return getattr(self._settlement, "value", None)
+
+    @last_settlement.setter
+    def last_settlement(self, value: dict[str, Any] | None) -> None:
+        self._settlement.value = value
 
     @property
     def model(self) -> str:
@@ -555,6 +566,11 @@ class DiskBudget:
                         if not item.is_file():
                             continue
                         if item.name.startswith(".spill-"):
+                            # Another worker may still be streaming into this
+                            # spill file; leave it for a later pass once it has
+                            # been abandoned for longer than the stale window.
+                            if now - item.stat().st_mtime < self.stale_tmp_seconds:
+                                continue
                             removed_bytes += item.stat().st_size
                             item.unlink()
                             removed_files += 1
@@ -683,7 +699,6 @@ class ConcurrencyLimitedProvider:
 
 class RateLimitedProvider:
     """Pace provider call starts to a client-side requests-per-minute budget."""
-
     def __init__(self, provider: Any, max_rpm: float, *,
                  clock: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep):
@@ -879,6 +894,54 @@ class FallbackProvider:
         return getattr(self.primary, name)
 
 
+_RATE_LIMITERS: dict[tuple[int, float], "RateLimitedProvider"] = {}
+_RATE_LIMITERS_LOCK = threading.Lock()
+_RATE_LIMITER_CACHE_LIMIT = 128
+
+
+def _provider_root(provider: Any) -> Any:
+    """Follow provider wrappers down to the object that actually calls the API."""
+    seen: set[int] = set()
+    current = provider
+    while id(current) not in seen:
+        seen.add(id(current))
+        inner = getattr(current, "_provider", None)
+        if inner is None or inner is current:
+            break
+        current = inner
+    return current
+
+
+def _shared_rate_limiter(provider: Any, max_rpm: float) -> "RateLimitedProvider":
+    """Reuse one limiter per provider so roles cannot multiply the RPM budget.
+
+    ``wrap_provider`` is called once per role; without sharing, N roles each
+    get their own token bucket and the gateway sees up to N times the budget.
+    """
+    root = _provider_root(provider)
+    with _RATE_LIMITERS_LOCK:
+        namespace = getattr(root, "__dict__", None)
+        if isinstance(namespace, dict):
+            cache = namespace.get("_lasr_rate_limiters")
+            if not isinstance(cache, dict):
+                cache = {}
+                namespace["_lasr_rate_limiters"] = cache
+            limiter = cache.get(max_rpm)
+            if limiter is None:
+                limiter = RateLimitedProvider(provider, max_rpm)
+                cache[max_rpm] = limiter
+            return limiter
+        # Objects without a writable __dict__ fall back to a bounded registry.
+        key = (id(root), max_rpm)
+        limiter = _RATE_LIMITERS.get(key)
+        if limiter is None:
+            limiter = RateLimitedProvider(provider, max_rpm)
+            if len(_RATE_LIMITERS) >= _RATE_LIMITER_CACHE_LIMIT:
+                _RATE_LIMITERS.clear()
+            _RATE_LIMITERS[key] = limiter
+        return limiter
+
+
 def wrap_provider(provider: Any, *, max_concurrency: int = 0,
                   max_rpm: float = 0.0,
                   fallback: Any = None, breaker: CircuitBreaker | None = None,
@@ -891,14 +954,14 @@ def wrap_provider(provider: Any, *, max_concurrency: int = 0,
     if max_concurrency and max_concurrency > 0:
         wrapped = ConcurrencyLimitedProvider(wrapped, max_concurrency)
     if max_rpm and max_rpm > 0:
-        wrapped = RateLimitedProvider(wrapped, max_rpm)
+        wrapped = _shared_rate_limiter(wrapped, max_rpm)
     if fallback is not None or enable_breaker:
         fb = fallback
         if fb is not None:
             if max_concurrency and max_concurrency > 0:
                 fb = ConcurrencyLimitedProvider(fb, max_concurrency)
             if max_rpm and max_rpm > 0:
-                fb = RateLimitedProvider(fb, max_rpm)
+                fb = _shared_rate_limiter(fb, max_rpm)
         wrapped = FallbackProvider(wrapped, fb, breaker=breaker, on_event=on_event)
     return wrapped
 

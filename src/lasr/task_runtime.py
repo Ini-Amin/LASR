@@ -428,28 +428,36 @@ class CapabilityRegistry:
     def __init__(self, executor: Any):
         self.executor = executor
         self._specs: dict[str, CapabilitySpec] = {}
+        self._lock = threading.RLock()
 
     def register(self, spec: CapabilitySpec) -> None:
         if not spec.name:
             raise ValueError("capability name is required")
-        if spec.name in self._specs:
-            raise ValueError(f"duplicate capability: {spec.name}")
-        if spec.handler is not None and not spec.requires_policy:
-            raise ValueError(
-                "consequential capability handlers must pass policy enforcement")
-        self._specs[spec.name] = spec
+        with self._lock:
+            existing = self._specs.get(spec.name)
+            if existing is not None:
+                if existing == spec:
+                    return
+                raise ValueError(f"duplicate capability: {spec.name}")
+            if spec.handler is not None and not spec.requires_policy:
+                raise ValueError(
+                    "consequential capability handlers must pass policy enforcement")
+            self._specs[spec.name] = spec
 
     def get(self, name: str) -> CapabilitySpec:
-        try:
-            return self._specs[name]
-        except KeyError as exc:
-            raise KeyError(f"unknown capability: {name}") from exc
+        with self._lock:
+            try:
+                return self._specs[name]
+            except KeyError as exc:
+                raise KeyError(f"unknown capability: {name}") from exc
 
     def names(self) -> list[str]:
-        return sorted(self._specs)
+        with self._lock:
+            return sorted(self._specs)
 
     def describe(self) -> list[dict[str, Any]]:
-        return [self._specs[name].to_dict() for name in self.names()]
+        with self._lock:
+            return [self._specs[name].to_dict() for name in sorted(self._specs)]
 
     def invoke(self, name: str, arguments: Mapping[str, Any] | None = None, *,
                context: Mapping[str, Any] | None = None) -> Any:
@@ -457,6 +465,18 @@ class CapabilityRegistry:
         payload = dict(arguments or {})
         call_context = dict(context or {})
         if spec.handler is not None:
+            gate = getattr(self.executor, "gate", None)
+            if spec.requires_policy and gate is not None and hasattr(gate, "check"):
+                decision = gate.check(spec.tool or name, payload, call_context)
+                if hasattr(gate, "record"):
+                    gate.record(decision, call_context)
+                if not decision.allowed:
+                    return {
+                        "error": decision.error or "gate_denied",
+                        "tool": spec.tool or name,
+                        "reason": decision.reason,
+                        "message": decision.message or decision.reason,
+                    }
             return spec.handler(payload, call_context)
         return self.executor.execute(
             spec.tool or name, payload, call_context)
@@ -466,7 +486,19 @@ class PatchValidationError(ValueError):
     pass
 
 
+def _reject_symlink_components(raw: str, root: Path) -> None:
+    rel = Path(raw)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise PatchValidationError(f"patch path escapes workspace: {raw!r}")
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise PatchValidationError(f"patch path is a symlink: {raw!r}")
+
+
 def _safe_relative_path(raw: str, workspace: Path) -> Path:
+    _reject_symlink_components(raw, workspace)
     candidate = (workspace / raw).resolve()
     try:
         candidate.relative_to(workspace)
@@ -491,23 +523,75 @@ def validate_patch(patch_text: str, workspace: str | Path, *,
     root.mkdir(parents=True, exist_ok=True)
     touched: list[str] = []
     hunks = 0
-    for line in patch_text.splitlines():
+    lines = patch_text.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if line.startswith("--- ") and index + 1 < len(lines) \
+                and lines[index + 1].startswith("+++ "):
+            for hdr_line in (line, lines[index + 1]):
+                raw = hdr_line[4:].strip().split("\t", 1)[0]
+                if raw == "/dev/null":
+                    continue
+                if raw.startswith(("a/", "b/")):
+                    raw = raw[2:]
+                if not raw or raw.startswith("/") or ".." in Path(raw).parts:
+                    raise PatchValidationError(
+                        f"patch path must be relative and contained: {raw!r}")
+                _safe_relative_path(raw, root)
+                if raw not in touched:
+                    touched.append(raw)
+            index += 2
+            while index < len(lines):
+                hline = lines[index]
+                if hline.startswith("@@"):
+                    hunks += 1
+                    index += 1
+                    # Parse hunk counts to distinguish removed "-- " lines from "--- " file headers.
+                    old_rem = 1
+                    new_rem = 1
+                    parts = hline.split("@@")[1].strip().split() if "@@" in hline[2:] else []
+                    for part in parts:
+                        if part.startswith("-"):
+                            _, _, cnt = part[1:].partition(",")
+                            old_rem = int(cnt) if cnt else 1
+                        elif part.startswith("+"):
+                            _, _, cnt = part[1:].partition(",")
+                            new_rem = int(cnt) if cnt else 1
+                    while index < len(lines) and (old_rem > 0 or new_rem > 0):
+                        body_line = lines[index]
+                        prefix = body_line[:1]
+                        if prefix == " ":
+                            old_rem -= 1
+                            new_rem -= 1
+                            index += 1
+                        elif prefix == "-":
+                            old_rem -= 1
+                            index += 1
+                        elif prefix == "+":
+                            new_rem -= 1
+                            index += 1
+                        else:
+                            break
+                    continue
+                if hline.startswith("--- "):
+                    break
+                index += 1
+            continue
         if line.startswith("+++ ") or line.startswith("--- "):
             raw = line[4:].strip().split("\t", 1)[0]
-            if raw == "/dev/null":
-                continue
-            if raw.startswith(("a/", "b/")):
-                raw = raw[2:]
-            if not raw or raw.startswith("/") or ".." in Path(raw).parts:
-                raise PatchValidationError(
-                    f"patch path must be relative and contained: {raw!r}")
-            if (root / raw).is_symlink():
-                raise PatchValidationError(f"patch path is a symlink: {raw!r}")
-            _safe_relative_path(raw, root)
-            if raw not in touched:
-                touched.append(raw)
+            if raw != "/dev/null":
+                if raw.startswith(("a/", "b/")):
+                    raw = raw[2:]
+                if not raw or raw.startswith("/") or ".." in Path(raw).parts:
+                    raise PatchValidationError(
+                        f"patch path must be relative and contained: {raw!r}")
+                _safe_relative_path(raw, root)
+                if raw not in touched:
+                    touched.append(raw)
         elif line.startswith("@@"):
             hunks += 1
+        index += 1
     if not touched or hunks == 0:
         raise PatchValidationError("patch has no file paths or hunks")
     if apply:
@@ -517,9 +601,10 @@ def validate_patch(patch_text: str, workspace: str | Path, *,
 
 
 def _apply_simple_unified_diff(patch_text: str, root: Path) -> None:
-    """Apply only exact-context hunks; refuse drift instead of guessing."""
+    """Apply only exact-context hunks atomically; refuse drift instead of guessing."""
     lines = patch_text.splitlines()
     index = 0
+    staged_writes: list[tuple[Path, str | None]] = []
     while index < len(lines):
         if not lines[index].startswith("--- "):
             index += 1
@@ -533,47 +618,87 @@ def _apply_simple_unified_diff(patch_text: str, root: Path) -> None:
                 old_path = old_path[len(prefix):]
             if new_path.startswith(prefix):
                 new_path = new_path[len(prefix):]
-        target_raw = new_path if new_path != "/dev/null" else old_path
+        is_delete = new_path == "/dev/null"
+        target_raw = old_path if is_delete else new_path
         if target_raw == "/dev/null":
             raise PatchValidationError("cannot delete and create at once")
         target = _safe_relative_path(target_raw, root)
         index += 2
-        hunks: list[list[str]] = []
-        current: list[str] = []
+        hunks: list[tuple[int | None, list[str]]] = []
         while index < len(lines) and not lines[index].startswith("--- "):
-            if lines[index].startswith("@@"):
-                if current:
-                    hunks.append(current)
-                current = []
-            elif lines[index][:1] in {" ", "+", "-"}:
-                current.append(lines[index])
+            if not lines[index].startswith("@@"):
+                index += 1
+                continue
+            hdr = lines[index]
+            old_start: int | None = None
+            old_rem = 1
+            new_rem = 1
+            inner = hdr[2:].split("@@", 1)[0].strip() if "@@" in hdr[2:] else ""
+            for part in inner.split():
+                if part.startswith("-"):
+                    start_s, _, cnt_s = part[1:].partition(",")
+                    old_start = max(0, int(start_s) - 1) if start_s.isdigit() else None
+                    old_rem = int(cnt_s) if cnt_s.isdigit() else 1
+                elif part.startswith("+"):
+                    _, _, cnt_s = part[1:].partition(",")
+                    new_rem = int(cnt_s) if cnt_s.isdigit() else 1
             index += 1
-        if current:
-            hunks.append(current)
+            current: list[str] = []
+            while index < len(lines) and (old_rem > 0 or new_rem > 0):
+                bline = lines[index]
+                ch = bline[:1]
+                if ch == " ":
+                    current.append(bline)
+                    old_rem -= 1
+                    new_rem -= 1
+                    index += 1
+                elif ch == "-":
+                    current.append(bline)
+                    old_rem -= 1
+                    index += 1
+                elif ch == "+":
+                    current.append(bline)
+                    new_rem -= 1
+                    index += 1
+                else:
+                    break
+            if current:
+                hunks.append((old_start, current))
         if not hunks:
             raise PatchValidationError(f"no hunks for {target_raw}")
         source = (target.read_text(encoding="utf-8").splitlines()
                   if target.exists() else [])
         result = list(source)
         offset = 0
-        for hunk in hunks:
+        for hinted_start, hunk in hunks:
             old_lines = [line[1:] for line in hunk if line[:1] in {" ", "-"}]
             new_lines = [line[1:] for line in hunk if line[:1] in {" ", "+"}]
             if not old_lines:
                 result.extend(new_lines)
                 continue
-            try:
-                start = result.index(old_lines[0], max(0, offset))
-            except ValueError as exc:
-                raise PatchValidationError(
-                    f"patch context drift in {target_raw}") from exc
-            if result[start:start + len(old_lines)] != old_lines:
-                raise PatchValidationError(
-                    f"patch context drift in {target_raw}")
+            search_from = max(0, hinted_start + offset) if hinted_start is not None else max(0, offset)
+            start = None
+            if search_from <= len(result) and result[search_from:search_from + len(old_lines)] == old_lines:
+                start = search_from
+            else:
+                try:
+                    start = result.index(old_lines[0], max(0, offset))
+                except ValueError as exc:
+                    raise PatchValidationError(
+                        f"patch context drift in {target_raw}") from exc
+                if result[start:start + len(old_lines)] != old_lines:
+                    raise PatchValidationError(
+                        f"patch context drift in {target_raw}")
             result[start:start + len(old_lines)] = new_lines
-            offset = start + len(new_lines)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("\n".join(result) + "\n", encoding="utf-8")
+            offset += len(new_lines) - len(old_lines)
+        staged_writes.append((target, None if (is_delete and not result) else "\n".join(result) + "\n"))
+    for target, content in staged_writes:
+        if content is None:
+            if target.exists():
+                target.unlink()
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
 
 
 class DisposableWorkspace:
@@ -590,16 +715,7 @@ class DisposableWorkspace:
     def write_text(self, relative: str, content: str) -> Path:
         if not relative or relative.startswith("/"):
             raise PatchValidationError("workspace path must be relative")
-        if ".." in Path(relative).parts:
-            raise PatchValidationError("workspace path cannot traverse")
-        target = (self.root / relative).resolve()
-        try:
-            target.relative_to(self.root)
-        except ValueError as exc:
-            raise PatchValidationError(
-                f"path escapes disposable workspace: {relative!r}") from exc
-        if target.is_symlink():
-            raise PatchValidationError("symlink targets are not writable")
+        target = _safe_relative_path(relative, self.root)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
         return target

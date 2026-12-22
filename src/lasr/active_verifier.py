@@ -10,6 +10,7 @@ reproducer without changing the HTTP method or path.
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -23,6 +24,11 @@ def evaluate_replay(result: dict[str, Any], *,
     """Classify a replay result against the recorded evidence contract."""
     if result.get("error"):
         return False, "error"
+    status = result.get("status")
+    if isinstance(status, int) and status >= 400:
+        # A 403/500 page can echo the quoted text (error copy, WAF page,
+        # stack trace) without reproducing the finding.
+        return False, "error_status"
     actual = str(result.get("evidence_sha256") or "")
     if expected_sha256 and actual and actual == expected_sha256:
         return True, "exact_sha256"
@@ -92,7 +98,7 @@ def _candidate_removals(request: dict[str, Any]) -> list[tuple[str, Any]]:
                     urlencode(remaining), parsed.fragment))
                 candidates.append((f"query:{name}", variant))
     body = request.get("body")
-    if isinstance(body, str) and body.count("&") and "=" in body:
+    if isinstance(body, str) and _is_form_body(request, body):
         pairs = parse_qsl(body, keep_blank_values=True)
         if len(pairs) > 1:
             for index, (name, _value) in enumerate(pairs):
@@ -101,6 +107,25 @@ def _candidate_removals(request: dict[str, Any]) -> list[tuple[str, Any]]:
                 variant["body"] = urlencode(remaining)
                 candidates.append((f"body:{name}", variant))
     return candidates
+
+
+_FORM_PAIR = re.compile(r"^[^=&?\s]+=[^&]*(?:&[^=&?\s]+=[^&]*)*$")
+
+
+def _is_form_body(request: dict[str, Any], body: str) -> bool:
+    """True only for urlencoded form bodies; JSON/XML must stay untouched."""
+    headers = request.get("headers")
+    content_type = ""
+    if isinstance(headers, dict):
+        for key, value in headers.items():
+            if str(key).lower() == "content-type":
+                content_type = str(value).lower()
+                break
+    if content_type:
+        if "application/x-www-form-urlencoded" in content_type:
+            return True
+        return False
+    return bool(_FORM_PAIR.match(body))
 
 
 def removable_fields(request: dict[str, Any]) -> list[str]:
@@ -130,13 +155,17 @@ def minimize_request(tools: Any, request: dict[str, Any], *,
     matched = False
     mode = "not_tried"
     tried_labels: set[str] = set()
-    while max_removals <= 0 or len(removed) < max_removals:
+    # max_removals bounds the number of replay requests, not just the number
+    # of successful removals: a request with many rejected fields must not
+    # fan out into unbounded traffic.
+    while max_removals <= 0 or (len(removed) < max_removals and attempts < max_removals):
         progressed = False
         for label, candidate in _candidate_removals(current):
             if label in tried_labels:
                 continue
             tried_labels.add(label)
-            if max_removals > 0 and len(removed) >= max_removals:
+            if max_removals > 0 and (len(removed) >= max_removals
+                                     or attempts >= max_removals):
                 break
             attempts += 1
             outcome = verify_replay(

@@ -15,6 +15,8 @@ import os
 import time
 import urllib.error
 import urllib.request
+import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,6 +26,7 @@ from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
                             NetworkBlockedError)
 from .redaction import redact_text_for_model
 from .tools_base import ToolExecutorState
+from .url_policy import AmbiguousURLError, parse_strict_url
 
 EXA_SEARCH_URL = "https://api.exa.ai/search"
 FIRECRAWL_SCRAPE_URL = "https://api.firecrawl.dev/v1/scrape"
@@ -99,7 +102,9 @@ class ResearchToolsMixin(ToolExecutorState):
     @staticmethod
     def _write_research_cache(path: Path, result: dict[str, Any]) -> None:
         try:
-            tmp = path.with_suffix(".tmp")
+            # Unique temp name: two workers may cache the same URL at once and
+            # a shared ".tmp" would interleave their payloads.
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
             tmp.write_text(json.dumps(result, sort_keys=True, default=str),
                            encoding="utf-8")
             tmp.replace(path)
@@ -121,6 +126,17 @@ class ResearchToolsMixin(ToolExecutorState):
         handlers: list[Any] = []
         guard = getattr(self, "network_guard", None)
         if guard is not None:
+            parts = urlsplit(url)
+            host = (parts.hostname or "").lower().rstrip(".")
+            try:
+                port = parts.port or (443 if parts.scheme == "https" else 80)
+            except ValueError:
+                port = 80
+            allowed, reason, _addresses = guard.resolve_checked(
+                host, port, scope=None)
+            if not allowed:
+                return {"error": reason, "detail": (
+                    f"network guard blocked destination: {reason}")}
             handlers.append(GuardedHTTPHandler(guard, None))
             handlers.append(GuardedHTTPSHandler(guard, None))
         else:
@@ -173,6 +189,59 @@ class ResearchToolsMixin(ToolExecutorState):
             return {**blocked, "provider": provider}
         return None
 
+    def _research_target_preflight(self, provider: str, url: str, host: str,
+                                   port: int,
+                                   context: dict[str, Any] | None
+                                   ) -> dict[str, Any] | None:
+        never_list = (getattr(self, "never_list", None)
+                      or getattr(getattr(self, "gate", None), "never_list", None))
+        if never_list is not None:
+            violation = never_list.check_host(host)
+            if violation is not None:
+                return {
+                    "error": "never_list_violation",
+                    "tool": f"research_{provider}", "provider": provider,
+                    "host": host, "url": url,
+                    "message": violation.message,
+                }
+        guard = getattr(self, "network_guard", None)
+        if guard is None:
+            return None
+        allowed, reason, _addresses = guard.resolve_checked(
+            host, port, scope=getattr(self, "scope", None))
+        if allowed:
+            return None
+        if (self._research_transport_injected()
+                and reason == "dns_resolution_failed"):
+            return None
+        ctx = context or {}
+        result: dict[str, Any] = {
+            "error": reason, "reason": reason, "host": host, "url": url,
+            "tool": f"research_{provider}", "provider": provider,
+            "message": f"network guard blocked destination: {reason}",
+        }
+        self.store.append("hunt.network_blocked", {
+            "run_id": self.run_id, "tool": f"research_{provider}",
+            **result, "role": ctx.get("role"),
+            "intent_id": ctx.get("intent_id")})
+        return result
+
+    def _research_pause_check(self, host: str) -> dict[str, Any] | None:
+        pacer = self.pacer or getattr(getattr(self, "gate", None), "pacer", None)
+        if pacer is None:
+            return None
+        paused = pacer.paused(host)
+        if paused is None:
+            return None
+        return {
+            "error": "host_paused", "host": host,
+            "retry_after_seconds": paused["retry_after_seconds"],
+            "paused_until": paused["paused_until"],
+            "consecutive_blocks": paused["consecutive_blocks"],
+            "message": (f"host {host} is paused after repeated blocks; "
+                        f"retry in {paused['retry_after_seconds']}s"),
+        }
+
     # -- tools ----------------------------------------------------------------
 
     def _research_search(self, args: dict[str, Any],
@@ -211,13 +280,21 @@ class ResearchToolsMixin(ToolExecutorState):
                          "highlights": {"numSentences": 2}},
         }
         started = time.perf_counter()
-        response = self._research_post_json(
-            EXA_SEARCH_URL, payload, {"x-api-key": api_key}, 30.0)
-        if response.get("error"):
+        pacer = self.pacer or getattr(getattr(self, "gate", None), "pacer", None)
+        slot = pacer.slot("api.exa.ai") if pacer is not None else nullcontext()
+        with slot:
+            response = self._research_post_json(
+                EXA_SEARCH_URL, payload, {"x-api-key": api_key}, 30.0)
+        try:
+            response_status = int(response.get("statusCode") or 0)
+        except (TypeError, ValueError):
+            response_status = 0
+        if response.get("error") or response_status >= 400:
             return {"error": str(response.get("error") or "research_failed"),
                     "tool": "research_search", "provider": "exa",
                     "detail": response.get("detail") or response.get("message")
-                    or response.get("error"), "status": response.get("statusCode")}
+                    or response.get("error"),
+                    "status": response.get("statusCode") or response_status}
         raw_results = response.get("results")
         if not isinstance(raw_results, list):
             raw_results = []
@@ -255,11 +332,18 @@ class ResearchToolsMixin(ToolExecutorState):
                          context: dict[str, Any] | None = None) -> dict[str, Any]:
         context = context or {}
         url = str(args.get("url") or "").strip()
-        parsed = urlsplit(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        try:
+            strict = parse_strict_url(url)
+        except AmbiguousURLError as exc:
             return {"error": "invalid_url", "tool": "research_scrape",
                     "provider": "firecrawl",
-                    "message": "research_scrape needs an absolute http(s) URL"}
+                    "message": f"research_scrape needs a strict http(s) URL: {exc}"}
+        target_host = strict.host
+        try:
+            target_port = strict.port or (
+                443 if strict.scheme == "https" else 80)
+        except ValueError:
+            target_port = 80
         try:
             max_chars = int(args.get("max_chars") or 8000)
         except (TypeError, ValueError):
@@ -270,6 +354,14 @@ class ResearchToolsMixin(ToolExecutorState):
         cached = self._read_research_cache(cache_path)
         if cached is not None:
             return {**cached, "cache_hit": True}
+        target_blocked = self._research_target_preflight(
+            "scrape", url, target_host, target_port, context)
+        if target_blocked is not None:
+            return target_blocked
+        paused = self._research_pause_check(target_host)
+        if paused is not None:
+            return {**paused, "tool": "research_scrape",
+                    "provider": "firecrawl", "url": url}
         api_key = self._research_key("FIRECRAWL_API_KEY")
         if not api_key:
             return {"error": "missing_api_key", "tool": "research_scrape",
@@ -286,9 +378,13 @@ class ResearchToolsMixin(ToolExecutorState):
             "onlyMainContent": bool(args.get("only_main_content", True)),
         }
         started = time.perf_counter()
-        response = self._research_post_json(
-            FIRECRAWL_SCRAPE_URL, payload,
-            {"Authorization": f"Bearer {api_key}"}, 45.0)
+        pacer = self.pacer or getattr(getattr(self, "gate", None), "pacer", None)
+        slot = (pacer.slot(target_host)
+                if pacer is not None else nullcontext())
+        with slot:
+            response = self._research_post_json(
+                FIRECRAWL_SCRAPE_URL, payload,
+                {"Authorization": f"Bearer {api_key}"}, 45.0)
         if response.get("error") and not isinstance(response.get("data"), dict):
             return {"error": str(response.get("error") or "research_failed"),
                     "tool": "research_scrape", "provider": "firecrawl",
@@ -331,5 +427,13 @@ class ResearchToolsMixin(ToolExecutorState):
                               "research_scrape later")
         if not response.get("success", True) and not challenge:
             result["warning"] = "firecrawl reported success=false"
-        self._write_research_cache(cache_path, result)
+        cacheable = (
+            not challenge
+            and response.get("success", True) is not False
+            and status not in {401, 403, 408, 425, 429}
+            and status < 500)
+        if cacheable:
+            self._write_research_cache(cache_path, result)
+        else:
+            result["cacheable"] = False
         return result

@@ -12,6 +12,7 @@ from __future__ import annotations
 import http.cookiejar
 import json
 import os
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -429,7 +430,8 @@ class IdentityJar:
                 "rfc2109": cookie.rfc2109,
             } for cookie in jar]
         self.jar_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.jar_path.with_name(self.jar_path.name + ".tmp")
+        tmp = self.jar_path.with_name(
+            f"{self.jar_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
             os.fchmod(fd, 0o600)

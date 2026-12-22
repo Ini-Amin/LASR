@@ -46,8 +46,10 @@ def _tools(tmp_path, target="http://127.0.0.1:9"):
 
 def _controls(store, *, evidence: bytes = b"admin panel",
               baseline: bytes = b"login page"):
-    digest = store.put_evidence(evidence, "text/plain")
-    negative = store.put_evidence(baseline, "text/plain")
+    digest = store.put_evidence(evidence, "text/plain", run_id="active",
+                                tool="http_request", tool_call_id="c1")
+    negative = store.put_evidence(baseline, "text/plain", run_id="active",
+                                  tool="http_request", tool_call_id="c2")
     return digest, negative
 
 
@@ -154,7 +156,9 @@ def test_active_reviewer_replays_request_and_upholds_on_match(tmp_path):
     lab = _Lab()
     try:
         tools, store = _tools(tmp_path, target=lab.base)
-        baseline = store.put_evidence(b"baseline", "text/plain")
+        baseline = store.put_evidence(b"baseline", "text/plain",
+                                      run_id="active", tool="http_request",
+                                      tool_call_id="c-base")
         response = tools.execute("http_request", {"method": "GET",
                                                   "url": lab.base + "/"},
                                  {"role": "worker", "intent_id": "i1"})
@@ -192,7 +196,9 @@ def test_active_reviewer_replay_mismatch_downgrades_without_llm(tmp_path):
     lab = _Lab()
     try:
         tools, store = _tools(tmp_path, target=lab.base)
-        baseline = store.put_evidence(b"baseline", "text/plain")
+        baseline = store.put_evidence(b"baseline", "text/plain",
+                                      run_id="active", tool="http_request",
+                                      tool_call_id="c-base")
         response = tools.execute("http_request", {"method": "GET",
                                                   "url": lab.base + "/"},
                                  {"role": "worker", "intent_id": "i1"})

@@ -17,6 +17,15 @@ def test_compactor_keeps_provenance_without_expanding_full_source():
     assert "finding-1" in plan.render()
 
 
+def test_compactor_survives_minimum_char_budgets():
+    source = [ContextItem("finding-1", "finding", "finding detail " * 20)]
+    for max_chars in (80, 85, 90, 95):
+        digest = ExtractiveCompactor().compact(
+            source, digest_id=f"digest-{max_chars}", max_chars=max_chars)
+        assert len(digest.content) <= max_chars
+        assert "finding-1" in digest.provenance_refs
+
+
 def test_compactor_refuses_mandatory_context():
     with pytest.raises(ValueError, match="mandatory context"):
         ExtractiveCompactor().compact([ContextItem("scope", "scope", "approved scope", mandatory=True)],

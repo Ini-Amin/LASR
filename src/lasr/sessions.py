@@ -192,16 +192,39 @@ def load_run_state(store: EventStore, run_id: str | None = None) -> dict[str, An
             for index, item in enumerate(held):
                 if item.get("id") == existing_id:
                     upgraded = held.pop(index)
-                    for key in ("description", "evidence", "verification_method",
-                                "verified", "role", "intent_id",
-                                "evidence_sha256", "evidence_quote",
-                                "proof_event_id"):
-                        if key in duplicate:
-                            upgraded[key] = duplicate[key]
+                    for key, value in duplicate.items():
+                        if key not in {"id", "duplicate_of", "run_id"}:
+                            upgraded[key] = value
                     upgraded["status"] = "confirmed"
                     upgraded.pop("held_reason", None)
                     findings.append(upgraded)
                     break
+        elif kind == "finding.reviewed":
+            fid = str(payload.get("finding_id") or "")
+            verdict = str(payload.get("verdict") or "")
+            for index, item in enumerate(list(findings)):
+                if str(item.get("id") or "") != fid:
+                    continue
+                if verdict in {"downgrade_held", "reject"}:
+                    moved = findings.pop(index)
+                    moved["status"] = "held"
+                    reasons = payload.get("reasons") or []
+                    moved["held_reason"] = (
+                        "reviewer: " + ", ".join(str(r) for r in reasons))[:500]
+                    held.append(moved)
+                elif verdict == "uphold":
+                    item["proof_level"] = 4
+                break
+        elif kind == "honeypot.findings_quarantined":
+            intent_id = str(payload.get("intent_id") or "")
+            reason = str(payload.get("reason") or "suspected decoy")
+            for index in range(len(findings) - 1, -1, -1):
+                item = findings[index]
+                if intent_id and str(item.get("intent_id") or "") == intent_id:
+                    moved = findings.pop(index)
+                    moved["status"] = "suspected_decoy"
+                    moved["held_reason"] = reason[:500]
+                    held.append(moved)
         elif kind == "hunt.finding_duplicate":
             duplicates += 1
         elif kind == "hunt.message":

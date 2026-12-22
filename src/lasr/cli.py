@@ -27,6 +27,7 @@ from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
                         resolve_specialist_specs, resolve_worker_specs,
                         check_profile)
 from .redaction import finalize_report_draft
+from .report_export import export_finalized_report
 from .reliability import DiskBudget
 from .replay import replay_context
 from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
@@ -835,27 +836,33 @@ def _cmd_delivery(args: argparse.Namespace) -> None:
         # Drafts stay unredacted for local review and contain verified
         # findings only; finalization is the explicit redaction boundary.
         draft_mode = bool(getattr(args, "draft", False))
+        explicit_finalize = bool(getattr(args, "finalize", False)) and not draft_mode
+        raw_delivery = delivery
         if draft_mode:
             delivery = build_report_draft(delivery)
         else:
             delivery = finalize_report_draft(delivery).content
         if args.out:
             path = Path(args.out)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(prefix=".delivery-", dir=str(path.parent))
-            try:
-                os.fchmod(fd, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(delivery, handle, indent=2)
-                    handle.write("\n")
-                os.replace(tmp_name, path)
-                os.chmod(path, 0o600)
-            except Exception:
+            if explicit_finalize:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                export_finalized_report(path, raw_delivery)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd, tmp_name = tempfile.mkstemp(prefix=".delivery-", dir=str(path.parent))
                 try:
-                    os.unlink(tmp_name)
-                except OSError:
-                    pass
-                raise
+                    os.fchmod(fd, 0o600)
+                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                        json.dump(delivery, handle, indent=2)
+                        handle.write("\n")
+                    os.replace(tmp_name, path)
+                    os.chmod(path, 0o600)
+                except Exception:
+                    try:
+                        os.unlink(tmp_name)
+                    except OSError:
+                        pass
+                    raise
         render_fn = render_report_draft if draft_mode else render_markdown
         if args.json:
             print(json.dumps({"delivery": delivery,
@@ -1184,6 +1191,8 @@ def _add_steer(sub: argparse._SubParsersAction) -> None:
         parser.add_argument("--control-dir",
                             help="operator control queue directory (default <db>.control)")
         parser.add_argument("--by", default="operator")
+        parser.add_argument("--run-id", default="",
+                            help="target one running hunt instead of leaving the command unassigned")
     message = ssub.add_parser("message", help="queue a message for the planner")
     message.add_argument("text")
     common(message)
@@ -1206,6 +1215,8 @@ def _add_steer(sub: argparse._SubParsersAction) -> None:
     pending.add_argument("--db", default="lasr.db", help="SQLite event database path")
     pending.add_argument("--control-dir",
                          help="operator control queue directory (default <db>.control)")
+    pending.add_argument("--run-id", default="",
+                         help="only show steering commands for one hunt")
     pending.add_argument("--json", action="store_true")
 
 def _cmd_steer(args: argparse.Namespace) -> None:
@@ -1213,7 +1224,8 @@ def _cmd_steer(args: argparse.Namespace) -> None:
     command = args.steer_command
     if command == "pending":
         payload = {"approvals": control.approvals.pending(),
-                   "steering": control.steering.pending()}
+                   "steering": control.steering.pending(
+                       run_id=getattr(args, "run_id", "") or None)}
         if args.json:
             print(json.dumps(payload, indent=2))
             return
@@ -1242,7 +1254,9 @@ def _cmd_steer(args: argparse.Namespace) -> None:
         return
     text = getattr(args, "text", "")
     try:
-        record = control.steering.submit(command, text, by=args.by)
+        record = control.steering.submit(
+            command, text, by=args.by,
+            run_id=getattr(args, "run_id", "") or None)
     except ValueError as exc:
         print(f"lasr steer: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc

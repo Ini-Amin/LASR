@@ -111,9 +111,9 @@ def candidate_from_finding(finding: dict[str, Any]) -> dict[str, Any] | None:
     path = _normalize_path(parsed.path or "/")
     query_contains = [f"{k}={v}" for k, v in parse_qsl(parsed.query) if v][:5]
     body_contains = _tokens(_body_text(replay.get("body")))
-    if not body_contains and not query_contains:
-        body_contains = _tokens(str(finding.get("evidence_quote") or ""),
-                                min_len=6, cap=3)
+    # Never derive the request signature from the response quote: that text
+    # never appears in the request, so the pattern would silently stop
+    # matching and every GET finding would be dropped.
     raw_headers = replay.get("headers")
     headers: dict[str, Any] = raw_headers if isinstance(raw_headers, dict) else {}
     header_contains = {
@@ -173,6 +173,10 @@ def _run_findings(events: list[Any], selected: str) -> dict[str, dict[str, Any]]
     for fid, verdict in reviewed.items():
         reviewed_finding = findings.get(fid)
         if reviewed_finding is None:
+            continue
+        # A honeypot quarantine is authoritative: a later reviewer "uphold"
+        # must not resurrect a suspected decoy into a confirmed finding.
+        if reviewed_finding.get("status") == "suspected_decoy":
             continue
         if verdict in {"downgrade_held", "reject"}:
             reviewed_finding["status"] = "held"

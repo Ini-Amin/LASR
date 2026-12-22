@@ -318,7 +318,8 @@ def test_team_prompts_include_program_guidelines(tmp_path):
         goal="g", target="http://127.0.0.1:9999", workspace=tmp_path / "ws",
         mode="team", workers=1, max_rounds=1, program_name="Acme",
         scanner_allowed=False, program_guidelines="Only GET; no fuzzing.")
-    planner = ScriptedProvider(responses=[text_response("done")])
+    planner = ScriptedProvider(responses=[text_response("done"),
+                                          text_response("done")])
     worker = ScriptedProvider(responses=[])
     engine = TeamEngine(planner, worker, store, config)
     summary = engine.run()

@@ -77,8 +77,6 @@ def is_challenge_response(result: dict[str, Any] | None) -> bool:
         if headers.get(key):
             return True
     marker = any(item in body for item in _CHALLENGE_MARKERS)
-    if status_int == 403:
-        return True
     if status_int in _CHALLENGE_STATUSES and (
             marker or "cloudflare" in headers.get("server", "").lower()):
         return True
@@ -167,7 +165,7 @@ class EscalationTracker:
             if cap is not None:
                 count = state.spam_counts.get(tool, 0) + 1
                 state.spam_counts[tool] = count
-                if count > cap + 1:
+                if count > cap:
                     result = {
                         "error": "spam_cap", "tool": tool, "cap": cap,
                         "count": count,
@@ -221,7 +219,8 @@ class EscalationTracker:
                 duplicate or result.get("duplicate_suppressed")
                 or result.get("_deduped")
                 or result.get("error") == "duplicate_action")
-            if is_duplicate and not state.requires_escalation:
+            if (is_duplicate and tool in BLOCK_TRACKED_TOOLS
+                    and not state.requires_escalation):
                 state.requires_escalation = True
                 state.escalation_reason = (
                     f"duplicate response/action on {tool}; switch tactics")

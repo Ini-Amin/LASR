@@ -37,6 +37,7 @@ from . import provider_settings
 from .coverage import analyze_hunt
 from .dashboard_actions import ActionError, DIGEST_RE, DashboardActions
 from .dashboard_view import project_workspace, search_sessions
+from .redaction import finalize_report_draft
 from .provider_settings import SettingsError
 from .providers import ProviderStore
 from .store import EventStore
@@ -229,7 +230,8 @@ class SteeringQueue:
         _ensure_dir(self.processed_dir)
 
     def submit(self, command: str, text: str = "", *, by: str = "operator",
-               metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+               metadata: dict[str, Any] | None = None,
+               run_id: str | None = None) -> dict[str, Any]:
         command = str(command or "").strip().lower()
         if command not in STEER_COMMANDS:
             raise ValueError(f"steer command must be one of {STEER_COMMANDS}")
@@ -240,33 +242,46 @@ class SteeringQueue:
         record = {"id": command_id, "command": command, "text": text,
                   "by": str(by or "operator"), "created_at": time.time(),
                   "metadata": dict(metadata or {})}
+        target_run = str(run_id or "").strip()
+        if target_run:
+            record["run_id"] = target_run
         name = f"{time.time_ns():020d}-{command_id}.json"
         _atomic_write(self.queue_dir / name, record)
         return record
 
-    def pending(self) -> list[dict[str, Any]]:
+    def pending(self, *, run_id: str | None = None) -> list[dict[str, Any]]:
         if not self.queue_dir.is_dir():
             return []
+        target = str(run_id or "").strip()
         items: list[dict[str, Any]] = []
         for path in sorted(self.queue_dir.glob("*.json")):
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            if isinstance(record, dict):
-                items.append(record)
+            if not isinstance(record, dict):
+                continue
+            owner = str(record.get("run_id") or "").strip()
+            if target and owner and owner != target:
+                continue
+            items.append(record)
         return items
 
-    def consume(self) -> list[dict[str, Any]]:
+    def consume(self, *, run_id: str | None = None) -> list[dict[str, Any]]:
         if not self.queue_dir.is_dir():
             return []
         _ensure_dir(self.processed_dir)
+        target = str(run_id or "").strip()
         items: list[dict[str, Any]] = []
         for path in sorted(self.queue_dir.glob("*.json")):
             try:
                 record = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 record = None
+            if target and isinstance(record, dict):
+                owner = str(record.get("run_id") or "").strip()
+                if owner and owner != target:
+                    continue
             try:
                 path.replace(self.processed_dir / path.name)
             except OSError:
@@ -308,9 +323,12 @@ class SteeringController:
 
     def poll(self) -> list[dict[str, Any]]:
         with self._lock:
-            commands = self.control.steering.consume()
+            commands = self.control.steering.consume(run_id=self.run_id)
             applied: list[dict[str, Any]] = []
             for command in commands:
+                owner = str(command.get("run_id") or "").strip()
+                if owner and owner != self.run_id:
+                    continue
                 command_id = str(command.get("id") or "")
                 if command_id and command_id in self._applied_ids:
                     continue
@@ -557,6 +575,15 @@ def _findings_from_events(events: list[Any]) -> list[dict[str, Any]]:
                         "reviewer: " + ", ".join(str(r) for r in reasons))[:500]
                 elif verdict == "uphold":
                     findings[fid]["proof_level"] = 4
+        elif etype == "honeypot.findings_quarantined":
+            intent_id = str(payload.get("intent_id") or "")
+            reason = str(payload.get("reason") or "suspected decoy")
+            for finding in findings.values():
+                if (finding.get("status") == "confirmed"
+                        and intent_id
+                        and finding.get("intent_id") == intent_id):
+                    finding["status"] = "suspected_decoy"
+                    finding["held_reason"] = reason[:500]
     return list(findings.values())
 
 
@@ -691,7 +718,9 @@ def build_snapshot(store: Any, run_id: str | None = None, *,
         if entry.get("event_type") == "gate.approval_decision"
     ][-20:]
     pending_approvals = control.approvals.pending() if control is not None else []
-    pending_steering = control.steering.pending() if control is not None else []
+    pending_steering = (
+        control.steering.pending(run_id=selected) if control is not None else []
+    )
     status = status_override or str(summary_payload.get("status") or "")
     if not status:
         status = "running" if started else ("finished" if summary_payload else "idle")
@@ -981,7 +1010,7 @@ async function decide(requestId, approved) {
 async function steer(command, text) {
   await fetch('/api/steer', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({command: command, text: text || ''})
+    body: JSON.stringify({command: command, text: text || '', run_id: (window.__lasr && window.__lasr.run_id) || ''})
   });
   refresh();
 }
@@ -1144,10 +1173,10 @@ class DashboardServer:
         store = EventStore(self.db_path, evidence_key=self.evidence_key)
         try:
             provenance = store.evidence_provenance(digest)
-            if run_id and not any(
-                    row.get("run_id") == run_id for row in provenance):
+            if not provenance:
                 raise KeyError("Unknown evidence")
-            if not provenance and run_id:
+            if run_id and not any(row.get("run_id") == run_id
+                                  for row in provenance):
                 raise KeyError("Unknown evidence")
             record = store.get_evidence_with_media_type(digest)
             if record is None:
@@ -1467,7 +1496,8 @@ class _Handler(BaseHTTPRequestHandler):
             size = params.get("size", ["5"])[0]
             self._send_json(200, self.dashboard.sessions_page(query, page, size))
         elif path == "/api/state":
-            self._send_json(200, self.dashboard.snapshot())
+            self._send_json(200, finalize_report_draft(
+                self.dashboard.snapshot()).content)
         elif path == "/api/coverage":
             snapshot = self.dashboard.snapshot()
             self._send_json(200, snapshot["coverage"])
@@ -1476,10 +1506,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(200, snapshot["graphs"])
         elif path == "/api/approvals":
             snapshot = self.dashboard.snapshot()
-            self._send_json(200, snapshot["approvals"])
+            self._send_json(200, finalize_report_draft(
+                snapshot["approvals"]).content)
         elif path == "/api/steering":
             snapshot = self.dashboard.snapshot()
-            self._send_json(200, snapshot["steering"])
+            self._send_json(200, finalize_report_draft(
+                snapshot["steering"]).content)
         elif path == "/api/events":
             self._stream_events()
         elif path == "/api/health":
@@ -1498,10 +1530,14 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/steer":
             try:
+                target_run = str(
+                    payload.get("run_id") or self.dashboard.run_id or ""
+                ).strip()
                 record = self.dashboard.control.steering.submit(
                     str(payload.get("command") or ""),
                     str(payload.get("text") or ""),
-                    by=str(payload.get("by") or "operator"))
+                    by=str(payload.get("by") or "operator"),
+                    run_id=target_run or None)
             except ValueError as exc:
                 self._send_json(400, {"error": str(exc)})
                 return
@@ -1586,7 +1622,8 @@ class _Handler(BaseHTTPRequestHandler):
                         payload = {"seq": event.seq,
                                    "event_type": event.event_type,
                                    "created_at": event.created_at,
-                                   "payload": event.payload}
+                                   "payload": finalize_report_draft(
+                                       event.payload).content}
                         self.wfile.write(
                             f"event: ledger\ndata: {json.dumps(payload, default=str)}\n\n".encode("utf-8"))
                     self.wfile.flush()

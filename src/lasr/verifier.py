@@ -4,9 +4,13 @@ import hashlib
 from dataclasses import dataclass
 
 from .store import EventStore
+from .evidence_crypto import EvidenceDecryptionError
 
 
-AGENT_CONTROLLED_TOOLS = frozenset({"execute_code", "read_file", "shell"})
+AGENT_CONTROLLED_TOOLS = frozenset({
+    "execute_code", "read_file", "shell", "write_file", "save_script",
+    "run_script", "",
+})
 
 
 class VerificationError(ValueError):
@@ -37,9 +41,14 @@ class IndependentEvidenceVerifier:
             raise VerificationError("verified status requires proof level 3 or higher")
         if source_revision and current_source_revision and source_revision != current_source_revision:
             raise VerificationError("source revision changed; evidence requires revalidation")
-        if not quotes or any(not isinstance(quote, str) or not quote for quote in quotes):
+        if not quotes or any(not isinstance(quote, str) or not quote.strip() for quote in quotes):
             raise VerificationError("at least one non-empty verbatim quote is required")
-        body = self.store.get_evidence(evidence_sha256)
+        try:
+            body = self.store.get_evidence(evidence_sha256)
+        except EvidenceDecryptionError as exc:
+            raise VerificationError(
+                f"evidence content hash does not match its reference: {exc}"
+            ) from exc
         if body is None:
             raise VerificationError("referenced evidence blob does not exist")
         actual_hash = hashlib.sha256(body).hexdigest()
@@ -50,7 +59,7 @@ class IndependentEvidenceVerifier:
         if missing:
             raise VerificationError("one or more proof quotes do not occur verbatim in the evidence")
         provenance = self.store.evidence_provenance(evidence_sha256)
-        if provenance and all(
+        if not provenance or all(
                 str(row.get("tool") or "") in AGENT_CONTROLLED_TOOLS
                 for row in provenance):
             tools = ", ".join(sorted({

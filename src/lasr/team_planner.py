@@ -583,8 +583,7 @@ class PlannerMixin(TeamEngineState):
                 # Give it exactly one forced retry turn instead of ending the
                 # round empty-handed.
                 if (outcome["added"] == 0 and not outcome["concluded"]
-                        and exploratory_only and not retry_used
-                        and turn < max_planner_turns):
+                        and not retry_used and turn < max_planner_turns):
                     retry_used = True
                     retry_only = True
                     messages.append({
@@ -609,12 +608,10 @@ class PlannerMixin(TeamEngineState):
             elif any(name not in exploratory_tools
                      for name in call_names):
                 exploratory_only = False
-            mutating = False
+            acted = False
             for call in response.tool_calls:
-                if call.name in ("add_intent", "add_hint", "add_note",
-                                 "add_hypothesis", "update_hypothesis",
-                                 "conclude"):
-                    mutating = True
+                if call.name in ("add_intent", "conclude"):
+                    acted = True
                 result = self._planner_tool(call.name, call.arguments, budget,
                                             call_id=call.id)
                 if call.name == "add_intent":
@@ -631,7 +628,7 @@ class PlannerMixin(TeamEngineState):
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
             if outcome["concluded"]:
                 break
-            if mutating:
+            if acted:
                 search_only_turns = 0
             else:
                 search_only_turns += 1

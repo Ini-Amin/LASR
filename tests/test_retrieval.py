@@ -14,6 +14,18 @@ def test_bm25_retrieves_relevant_context():
     assert hits[0][0] == "auth"
 
 
+def test_local_hashing_embedding_does_not_alias_bucket_sign():
+    from lasr.retrieval import LocalHashingEmbeddingBackend, _cosine
+    backend = LocalHashingEmbeddingBackend(dim=256)
+    left, right = backend.embed([
+        "completely unrelated sentence about weather",
+        "database migration rollback procedure",
+    ])
+    assert abs(_cosine(left, right)) < 0.3
+    same = backend.embed(["identical text", "identical text"])
+    assert _cosine(same[0], same[1]) == pytest.approx(1.0)
+
+
 def test_bm25_rejects_duplicate_ids():
     items = [ContextItem("same", "fact", "one"), ContextItem("same", "fact", "two")]
     with pytest.raises(ValueError, match="unique"):

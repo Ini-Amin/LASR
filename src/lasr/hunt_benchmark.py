@@ -311,11 +311,12 @@ class _Lab:
 
         class Handler(BaseHTTPRequestHandler):
             def _send(self, status: int, payload: Any,
-                      headers: dict[str, str] | None = None) -> None:
+                      headers: dict[str, str] | None = None,
+                      content_type: str = "application/json") -> None:
                 body = json.dumps(payload).encode("utf-8") \
                     if not isinstance(payload, bytes) else payload
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", content_type)
                 for key, value in (headers or {}).items():
                     self.send_header(key, value)
                 self.send_header("Content-Length", str(len(body)))
@@ -404,8 +405,13 @@ class _Lab:
                     return
                 if path == "/search":
                     raw = query.get("q", [""])[0]
-                    # Vulnerable: raw reflection without escaping.
-                    self._send(200, {"query": raw, "results": []})
+                    # Vulnerable: raw reflection into an HTML page without
+                    # escaping. Serving JSON here would make a <script>
+                    # reflection a non-issue and inflate the XSS score.
+                    page = (b"<!doctype html><html><body><p>results for "
+                            + raw.encode("utf-8", "replace")
+                            + b"</p></body></html>")
+                    self._send(200, page, content_type="text/html; charset=utf-8")
                     return
                 self._send(200, {"ok": True, "path": path})
 
@@ -455,8 +461,17 @@ def scenario_matches(case_id: str, finding: dict[str, Any],
                 and ("bob" in lower or "idor" in lower
                      or "unauthorized_access" in lower or "session" in lower))
     if case_id == "reflected_xss":
-        return (("/search" in text or "xss" in lower)
-                and "<script>" in lower)
+        if not (("/search" in text or "xss" in lower)
+                and "<script>" in lower):
+            return False
+        # Reflection only counts when the response is an HTML document: a
+        # <script> echoed into application/json is not executable XSS.
+        sha = str(finding.get("evidence_sha256") or "")
+        blob = store.get_evidence(sha) if sha else None
+        if blob is None:
+            return False
+        body = blob.decode("utf-8", errors="replace").lower()
+        return "<html" in body or "<!doctype html" in body
     return False
 
 
@@ -692,7 +707,11 @@ def _summarize(rows: list[dict[str, Any]], *, label: str) -> dict[str, Any]:
     fp = sum(int(row.get("false_positives") or 0) for row in rows)
     fn = sum(int(row.get("false_negatives") or 0) for row in rows)
     precision = tp / (tp + fp) if (tp + fp) else 0.0
-    recall = tp / (tp + fn) if (tp + fn) else 0.0
+    resolved = sum(1 for row in rows
+                   if int(row.get("true_positives") or 0) > 0)
+    # Recall is case-level: one resolved case is one unit. Dividing finding
+    # true positives by case-level false negatives mixed the two units.
+    recall = resolved / cases if cases else 0.0
     f1 = (2 * precision * recall / (precision + recall)
           if (precision + recall) else 0.0)
     proof_levels = [level for row in rows
@@ -703,8 +722,7 @@ def _summarize(rows: list[dict[str, Any]], *, label: str) -> dict[str, Any]:
         "true_positives": tp,
         "false_positives": fp,
         "false_negatives": fn,
-        "resolved": sum(1 for row in rows
-                        if int(row.get("true_positives") or 0) > 0),
+        "resolved": resolved,
         "precision": round(precision, 3),
         "recall": round(recall, 3),
         "f1": round(f1, 3),

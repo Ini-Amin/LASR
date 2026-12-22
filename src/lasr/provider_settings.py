@@ -184,14 +184,22 @@ def _connection_from_payload(name: str, payload: Mapping[str, Any],
     preset = pick("preset")
     api_key_env = pick("api_key_env")
     raw_key = _text(payload.get("api_key")) if "api_key" in payload else ""
+    host_changed = (
+        existing is not None
+        and _url_host(base_url) != _url_host(existing.base_url))
     if payload.get("clear_key") is True:
         api_key = ""
     elif raw_key:
         api_key = raw_key
+    elif host_changed:
+        # Never carry a saved credential over to a different host.
+        api_key = ""
     elif existing is not None:
         api_key = existing.api_key
     else:
         api_key = ""
+    if host_changed and "api_key_env" not in payload:
+        api_key_env = ""
     last_check = existing.last_check if existing is not None else None
     connection = Connection(
         name=name, base_url=base_url, protocol=protocol, api_key=api_key,
@@ -645,6 +653,22 @@ def probe_connection(store: ProviderStore, payload: Mapping[str, Any], *,
             "models": [],
             "last_check_updated": False,
         }
+    if draft.api_key_env and not inherited_saved_env and not key_override:
+        owners = [conn for conn in connections.values()
+                  if conn.api_key_env == draft.api_key_env]
+        if not owners or all(
+                _url_host(owner.base_url) != _url_host(draft.base_url)
+                for owner in owners):
+            # Arbitrary process environment variables are not probe credentials.
+            return {
+                "ok": False,
+                "message": (
+                    f"Environment variable {draft.api_key_env} is not registered "
+                    "for this host. Save the connection first or enter an API "
+                    "key explicitly."),
+                "models": [],
+                "last_check_updated": False,
+            }
     api_key, key_error = _resolve_probe_key(draft, source)
     if key_error is not None:
         result: dict[str, Any] = {"ok": False, "message": key_error,

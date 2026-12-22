@@ -718,7 +718,9 @@ def single_tool_schemas(codemode: bool = True) -> list[dict[str, Any]]:
 UNTRUSTED_TOOLS = {"http_request", "shell", "read_file", "browser", "fetch_source",
                    "oob_poll", "inbox_find_verification", "inbox_triager_updates",
                    "search_trace", "trace_search", "inspect_evidence",
-                   "research_search", "research_scrape"}
+                   "research_search", "research_scrape",
+                   "recon_surface", "auth_diff", "identity_diff",
+                   "http_burst", "run_playbook"}
 """Tools whose results carry target-controlled content: data, not instructions."""
 
 # LASR's own spill/trace artifacts replay prior target text; scanning them as
@@ -746,9 +748,8 @@ def is_local_trace_read(tool: str, args: dict[str, Any] | None = None) -> bool:
     """True when a local filesystem tool replays previously seen target text."""
     args = args or {}
     if tool == "read_file":
-        # read_file is confined to the run workspace, so its output is always
-        # a local artifact that may replay target text scanned earlier.
-        return True
+        raw_path = str(args.get("path") or "")
+        return bool(_LOCAL_ARTIFACT_RE.search(raw_path))
     if tool == "shell":
         command = str(args.get("command") or "")
         if _NETWORK_FETCH_COMMANDS.search(command):

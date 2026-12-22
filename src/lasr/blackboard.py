@@ -305,12 +305,16 @@ class Blackboard:
             return
         try:
             events = self.store.list_events(limit=1_000_000)
-        except Exception:
-            return
+        except Exception as exc:
+            raise BlackboardError(
+                "metadata_validation_failed",
+                f"could not verify observation metadata: {exc}") from exc
         pending: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
         candidates: list[dict[str, Any]] = []
         for event in events:
             payload = event.payload or {}
+            if self.run_id and str(payload.get("run_id") or "") != self.run_id:
+                continue
             if event.event_type == "hunt.tool_call":
                 key = (str(payload.get("tool") or ""),
                        str(payload.get("intent_id") or ""),

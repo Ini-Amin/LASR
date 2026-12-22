@@ -453,6 +453,13 @@ class KnowledgeToolsMixin(ToolExecutorState):
         if not ref:
             return {"error": "evidence_ref_required", "tool": "inspect_evidence",
                     "message": "sha256_or_path is required"}
+        never_list = getattr(self, "never_list", None)
+        if never_list is not None:
+            violation = never_list.check_path(ref, cwd=self.workspace)
+            if violation is not None:
+                return {"error": "never_list_violation",
+                        "tool": "inspect_evidence",
+                        "message": violation.message}
         raw: bytes | None = None
         source = ""
         path_label = ""

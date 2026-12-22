@@ -21,11 +21,12 @@ from .tokenizers import CallableTokenizer, CharacterHeuristicTokenizer
 def _fixture() -> tuple[list[ContextItem], list[ContextItem], set[str]]:
     relevant: list[ContextItem] = []
     for index in range(8):
+        tag = f"u{index}"
         relevant.append(ContextItem(
             item_id=f"relevant-{index}", category="fact",
             content=(
-                f"FACT admin endpoint /admin/{index} uses tls certificate "
-                "rotation and requires audit logging"),
+                f"FACT admin endpoint /admin/{index} tls certificate audit "
+                f"{tag}a {tag}b {tag}c {tag}d {tag}e {tag}f {tag}g {tag}h"),
             relevance=0.9, freshness=0.9, confidence=0.85,
             provenance_refs=(f"event:{index}",)))
     stale: list[ContextItem] = []
@@ -41,10 +42,15 @@ def _fixture() -> tuple[list[ContextItem], list[ContextItem], set[str]]:
         content="MANDATORY scope constraint admin endpoint tls audit",
         relevance=1.0, freshness=1.0, confidence=1.0, mandatory=True,
         provenance_refs=("scope:1",))
-    noise = [ContextItem(
-        item_id=f"noise-{index}", category="note",
-        content=f"misc checklist item {index} unrelated vendor documentation",
-        relevance=0.2, freshness=0.8, confidence=0.5) for index in range(10)]
+    # High-base decoys that fit the full budget without a retriever, forcing
+    # the compile budget to bind and making retrieval scores load-bearing.
+    noise = []
+    for index in range(34):
+        filler = " ".join(f"z{index}x{token}" for token in range(13))
+        noise.append(ContextItem(
+            item_id=f"noise-{index}", category="note",
+            content=f"misc {filler}",
+            relevance=1.0, freshness=1.0, confidence=1.0))
     expected = {item.item_id for item in relevant}
     return [*relevant, *stale, mandatory, *noise], stale, expected
 
@@ -70,6 +76,11 @@ def run_p6_benchmark(*, iterations: int = 50, token_budget: int = 900) -> dict[s
     selected_ids = {item.item_id for item in last_plan.selected}
     stale_ids = {item.item_id for item in stale_items}
     recalled = len(expected & selected_ids) / len(expected)
+    # Empty retrieval scores exercise the same compiler without retriever
+    # signal; a healthy fixture must not still recover every relevant item.
+    baseline_plan = compiler.compile(items, token_budget, {})
+    baseline_ids = {item.item_id for item in baseline_plan.selected}
+    recalled_without = len(expected & baseline_ids) / len(expected)
     buckets = {
         "facts": [{"id": f"f{i}", "text": f"fact {i} admin endpoint tls" + " detail" * 20}
                   for i in range(12)],
@@ -92,6 +103,12 @@ def run_p6_benchmark(*, iterations: int = 50, token_budget: int = 900) -> dict[s
         "relevant_items": len(expected),
         "token_budget": token_budget,
         "retrieval_recall": round(recalled, 4),
+        "no_retrieval_recall": round(recalled_without, 4),
+        "retrieval_ablation": {
+            "with_retrieval_recall": round(recalled, 4),
+            "without_retrieval_recall": round(recalled_without, 4),
+            "delta": round(recalled - recalled_without, 4),
+        },
         "stale_optional_selected": len(selected_ids & stale_ids),
         "mandatory_retained": "constraint-root" in selected_ids,
         "selected_items": len(last_plan.selected),

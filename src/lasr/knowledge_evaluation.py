@@ -202,7 +202,9 @@ def retrieval_metrics(index: Any, cases: Sequence[Mapping[str, Any]],
             _canonical_source(name, aliases) for name in ranked]
         relevant = [name for name in ranked_canonical if name in expected_set]
         hit = bool(relevant)
-        precision = _rate(len(relevant), len(ranked_canonical))
+        # Precision@K is normalized by k, not by how many items the index
+        # happened to return, so a single lucky hit is not scored as 1.0.
+        precision = _rate(len(relevant), k)
         reciprocal = 0.0
         for position, name in enumerate(ranked_canonical, start=1):
             if name in expected_set:
@@ -307,6 +309,13 @@ def citation_metrics(store: Any, run_id: str | None = None) -> dict[str, Any]:
                         "selected": name,
                         "intent_id": str(payload.get("intent_id") or "").strip(),
                     })
+                explicit_expected = _normalize_refs(
+                    payload.get("expected_sources"))
+                intent_id = str(payload.get("intent_id") or "").strip()
+                if explicit_expected and intent_id:
+                    expected_by_intent.setdefault(
+                        intent_id, set()).update(
+                            aliases.get(ref, ref) for ref in explicit_expected)
         elif event_type == "hunt.finding":
             finding_id = str(
                 payload.get("id") or f"__event_{event_index}").strip()
@@ -355,6 +364,11 @@ def citation_metrics(store: Any, run_id: str | None = None) -> dict[str, Any]:
     cited_refs_resolved = 0
     cited_fetched_sources: set[str] = set()
     unsupported = 0
+    # Ground truth for "did the router pick a relevant source" must not come
+    # from the model's own citations: that is circular (the router is graded
+    # against the answer it produced). Use the source the router actually
+    # fetched for the intent, plus any explicit expected_sources supplied by
+    # the caller.
     expected_by_intent: dict[str, set[str]] = {}
 
     for finding_id in finding_order:
@@ -368,9 +382,6 @@ def citation_metrics(store: Any, run_id: str | None = None) -> dict[str, Any]:
             or (not record["status"] and record["verified"] is True))
         if not confirmed:
             unsupported += 1
-        intent_id = record["intent_id"]
-        if intent_id:
-            expected_by_intent.setdefault(intent_id, set()).update(refs)
         for ref in refs:
             cited_refs_total += 1
             canonical = aliases.get(ref)
@@ -379,6 +390,16 @@ def citation_metrics(store: Any, run_id: str | None = None) -> dict[str, Any]:
                 cited_fetched_sources.add(canonical)
 
     route_eval_source = route_events if route_events else router_fetches
+    if not expected_by_intent:
+        # No caller-supplied ground truth: fall back to the source the router
+        # actually fetched for the intent, which at least measures
+        # route/fetch consistency without grading the router against the
+        # model's own citations.
+        for fetch in router_fetches:
+            intent_id = str(fetch.get("intent_id") or "").strip()
+            selected = str(fetch.get("selected") or "").strip()
+            if intent_id and selected:
+                expected_by_intent.setdefault(intent_id, set()).add(selected)
     query_evals = 0
     query_hits = 0
     for route in route_eval_source:

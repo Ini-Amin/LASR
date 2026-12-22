@@ -33,6 +33,8 @@ MAX_EMAIL_BODY_CHARS = 16_000
 MAX_SNIPPET_CHARS = 320
 MAX_WAIT_SECONDS = 60.0
 MAX_MESSAGES_CAP = 100
+# One fetch is bounded so a huge body/attachment cannot exhaust memory.
+MAX_FETCH_BYTES = 1_000_000
 
 _URL_RE = re.compile(r"https?://[^\s<>'\"\)\]]+", re.I)
 _HREF_RE = re.compile(r"""href\s*=\s*["'](https?://[^"']+)["']""", re.I)
@@ -198,6 +200,14 @@ class ParsedEmail:
     html_body: str
 
 
+def _decode_payload(payload: bytes, charset: str | None) -> str:
+    """Decode bytes with a declared charset, tolerating unknown charsets."""
+    try:
+        return payload.decode(charset or "utf-8", errors="replace")
+    except (LookupError, TypeError):
+        return payload.decode("utf-8", errors="replace")
+
+
 def _decode_header_value(raw: Any) -> str:
     if not raw:
         return ""
@@ -206,12 +216,28 @@ def _decode_header_value(raw: Any) -> str:
         out: list[str] = []
         for chunk, charset in parts:
             if isinstance(chunk, bytes):
-                out.append(chunk.decode(charset or "utf-8", errors="replace"))
+                out.append(_decode_payload(chunk, charset))
             else:
                 out.append(str(chunk))
         return "".join(out).strip()
     except Exception:
         return str(raw).strip()
+
+
+def _quote_mailbox(name: str) -> str:
+    """Quote an IMAP mailbox name that contains spaces or specials."""
+    value = str(name or "")
+    if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+        return value
+    if not value or any(char in value for char in ' ()[]{}"\\'):
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return value
+
+
+def _uid_key(uid: str) -> tuple[int, str]:
+    text = str(uid or "")
+    return (int(text), "") if text.isdigit() else (-1, text)
 
 
 def _parse_date(raw: str) -> tuple[str, float]:
@@ -272,8 +298,7 @@ def parse_rfc822_message(raw_bytes: bytes, *, uid: str = "") -> ParsedEmail:
             payload = part.get_payload(decode=True)
             if not isinstance(payload, bytes):
                 continue
-            charset = part.get_content_charset() or "utf-8"
-            decoded = payload.decode(charset, errors="replace")
+            decoded = _decode_payload(payload, part.get_content_charset())
             if ctype == "text/plain":
                 text_parts.append(decoded)
             elif ctype == "text/html":
@@ -281,7 +306,7 @@ def parse_rfc822_message(raw_bytes: bytes, *, uid: str = "") -> ParsedEmail:
     else:
         payload = msg.get_payload(decode=True)
         raw_text = (
-            payload.decode(msg.get_content_charset() or "utf-8", errors="replace")
+            _decode_payload(payload, msg.get_content_charset())
             if isinstance(payload, bytes) else str(msg.get_payload() or "")
         )
         if str(msg.get_content_type() or "").lower() == "text/html":
@@ -485,7 +510,8 @@ class ReadOnlyImapClient:
         conn = self._factory(self.config, self.timeout)
         try:
             conn.login(self.config.username, password)
-            status, _data = conn.select(self.config.folder, readonly=True)
+            status, _data = conn.select(
+                _quote_mailbox(self.config.folder), readonly=True)
             if status != "OK":
                 raise ImapReadError(
                     f"could not select folder {self.config.folder!r} read-only")
@@ -572,7 +598,8 @@ class ReadOnlyImapClient:
             messages: list[ParsedEmail] = []
             for raw_id in reversed(raw_ids):
                 uid = raw_id.decode("ascii", "replace") if isinstance(raw_id, bytes) else str(raw_id)
-                f_status, fetched = conn.fetch(raw_id, "(BODY.PEEK[])")
+                f_status, fetched = conn.fetch(
+                    raw_id, f"(BODY.PEEK[]<0.{MAX_FETCH_BYTES}>)")
                 if f_status != "OK" or not fetched:
                     continue
                 raw_bytes: bytes | None = None
@@ -719,7 +746,7 @@ class ReadOnlyImapClient:
 
         messages = self.fetch_recent(max_messages=max_messages)
         # Process oldest-to-newest so latest thread status reflects chronological order.
-        ordered = sorted(messages, key=lambda m: (m.timestamp, m.uid))
+        ordered = sorted(messages, key=lambda m: (m.timestamp, _uid_key(m.uid)))
         dedup_in_batch: set[str] = set()
         threads: dict[str, dict[str, Any]] = {}
         new_records: list[dict[str, Any]] = []

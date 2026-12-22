@@ -295,8 +295,10 @@ XSS_BASE = {
 def _bound(store, **overrides):
     digest = store.put_evidence(
         b"response body: <script>alert(1)</script> reflected unescaped",
-        "text/html")
-    baseline = store.put_evidence(b"baseline response", "text/html")
+        "text/html", run_id="t", tool="http_request", tool_call_id="c1")
+    baseline = store.put_evidence(b"baseline response", "text/html",
+                                  run_id="t", tool="http_request",
+                                  tool_call_id="c-base")
     return {**XSS_BASE, "evidence_sha256": digest,
             "caller_privilege": "user", "upstream_verified": True,
             "stubbed_components": [], "negative_control_sha256": baseline,

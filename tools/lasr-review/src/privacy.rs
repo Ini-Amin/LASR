@@ -49,19 +49,54 @@ pub(crate) fn sensitive(name: &str) -> bool {
         .iter().any(|suffix| normalized.ends_with(*suffix))
 }
 
+fn token_prefix(lower: &str, prefix: &str, min_tail: usize) -> bool {
+    let bytes = lower.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = lower[from..].find(prefix) {
+        let at = from + rel;
+        let after = at + prefix.len();
+        let boundary = at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+        if boundary {
+            let mut end = after;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'-')
+            {
+                end += 1;
+            }
+            if end - after >= min_tail {
+                return true;
+            }
+        }
+        from = after;
+    }
+    false
+}
+
+fn risky_token(lower: &str) -> bool {
+    ["sk-", "sk_live_", "sk_test_", "sk_prod_"].iter()
+        .any(|prefix| token_prefix(lower, prefix, 4))
+        || ["asia", "akia"].iter().any(|prefix| token_prefix(lower, prefix, 16))
+        || token_prefix(lower, "aiza", 10)
+        || ["xoxb-", "xoxa-", "xoxp-", "xoxr-", "xoxs-", "xoxe-"].iter()
+            .any(|prefix| token_prefix(lower, prefix, 8))
+}
+
 // Mask the entire value, including multi-line continuations. Avoid trying to
 // extract or reconstruct a substring from potentially malformed text.
 fn risky_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    if ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "akia", "sk-",
+    if ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_",
         "private key-----"].iter().any(|m| lower.contains(*m)) {
+        return true;
+    }
+    if risky_token(&lower) {
         return true;
     }
     if text.contains("eyJ") && text.contains(".eyJ") {
         return true;
     }
     for word in lower.split_whitespace() {
-        if matches!(word, "bearer" | "basic") {
+        if word == "bearer" {
             return true;
         }
         if let Some((_, rest)) = word.split_once("://") {

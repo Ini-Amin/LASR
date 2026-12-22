@@ -84,7 +84,8 @@ class WorkerMixin(TeamEngineState):
     def _chat(self, role: str, provider: Any, messages: list[dict[str, Any]],
               tools: list[dict[str, Any]], budget: _SharedBudget,
               intent_id: str | None = None,
-              reserve: Callable[[], None] | None = None) -> Any:
+              reserve: Callable[[], None] | None = None,
+              tolerate_usage_overrun: bool = False) -> Any:
         provider_key = (getattr(provider, "model", "")
                         or getattr(provider, "name", "") or "")
         (reserve or budget.reserve_llm)(provider_key) if reserve is None \
@@ -95,10 +96,16 @@ class WorkerMixin(TeamEngineState):
             budget.stop("budget_cost_usd", str(exc))
             raise _BudgetStop("budget_cost_usd") from exc
         settlement = getattr(provider, "last_settlement", None) or {}
-        budget.record_provider_usage(
-            provider_key,
-            tokens=int(response.input_tokens) + int(response.output_tokens),
-            cost_usd=float(settlement.get("cost_usd") or 0.0))
+        try:
+            budget.record_provider_usage(
+                provider_key,
+                tokens=int(response.input_tokens) + int(response.output_tokens),
+                cost_usd=float(settlement.get("cost_usd") or 0.0))
+        except _BudgetStop:
+            # The settlement turn is already paid for: recording its usage
+            # after a timeout must not throw the response away.
+            if not tolerate_usage_overrun:
+                raise
         with self._stats_lock:
             stats = self._role_stats.setdefault(
                 role, _RoleStats(model=getattr(provider, "model", "")))
@@ -235,7 +242,8 @@ class WorkerMixin(TeamEngineState):
         try:
             response = self._chat(
                 "settlement", self.planner, messages, [], budget,
-                reserve=budget.reserve_settlement)
+                reserve=budget.reserve_settlement,
+                tolerate_usage_overrun=True)
         except _BudgetStop as stop:
             result = settlement_record(
                 attempted=False, status="skipped", reason=stop.reason)

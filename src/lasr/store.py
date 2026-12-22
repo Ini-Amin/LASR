@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import sqlite3
@@ -212,8 +213,10 @@ class EventStore:
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA busy_timeout=10000")
         self._init_schema()
+        self._key_rejected = False
         if self._evidence_key is not None:
             self._master_key = self._load_or_create_master_key()
+            self._verify_or_store_key_canary()
             for candidate in (self.path, Path(str(self.path) + "-wal"),
                               Path(str(self.path) + "-shm")):
                 if candidate.exists():
@@ -221,6 +224,63 @@ class EventStore:
                         candidate.chmod(0o600)
                     except OSError:
                         pass
+
+    def _key_canary(self) -> str:
+        return hmac.new(self._master_key or b"",
+                        b"lasr-store-key-canary-v1",
+                        hashlib.sha256).hexdigest()
+
+    def _verify_or_store_key_canary(self) -> None:
+        """Reject a wrong evidence key before any ciphertext is written.
+
+        Older stores without a canary are verified by decrypting the most
+        recent encrypted row; the canary is then persisted.
+        """
+        expected = self._key_canary()
+        with self._lock:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._db.execute(
+                    "SELECT value FROM store_crypto_meta WHERE key='key_canary'"
+                ).fetchone()
+                if row is not None:
+                    stored = bytes(row["value"]).decode("utf-8", "replace")
+                    if not hmac.compare_digest(stored, expected):
+                        self._key_rejected = True
+                    self._db.commit()
+                    return
+                ev = self._db.execute(
+                    "SELECT * FROM events WHERE payload_encrypted=1 "
+                    "ORDER BY seq DESC LIMIT 1").fetchone()
+                if ev is not None:
+                    try:
+                        self._decode_event_row(ev)
+                    except Exception:
+                        self._db.rollback()
+                        self._key_rejected = True
+                        return
+                blob = self._db.execute(
+                    "SELECT sha256, media_type, content FROM evidence_blobs "
+                    "WHERE encrypted=1 ORDER BY created_at DESC LIMIT 1"
+                ).fetchone()
+                if blob is not None:
+                    try:
+                        decrypt_evidence(
+                            bytes(blob["content"]), self._evidence_key or b"",
+                            aad=evidence_aad(str(blob["sha256"]),
+                                             str(blob["media_type"])))
+                    except Exception:
+                        self._db.rollback()
+                        self._key_rejected = True
+                        return
+                self._db.execute(
+                    "INSERT OR IGNORE INTO store_crypto_meta(key, value) "
+                    "VALUES('key_canary', ?)",
+                    (expected.encode("utf-8"),))
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
 
     def _load_or_create_master_key(self) -> bytes:
         assert self._evidence_key is not None
@@ -282,53 +342,64 @@ class EventStore:
         except MigrationError as exc:
             raise RuntimeError(f"event store migration failed: {exc}") from exc
 
+    def _assert_key_usable(self) -> None:
+        if self._key_rejected:
+            raise EvidenceDecryptionError(
+                "evidence key does not match this encrypted store")
+
+    def _prepare_append_locked(self, event_type: str, payload: dict[str, Any],
+                               idempotency_key: str | None = None) -> EventRecord:
+        """Insert one event while the caller holds the lock and a transaction."""
+        self._assert_key_usable()
+        payload = redact_value(payload)
+        payload_json = _canonical(payload)
+        if idempotency_key is not None:
+            existing = self._db.execute(
+                "SELECT * FROM events WHERE idempotency_key=?", (idempotency_key,)).fetchone()
+            if existing is not None:
+                if existing["event_type"] != event_type:
+                    raise IdempotencyConflict("idempotency key was already used with a different event")
+                existing_payload = self._decode_event_row(existing)
+                if _canonical(existing_payload) != payload_json:
+                    raise IdempotencyConflict("idempotency key was already used with a different event")
+                return EventRecord(int(existing["seq"]), existing["event_id"], existing["event_type"],
+                                   existing["created_at"], existing_payload,
+                                   existing["previous_hash"], existing["event_hash"], existing["idempotency_key"])
+        event_id, created_at = str(uuid.uuid4()), _utc_now()
+        stored_payload = payload_json
+        payload_encrypted = 0
+        if self._evidence_key is not None:
+            stored_payload = encrypt_event_payload(
+                payload_json, self._evidence_key,
+                event_id=event_id, event_type=event_type,
+                created_at=created_at, master_key=self._master_key)
+            payload_encrypted = 1
+        row = self._db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
+        previous_hash = row["event_hash"] if row else GENESIS
+        material = _event_hash_material(previous_hash, event_id, event_type, created_at, stored_payload, idempotency_key)
+        event_hash = hashlib.sha256(material.encode()).hexdigest()
+        cursor = self._db.execute(
+            "INSERT INTO events(event_id,event_type,created_at,payload_json,previous_hash,event_hash,idempotency_key,payload_encrypted) VALUES(?,?,?,?,?,?,?,?)",
+            (event_id, event_type, created_at, stored_payload, previous_hash, event_hash, idempotency_key, payload_encrypted))
+        seq = int(cursor.lastrowid or 0)
+        return EventRecord(seq, event_id, event_type, created_at, payload, previous_hash, event_hash, idempotency_key)
+
     def append(self, event_type: str, payload: dict[str, Any],
                idempotency_key: str | None = None) -> EventRecord:
         if not event_type or not isinstance(payload, dict):
             raise ValueError("event_type and object payload are required")
         if idempotency_key is not None and (not idempotency_key.strip() or len(idempotency_key) > 256):
             raise ValueError("idempotency_key must be non-empty and at most 256 characters")
-        payload = redact_value(payload)
-        payload_json = _canonical(payload)
         with self._lock:
+            self._assert_key_usable()
             self._db.execute("BEGIN IMMEDIATE")
             try:
-                if idempotency_key is not None:
-                    existing = self._db.execute(
-                        "SELECT * FROM events WHERE idempotency_key=?", (idempotency_key,)).fetchone()
-                    if existing is not None:
-                        if existing["event_type"] != event_type:
-                            raise IdempotencyConflict("idempotency key was already used with a different event")
-                        existing_payload = self._decode_event_row(existing)
-                        if _canonical(existing_payload) != payload_json:
-                            raise IdempotencyConflict("idempotency key was already used with a different event")
-                        self._db.commit()
-                        return EventRecord(int(existing["seq"]), existing["event_id"], existing["event_type"],
-                                           existing["created_at"], existing_payload,
-                                           existing["previous_hash"], existing["event_hash"], existing["idempotency_key"])
-                event_id, created_at = str(uuid.uuid4()), _utc_now()
-                stored_payload = payload_json
-                payload_encrypted = 0
-                if self._evidence_key is not None:
-                    stored_payload = encrypt_event_payload(
-                        payload_json, self._evidence_key,
-                        event_id=event_id, event_type=event_type,
-                        created_at=created_at,
-                        master_key=self._master_key)
-                    payload_encrypted = 1
-                row = self._db.execute("SELECT event_hash FROM events ORDER BY seq DESC LIMIT 1").fetchone()
-                previous_hash = row["event_hash"] if row else GENESIS
-                material = _event_hash_material(previous_hash, event_id, event_type, created_at, stored_payload, idempotency_key)
-                event_hash = hashlib.sha256(material.encode()).hexdigest()
-                cursor = self._db.execute(
-                    "INSERT INTO events(event_id,event_type,created_at,payload_json,previous_hash,event_hash,idempotency_key,payload_encrypted) VALUES(?,?,?,?,?,?,?,?)",
-                    (event_id, event_type, created_at, stored_payload, previous_hash, event_hash, idempotency_key, payload_encrypted))
-                seq = int(cursor.lastrowid or 0)
+                record = self._prepare_append_locked(event_type, payload, idempotency_key)
                 self._db.commit()
             except Exception:
                 self._db.rollback()
                 raise
-        return EventRecord(seq, event_id, event_type, created_at, payload, previous_hash, event_hash, idempotency_key)
+        return record
 
     def list_events(self, after_seq: int = 0, limit: int = 1000) -> list[EventRecord]:
         if after_seq < 0 or limit < 1:
@@ -424,12 +495,14 @@ class EventStore:
         provenance = {"run_id": str(run_id or ""), "tool": str(tool or ""),
                       "tool_call_id": str(tool_call_id or "")}
         with self._lock:  # parallel workers share one connection
+            self._assert_key_usable()
             encrypted = self._evidence_key is not None
             stored = (encrypt_evidence(
                 content, self._evidence_key,
                 aad=evidence_aad(digest, media_type))
                 if encrypted and self._evidence_key is not None else content)
-            with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            try:
                 cursor = self._db.execute(
                     "INSERT OR IGNORE INTO evidence_blobs(sha256,media_type,byte_length,content,created_at,encrypted) VALUES(?,?,?,?,?,?)",
                     (digest, media_type, len(content), sqlite3.Binary(stored),
@@ -438,9 +511,15 @@ class EventStore:
                     "INSERT INTO evidence_provenance(sha256,run_id,tool,tool_call_id,created_at) VALUES(?,?,?,?,?)",
                     (digest, provenance["run_id"], provenance["tool"],
                      provenance["tool_call_id"], _utc_now()))
-            if cursor.rowcount:
-                self.append("evidence.stored", {"sha256": digest, "media_type": media_type,
-                                                "byte_length": len(content), **provenance})
+                if cursor.rowcount:
+                    self._prepare_append_locked(
+                        "evidence.stored",
+                        {"sha256": digest, "media_type": media_type,
+                         "byte_length": len(content), **provenance})
+                self._db.commit()
+            except Exception:
+                self._db.rollback()
+                raise
         return digest
 
     def evidence_provenance(self, digest: str) -> list[dict[str, str]]:
@@ -466,9 +545,12 @@ class EventStore:
                 raise EvidenceDecryptionError(
                     "encrypted evidence requires LASR_EVIDENCE_KEY or "
                     "an EventStore evidence_key")
+            self._assert_key_usable()
             content = decrypt_evidence(
                 content, self._evidence_key,
                 aad=evidence_aad(digest, media_type))
+        elif hashlib.sha256(content).hexdigest() != digest:
+            raise EvidenceDecryptionError("evidence blob digest mismatch")
         return content, media_type
 
     def get_evidence(self, digest: str) -> bytes | None:

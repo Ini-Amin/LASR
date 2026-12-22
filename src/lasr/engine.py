@@ -793,6 +793,8 @@ class HuntEngine:
             target=config.target, enabled=config.ttda_enabled,
             policy_path=config.ttda_policy_path,
             target_id=config.ttda_target_id or None,
+            scope=self.scope,
+            host_registry=self.tools.gate.host_registry,
             degrade=self.degrade)
         if hasattr(self.tools, "ttda_guard"):
             if getattr(self.tools, "ttda_guard", None) is None:

@@ -158,35 +158,64 @@ class BudgetLedger:
             raise ValueError("model is required")
         if metadata is not None and not isinstance(metadata, dict):
             raise ValueError("usage metadata must be an object")
-        reservation = self.store._db.execute(
-            "SELECT * FROM budget_reservations WHERE reservation_id=?", (reservation_id,)).fetchone()
-        if reservation is None:
-            raise ReservationError("unknown budget reservation")
-        if reservation["status"] == "settled":
-            row = self.store._db.execute(
-                "SELECT * FROM usage_ledger WHERE event_id=(SELECT event_id FROM events WHERE idempotency_key=?)",
-                (f"usage-reservation:{reservation_id}",)).fetchone()
-            return dict(row) if row else {}
-        if reservation["status"] not in {"reserved", "expired"}:
-            raise ReservationError(f"reservation is {reservation['status']}, not settleable")
-        payload = {
-            "objective_id": reservation["objective_id"],
-            "provider": reservation["provider"],
-            "model": model,
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-            "cached_input_tokens": cached_input_tokens,
-            "cost_usd": float(cost_usd),
-            "metadata": metadata or {},
-            "reservation_id": reservation_id,
-        }
-        event = self.store.append("usage.recorded", payload, idempotency_key=f"usage-reservation:{reservation_id}")
-        self.project_pending()
-        with self.store._db:
+        self.store._assert_key_usable()
+        self.store._db.execute("BEGIN IMMEDIATE")
+        try:
+            reservation = self.store._db.execute(
+                "SELECT * FROM budget_reservations WHERE reservation_id=?", (reservation_id,)).fetchone()
+            if reservation is None:
+                raise ReservationError("unknown budget reservation")
+            if reservation["status"] == "settled":
+                row = self.store._db.execute(
+                    "SELECT * FROM usage_ledger WHERE event_id=(SELECT event_id FROM events WHERE idempotency_key=?)",
+                    (f"usage-reservation:{reservation_id}",)).fetchone()
+                self.store._db.commit()
+                return dict(row) if row else {}
+            if reservation["status"] not in {"reserved", "expired"}:
+                raise ReservationError(f"reservation is {reservation['status']}, not settleable")
+            self._project_usage_locked()
+            for scope_type, scope_id in (("objective", reservation["objective_id"]),
+                                         ("provider", reservation["provider"])):
+                budget = self.store._db.execute(
+                    "SELECT * FROM usage_budgets WHERE scope_type=? AND scope_id=?",
+                    (scope_type, scope_id)).fetchone()
+                if budget is None:
+                    continue
+                cost, input_used, output_used = self._scope_totals(scope_type, scope_id)
+                if reservation["status"] == "reserved":
+                    cost = max(0.0, cost - float(reservation["estimated_cost_usd"]))
+                    input_used = max(0, input_used - int(reservation["estimated_input_tokens"]))
+                    output_used = max(0, output_used - int(reservation["estimated_output_tokens"]))
+                if budget["max_cost_usd"] is not None and cost + cost_usd > budget["max_cost_usd"] + 1e-12:
+                    raise BudgetExceeded(f"{scope_type} {scope_id} cost budget exceeded")
+                if budget["max_input_tokens"] is not None and input_used + input_tokens > budget["max_input_tokens"]:
+                    raise BudgetExceeded(f"{scope_type} {scope_id} input-token budget exceeded")
+                if budget["max_output_tokens"] is not None and output_used + output_tokens > budget["max_output_tokens"]:
+                    raise BudgetExceeded(f"{scope_type} {scope_id} output-token budget exceeded")
+            payload = {
+                "objective_id": reservation["objective_id"],
+                "provider": reservation["provider"],
+                "model": model,
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cached_input_tokens": cached_input_tokens,
+                "cost_usd": float(cost_usd),
+                "metadata": metadata or {},
+                "reservation_id": reservation_id,
+            }
+            event = self.store._prepare_append_locked(
+                "usage.recorded", payload,
+                idempotency_key=f"usage-reservation:{reservation_id}")
+            self._project_usage_locked()
             self.store._db.execute(
                 "UPDATE budget_reservations SET status='settled' WHERE reservation_id=? AND status IN ('reserved','expired')",
                 (reservation_id,))
-        row = self.store._db.execute("SELECT * FROM usage_ledger WHERE event_id=?", (event.event_id,)).fetchone()
+            self.store._db.commit()
+        except Exception:
+            self.store._db.rollback()
+            raise
+        row = self.store._db.execute(
+            "SELECT * FROM usage_ledger WHERE event_id=?", (event.event_id,)).fetchone()
         return dict(row) if row else {}
 
     def _record_impl(self, objective_id: str, provider: str, model: str, *, input_tokens: int,

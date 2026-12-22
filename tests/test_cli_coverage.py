@@ -128,8 +128,10 @@ def _seed_delivery_db(tmp_path):
                          scope=HuntScope.build(TARGET))
     store.append("hunt.started", {"run_id": "r1", "goal": "cli goal",
                                   "target": TARGET, "scope": ["127.0.0.1:9"]})
-    digest = store.put_evidence(b"hello world", "text/plain")
-    store.put_evidence(b"baseline", "text/plain")
+    digest = store.put_evidence(b"hello world", "text/plain", run_id="r1",
+                                tool="http_request", tool_call_id="c1")
+    store.put_evidence(b"baseline", "text/plain", run_id="r1",
+                       tool="http_request", tool_call_id="c-base")
     result = tools.execute("record_finding", {
         "title": "Confirmed issue", "severity": "high", "verified": True,
         "evidence": "hello", "verification_method": "replayed request",

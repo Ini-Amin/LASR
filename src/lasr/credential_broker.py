@@ -938,7 +938,10 @@ class CredentialBroker:
             )
             if var_ref.search(command):
                 continue
-            if any(exe in cred.tools for exe in executables):
+            # A credential is injected only when every executable in the
+            # command pipeline is permitted for that credential. Otherwise a
+            # chained command such as `curl ...; sh -c ...` inherits secrets.
+            if executables and all(exe in cred.tools for exe in executables):
                 value = cred.resolve_value(source)
                 if value:
                     injected[cred.env_var] = value

@@ -221,6 +221,63 @@ def test_heuristic_and_dataflow_taint_adapters_are_isolated():
     assert adapter.analyze(b"def broken(:\n", "python") == ()
 
 
+def test_dataflow_taint_rejects_loop_literals_sinks_and_kills_labels():
+    adapter = PythonDataFlowAdapter()
+
+    # A constant iterable does not taint the loop variable.
+    loop_literal = adapter.analyze(
+        b"def run(cursor):\n"
+        b"    for tbl in ('users', 'orders'):\n"
+        b"        cursor.execute('select * from ' + tbl)\n",
+        "python", path="db.py")
+    assert loop_literal == ()
+
+    # Prose inside a string argument is not a sink; the callable is.
+    prose = adapter.analyze(
+        b"def log(user_input):\n"
+        b"    user_input = request.args.get('q')\n"
+        b"    logger.info('avoid eval(x)', user_input)\n",
+        "python", path="app.py")
+    assert prose == ()
+
+    # Clean reassignment kills the taint label.
+    killed = adapter.analyze(
+        b"def handler():\n"
+        b"    user = request.args.get('q')\n"
+        b"    user = 'safe'\n"
+        b"    return eval(user)\n",
+        "python", path="app.py")
+    assert killed == ()
+
+    # A quoted source pattern does not taint the variable.
+    quoted = adapter.analyze(
+        b"def handler():\n"
+        b"    safe = 'request.args'\n"
+        b"    return eval(safe)\n",
+        "python", path="app.py")
+    assert quoted == ()
+
+    # Subscript assignment taints the container, never the index variable.
+    subscript = adapter.analyze(
+        b"def handler():\n"
+        b"    idx = 0\n"
+        b"    data = {}\n"
+        b"    data[idx] = request.args.get('q')\n"
+        b"    return eval(idx)\n",
+        "python", path="app.py")
+    assert subscript == ()
+
+    # Walrus assignments propagate taint inside an expression.
+    walrus = adapter.analyze(
+        b"def handler():\n"
+        b"    if (user := request.args.get('q')):\n"
+        b"        return eval(user)\n",
+        "python", path="app.py")
+    assert len(walrus) == 1
+    assert walrus[0]["sink"] == "eval"
+    assert walrus[0]["tainted_variables"] == ["user"]
+
+
 def test_offline_benchmark_reports_stale_mandatory_size_latency_and_recall():
     result = run_benchmark(token_budget=350)
     assert result["cases"] == 3

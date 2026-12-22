@@ -43,6 +43,7 @@ DEFAULT_NEVER_PATHS: tuple[str, ...] = (
     "~/.bash_history", "~/.zsh_history",
     "/etc/shadow", "/etc/gshadow", "/etc/sudoers", "/etc/sudoers.d/**",
     "**/.env", "**/.env.*",
+    "**/identity_jars.json", "**/browser-profile", "**/browser-profile/**",
 )
 DEFAULT_NEVER_COMMANDS: tuple[str, ...] = (
     r"(?:^|[;&|]\s*)rm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:/|~)(?:\s|$|\*)",
@@ -504,7 +505,7 @@ def docker_argv(workspace: str | Path, inner_argv: Sequence[str], *,
     for key, value in sorted((env or {}).items()):
         name = str(key).strip()
         if name:
-            args += ["-e", f"{name}={value}"]
+            args += ["-e", name]
     args += [
         "-v", f"{workspace}:{workspace}:rw,z",
         "-w", workdir,

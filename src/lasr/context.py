@@ -119,7 +119,12 @@ class ContextCompiler:
                     retrieved = min(1.0, max(0.0, float(retrieval_scores.get(candidate.item_id, 0.0))))
                     base = 0.55 * base + 0.45 * retrieved
                 redundancy = max((_similarity(candidate, chosen) for chosen in selected), default=0.0)
-                score = (self.diversity_lambda * base - (1.0 - self.diversity_lambda) * redundancy) / max(1, cost)
+                mmr = (self.diversity_lambda * base
+                       - (1.0 - self.diversity_lambda) * redundancy)
+                # Only discount cost when the score is positive. Dividing a
+                # negative score by cost pushes it toward zero, which made the
+                # most redundant expensive item look best.
+                score = mmr / max(1, cost) if mmr > 0 else mmr
                 if score > best_score:
                     best, best_score = candidate, score
             if best is None:

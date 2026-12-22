@@ -79,6 +79,8 @@ def _normalize_path(raw_path: str) -> str:
     decoded = unquote(raw_path or "/").replace("\\", "/")
     if not decoded.startswith("/"):
         decoded = "/" + decoded
+    while "//" in decoded:
+        decoded = decoded.replace("//", "/")
     normalized = posixpath.normpath(decoded)
     if not normalized.startswith("/"):
         normalized = "/" + normalized
@@ -86,12 +88,19 @@ def _normalize_path(raw_path: str) -> str:
 
 
 def _path_variants(raw_path: str) -> tuple[str, ...]:
-    raw = (raw_path or "/").replace("\\", "/")
-    once = unquote(raw).replace("\\", "/")
-    twice = unquote(once).replace("\\", "/")
+    cur = (raw_path or "/").replace("\\", "/")
+    forms = [cur]
+    for _ in range(4):
+        nxt = unquote(cur).replace("\\", "/")
+        if nxt == cur:
+            break
+        forms.append(nxt)
+        cur = nxt
     variants: set[str] = set()
-    for form in (raw, once, twice):
+    for form in forms:
         candidate = form if form.startswith("/") else "/" + form
+        while "//" in candidate:
+            candidate = candidate.replace("//", "/")
         normalized = posixpath.normpath(candidate)
         if not normalized.startswith("/"):
             normalized = "/" + normalized
@@ -114,9 +123,10 @@ class RoE:
     def __init__(self, data: dict[str, Any]):
         if not isinstance(data, dict):
             raise RoEError("RoE contract must be a JSON object")
-        if data.get("schema_version") != ROE_SCHEMA_VERSION:
+        raw_schema = data.get("schema_version")
+        if type(raw_schema) is not int or raw_schema != ROE_SCHEMA_VERSION:
             raise RoEError(
-                f"unsupported RoE schema_version: {data.get('schema_version')!r}")
+                f"unsupported RoE schema_version: {raw_schema!r}")
         for field in _REQUIRED_FIELDS:
             if field not in data:
                 raise RoEError(f"missing required RoE field: {field}")

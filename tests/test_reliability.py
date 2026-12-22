@@ -188,6 +188,7 @@ def test_disk_budget_status_cleanup_and_spill_gate(tmp_path):
         os.utime(item, (100 + index, 100 + index))
     temp = spill / ".spill-left"
     temp.write_bytes(b"temp")
+    os.utime(temp, (0, 0))
     stale = ws / "old.tmp"
     stale.write_bytes(b"old")
     os.utime(stale, (0, 0))
@@ -195,8 +196,13 @@ def test_disk_budget_status_cleanup_and_spill_gate(tmp_path):
     budget = DiskBudget(ws, max_spill_files=1, stale_tmp_seconds=1)
     status = budget.status()
     assert status.spill_files == 4 and status.workspace_bytes > 0
+    # A spill file another worker is still writing must survive cleanup.
+    active = spill / ".spill-active"
+    active.write_bytes(b"writing")
     removed = budget.cleanup()
     assert removed["files"] == 4
+    assert active.exists()
+    active.unlink()
     assert sorted(p.name for p in spill.iterdir()) == ["s2.json"]
     assert not stale.exists()
 

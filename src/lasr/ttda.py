@@ -87,6 +87,18 @@ TOOL_CAPABILITY_CLASSES = {
     "research_scrape": "passive_observation",
     "knowledge_retrieve": "local_analysis",
     "abstain": "local_analysis",
+    "recon_surface": "target_http",
+    "list_playbooks": "local_analysis",
+    "run_playbook": "active_probe",
+    "attack_chain": "active_probe",
+    "credential_status": "local_analysis",
+    "inbox_alias": "passive_observation",
+    "inbox_find_verification": "passive_observation",
+    "inbox_triager_updates": "passive_observation",
+    "inspect_evidence": "local_analysis",
+    "save_script": "local_analysis",
+    "run_script": "local_analysis",
+    "list_scripts": "local_analysis",
 }
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -890,9 +902,6 @@ def _detect_signals(observations: list[TargetObservation], *, pack: FingerprintP
                     policy_config: dict[str, Any], as_of: str) -> list[DeceptionSignal]:
     signals: list[DeceptionSignal] = []
     for obs in observations:
-        if obs.content.get("has_prompt_injection") is True:
-            # Quarantined content is not honeypot evidence.
-            continue
         fresh = _freshness(obs.observed_at, as_of, policy_config)
         degraded, integrity_kind = _quality_flags(obs.content)
         if integrity_kind in {"truncated", "malformed", "stale", "invalid"}:
@@ -1317,12 +1326,12 @@ class TTDAEngine:
     def _stale_triggered(self, previous: TrustAssessment | None,
                          observations: list[TargetObservation],
                          current_revisions: dict[str, str] | None) -> bool:
-        if previous is None or not current_revisions:
+        current = {str(k): str(v) for k, v in (current_revisions or {}).items()}
+        if not current:
             return False
-        previous_map = previous.observation_revisions or self._observation_revisions(
-            [obs for obs in observations])
-        for key, value in current_revisions.items():
-            if key in previous_map and str(previous_map[key]) != str(value):
+        for obs in observations:
+            expected = current.get(obs.observation_id)
+            if expected is not None and str(obs.source_revision) != expected:
                 return True
         return False
 
@@ -1817,6 +1826,11 @@ class TTDAGuard:
                 return False, (f"stale assessment: capability class '{capability}' "
                                f"was not authorized by {decision.action}")
             return True, "stale_assessment_offline_only"
+        if (assessment.state == "confirmed_deception"
+                or decision.action == "pause") \
+                and tool_name in {"execute_code", "write_file"}:
+            return False, (f"pause: tool {tool_name} is blocked while the "
+                           "assessment is paused (confirmed_deception)")
         if capability not in decision.allowed_capability_classes:
             return False, (f"{decision.action}: capability class '{capability}' "
                            f"is not allowed for tool {tool_name}")

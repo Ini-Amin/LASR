@@ -54,6 +54,7 @@ class ShellToolsMixin(ToolExecutorState):
         # binary holding the stdout pipe then blocks communicate forever
         # (Sec-ACE heapie deadlock, 16 Dec 2026). Kill the whole group.
         if self.sandbox_info.get("os_sandbox"):
+            spawn_env = env
             if self.sandbox_info.get("backend") == "docker":
                 docker_env: dict[str, str] = {
                     "LASR_RUN_ID": self.run_id,
@@ -72,10 +73,11 @@ class ShellToolsMixin(ToolExecutorState):
                     network="host",
                     env=docker_env,
                     memory_bytes=limits.memory_bytes)
+                spawn_env = {**env, **docker_env}
             else:
                 argv = _tool_runtime.bwrap_argv(self.workspace, ["/bin/sh", "-c", command])
             proc = subprocess.Popen(
-                argv, shell=False, cwd=self.workspace, env=env,
+                argv, shell=False, cwd=self.workspace, env=spawn_env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, start_new_session=True)
         else:
@@ -171,6 +173,21 @@ class ShellToolsMixin(ToolExecutorState):
                         "holder": exc.owner, "expires_at": exc.expires_at,
                         "message": f"resource {relative} is leased by {exc.owner}"}
         try:
+            if lease is not None:
+                # Fencing check right before the write: the lease may have
+                # expired or been re-acquired while this worker was preparing.
+                try:
+                    self.lease_manager.assert_held(relative, lease["token"])
+                except LeaseConflict as exc:
+                    self.store.append("hunt.lease_conflict", {
+                        "run_id": self.run_id, "resource": relative,
+                        "owner": owner, "holder": exc.owner,
+                        "expires_at": exc.expires_at,
+                        "phase": "pre_write"})
+                    return {"error": "lease_conflict", "resource": relative,
+                            "holder": exc.owner,
+                            "expires_at": exc.expires_at,
+                            "message": f"lease lost before write: {exc.owner}"}
             if self.disposable_workspace is not None:
                 self.disposable_workspace.write_text(relative, content)
             else:

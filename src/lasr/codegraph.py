@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import posixpath
 import re
@@ -371,27 +372,99 @@ def _clause_names(clause: str
             names.append(default.group(1))
     return tuple(names), alias, aliases
 
+def _strip_block_comments(lines: list[str]) -> list[str]:
+    """Blank C-style block comments while preserving line numbering."""
+    output: list[str] = []
+    in_block = False
+    for line in lines:
+        pieces: list[str] = []
+        index = 0
+        while index < len(line):
+            if in_block:
+                end = line.find("*/", index)
+                if end == -1:
+                    pieces.append(" " * (len(line) - index))
+                    index = len(line)
+                else:
+                    pieces.append(" " * (end + 2 - index))
+                    index = end + 2
+                    in_block = False
+                continue
+            start = line.find("/*", index)
+            if start == -1:
+                pieces.append(line[index:])
+                break
+            pieces.append(line[index:start])
+            end = line.find("*/", start + 2)
+            if end == -1:
+                pieces.append(" " * (len(line) - start))
+                index = len(line)
+                in_block = True
+            else:
+                pieces.append(" " * (end + 2 - start))
+                index = end + 2
+        output.append("".join(pieces))
+    return output
+
+
+def _statement_complete(text: str) -> bool:
+    """True when quotes and brackets balance (so no continuation is needed)."""
+    depth = 0
+    quote: str | None = None
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            if char == "\\":
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+        elif char in "'\"`":
+            quote = char
+        elif char in "{[(":
+            depth += 1
+        elif char in "}])":
+            depth -= 1
+        index += 1
+    return quote is None and depth <= 0
+
+
 def _line_imports_javascript(lines: list[str]) -> list[ParsedImport]:
     imports: list[ParsedImport] = []
     from_re = re.compile(
-        r"^(\s*)import\s+(?!\()(.+?)\s+from\s+['\"]([^'\"]+)['\"]")
+        r"^(\s*)import\s+(?!\()(.+?)\s+from\s+['\"]([^'\"]+)['\"]",
+        re.S)
     side_effect_re = re.compile(r"^(\s*)import\s+['\"]([^'\"]+)['\"]")
     reexport_re = re.compile(
-        r"^(\s*)export\s+(.+?)\s+from\s+['\"]([^'\"]+)['\"]")
+        r"^(\s*)export\s+(.+?)\s+from\s+['\"]([^'\"]+)['\"]", re.S)
     require_re = re.compile(
         r"^\s*(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*)?"
-        r"require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)")
-    dynamic_re = re.compile(r"import\s*\(\s*['\"]([^'\"]+)['\"]\s*\)")
-    for number, line in enumerate(lines, 1):
+        r"require\s*\(\s*['\"]([^'\"]+)['\"]\s*\)", re.S)
+    dynamic_re = re.compile(r"import\s*\(\s*['\"]([^'\"]+)['\"]\s*\)", re.S)
+    index = 0
+    while index < len(lines):
+        start = index + 1
+        line = lines[index]
         stripped = line.strip()
-        if not stripped or stripped.startswith(("//", "/*", "*")):
+        index += 1
+        if not stripped or stripped.startswith(("//", "*")):
             continue
+        if re.match(r"^\s*(?:import|export)\b", line) or "require" in line \
+                or "import(" in line:
+            # Join multi-line clauses (``import {\n a,\n b,\n} from 'x'``).
+            joined = 0
+            while not _statement_complete(line) and index < len(lines) \
+                    and joined < 40:
+                line += " " + lines[index].strip()
+                index += 1
+                joined += 1
         match = from_re.match(line)
         if match:
             indent, clause, module = match.groups()
             names, alias, aliases = _clause_names(clause)
             imports.append(ParsedImport(
-                module=module, names=names, alias=alias, line=number,
+                module=module, names=names, alias=alias, line=start,
                 column=len(indent) + 1, kind="import", name_aliases=aliases))
             continue
         match = reexport_re.match(line)
@@ -399,7 +472,7 @@ def _line_imports_javascript(lines: list[str]) -> list[ParsedImport]:
             indent, clause, module = match.groups()
             names, alias, aliases = _clause_names(clause)
             imports.append(ParsedImport(
-                module=module, names=names, alias=alias, line=number,
+                module=module, names=names, alias=alias, line=start,
                 column=len(indent) + 1, kind="reexport",
                 name_aliases=aliases))
             continue
@@ -407,20 +480,20 @@ def _line_imports_javascript(lines: list[str]) -> list[ParsedImport]:
         if match:
             indent, module = match.groups()
             imports.append(ParsedImport(
-                module=module, line=number, column=len(indent) + 1,
+                module=module, line=start, column=len(indent) + 1,
                 kind="import"))
             continue
         match = require_re.search(line)
         if match:
             alias, module = match.groups()
             imports.append(ParsedImport(
-                module=module, alias=alias, line=number,
+                module=module, alias=alias, line=start,
                 column=match.start() + 1, kind="require"))
             continue
         match = dynamic_re.search(line)
         if match:
             imports.append(ParsedImport(
-                module=match.group(1), line=number, column=match.start() + 1,
+                module=match.group(1), line=start, column=match.start() + 1,
                 kind="import"))
     return imports
 
@@ -453,21 +526,31 @@ def _line_imports_go(lines: list[str]) -> list[ParsedImport]:
                 module=module, alias=alias if alias != "." else None,
                 line=number, column=len(indent) + 1, kind="import"))
             continue
-        if re.match(r"^\s*import\s*\($", line):
+        if re.match(r"^\s*import\s*\(\s*(?://.*)?$", line):
             in_block = True
     return imports
 
 
 def _line_imports_rust(lines: list[str]) -> list[ParsedImport]:
     imports: list[ParsedImport] = []
-    use_re = re.compile(r"^(\s*)(?:pub\s+)?use\s+([^;]+);")
-    for number, line in enumerate(lines, 1):
+    use_re = re.compile(r"^(\s*)(?:pub\s+)?use\s+([^;]+);", re.S)
+    index = 0
+    while index < len(lines):
+        start = index + 1
+        line = lines[index]
         stripped = line.strip()
+        index += 1
         if not stripped or stripped.startswith("//"):
             continue
+        if re.match(r"^\s*(?:pub\s+)?use\b", line):
+            # ``use foo::{\n a,\n b,\n};`` spans several physical lines.
+            while ";" not in line and index < len(lines):
+                line += " " + lines[index].strip()
+                index += 1
         match = use_re.match(line)
         if not match:
             continue
+        number = start
         indent, body = match.groups()
         body = body.strip()
         alias: str | None = None
@@ -499,15 +582,25 @@ def _line_imports_rust(lines: list[str]) -> list[ParsedImport]:
 def _line_imports_java(lines: list[str]) -> list[ParsedImport]:
     imports: list[ParsedImport] = []
     pattern = re.compile(
-        r"^(\s*)import\s+(?:static\s+)?([\w.]+(?:\.\*)?)\s*;")
-    for number, line in enumerate(lines, 1):
+        r"^(\s*)import\s+(?:static\s+)?([\w.\s]+?(?:\.\*)?)\s*;", re.S)
+    index = 0
+    while index < len(lines):
+        start = index + 1
+        line = lines[index]
         stripped = line.strip()
-        if not stripped or stripped.startswith(("//", "/*", "*")):
+        index += 1
+        if not stripped or stripped.startswith(("//", "*")):
             continue
+        if re.match(r"^\s*import\b", line):
+            while ";" not in line and index < len(lines):
+                line += " " + lines[index].strip()
+                index += 1
         match = pattern.match(line)
         if not match:
             continue
+        number = start
         indent, module = match.groups()
+        module = "".join(module.split())
         names = ("*",) if module.endswith(".*") else (module.split(".")[-1],)
         imports.append(ParsedImport(
             module=module, names=names, line=number,
@@ -551,6 +644,8 @@ def extract_imports(source: bytes, language: str = "python") -> tuple[ParsedImpo
     """Extract import statements lexically; resolution is a separate graph step."""
     text = source.decode("utf-8", errors="replace")
     lines = text.splitlines()
+    if language in {"javascript", "typescript", "go", "rust", "java", "c", "cpp"}:
+        lines = _strip_block_comments(lines)
     if language == "python":
         result = _line_imports_python(lines)
     elif language in {"javascript", "typescript"}:
@@ -650,7 +745,7 @@ class TreeSitterMultiParser:
             except ImportError as exc:
                 raise RuntimeError(
                     f"install {LANGUAGE_MODULES[language]} to index {language} files") from exc
-        language_object = Language(module.language())
+        language_object = Language(self._language_capability(module, language))
         try:
             parser = Parser(language_object)
         except TypeError:
@@ -658,6 +753,33 @@ class TreeSitterMultiParser:
             parser.language = language_object
         self._parsers[language] = parser
         return parser
+
+    @staticmethod
+    def _language_capability(module: Any, language: str) -> Any:
+        """Return a tree-sitter ``Language`` across package API variants.
+
+        ``tree_sitter_typescript`` exposes ``language_typescript()`` and
+        ``language_tsx()`` instead of a generic ``language()``; older packages
+        expose ``language()`` or a pre-built ``language`` attribute.
+        """
+        factory = getattr(module, "language", None)
+        if callable(factory):
+            try:
+                return factory()
+            except TypeError:
+                pass
+        candidates = [f"language_{language}"]
+        if language == "typescript":
+            candidates.append("language_tsx")
+        for attribute in candidates:
+            candidate = getattr(module, attribute, None)
+            if callable(candidate):
+                return candidate()
+        if factory is not None and not callable(factory):
+            return factory
+        raise RuntimeError(
+            f"{LANGUAGE_MODULES.get(language, language)} exposes no language "
+            f"capability for {language}")
 
     def supports(self, language: str) -> bool:
         try:
@@ -701,6 +823,21 @@ class TreeSitterMultiParser:
         return None
 
     def _call_name(self, source: bytes, node: Any) -> str | None:
+        # JS/TS ``new Foo()`` and Java ``new Foo()`` keep the constructor form.
+        if node.type == "new_expression":
+            constructor = node.child_by_field_name("constructor")
+            if constructor is not None:
+                return "new " + self._text(source, constructor).strip()
+        if node.type == "object_creation_expression":
+            type_node = node.child_by_field_name("type")
+            if type_node is not None:
+                return "new " + self._text(source, type_node).strip()
+        # Java method_invocation carries receiver and name as separate fields.
+        receiver = node.child_by_field_name("object")
+        name_node = node.child_by_field_name("name")
+        if receiver is not None and name_node is not None:
+            return (f"{self._text(source, receiver).strip()}."
+                    f"{self._text(source, name_node).strip()}")
         for field_name in ("function", "name", "method"):
             child = node.child_by_field_name(field_name)
             if child is not None:
@@ -1094,9 +1231,18 @@ class _SemanticResolver:
             return None
         return self._resolve_attr_path(base["record"], parts[1:])
 
-    def _resolve_global_bare(self, name: str) -> dict[str, Any]:
+    def _symbol_language(self, item: dict[str, Any]) -> str:
+        record = self.by_path.get(str(item.get("path") or ""))
+        return str(record.get("language") or "") if record else ""
+
+    def _resolve_global_bare(self, name: str, language: str = ""
+                             ) -> dict[str, Any]:
+        # A bare name must never resolve into a symbol from another language:
+        # Python ``run()`` and Go ``run()`` are unrelated definitions.
         qualified = [item for table in self.symbols.values()
-                     for key, item in table.items() if key == name]
+                     for key, item in table.items() if key == name
+                     and (not language
+                          or self._symbol_language(item) == language)]
         if len(qualified) == 1:
             return {"status": "resolved", "resolution": "qualified_unique",
                     "target": qualified[0], "candidates": []}
@@ -1105,7 +1251,8 @@ class _SemanticResolver:
                     "target": None, "candidates": [
                         item["node_id"] for item in qualified[:8]],
                     "reason": "multiple_qualified_candidates"}
-        short = self.short_names.get(name, [])
+        short = [item for item in self.short_names.get(name, [])
+                 if not language or self._symbol_language(item) == language]
         distinct = {item["node_id"]: item for item in short}
         if len(distinct) == 1:
             item = next(iter(distinct.values()))
@@ -1176,9 +1323,12 @@ class _SemanticResolver:
                 return {"status": "resolved",
                         "resolution": "imported_module_symbol",
                         "target": found, "candidates": []}
+        language = str(record.get("language") or "")
         qualified = [item for table in self.symbols.values()
                      for key, item in table.items()
-                     if key == ".".join(parts)]
+                     if key == ".".join(parts)
+                     and (not language
+                          or self._symbol_language(item) == language)]
         if len(qualified) == 1:
             return {"status": "resolved", "resolution": "qualified_unique",
                     "target": qualified[0], "candidates": []}
@@ -1248,7 +1398,7 @@ class _SemanticResolver:
                 return {"status": "unresolved", "resolution": "unresolved",
                         "target": None, "candidates": [],
                         "reason": "module_not_callable"}
-            return self._resolve_global_bare(parts[0])
+            return self._resolve_global_bare(parts[0], record["language"])
         return self._resolve_dotted(record, parts)
 
 
@@ -1271,6 +1421,14 @@ def graph_context_items(graph: CodeGraphProjection, seed_node_ids: list[str] | t
     for row in rows:
         adjacency.setdefault(row["source_id"], set()).add(row["target_id"])
         adjacency.setdefault(row["target_id"], set()).add(row["source_id"])
+    # Authoritative revision is the current file node, so a symbol left behind
+    # by an older index still reports as stale against the live file.
+    file_revisions: dict[tuple[str, str], str] = {}
+    for file_node in graph.list_nodes("file"):
+        file_attrs = file_node.attributes
+        file_revisions[(str(file_attrs.get("repository_root") or ""),
+                        str(file_attrs.get("path") or ""))] = \
+            file_node.source_revision
     items: list[ContextItem] = []
     for distance, node_id in ordered:
         node = graph.get_node(node_id)
@@ -1299,7 +1457,9 @@ def graph_context_items(graph: CodeGraphProjection, seed_node_ids: list[str] | t
             relevance=round(1.0 / (1.0 + distance), 4),
             confidence=0.8 if distance == 0 else 0.6,
             source_revision=node.source_revision,
-            current_revision=node.source_revision,
+            current_revision=file_revisions.get(
+                (str(attrs.get("repository_root") or ""),
+                 str(location or "")), node.source_revision),
             depends_on=depends,
             provenance_refs=tuple(refs),
         ))
@@ -1581,6 +1741,15 @@ class CodeGraphIndexer:
                     dependent_nodes.add(node.node_id)
         return sorted(dependent_files), sorted(dependent_nodes)
 
+    def _delete_edges(self, sql: str, params: tuple[Any, ...]) -> None:
+        """Delete projected edges under the store lock, never raw unlocked SQL."""
+        store = self.graph.store
+        lock = getattr(store, "_lock", None)
+        guard = lock if lock is not None else contextlib.nullcontext()
+        with guard:
+            with store._db:
+                store._db.execute(sql, params)
+
     def _resolve_repository(self, root: Path) -> None:
         repo_root = str(root)
         repo_key = self._repo_key(root)
@@ -1598,12 +1767,11 @@ class CodeGraphIndexer:
             "imports_metadata": list(
                 node.attributes.get("imports_metadata", []) or []),
         } for node in module_nodes]
-        with self.graph.store._db:
-            self.graph.store._db.execute(
-                "DELETE FROM graph_edges WHERE graph_kind=? AND relation='imports' "
-                "AND (source_id LIKE ? OR source_id LIKE ?)",
-                (self.graph.graph_kind, f"code:module:{repo_key}:%",
-                 f"code:file:{repo_key}:%"))
+        self._delete_edges(
+            "DELETE FROM graph_edges WHERE graph_kind=? AND relation='imports' "
+            "AND (source_id LIKE ? OR source_id LIKE ?)",
+            (self.graph.graph_kind, f"code:module:{repo_key}:%",
+             f"code:file:{repo_key}:%"))
         for node in module_nodes:
             attrs = node.attributes
             path = str(attrs.get("path", ""))
@@ -1639,11 +1807,10 @@ class CodeGraphIndexer:
                 self.graph.upsert_node(
                     node.node_id, "module", node.label, new_attrs,
                     source_revision=node.source_revision)
-        with self.graph.store._db:
-            self.graph.store._db.execute(
-                "DELETE FROM graph_edges WHERE graph_kind=? AND relation='resolves_to' "
-                "AND source_id LIKE ?",
-                (self.graph.graph_kind, f"code:call:{repo_key}:%"))
+        self._delete_edges(
+            "DELETE FROM graph_edges WHERE graph_kind=? AND relation='resolves_to' "
+            "AND source_id LIKE ?",
+            (self.graph.graph_kind, f"code:call:{repo_key}:%"))
         symbol_records = [
             {"node_id": node.node_id,
              "path": str(node.attributes.get("path", "")),

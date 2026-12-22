@@ -50,16 +50,15 @@ def _groups(raw):
     for name, row in _obj(raw).items():
         if not isinstance(row, dict):
             continue
+        cost = _number(row.get("cost_usd"))
+        if row.get("priced") is False and not cost:
+            cost = None
         groups.append(
             {
                 "name": _label(name),
                 "calls": _count(row.get("calls", row.get("llm_calls"))),
                 **_counts(row, "input_tokens", "output_tokens"),
-                "cost_usd": (
-                    _number(row.get("cost_usd"))
-                    if row.get("priced") is not False
-                    else None
-                ),
+                "cost_usd": cost,
             }
         )
     groups.sort(key=lambda r: r["calls"] or 0, reverse=True)
@@ -83,7 +82,14 @@ def _aggregate_calls(calls):
         _count(c.get("cached_input_tokens")) is not None for c in rows)
     costs = [_number(c.get("cost_usd")) for c in rows]
     known_costs = [value for value in costs if value is not None]
-    all_cost = bool(known_costs)
+    unpriced_calls = sum(
+        1 for c, cost in zip(rows, costs)
+        if cost is None or c.get("priced") is False
+    )
+    all_cost = all(
+        cost is not None and c.get("priced") is not False
+        for c, cost in zip(rows, costs)
+    )
     agg = {
         "_rows": len(rows),
         "input_tokens": (
@@ -97,35 +103,60 @@ def _aggregate_calls(calls):
             if all_cached else None),
         "cost_usd": _number(sum(known_costs)) if all_cost else None,
         "estimated": any(c.get("usage_estimated") is True for c in rows),
+        "unpriced_calls": unpriced_calls,
         "by_role": None,
         "by_model": None,
     }
     if any(c.get("role") for c in rows):
         by_role = {}
-        for c in rows:
+        for c, cost in zip(rows, costs):
             name = str(c.get("role") or "unknown")
             row = by_role.setdefault(name, {"calls": 0, "input_tokens": 0,
-                                            "output_tokens": 0, "cost_usd": 0.0})
+                                            "output_tokens": 0, "cost_usd": 0.0,
+                                            "priced": True})
             row["calls"] += 1
             if _count(c.get("input_tokens")) is not None:
                 row["input_tokens"] += _count(c.get("input_tokens"))
             if _count(c.get("output_tokens")) is not None:
                 row["output_tokens"] += _count(c.get("output_tokens"))
-            if _number(c.get("cost_usd")) is not None:
-                row["cost_usd"] += _number(c.get("cost_usd"))
+            if cost is not None and c.get("priced") is not False:
+                row["cost_usd"] += cost
+            else:
+                row["priced"] = False
         agg["by_role"] = by_role
     if any(c.get("model") for c in rows):
         by_model = {}
-        for c in rows:
+        for c, cost in zip(rows, costs):
             name = str(c.get("model") or "unknown")
-            row = by_model.setdefault(name, {"calls": 0, "cost_usd": 0.0})
+            row = by_model.setdefault(name, {"calls": 0, "cost_usd": 0.0,
+                                             "priced": True})
             row["calls"] += 1
-            if _number(c.get("cost_usd")) is not None:
-                row["cost_usd"] += _number(c.get("cost_usd"))
-            if c.get("priced") is False:
+            if cost is not None and c.get("priced") is not False:
+                row["cost_usd"] += cost
+            else:
                 row["priced"] = False
         agg["by_model"] = by_model
     return agg
+
+
+def _merge_group_views(primary, fallback):
+    merged = {item["name"]: dict(item) for item in fallback.get("items", [])}
+    for item in primary.get("items", []):
+        name = item["name"]
+        existing = merged.get(name)
+        if existing is None:
+            merged[name] = dict(item)
+            continue
+        combined = dict(existing)
+        for field in ("calls", "input_tokens", "output_tokens"):
+            if item.get(field) is not None:
+                combined[field] = item[field]
+        if item.get("cost_usd") is not None:
+            combined["cost_usd"] = item["cost_usd"]
+        merged[name] = combined
+    items = sorted(merged.values(), key=lambda r: r.get("calls") or 0,
+                   reverse=True)
+    return {"items": items[:GROUP_LIMIT], "total": len(merged)}
 
 
 def _usage(summary, calls):
@@ -152,6 +183,12 @@ def _usage(summary, calls):
             usage[key] = _count(sum(c[key] for c in calls))
     agg = _aggregate_calls(calls)
     if agg is not None:
+        if agg.get("unpriced_calls") is not None:
+            current = _count(usage.get("unpriced_calls"))
+            usage["unpriced_calls"] = (
+                agg["unpriced_calls"] if current is None
+                else max(current, agg["unpriced_calls"])
+            )
         if not summary:
             if agg["input_tokens"] is not None:
                 usage["input_tokens"] = agg["input_tokens"]
@@ -162,12 +199,15 @@ def _usage(summary, calls):
             if agg["cost_usd"] is not None:
                 usage["cost_usd"] = agg["cost_usd"]
             if agg["by_role"] is not None:
-                usage["roles"] = _groups(agg["by_role"])
+                usage["roles"] = _merge_group_views(
+                    _groups(agg["by_role"]), usage["roles"])
             if agg["by_model"] is not None:
-                usage["models"] = _groups(agg["by_model"])
+                usage["models"] = _merge_group_views(
+                    _groups(agg["by_model"]), usage["models"])
         else:
             # A summary only describes the current process/phase. When call
-            # events carry token data, aggregate the whole run across resume.
+            # events carry token data, aggregate the whole run across resume,
+            # keeping known summary role/model costs when calls lack pricing.
             usage["calls"] = agg.get("_rows") or usage["calls"]
             if agg["input_tokens"] is not None:
                 usage["input_tokens"] = agg["input_tokens"]
@@ -178,9 +218,11 @@ def _usage(summary, calls):
             if agg["cost_usd"] is not None:
                 usage["cost_usd"] = agg["cost_usd"]
             if agg["by_role"] is not None:
-                usage["roles"] = _groups(agg["by_role"])
+                usage["roles"] = _merge_group_views(
+                    _groups(agg["by_role"]), usage["roles"])
             if agg["by_model"] is not None:
-                usage["models"] = _groups(agg["by_model"])
+                usage["models"] = _merge_group_views(
+                    _groups(agg["by_model"]), usage["models"])
     return usage
 
 

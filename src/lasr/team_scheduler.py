@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sqlite3
 import threading
 import traceback
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -592,7 +594,8 @@ class SchedulerMixin(TeamEngineState):
                 "degraded": bool(self.degrade.events),
             }
             self.status_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.status_path.with_suffix(".tmp")
+            tmp = self.status_path.with_name(
+                f"{self.status_path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
             tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
             tmp.replace(self.status_path)
         except Exception:

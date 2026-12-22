@@ -357,9 +357,14 @@ class WafResilience:
         blocking = any(name in WAF_BLOCKING_SIGNALS for name in names)
         detected = any(name in WAF_DETECTED_SIGNALS for name in names)
         vendor = _vendor_from_signals(signals)
-        incoming = parse_cookie_items(headers or {}, vendor=vendor)
-        if vendor and not incoming:
-            incoming = parse_cookie_items(headers or {}, vendor="")
+        set_cookie_headers = {
+            str(key): value for key, value in (headers or {}).items()
+            if str(key).lower() == "set-cookie"
+        } if isinstance(headers, dict) else {}
+        incoming = parse_cookie_items(
+            set_cookie_headers, vendor=vendor) if set_cookie_headers else []
+        if vendor and not incoming and set_cookie_headers:
+            incoming = parse_cookie_items(set_cookie_headers, vendor="")
         old_state = ""
         old_action = ""
         with self._lock:
@@ -375,8 +380,15 @@ class WafResilience:
                     break
             if confidence:
                 state.confidence = confidence
-            # A fresh clearance cookie in this response proves clearance.
-            if incoming:
+            # A fresh clearance cookie proves clearance only on a
+            # successful (non-error) response.
+            status_ok = False
+            if status is not None:
+                try:
+                    status_ok = 200 <= int(status) < 400
+                except (TypeError, ValueError):
+                    status_ok = False
+            if incoming and status_ok:
                 self._set_clearance_locked(
                     state, incoming, vendor=state.vendor, now=current,
                     source="http_response", emit=True)
