@@ -3,9 +3,49 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from typing import Any, Mapping
 
 _SECRET_ENV = re.compile(r"(_KEY|_TOKEN|_SECRET|_PASSWORD|_PASSWD|_CREDENTIAL)S?$", re.I)
+_RUNTIME_LOCK = threading.RLock()
+# Maps secret value -> {logical_name: refcount} so concurrent runs can register
+# and unregister broker/vault secrets without leaking values across runs.
+_RUNTIME_SECRETS: dict[str, dict[str, int]] = {}
+
+
+def register_runtime_secrets(secrets: Mapping[str, str]) -> dict[str, str]:
+    """Register secret values for global masking/redaction during an active run."""
+    registered: dict[str, str] = {}
+    with _RUNTIME_LOCK:
+        for name, raw in secrets.items():
+            value = str(raw or "")
+            if len(value) < 6:
+                continue
+            label = str(name or "vault_secret")
+            bucket = _RUNTIME_SECRETS.setdefault(value, {})
+            bucket[label] = bucket.get(label, 0) + 1
+            registered[label] = value
+    return registered
+
+
+def unregister_runtime_secrets(secrets: Mapping[str, str]) -> None:
+    """Release previously registered runtime secret values."""
+    with _RUNTIME_LOCK:
+        for name, raw in secrets.items():
+            value = str(raw or "")
+            if not value:
+                continue
+            label = str(name or "vault_secret")
+            bucket = _RUNTIME_SECRETS.get(value)
+            if not bucket:
+                continue
+            count = bucket.get(label, 0)
+            if count <= 1:
+                bucket.pop(label, None)
+            else:
+                bucket[label] = count - 1
+            if not bucket:
+                _RUNTIME_SECRETS.pop(value, None)
 
 
 def secret_values(env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -13,6 +53,13 @@ def secret_values(env: Mapping[str, str] | None = None) -> dict[str, str]:
     values: dict[str, str] = {}
     for key, value in source.items():
         if len(value) >= 8 and (key == "LASR_LLM_API_KEY" or _SECRET_ENV.search(key)):
+            values[key] = value
+    with _RUNTIME_LOCK:
+        for index, (value, labels) in enumerate(_RUNTIME_SECRETS.items()):
+            if not labels:
+                continue
+            name = sorted(labels)[0]
+            key = name if name not in values else f"{name}#{index}"
             values[key] = value
     return values
 

@@ -1,8 +1,6 @@
 """Planner prompts, schemas, and planner turn/tool implementation."""
 from __future__ import annotations
 
-from __future__ import annotations
-
 import json
 import uuid
 from typing import Any
@@ -488,7 +486,7 @@ class PlannerMixin(TeamEngineState):
             {"role": "system", "content": self.planner_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
                 scope=", ".join(self.scope.allowed_hosts), max_rounds=config.max_rounds,
-                program_block=self.guidelines.prompt_block(),
+                program_block=self._program_prompt_block(),
                 skill_catalog=self.skills.prompt_catalog(),
                 specialist_catalog=self.specialists.prompt_catalog(),
                 pack_catalog=default_prompt_block())

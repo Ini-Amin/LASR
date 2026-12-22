@@ -33,6 +33,9 @@ from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
                      search_trace)
 from .store import EventStore
 from .team import TeamEngine
+from .vault_cli import (add_imap_parser, add_vault_parser,
+                        apply_program_defaults_to_hunt_args, cmd_imap,
+                        cmd_vault)
 
 
 def _add_hunt(sub: argparse._SubParsersAction) -> None:
@@ -276,6 +279,22 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--proxy-file", default=None,
                       help="JSON or line-based proxy pool config file "
                            "(default LASR_PROXY_FILE)")
+    hunt.add_argument("--program", default="",
+                      help="load reusable bug bounty program profile from vault "
+                           "(target, scope, headers, credentials, mailbox, pacing)")
+    hunt.add_argument("--vault", dest="vault_path", default=None,
+                      help="out-of-repo mode-600 vault path (default ~/.config/lasr/vault.json)")
+    hunt.add_argument("--header", dest="headers", action="append", default=[],
+                      help="extra mandatory program header 'Name: Value' (repeatable)")
+    hunt.add_argument("--secret-header", dest="secret_headers", action="append",
+                      default=[],
+                      help="extra secret program header 'Name: Value' (masked in logs/reports)")
+    hunt.add_argument("--creds", default="",
+                      help="comma-separated opt-in vault credential names for this hunt")
+    hunt.add_argument("--mailbox", default="",
+                      help="named read-only IMAP mailbox from vault")
+    hunt.add_argument("--auto-recon", action="store_true",
+                      help="run deterministic baseline surface recon bootstrap before planner round 1")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -1459,6 +1478,9 @@ def main() -> None:
     venrich.add_argument("--epss", help="EPSS scores CSV file")
     venrich.add_argument("--json", action="store_true", help="emit JSON")
 
+    add_vault_parser(sub)
+    add_imap_parser(sub)
+
     args = parser.parse_args()
     if args.command == "demo":
         run_demo(args.db, args.token_budget)
@@ -1750,6 +1772,10 @@ def main() -> None:
         _cmd_dashboard(args)
     elif args.command == "steer":
         _cmd_steer(args)
+    elif args.command == "vault":
+        cmd_vault(args)
+    elif args.command == "imap":
+        cmd_imap(args)
     elif args.command == "lab":
         from .local_lab import serve_lab
         serve_lab(args.host, args.port)
@@ -1774,12 +1800,22 @@ def main() -> None:
                     args.identify = state["identify"]
             if args.mode is None:
                 args.mode = "team"
+            extra_headers, secret_header_names = apply_program_defaults_to_hunt_args(args)
+            cred_names = [item.strip() for item in str(getattr(args, "creds", "") or "").split(",")
+                          if item.strip()]
             if not args.goal:
                 raise ValueError("--goal is required unless --resume is given")
             reviewer_enabled = resolve_reviewer_enabled(args)
             config = HuntConfig(
                 goal=args.goal, target=args.target, scope=args.scope,
                 identify=args.identify, max_steps=args.max_steps,
+                extra_headers=extra_headers,
+                secret_header_names=secret_header_names,
+                vault_path=getattr(args, "vault_path", None),
+                program_slug=str(getattr(args, "program", "") or ""),
+                credential_names=cred_names,
+                mailbox_name=str(getattr(args, "mailbox", "") or ""),
+                auto_recon=bool(getattr(args, "auto_recon", False)),
                 max_llm_calls=args.max_llm_calls, max_tool_calls=args.max_tool_calls,
                 timeout_seconds=args.timeout, workspace=args.workspace,
                 mode=args.mode, workers=args.workers, max_rounds=args.max_rounds,

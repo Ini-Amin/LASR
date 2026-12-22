@@ -1,8 +1,6 @@
 """Intent model, budgets, shared summary, and scheduler/orchestration loop."""
 from __future__ import annotations
 
-from __future__ import annotations
-
 import json
 import math
 import sqlite3
@@ -18,6 +16,8 @@ from .coverage import analyze_hunt
 from .defensive import build_defensive_pack
 from .delivery import finalize_delivery
 from .engine import (manifest_warning_messages, safe_manifest_config)
+from .hunt_flow import (HuntStageTracker, run_draft_report_stage,
+                        run_recon_stage, run_verify_stage)
 from .llm import LLMError
 from .reliability import (CircuitOpenError, settlement_record)
 from .task_runtime import (BudgetLimits, ScopedBudgetBook, ScopedBudgetExceeded,
@@ -59,10 +59,12 @@ class TeamEngineState:
     _on_provider_event: Any
     _on_traffic_alert: Any
     _opplan_runtime: Any
+    _owns_broker: Any
     _planner_round: Any
     _planner_seen_ids: Any
     _planner_tool: Any
     _prepare_code_graph: Any
+    _program_prompt_block: Any
     _progress_count: Any
     _provider_health: Any
     _record_aux_call: Any
@@ -99,14 +101,17 @@ class TeamEngineState:
     capabilities: Any
     config: Any
     control: Any
+    credential_broker: Any
     degrade: Any
     disk: Any
+    extra_headers: Any
     extra_planner_tool_handler: Any
     extra_planner_tools: Any
     guidelines: Any
     hypotheses: Any
     identify: Any
     identities: Any
+    imap_client: Any
     intents: Any
     ledger: Any
     loop_guards: Any
@@ -362,6 +367,8 @@ class TeamSummary:
     resumed_from: str = ""
     manifest: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    pipeline: dict[str, Any] = field(default_factory=dict)
+    draft_report: dict[str, Any] = field(default_factory=dict)
 
     @property
     def budget_stop_reason(self) -> str:
@@ -401,6 +408,8 @@ class TeamSummary:
             "reviewer": self.reviewer,
             "delivery": self.delivery,
             "delivery_completeness": self.delivery_completeness,
+            "pipeline": self.pipeline,
+            "draft_report": self.draft_report,
             "cost_usd": self.cost_usd,
             "usd": self.usd,
             "disk": self.disk,
@@ -473,6 +482,16 @@ def _bounded_json(payload: dict[str, Any], cap: int) -> str:
 
 
 class SchedulerMixin(TeamEngineState):
+    def _program_prompt_block(self) -> str:
+        base = self.guidelines.prompt_block()
+        broker = getattr(self, "credential_broker", None)
+        if broker is None:
+            return base
+        broker_block = broker.prompt_block()
+        if not broker_block:
+            return base
+        return f"{base}\n\n{broker_block}" if base else broker_block
+
     def _apply_steering(self, budget: _SharedBudget) -> None:
         """Consume operator steering and honor pause/stop before the next turn."""
         self.steering.poll()
@@ -846,7 +865,24 @@ class SchedulerMixin(TeamEngineState):
         self._refresh_target_memory()
         self._disk_event("start")
         self._prepare_code_graph()
+        stage_tracker = HuntStageTracker(self.run_id, self._safe_append)
+        run_recon_stage(
+            stage_tracker,
+            tools=self.tools,
+            target=config.target,
+            scope=list(self.scope.allowed_hosts),
+            identify=self.identify,
+            extra_headers=getattr(self, "extra_headers", None),
+            credential_broker=getattr(self, "credential_broker", None),
+            imap_client=getattr(self, "imap_client", None),
+            program_name=config.program_name,
+            auto_recon=bool(config.auto_recon),
+            resumed=bool(self.resume_state),
+            blackboard=self._blackboard(),
+        )
         no_progress_rounds = 0
+        stage_tracker.start("hunt", {"mode": "team", "workers": config.workers,
+                                     "max_rounds": config.max_rounds})
         try:
             if self.opplan is not None and not self.resume_state:
                 self._run_opplan(budget)
@@ -995,41 +1031,72 @@ class SchedulerMixin(TeamEngineState):
             else:
                 summary.status = "error"
                 summary.error = f"{type(exc).__name__}: {exc}"
+        stage_tracker.complete("hunt", status=summary.status, details={
+            "rounds": summary.rounds,
+            "tool_calls": budget.tool_calls,
+            "findings": len(self.tools.findings),
+            "held_findings": len(self.tools.held_findings),
+        })
+        try:
+            with self._intents_lock:
+                summary.intents = [intent.to_dict() for intent in self.intents]
+            states: dict[str, int] = {}
+            for intent in summary.intents:
+                states[intent["status"]] = states.get(intent["status"], 0) + 1
+            summary.intents_by_state = states
+            summary.findings = list(self.tools.findings)
+            summary.held_findings = list(self.tools.held_findings)
+            summary.duplicate_findings = len(self.tools.duplicate_findings)
+            summary.alerts = list(self.alerts)
+            summary.codemode = {"enabled": bool(config.codemode),
+                                **getattr(self.tools, "codemode_stats", {})}
+            counts = self._blackboard().counts()
+            summary.blackboard = counts
+            summary.notes = counts["notes"]
+            summary.facts = counts["facts"] + counts["notes"]
+            summary.hints = counts["hints"]
+            summary.reasons = counts["reasons"]
+            summary.intents_rejected = len(self.rejected_intents)
+            summary.loop_guards = list(self.loop_guards)
+            summary.rabbit_holes = list(self.rabbit_holes)
+            try:
+                summary.settlement = self._settlement_turn(budget, summary)
+            except Exception as exc:
+                self.degrade.record("settlement_failed", "skip_settlement",
+                                    f"{type(exc).__name__}: {exc}")
+                summary.settlement = settlement_record(
+                    attempted=False, status="failed", reason="exception",
+                    error=f"{type(exc).__name__}: {exc}")
+            run_verify_stage(
+                stage_tracker,
+                tools=self.tools,
+                store=self.store,
+                run_id=self.run_id,
+                emit=self._safe_append,
+                skip_replay=bool(budget.stop_reason),
+            )
+            stage_tracker.start("judge", {
+                "enabled": bool(self.reviewer_provider is not None
+                                and self.config.reviewer_enabled),
+                "candidates": len(self.tools.findings),
+            })
+            self._run_reviewer(budget)
+            stage_tracker.complete(
+                "judge",
+                status=("completed"
+                        if self.reviewer_provider is not None
+                        and self.config.reviewer_enabled
+                        and not budget.stop_reason else "skipped"),
+                details={
+                    "findings": len(self.tools.findings),
+                    "held_findings": len(self.tools.held_findings),
+                },
+            )
         finally:
             try:
                 self.browser.close()
             finally:
                 self._close_proxy()
-        with self._intents_lock:
-            summary.intents = [intent.to_dict() for intent in self.intents]
-        states: dict[str, int] = {}
-        for intent in summary.intents:
-            states[intent["status"]] = states.get(intent["status"], 0) + 1
-        summary.intents_by_state = states
-        summary.findings = list(self.tools.findings)
-        summary.held_findings = list(self.tools.held_findings)
-        summary.duplicate_findings = len(self.tools.duplicate_findings)
-        summary.alerts = list(self.alerts)
-        summary.codemode = {"enabled": bool(config.codemode),
-                            **getattr(self.tools, "codemode_stats", {})}
-        counts = self._blackboard().counts()
-        summary.blackboard = counts
-        summary.notes = counts["notes"]
-        summary.facts = counts["facts"] + counts["notes"]
-        summary.hints = counts["hints"]
-        summary.reasons = counts["reasons"]
-        summary.intents_rejected = len(self.rejected_intents)
-        summary.loop_guards = list(self.loop_guards)
-        summary.rabbit_holes = list(self.rabbit_holes)
-        try:
-            summary.settlement = self._settlement_turn(budget, summary)
-        except Exception as exc:
-            self.degrade.record("settlement_failed", "skip_settlement",
-                                f"{type(exc).__name__}: {exc}")
-            summary.settlement = settlement_record(
-                attempted=False, status="failed", reason="exception",
-                error=f"{type(exc).__name__}: {exc}")
-        self._run_reviewer(budget)
         summary.llm_calls = budget.llm_calls
         summary.steps = budget.llm_calls
         summary.tool_calls = budget.tool_calls
@@ -1105,6 +1172,17 @@ class SchedulerMixin(TeamEngineState):
         self._safe_append("hunt.delivery", {
             "run_id": self.run_id, "delivery": delivery,
             "completeness": completeness})
+        draft_stage = run_draft_report_stage(
+            stage_tracker,
+            delivery=delivery,
+            workspace=self.tools.workspace,
+            run_id=self.run_id,
+            emit=self._safe_append,
+            credential_broker=getattr(self, "credential_broker", None),
+            disk_pressure=self._disk_pressure,
+        )
+        summary.draft_report = dict(draft_stage.get("details") or {})
+        summary.pipeline = stage_tracker.snapshot()
         disk_status = self._disk_event("end")
         usage = self.usage.summary()
         summary.usd = usage
@@ -1118,4 +1196,10 @@ class SchedulerMixin(TeamEngineState):
         summary.elapsed_seconds = time.monotonic() - started
         self._write_status()
         self._safe_append("hunt.summary", summary.to_dict())
+        if (getattr(self, "_owns_broker", False)
+                and getattr(self, "credential_broker", None) is not None):
+            try:
+                self.credential_broker.close()
+            except Exception:
+                pass
         return summary

@@ -1,8 +1,6 @@
 """Worker prompts and worker execution, provider, and settlement implementation."""
 from __future__ import annotations
 
-from __future__ import annotations
-
 import json
 from typing import Any, Callable
 
@@ -504,7 +502,7 @@ class WorkerMixin(TeamEngineState):
                 scope=", ".join(self.scope.allowed_hosts),
                 identify=f"{self.identify[0]}: {self.identify[1]}",
                 title=intent.title, instruction=intent.instruction,
-                program_block=self.guidelines.prompt_block(),
+                program_block=self._program_prompt_block(),
                 skill_line=skill_line, skill_block=skill_block,
                 specialist_block=specialist_block, max_steps=config.max_steps,
                 max_tool_calls=config.max_tool_calls_per_intent)

@@ -369,7 +369,8 @@ def _merge_redirection_tokens(tokens: list[str]) -> list[str]:
 class ShellPolicy:
     """Restrict shell to verifiable commands; enforce scope and header on curl/wget."""
 
-    def validate(self, command: str, scope: Any, identify: tuple[str, str]) -> ShellPolicyResult:
+    def validate(self, command: str, scope: Any, identify: tuple[str, str],
+                 extra_headers: dict[str, str] | None = None) -> ShellPolicyResult:
         if not isinstance(command, str) or not command.strip():
             return ShellPolicyResult(False, error="empty_command", reason="empty_command")
         if "$(" in command or "`" in command:
@@ -427,7 +428,7 @@ class ShellPolicy:
                               "use http_request or curl")
             if executable in {"curl", "wget"}:
                 checked, rewritten, reason, error, seg_urls = self._rewrite_network_command(
-                    executable, args, scope, identify)
+                    executable, args, scope, identify, extra_headers=extra_headers)
                 if not checked:
                     return ShellPolicyResult(False, reason=reason, error=error)
                 extracted_urls.extend(seg_urls)
@@ -450,11 +451,22 @@ class ShellPolicy:
                                  urls=extracted_urls)
 
     def _rewrite_network_command(self, executable: str, args: list[str], scope: Any,
-                                 identify: tuple[str, str]) -> tuple[bool, list[str], str, str, list[str]]:
+                                 identify: tuple[str, str],
+                                 extra_headers: dict[str, str] | None = None
+                                 ) -> tuple[bool, list[str], str, str, list[str]]:
         urls: list[str] = []
         cleaned: list[str] = []
-        header_name = identify[0].lower()
+        protected_headers: dict[str, str] = {}
+        for h_name, h_val in (extra_headers or {}).items():
+            if str(h_name).strip() and str(h_val).strip():
+                protected_headers[str(h_name).strip()] = str(h_val).strip()
+        protected_headers[identify[0]] = identify[1]
+        protected_lower = {k.lower() for k in protected_headers}
         index = 0
+
+        def _is_protected_header_arg(val: str) -> bool:
+            lowered = val.lstrip().lower()
+            return any(lowered.startswith(name + ":") for name in protected_lower)
 
         def bad_flag(flag: str) -> tuple[bool, list[str], str, str, list[str]]:
             return (False, args, f"{executable}_flag_not_verifiable: {flag}",
@@ -484,14 +496,13 @@ class ShellPolicy:
                         continue
                     if flag == "--header":
                         if has_eq:
-                            if value.lower().startswith(header_name + ":"):
+                            if _is_protected_header_arg(value):
                                 index += 1
                                 continue
                             cleaned.append(token)
                             index += 1
                             continue
-                        if index + 1 < len(args) and args[index + 1].lower() \
-                                .startswith(header_name + ":"):
+                        if index + 1 < len(args) and _is_protected_header_arg(args[index + 1]):
                             index += 2
                             continue
                         if index + 1 < len(args):
@@ -516,14 +527,13 @@ class ShellPolicy:
                     if token.startswith("-H"):
                         value = token[2:]
                         if value:
-                            if value.lower().startswith(header_name + ":"):
+                            if _is_protected_header_arg(value):
                                 index += 1
                                 continue
                             cleaned.append(token)
                             index += 1
                             continue
-                        if index + 1 < len(args) and args[index + 1].lower() \
-                                .startswith(header_name + ":"):
+                        if index + 1 < len(args) and _is_protected_header_arg(args[index + 1]):
                             index += 2
                             continue
                         if index + 1 < len(args):
@@ -576,14 +586,13 @@ class ShellPolicy:
                     return bad_flag(flag)
                 if flag == "--header":
                     if has_eq:
-                        if value.lower().startswith(header_name + ":"):
+                        if _is_protected_header_arg(value):
                             index += 1
                             continue
                         cleaned.append(token)
                         index += 1
                         continue
-                    if index + 1 < len(args) and args[index + 1].lower() \
-                            .startswith(header_name + ":"):
+                    if index + 1 < len(args) and _is_protected_header_arg(args[index + 1]):
                         index += 2
                         continue
                     if index + 1 < len(args):
@@ -640,15 +649,21 @@ class ShellPolicy:
                 return False, args, "out_of_scope", \
                     f"shell URL host is outside the hunt scope allowlist: {url}", []
         if executable == "curl":
-            cleaned = ["-H", f"{identify[0]}: {identify[1]}", *cleaned]
+            prefix: list[str] = []
+            for h_name, h_val in protected_headers.items():
+                prefix.extend(["-H", f"{h_name}: {h_val}"])
+            cleaned = [*prefix, *cleaned]
         else:
-            cleaned = [f"--header={identify[0]}: {identify[1]}", *cleaned]
+            prefix = [f"--header={h_name}: {h_val}"
+                      for h_name, h_val in protected_headers.items()]
+            cleaned = [*prefix, *cleaned]
         return True, cleaned, "", "", urls
 
 
 class ExecutionGate:
     def __init__(self, *, store: Any, run_id: str, scope: Any,
                  identify: tuple[str, str], workspace: Path,
+                 extra_headers: dict[str, str] | None = None,
                  approval_mode: str = "auto", approval_timeout: float = 30.0,
                  approver: Callable[[dict[str, Any]], Any] | None = None,
                  kill_switch_path: str | Path | None = None,
@@ -668,6 +683,7 @@ class ExecutionGate:
         self.run_id = run_id
         self.scope = scope
         self.identify = identify
+        self.extra_headers: dict[str, str] = dict(extra_headers or {})
         self.workspace = Path(workspace)
         self.host_registry = host_registry or HostRegistry(store, run_id)
         self.shell_policy = shell_policy or ShellPolicy()
@@ -1091,8 +1107,10 @@ class ExecutionGate:
             signals.append({"signal": "identify_header_shared", "weight": 0.5,
                             "detail": "browser context carries operator header"})
         elif tool == "shell":
-            result = self.shell_policy.validate(str(args.get("command") or ""),
-                                                self.scope, self.identify)
+            result = self.shell_policy.validate(
+                str(args.get("command") or ""),
+                self.scope, self.identify,
+                extra_headers=self.extra_headers)
             if not result.ok:
                 signals.append({"signal": result.reason, "weight": 1.0,
                                 "detail": result.error})

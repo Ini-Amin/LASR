@@ -179,6 +179,7 @@ class RecordingProxy:
     def __init__(self, *, store: Any, run_id: str, scope: Any,
                  identify: tuple[str, str], host_registry: Any = None,
                  never_list: NeverList | None = None,
+                 extra_headers: Mapping[str, str] | None = None,
                  host: str = "127.0.0.1", port: int = 0,
                  max_body_bytes: int = 1_000_000, timeout: float = 30.0,
                  max_tunnel_bytes: int = 10_000_000,
@@ -195,6 +196,7 @@ class RecordingProxy:
         self.run_id = run_id
         self.scope = scope
         self.identify = identify
+        self.extra_headers: dict[str, str] = dict(extra_headers or {})
         self.host_registry = host_registry
         self.never_list = never_list
         self.max_body_bytes = int(max_body_bytes)
@@ -390,14 +392,16 @@ class RecordingProxy:
             self._send_json(handler, exc.status, {"error": exc.error,
                                                   "message": exc.message})
             return
-        identify_lower = self.identify[0].lower()
+        protected_headers = {**self.extra_headers, self.identify[0]: self.identify[1]}
+        protected_lower = {k.lower() for k in protected_headers}
         headers: dict[str, str] = {}
         for key, value in handler.headers.items():
             lowered = key.lower()
-            if lowered in HOP_BY_HOP or lowered == identify_lower:
+            if lowered in HOP_BY_HOP or lowered in protected_lower:
                 continue
             headers[key] = value
-        headers[self.identify[0]] = self.identify[1]
+        for key, value in protected_headers.items():
+            headers[key] = value
         headers["Host"] = urlsplit(raw_url).netloc
         headers["Connection"] = "close"
         if "Content-Length" in handler.headers or body or handler.command in {

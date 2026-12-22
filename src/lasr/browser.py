@@ -108,7 +108,8 @@ class CamoufoxBackend:
 
     def __init__(self, *, headless: bool | None = None, humanize: bool | None = None,
                  proxy_url: str | None = None, network_guard: Any = None,
-                 never_list: Any = None, roe: Any = None):
+                 never_list: Any = None, roe: Any = None,
+                 extra_headers: dict[str, str] | None = None):
         self.headless = _env_flag("LASR_BROWSER_HEADLESS", True) if headless is None else headless
         self.humanize = _env_flag("LASR_BROWSER_HUMANIZE", True) if humanize is None else humanize
         self.proxy_url = proxy_url
@@ -120,6 +121,7 @@ class CamoufoxBackend:
         self.network_guard = network_guard
         self.never_list = never_list
         self.roe = roe
+        self.extra_headers: dict[str, str] = dict(extra_headers or {})
         self._camoufox: Any = None
         self._context: Any = None
         self._network: list[dict[str, Any]] = []
@@ -148,7 +150,8 @@ class CamoufoxBackend:
         except Exception as exc:  # missing browser binary, launch failure, ...
             self.close()
             raise BrowserUnavailable(f"{INSTALL_HINT} ({exc})") from exc
-        self._context.set_extra_http_headers({identify[0]: identify[1]})
+        context_headers = {**self.extra_headers, identify[0]: identify[1]}
+        self._context.set_extra_http_headers(context_headers)
 
         def _guard(route: Any) -> None:
             request = route.request
@@ -387,7 +390,8 @@ class BrowserTool:
                  identities: Any = None,
                  waf: Any = None,
                  never_list: Any = None,
-                 roe: Any = None):
+                 roe: Any = None,
+                 extra_headers: dict[str, str] | None = None):
         self.store = store
         self.run_id = run_id
         self.workspace = Path(workspace)
@@ -399,6 +403,7 @@ class BrowserTool:
         self.waf = waf
         self.never_list = never_list
         self.roe = roe
+        self.extra_headers: dict[str, str] = dict(extra_headers or {})
         self.pacer: Any = None
         self._backend = backend
         self.proxy_url = proxy_url
@@ -434,6 +439,7 @@ class BrowserTool:
             "network_guard": self.network_guard,
             "never_list": self.never_list,
             "roe": self.roe,
+            "extra_headers": self.extra_headers,
         }
         if self.proxy_url:
             kwargs["proxy_url"] = self.proxy_url

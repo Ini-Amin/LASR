@@ -102,14 +102,25 @@ class HttpToolsMixin(ToolExecutorState):
                     "consecutive_blocks": paused["consecutive_blocks"],
                     "message": (f"host {host} is paused after repeated blocks; "
                                 f"retry in {paused['retry_after_seconds']}s")}
+        operator_headers: dict[str, str] = {}
+        broker = getattr(self, "credential_broker", None)
+        if broker is not None:
+            operator_headers.update(broker.headers_for_http())
+        for key, value in (getattr(self, "extra_headers", None) or {}).items():
+            if str(key).strip() and str(value).strip():
+                operator_headers[str(key).strip()] = str(value).strip()
+        operator_headers[self.identify[0]] = self.identify[1]
+        operator_lower = {k.lower() for k in operator_headers}
+
         headers: dict[str, str] = {}
         raw_headers = args.get("headers") or {}
         if isinstance(raw_headers, dict):
             for key, value in raw_headers.items():
-                if str(key).lower() == self.identify[0].lower():
-                    continue  # identification header is operator-controlled
+                if str(key).lower() in operator_lower:
+                    continue  # operator headers cannot be overridden by model
                 headers[str(key)] = str(value)
-        headers[self.identify[0]] = self.identify[1]
+        for key, value in operator_headers.items():
+            headers[key] = value
         raw_identity = str(args.get("identity") or "").strip()
         identity_name = normalize_identity_name(raw_identity, self.identities)
         identity = None
@@ -119,10 +130,11 @@ class HttpToolsMixin(ToolExecutorState):
                         "message": "identity is not configured by the operator"}
             identity = self.identities.get(identity_name)
             for key, value in identity.headers.items():
-                if str(key).lower() == self.identify[0].lower():
+                if str(key).lower() in operator_lower:
                     continue
                 headers[str(key)] = str(value)
-            headers[self.identify[0]] = self.identify[1]
+            for key, value in operator_headers.items():
+                headers[key] = value
         tls_profile: str | None = None
         if args.get("tls_impersonate") is not None:
             try:
@@ -491,13 +503,25 @@ class HttpToolsMixin(ToolExecutorState):
                 lowered = str(key).lower()
                 if lowered in {"cookie", "set-cookie"}:
                     exchange_raw_cookies[lowered] = str(value)
+        secret_broker_headers = (
+            {name.lower() for name in broker.secret_header_names()}
+            if broker is not None else set()
+        )
+        exchange_req_headers = {
+            str(k): ("[REDACTED]" if str(k).lower() in secret_broker_headers
+                     else (broker.mask_text(str(v)) if broker is not None else str(v)))
+            for k, v in headers.items()
+        }
+        exchange_resp_headers = {
+            str(k): (broker.mask_text(str(v)) if broker is not None else str(v))
+            for k, v in resp_headers.items()
+        }
         exchange = {
             "method": method, "url": url, "final_url": final_url,
             "status": status, "identity": identity_name or None,
             "tls_impersonate": tls_profile,
-            "request_headers": {str(k): str(v) for k, v in headers.items()},
-            "response_headers": {str(k): str(v)
-                                 for k, v in resp_headers.items()},
+            "request_headers": exchange_req_headers,
+            "response_headers": exchange_resp_headers,
             "raw_cookies": exchange_raw_cookies,
             "request_body_sha256": (
                 hashlib.sha256(data).hexdigest() if data else ""),
@@ -1082,3 +1106,91 @@ class HttpToolsMixin(ToolExecutorState):
                 "matches": correlation["matches"],
                 "count": correlation["count"],
                 "new": correlation["new"]}
+
+    def _credential_status(self, args: dict[str, Any],
+                           context: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Expose credential/header/mailbox metadata ONLY (never raw secret values)."""
+        broker = getattr(self, "credential_broker", None)
+        if broker is not None:
+            return broker.agent_metadata()
+        header_names = sorted({
+            self.identify[0],
+            *(getattr(self, "extra_headers", None) or {}).keys(),
+        })
+        return {
+            "credentials": [],
+            "headers": [{"name": name, "secret": False} for name in header_names],
+            "mailbox": {
+                "configured": getattr(self, "imap_client", None) is not None,
+                "read_only": True,
+            },
+            "subagent_raw_access": False,
+        }
+
+    def _inbox_alias(self, args: dict[str, Any],
+                     context: dict[str, Any] | None = None) -> dict[str, Any]:
+        client = getattr(self, "imap_client", None)
+        if client is None:
+            return {"error": "imap_not_configured",
+                    "message": "configure a read-only IMAP mailbox in the vault "
+                               "(--mailbox or --program) before using inbox tools"}
+        return client.generate_alias(str(args.get("tag") or ""))
+
+    def _inbox_find_verification(self, args: dict[str, Any],
+                                 context: dict[str, Any] | None = None) -> dict[str, Any]:
+        client = getattr(self, "imap_client", None)
+        if client is None:
+            return {"error": "imap_not_configured",
+                    "message": "configure a read-only IMAP mailbox in the vault "
+                               "(--mailbox or --program) before using inbox tools"}
+        ctx = context or {}
+        to_address = str(args.get("to_address") or "")
+        sender = str(args.get("sender") or "")
+        subject_contains = str(args.get("subject_contains") or "")
+        raw_since = args.get("since_seconds")
+        since_seconds = float(raw_since) if raw_since is not None else 900.0
+        raw_wait = args.get("wait_seconds")
+        wait_seconds = max(0.0, min(float(raw_wait) if raw_wait is not None else 0.0, 30.0))
+        if wait_seconds > 0:
+            result = client.wait_for_verification(
+                to_address=to_address, sender=sender,
+                subject_contains=subject_contains,
+                since_seconds=since_seconds,
+                timeout_seconds=wait_seconds,
+                scope=self.scope,
+            )
+        else:
+            result = client.find_verification(
+                to_address=to_address, sender=sender,
+                subject_contains=subject_contains,
+                since_seconds=since_seconds,
+                scope=self.scope,
+            )
+        self.store.append("imap.verification_checked", {
+            "run_id": self.run_id,
+            "mailbox": result.get("mailbox", ""),
+            "found": bool(result.get("found")),
+            "count": int(result.get("count") or 0),
+            "read_only": True,
+            "role": ctx.get("role"),
+            "intent_id": ctx.get("intent_id"),
+        })
+        return result
+
+    def _inbox_triager_updates(self, args: dict[str, Any],
+                               context: dict[str, Any] | None = None) -> dict[str, Any]:
+        client = getattr(self, "imap_client", None)
+        if client is None:
+            return {"error": "imap_not_configured",
+                    "message": "configure a read-only IMAP mailbox in the vault "
+                               "(--mailbox or --program) before using inbox tools"}
+        raw_senders = args.get("senders") or []
+        senders = ([str(s) for s in raw_senders if str(s).strip()]
+                   if isinstance(raw_senders, list) else [])
+        max_messages = int(args.get("max_messages") or 50)
+        return client.sync_triager_updates(
+            store=self.store,
+            run_id=self.run_id,
+            senders=senders,
+            max_messages=max_messages,
+        )
