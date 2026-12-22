@@ -236,3 +236,40 @@ def test_automatic_handoff_stops_after_one_blocked_replay(tmp_path):
         tools.store.close()
     finally:
         lab.close()
+
+class _ClickChallengeBackend(_ChallengeBackend):
+    """Fake backend that only yields clearance after a challenge control click."""
+
+    def __init__(self):
+        super().__init__(cookies=[])
+        self.eval_calls = []
+
+    def goto(self, page, url):
+        self.actions.append(("goto", url))
+        page["url"] = url
+        self._cookies = []
+        return {"url": url, "title": "Just a moment...", "status": 403}
+
+    def eval(self, page, js):
+        self.eval_calls.append(js)
+        self._cookies = [{
+            "name": "cf_clearance", "value": "browser-token",
+            "domain": "127.0.0.1", "path": "/", "secure": False,
+            "httpOnly": True,
+        }]
+        return 'input[type="checkbox"]'
+
+def test_browser_solve_clicks_challenge_control_then_waits_for_clearance(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    backend = _ClickChallengeBackend()
+    browser = _browser(tmp_path, store, backend)
+    result = browser.execute({
+        "action": "solve", "url": "http://127.0.0.1:9999/protected",
+        "wait_seconds": 1.5, "vendor": "cloudflare",
+    }, {"role": "worker", "intent_id": "i1"})
+    assert result["cleared"] is True, result
+    assert result["clearance_cookie_names"] == ["cf_clearance"]
+    assert backend.eval_calls, "solve should attempt a challenge-control click"
+    assert result.get("challenge_clicks") == 1
+    browser.close()
+    store.close()

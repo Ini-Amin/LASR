@@ -832,7 +832,9 @@ class ExecutionGate:
                     "recon_surface", "search_packs", "read_pack",
                     "list_playbooks", "read_file", "list_scripts",
                     "record_finding", "abstain", "add_note", "add_hint",
-                    "add_reason", "oob_poll", "fetch_source"}:
+                    "add_reason", "oob_poll", "fetch_source",
+                    "payload_lookup", "compose_payload",
+                    "research_search", "research_scrape"}:
             return False
         if tool in {"http_request", "http_burst"}:
             method = str(args.get("method") or "GET").upper()

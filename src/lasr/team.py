@@ -377,6 +377,8 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
         read_only_tools = {
             "read_file", "search_trace", "trace_search", "search_packs",
             "read_pack", "fetch_source", "knowledge_retrieve",
+            "payload_lookup", "compose_payload", "research_search",
+            "research_scrape",
             "identity_diff", "auth_diff", "oob_poll", "browser",
             "credential_status", "inbox_alias", "inbox_find_verification",
             "inbox_triager_updates",

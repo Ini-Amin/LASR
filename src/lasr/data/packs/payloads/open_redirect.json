@@ -1,0 +1,42 @@
+[
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect query parameter",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "https://example.invalid/",
+    "encoding": "url",
+    "expected_signal": "Location or 3xx target leaves origin",
+    "verify": "http_request follow_redirects=false and inspect Location"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect query parameter",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "//example.invalid/",
+    "encoding": "none",
+    "expected_signal": "protocol-relative redirect",
+    "verify": "follow_redirects=false; Location header"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect query parameter",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "/\\example.invalid/",
+    "encoding": "url",
+    "expected_signal": "backslash parser bypass",
+    "verify": "Location header or browser final URL"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect query parameter",
+    "tech": "generic",
+    "waf": "waf-basic",
+    "payload": "https://example.invalid/%2f%2f",
+    "encoding": "url",
+    "expected_signal": "encoded bypass",
+    "verify": "Location header check; browser verification for JS redirects"
+  }
+]

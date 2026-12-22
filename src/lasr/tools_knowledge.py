@@ -616,3 +616,48 @@ class KnowledgeToolsMixin(ToolExecutorState):
             return {"error": exc.code, "message": exc.message}
         return {"recorded": True, "kind": entry["kind"],
                 "id": entry["id"], "category": entry.get("category", "note")}
+
+    def _payload_lookup(self, args: dict[str, Any],
+                        context: dict[str, Any] | None = None
+                        ) -> dict[str, Any]:
+        from .payloads import lookup_payloads
+        bug_class = str(args.get("bug_class") or "").strip()
+        query_context = str(args.get("context") or "").strip()
+        tech = str(args.get("tech") or "").strip()
+        waf = str(args.get("waf") or "").strip()
+        try:
+            limit = int(args.get("limit") or 5)
+        except (TypeError, ValueError):
+            limit = 5
+        results = lookup_payloads(
+            bug_class=bug_class, context=query_context, tech=tech, waf=waf,
+            limit=limit)
+        return {"tool": "payload_lookup", "offline": True,
+                "bug_class": bug_class, "context": query_context,
+                "tech": tech, "waf": waf,
+                "count": len(results), "results": results,
+                "note": ("Curated reference payload cards; test in order and "
+                         "verify each signal."),
+                "_untrusted": True}
+
+    def _compose_payload(self, args: dict[str, Any],
+                         context: dict[str, Any] | None = None
+                         ) -> dict[str, Any]:
+        from .payloads import compose_payloads
+        try:
+            variants = compose_payloads(
+                snippet=str(args.get("snippet") or ""),
+                char_left=str(args.get("char_left") or ""),
+                char_right=str(args.get("char_right") or ""),
+                encoding=str(args.get("encoding") or "none"),
+                waf=str(args.get("waf") or ""),
+                bug_class=str(args.get("bug_class") or ""))
+        except Exception as exc:
+            return {"error": "compose_failed", "tool": "compose_payload",
+                    "message": f"{type(exc).__name__}: {exc}"}
+        return {"tool": "compose_payload", "count": len(variants),
+                "variants": variants,
+                "note": ("Run variants in test_order and stop at the first "
+                         "confirmed signal; verify DOM/console in browser "
+                         "when applicable."),
+                "_untrusted": True}

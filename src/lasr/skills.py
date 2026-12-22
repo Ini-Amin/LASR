@@ -535,8 +535,9 @@ def _sha256(data: bytes) -> str:
 ALL_TOOL_NAMES = ("http_request", "shell", "read_file", "write_file",
                   "record_finding", "add_note", "browser", "execute_code",
                   "search_trace", "trace_search", "fetch_source",
-                  "search_packs", "read_pack", "save_script", "run_script",
-                  "list_scripts")
+                  "search_packs", "read_pack", "payload_lookup",
+                  "compose_payload", "research_search", "research_scrape",
+                  "save_script", "run_script", "list_scripts")
 WRITE_BACK_TOOLS = {"record_finding", "add_note", "search_trace", "trace_search"}
 
 @dataclass(frozen=True)
