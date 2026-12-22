@@ -26,8 +26,8 @@ BLOCK_TRACKED_TOOLS = frozenset({
 VERIFY_BROWSER_ACTIONS = frozenset({"eval", "text", "screenshot", "forms",
                                     "solve"})
 DEFAULT_SPAM_CAPS = {
-    "search_trace": 12,
-    "trace_search": 12,
+    "search_trace": 4,
+    "trace_search": 4,
     "add_note": 20,
 }
 
