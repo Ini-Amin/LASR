@@ -43,6 +43,15 @@ DEFAULT_PRICES: dict[str, dict[str, float]] = {
                           "cached_input_per_million": 0.3},
     "claude-sonnet-4": {"input_per_million": 3.0, "output_per_million": 15.0,
                         "cached_input_per_million": 0.3},
+    # Gateway / OpenRouter style aliases used by operator deployments.
+    "at/deepseek-v4.1-flash": {"input_per_million": 0.27,
+                               "output_per_million": 1.10,
+                               "cached_input_per_million": 0.07},
+    "deepseek-v4.1-flash": {"input_per_million": 0.27,
+                            "output_per_million": 1.10,
+                            "cached_input_per_million": 0.07},
+    "deepseek": {"input_per_million": 0.27, "output_per_million": 1.10,
+                 "cached_input_per_million": 0.07},
 }
 
 

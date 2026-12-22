@@ -42,7 +42,8 @@ from .tools_base import (BROWSER_SCHEMA, CODEMODE_DIRECT_TOOL_NAMES,
                          MAX_SHELL_CHARS, MAX_UNTRUSTED_SCAN, SEVERITIES,
                          TOOL_SCHEMAS, UNTRUSTED_TOOLS, WORKER_TOOL_SCHEMAS,
                          _bounded_for_store, _compact_schemas, _normalise_host,
-                         _schema, parse_identify_header, single_tool_schemas,
+                         _schema, downgrade_trace_signals, is_local_trace_read,
+                         parse_identify_header, single_tool_schemas,
                          worker_tool_schemas)
 from .tools_codemode import CodemodeToolsMixin
 from .tools_findings import (FindingsToolsMixin, _HONEYPOT_BACKUP_RE,
@@ -499,6 +500,7 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
             "add_note": self._add_note,
             "search_trace": self._search_trace,
             "trace_search": self._search_trace,
+            "inspect_evidence": self._inspect_evidence,
             "search_packs": self._search_packs,
             "read_pack": self._read_pack,
             "fetch_source": self._fetch_source,
@@ -544,8 +546,17 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
         if name in UNTRUSTED_TOOLS:
             blob = " ".join(str(v) for v in result.values()
                             if isinstance(v, str))
-            signals = detect_deception_signals(blob)
-            install_signals = detect_install_suggestion(blob)
+            local_trace_read = is_local_trace_read(name, arguments or {})
+            if local_trace_read and name in {"shell", "read_file"}:
+                # Reading LASR's own spill/trace replays old target text;
+                # rescanning it is self-harm, not fresh injection evidence.
+                signals: list[dict[str, Any]] = []
+            else:
+                signals = detect_deception_signals(blob)
+                if local_trace_read:
+                    signals = downgrade_trace_signals(signals)
+            install_signals = detect_install_suggestion(blob) \
+                if not (local_trace_read and name in {"shell", "read_file"}) else []
             if install_signals:
                 signals = [*signals, *install_signals]
             taint_labels: list[dict[str, Any]] = []
@@ -567,6 +578,9 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                         detail=", ".join(str(s.get("signal") or "")
                                          for s in signals)))
             text_honeypot = detect_honeypot_signals(blob)
+            if local_trace_read and name in {"shell", "read_file"}:
+                text_honeypot = {**text_honeypot, "signals": [],
+                                 "suspected": False, "score": 0}
             structured_honeypot: dict[str, Any] | None = None
             if name == "http_request" and not result.get("error"):
                 structured_honeypot = assess_honeypot_observation(

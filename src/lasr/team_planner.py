@@ -514,10 +514,18 @@ class PlannerMixin(TeamEngineState):
         # After search-only turns, disable exploratory tools and nudge it to act.
         max_planner_turns = 8
         search_only_turns = 0
+        exploratory_only = False
+        retry_used = False
+        retry_only = False
         for turn in range(1, max_planner_turns + 1):
             messages = compact_messages(messages, config.context_char_budget,
                                         on_compaction=self._on_context_compacted)
             turn_tools = PLANNER_TOOLS + self.extra_planner_tools
+            if retry_only:
+                turn_tools = [tool for tool in turn_tools
+                              if tool["function"]["name"] not in
+                              ("search_trace", "read_pack", "search_packs",
+                               "list_playbooks", "attack_chain")]
             if search_only_turns >= 3 and outcome["added"] == 0 \
                     and not outcome["concluded"]:
                 turn_tools = [tool for tool in turn_tools
@@ -541,7 +549,32 @@ class PlannerMixin(TeamEngineState):
             if not response.tool_calls:
                 if response.content.strip() and not outcome["summary"]:
                     outcome["summary"] = response.content.strip()
+                # Anti-premature-exit: a planner turn that only read trace or
+                # packs and then answered with prose has not queued/concluded.
+                # Give it exactly one forced retry turn instead of ending the
+                # round empty-handed.
+                if (outcome["added"] == 0 and not outcome["concluded"]
+                        and exploratory_only and not retry_used
+                        and turn < max_planner_turns):
+                    retry_used = True
+                    retry_only = True
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "Runtime retry: your last turn only read the trace/"
+                            "packs and produced no intent or conclude. Call "
+                            "add_intent now using what you found, or call "
+                            "conclude explicitly. search_trace, read_pack, "
+                            "search_packs, list_playbooks and attack_chain are "
+                            "disabled this turn.")})
+                    continue
                 break
+            call_names = {call.name for call in response.tool_calls}
+            if call_names and call_names <= {"search_trace", "read_pack"}:
+                exploratory_only = True
+            elif any(name not in {"search_trace", "read_pack"}
+                     for name in call_names):
+                exploratory_only = False
             mutating = False
             for call in response.tool_calls:
                 if call.name in ("add_intent", "add_hint", "add_note",

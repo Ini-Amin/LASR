@@ -22,7 +22,8 @@ from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt
 from .dashboard import ControlPlane, SteeringController
 from .delivery import finalize_delivery
-from .hunt_flow import (HuntStageTracker, resolve_runtime_broker_and_identities,
+from .hunt_flow import (HuntStageTracker, refresh_draft_report,
+                        resolve_runtime_broker_and_identities,
                         run_draft_report_stage, run_recon_stage,
                         run_verify_stage)
 from .knowledge import SourceIndex, knowledge_utilization
@@ -225,7 +226,7 @@ class HuntConfig:
     max_browser_tabs: int = 8
     codemode: bool | None = None  # None: LASR_CODEMODE env, default on
     codemode_max_inner_calls: int = 50
-    approval_mode: str = "auto"  # auto | ask | block | allow
+    approval_mode: str = "auto"  # auto | ask | block | allow | risk
     approval_timeout: float = 30.0
     kill_switch_path: str | Path | None = None
     max_intents: int = 64
@@ -430,8 +431,8 @@ class HuntConfig:
                 "LASR_SANDBOX_IMAGE", "").strip() or None
         else:
             self.sandbox_image = str(self.sandbox_image).strip() or None
-        if self.approval_mode not in {"auto", "ask", "block", "allow"}:
-            raise ValueError("approval_mode must be auto, ask, block, or allow")
+        if self.approval_mode not in {"auto", "ask", "block", "allow", "risk"}:
+            raise ValueError("approval_mode must be auto, ask, block, allow, or risk")
         if self.approval_timeout < 0:
             raise ValueError("approval_timeout must be >= 0")
         if self.max_intents < 1 or self.max_intents_per_round < 1:
@@ -1101,6 +1102,7 @@ class HuntEngine:
                      step: int = 0, tool_calls: bool = True,
                      messages: list[dict[str, Any]] | None = None,
                      tools: list[dict[str, Any]] | None = None) -> None:
+        settlement = getattr(provider, "last_settlement", None) or {}
         payload: dict[str, Any] = {
             "run_id": self.run_id, "step": step, "role": role,
             "model": response.model or getattr(provider, "model", ""),
@@ -1111,7 +1113,11 @@ class HuntEngine:
                            if tool_calls else []),
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
-            "usage_estimated": response.usage_estimated}
+            "cached_input_tokens": getattr(response, "cached_input_tokens", 0),
+            "usage_estimated": response.usage_estimated,
+            **({"cost_usd": float(settlement["cost_usd"]),
+                "priced": bool(settlement.get("priced", True))}
+               if "cost_usd" in settlement else {})}
         if messages is not None:
             payload.update(prompt_composition(messages, tools))
         self.store.append("hunt.llm_call", payload)
@@ -1463,6 +1469,23 @@ class HuntEngine:
                         "message": redact_value(
                             {"role": "tool", "tool_call_id": call.id,
                              "content": content})})
+                try:
+                    refresh_draft_report(
+                        workspace=self.tools.workspace,
+                        run_id=self.run_id,
+                        goal=config.goal,
+                        target=config.target or "",
+                        status="running",
+                        summary=(summary.final_message
+                                 or f"Hunt in progress (step {summary.steps})"),
+                        findings=list(self.tools.findings),
+                        held_findings=list(self.tools.held_findings),
+                        limitations=["Draft refreshed live; not final until run ends."],
+                        credential_broker=getattr(self, "credential_broker", None),
+                        disk_pressure=self._disk_pressure,
+                    )
+                except Exception:
+                    pass
                 if budget_hit:
                     break
         except BudgetExceeded as exc:

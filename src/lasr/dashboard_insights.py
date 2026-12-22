@@ -66,6 +66,68 @@ def _groups(raw):
     return {"items": groups[:GROUP_LIMIT], "total": len(groups)}
 
 
+def _aggregate_calls(calls):
+    """Aggregate usage across every hunt.llm_call event (resume-safe)."""
+    rows = [c for c in calls if isinstance(c, dict)]
+    if not rows:
+        return None
+    if not any(
+        _count(c.get("input_tokens")) is not None
+        or _count(c.get("output_tokens")) is not None
+        for c in rows
+    ):
+        return None
+    all_input = all(_count(c.get("input_tokens")) is not None for c in rows)
+    all_output = all(_count(c.get("output_tokens")) is not None for c in rows)
+    all_cached = all(
+        _count(c.get("cached_input_tokens")) is not None for c in rows)
+    costs = [_number(c.get("cost_usd")) for c in rows]
+    known_costs = [value for value in costs if value is not None]
+    all_cost = bool(known_costs)
+    agg = {
+        "_rows": len(rows),
+        "input_tokens": (
+            _count(sum(_count(c.get("input_tokens")) for c in rows))
+            if all_input else None),
+        "output_tokens": (
+            _count(sum(_count(c.get("output_tokens")) for c in rows))
+            if all_output else None),
+        "cached_input_tokens": (
+            _count(sum(_count(c.get("cached_input_tokens")) for c in rows))
+            if all_cached else None),
+        "cost_usd": _number(sum(known_costs)) if all_cost else None,
+        "estimated": any(c.get("usage_estimated") is True for c in rows),
+        "by_role": None,
+        "by_model": None,
+    }
+    if any(c.get("role") for c in rows):
+        by_role = {}
+        for c in rows:
+            name = str(c.get("role") or "unknown")
+            row = by_role.setdefault(name, {"calls": 0, "input_tokens": 0,
+                                            "output_tokens": 0, "cost_usd": 0.0})
+            row["calls"] += 1
+            if _count(c.get("input_tokens")) is not None:
+                row["input_tokens"] += _count(c.get("input_tokens"))
+            if _count(c.get("output_tokens")) is not None:
+                row["output_tokens"] += _count(c.get("output_tokens"))
+            if _number(c.get("cost_usd")) is not None:
+                row["cost_usd"] += _number(c.get("cost_usd"))
+        agg["by_role"] = by_role
+    if any(c.get("model") for c in rows):
+        by_model = {}
+        for c in rows:
+            name = str(c.get("model") or "unknown")
+            row = by_model.setdefault(name, {"calls": 0, "cost_usd": 0.0})
+            row["calls"] += 1
+            if _number(c.get("cost_usd")) is not None:
+                row["cost_usd"] += _number(c.get("cost_usd"))
+            if c.get("priced") is False:
+                row["priced"] = False
+        agg["by_model"] = by_model
+    return agg
+
+
 def _usage(summary, calls):
     usd = _obj(summary.get("usd")) or _obj(summary.get("usage"))
     usage = {
@@ -88,6 +150,37 @@ def _usage(summary, calls):
         usage[key] = _count(usd.get(key, summary.get(key)))
         if not summary and calls and all(_count(c.get(key)) is not None for c in calls):
             usage[key] = _count(sum(c[key] for c in calls))
+    agg = _aggregate_calls(calls)
+    if agg is not None:
+        if not summary:
+            if agg["input_tokens"] is not None:
+                usage["input_tokens"] = agg["input_tokens"]
+            if agg["output_tokens"] is not None:
+                usage["output_tokens"] = agg["output_tokens"]
+            if agg["cached_input_tokens"] is not None:
+                usage["cached_input_tokens"] = agg["cached_input_tokens"]
+            if agg["cost_usd"] is not None:
+                usage["cost_usd"] = agg["cost_usd"]
+            if agg["by_role"] is not None:
+                usage["roles"] = _groups(agg["by_role"])
+            if agg["by_model"] is not None:
+                usage["models"] = _groups(agg["by_model"])
+        else:
+            # A summary only describes the current process/phase. When call
+            # events carry token data, aggregate the whole run across resume.
+            usage["calls"] = agg.get("_rows") or usage["calls"]
+            if agg["input_tokens"] is not None:
+                usage["input_tokens"] = agg["input_tokens"]
+            if agg["output_tokens"] is not None:
+                usage["output_tokens"] = agg["output_tokens"]
+            if agg["cached_input_tokens"] is not None:
+                usage["cached_input_tokens"] = agg["cached_input_tokens"]
+            if agg["cost_usd"] is not None:
+                usage["cost_usd"] = agg["cost_usd"]
+            if agg["by_role"] is not None:
+                usage["roles"] = _groups(agg["by_role"])
+            if agg["by_model"] is not None:
+                usage["models"] = _groups(agg["by_model"])
     return usage
 
 
@@ -259,7 +352,11 @@ def project_insights(events: list[Any], findings: list[dict]) -> dict:
     totals = {"policy": 0, "approval": 0, "review": 0, "health": 0}
     for event in events:
         p = event.payload
-        if event.event_type == "hunt.summary":
+        if event.event_type == "hunt.resumed":
+            # Ignore a stale summary/delivery from the prior interrupted run;
+            # calls still aggregate across every phase.
+            summary, delivery, checks = {}, {}, {}
+        elif event.event_type == "hunt.summary":
             summary = p
         elif event.event_type == "hunt.llm_call":
             calls.append(p)

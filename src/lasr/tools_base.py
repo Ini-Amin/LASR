@@ -1,6 +1,7 @@
 """Shared tool schemas, scope parsing, constants, and common helpers."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -374,6 +375,23 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "max_snippet": {"type": "integer", "default": 400,
                              "description": "Max snippet chars (80-2000)"}},
             []),
+    _schema("inspect_evidence",
+            "Inspect a stored evidence blob by sha256 or workspace path without "
+            "spilling a new large result. Read-only. Use query/regex to locate a "
+            "snippet, or start/length to page through text; json_path extracts a "
+            "field from JSON evidence. Links the blob back to the HTTP tool result "
+            "that produced it.",
+            {"sha256_or_path": {"type": "string",
+                                "description": "Evidence sha256 or workspace-relative path (spill/...)"},
+             "query": {"type": "string", "description": "Plain substring to locate"},
+             "regex": {"type": "string", "description": "Regular expression to locate"},
+             "start": {"type": "integer", "default": 0,
+                       "description": "Character offset for slicing"},
+             "length": {"type": "integer", "default": 4000,
+                        "description": "Max characters to return (1-8000)"},
+             "json_path": {"type": "string",
+                           "description": "Dot/bracket path into JSON evidence, e.g. body or findings.0.title"}},
+            ["sha256_or_path"]),
     _schema("fetch_source",
             "Fetch one pinned reference source from the operator source index "
             "on demand, verify its SHA-256, and return only the BM25-relevant "
@@ -596,6 +614,7 @@ CODEMODE_SCHEMA = _schema(
     "record_finding(title, severity, ...), abstain(reason, missing_evidence=[], status=...), "
     "add_note(text, category='note', kind=None, ...), "
     "search_trace(query='', tool='', intent_id='', kind='', limit=10, max_snippet=400), "
+    "inspect_evidence(sha256_or_path, query='', regex='', start=0, length=4000, json_path=''), "
     "search_packs(query, pack='', domain='', limit=5), "
     "read_pack(item_id, query='', offset=0, max_chars=4000), "
     "fetch_source(name='', query='', max_chunks=3), "
@@ -614,8 +633,8 @@ WORKER_TOOL_SCHEMAS: list[dict[str, Any]] = TOOL_SCHEMAS + [BROWSER_SCHEMA]
 
 CODEMODE_DIRECT_TOOL_NAMES = frozenset({
     "http_request", "shell", "record_finding", "abstain", "add_note",
-    "search_trace", "knowledge_retrieve", "save_script", "run_script",
-    "list_scripts"})
+    "search_trace", "inspect_evidence", "knowledge_retrieve", "save_script",
+    "run_script", "list_scripts"})
 
 
 def _compact_schemas(schemas: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -637,8 +656,53 @@ def single_tool_schemas(codemode: bool = True) -> list[dict[str, Any]]:
     return list(TOOL_SCHEMAS)
 
 UNTRUSTED_TOOLS = {"http_request", "shell", "read_file", "browser", "fetch_source",
-                   "oob_poll", "inbox_find_verification", "inbox_triager_updates"}
+                   "oob_poll", "inbox_find_verification", "inbox_triager_updates",
+                   "search_trace", "trace_search", "inspect_evidence"}
 """Tools whose results carry target-controlled content: data, not instructions."""
+
+# LASR's own spill/trace artifacts replay prior target text; scanning them as
+# new untrusted content is self-harm (it can re-trigger old deception signals).
+_LOCAL_TRACE_RE = re.compile(
+    r"(?:^|/)spill(?:/|$)|(?:^|/)(?:trace|traces)(?:/|$)|"
+    r"trace[-_.]?(?:json|md|jsonl|txt)\b", re.I)
+_TRACE_READ_COMMANDS = ("cat", "head", "tail", "less", "more", "grep", "sed",
+                        "awk", "python", "python3", "jq", "wc", "strings",
+                        "read_file")
+
+
+def is_local_trace_read(tool: str, args: dict[str, Any] | None = None) -> bool:
+    """True when a local filesystem tool is reading LASR's own spill/trace."""
+    args = args or {}
+    if tool == "read_file":
+        return bool(_LOCAL_TRACE_RE.search(str(args.get("path") or "")))
+    if tool == "shell":
+        command = str(args.get("command") or "")
+        if _LOCAL_TRACE_RE.search(command):
+            return True
+        lowered = command.lower()
+        return any(token in lowered for token in _TRACE_READ_COMMANDS) \
+            and bool(re.search(r"spill|trace", lowered))
+    if tool in {"search_trace", "trace_search", "inspect_evidence"}:
+        return True
+    return False
+
+
+def downgrade_trace_signals(signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Trace replay trips credential/exfil patterns on its own old text.
+
+    Keep them as warnings instead of severe signals so interpretations still
+    pause on genuine new-page injections but trace reads never hard-kill an
+    intent.
+    """
+    out: list[dict[str, Any]] = []
+    for signal in signals:
+        item = dict(signal)
+        if item.get("signal") in {"credential_exfiltration", "exfil_request"} \
+                and item.get("severity") == "severe":
+            item["severity"] = "warn"
+            item["downgraded_from"] = "severe"
+        out.append(item)
+    return out
 
 MAX_UNTRUSTED_SCAN = 64 * 1024
 

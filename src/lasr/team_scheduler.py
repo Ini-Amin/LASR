@@ -16,7 +16,8 @@ from .coverage import analyze_hunt
 from .defensive import build_defensive_pack
 from .delivery import finalize_delivery
 from .engine import (manifest_warning_messages, safe_manifest_config)
-from .hunt_flow import (HuntStageTracker, run_draft_report_stage,
+from .hunt_flow import (HuntStageTracker, refresh_draft_report,
+                        run_draft_report_stage,
                         run_recon_stage, run_verify_stage)
 from .llm import LLMError
 from .reliability import (CircuitOpenError, settlement_record)
@@ -532,6 +533,32 @@ class SchedulerMixin(TeamEngineState):
                     "reason": reason[:300]})
         except Exception:
             pass
+        try:
+            if (getattr(self, "_summary_ref", None) is not None
+                    and getattr(self, "_budget_ref", None) is not None):
+                self._refresh_live_draft(self._summary_ref)
+        except Exception:
+            pass
+
+    def _refresh_live_draft(self, summary: Any) -> None:
+        """Refresh report-draft.md/json incrementally per round/checkpoint."""
+        try:
+            refresh_draft_report(
+                workspace=self.tools.workspace,
+                run_id=self.run_id,
+                goal=self.config.goal,
+                target=self.config.target or "",
+                status="running",
+                summary=(summary.final_message
+                         or f"Hunt in progress (round {summary.rounds})"),
+                findings=list(self.tools.findings),
+                held_findings=list(self.tools.held_findings),
+                limitations=["Draft refreshed live; not final until run ends."],
+                credential_broker=getattr(self, "credential_broker", None),
+                disk_pressure=self._disk_pressure,
+            )
+        except Exception:
+            pass
 
     def _write_status(self) -> None:
         """Live status JSON: per-intent state, blocked reason, token usage."""
@@ -881,6 +908,7 @@ class SchedulerMixin(TeamEngineState):
             blackboard=self._blackboard(),
         )
         no_progress_rounds = 0
+        self._summary_ref = summary
         stage_tracker.start("hunt", {"mode": "team", "workers": config.workers,
                                      "max_rounds": config.max_rounds})
         try:
@@ -909,11 +937,13 @@ class SchedulerMixin(TeamEngineState):
                 if outcome["summary"]:
                     summary.final_message = outcome["summary"]
                 summary.goal_proven = summary.goal_proven or outcome["goal_proven"]
+                self._refresh_live_draft(summary)
                 if getattr(self.tools, "submitted_answer", None) is not None:
                     summary.status = "finished"
                     summary.goal_proven = True
                     break
                 self._run_worker_pool(budget)
+                self._refresh_live_draft(summary)
                 if getattr(self.tools, "submitted_answer", None) is not None:
                     summary.status = "finished"
                     summary.goal_proven = True

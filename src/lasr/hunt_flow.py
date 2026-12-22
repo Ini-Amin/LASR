@@ -271,7 +271,7 @@ def run_recon_stage(
                         blackboard.add_fact(
                             f"Initial recon bootstrap on {target}: "
                             f"{len(hosts)} host(s), {len(endpoints)} endpoint(s).",
-                            origin="recon",
+                            source="tool_output",
                             role="recon",
                             confidence="observed",
                         )
@@ -433,18 +433,14 @@ def run_verify_stage(
     })
 
 
-def run_draft_report_stage(
-    tracker: HuntStageTracker,
-    *,
+def _write_draft_artifacts(
     delivery: dict[str, Any],
+    *,
     workspace: Path,
-    run_id: str,
-    emit: Callable[[str, dict[str, Any]], Any],
     credential_broker: Any = None,
     disk_pressure: bool = False,
-) -> dict[str, Any]:
-    """Stage 5 (draft_report): build & write redacted draft report artifacts."""
-    tracker.start("draft_report", {"run_id": run_id})
+) -> tuple[dict[str, Any], bool, str, Path, Path, Any]:
+    """Build, redact, and write report-draft artifacts. Returns metadata."""
     raw_draft = build_report_draft(delivery)
     finalized = finalize_report_draft(raw_draft)
     content = dict(finalized.content) if isinstance(finalized.content, dict) else {}
@@ -474,7 +470,6 @@ def run_draft_report_stage(
             written = True
         except OSError as exc:
             write_error = f"{type(exc).__name__}: {exc}"
-
     info: dict[str, Any] = {
         "written": written,
         "redacted": True,
@@ -487,6 +482,65 @@ def run_draft_report_stage(
         "markdown_path": str(md_path) if written else "",
         **({"error": write_error} if write_error else {}),
     }
+    return info, written, write_error, json_path, md_path, finalized
+
+
+def refresh_draft_report(
+    *,
+    workspace: Path,
+    run_id: str,
+    goal: str = "",
+    target: str = "",
+    status: str = "running",
+    summary: str = "",
+    findings: list[dict[str, Any]] | None = None,
+    held_findings: list[dict[str, Any]] | None = None,
+    limitations: list[str] | None = None,
+    next_steps: list[str] | None = None,
+    credential_broker: Any = None,
+    disk_pressure: bool = False,
+) -> dict[str, Any]:
+    """Incrementally refresh report-draft.md/json during a live run."""
+    delivery = {
+        "run_id": run_id,
+        "goal": goal,
+        "target": target,
+        "status": status,
+        "summary": summary,
+        "findings": list(findings or []),
+        "held_findings": list(held_findings or []),
+        "limitations": list(limitations or []),
+        "next_steps": list(next_steps or []),
+    }
+    info, _written, _error, _json, _md, _finalized = _write_draft_artifacts(
+        delivery,
+        workspace=workspace,
+        credential_broker=credential_broker,
+        disk_pressure=disk_pressure,
+    )
+    info["live"] = True
+    info["run_id"] = run_id
+    return info
+
+
+def run_draft_report_stage(
+    tracker: HuntStageTracker,
+    *,
+    delivery: dict[str, Any],
+    workspace: Path,
+    run_id: str,
+    emit: Callable[[str, dict[str, Any]], Any],
+    credential_broker: Any = None,
+    disk_pressure: bool = False,
+) -> dict[str, Any]:
+    """Stage 5 (draft_report): build & write redacted draft report artifacts."""
+    tracker.start("draft_report", {"run_id": run_id})
+    info, written, _write_error, _json, _md, _finalized = _write_draft_artifacts(
+        delivery,
+        workspace=workspace,
+        credential_broker=credential_broker,
+        disk_pressure=disk_pressure,
+    )
     emit("hunt.draft_report", {"run_id": run_id, **info})
     return tracker.complete(
         "draft_report",
