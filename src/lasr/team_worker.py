@@ -75,7 +75,9 @@ class WorkerMixin(TeamEngineState):
                 read_only=name in {
                     "read_file", "search_trace", "trace_search",
                     "search_packs", "read_pack", "fetch_source",
-                    "knowledge_retrieve", "add_note", "record_finding"},
+                    "knowledge_retrieve", "payload_lookup",
+                    "compose_payload", "research_search",
+                    "research_scrape", "add_note", "record_finding"},
                 requires_policy=True, tool=name))
         return self.capabilities.invoke(name, arguments, context=context)
 
@@ -507,6 +509,28 @@ class WorkerMixin(TeamEngineState):
         worker_graph_line = self._graph_context(
             f"{intent.title} {intent.instruction}",
             role="worker", intent_id=intent.id)
+        payload_block = ""
+        try:
+            from .payloads import render_payload_block, select_payload_cards
+            payload_cards = select_payload_cards(
+                f"{intent.title} {intent.instruction} {intent.reason}",
+                limit=3)
+            payload_block = render_payload_block(payload_cards)
+        except Exception:
+            payload_block = ""
+        if not payload_block:
+            payload_block = (
+                "PAYLOAD CARDS: call payload_lookup(bug_class=..., context=..., "
+                "tech=..., waf=...) or compose_payload(bug_class=..., "
+                "snippet=..., char_left=..., char_right=..., waf=...) before "
+                "probing when the bug class is known; read_pack(item_id='<payload_file>') "
+                "for full cards.\n"
+                "ESCALATION: after TWO consecutive 403/challenge responses or a "
+                "duplicate response, stop probing and use browser (goto/eval/"
+                "text/screenshot or action='solve'), research_scrape(url=...), "
+                "or read_pack(...) before any further probe.\n"
+                "VERIFY: payload execution must be confirmed with browser DOM/"
+                "console eval or screenshot; reflection alone is not execution.")
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.worker_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
@@ -518,6 +542,7 @@ class WorkerMixin(TeamEngineState):
                 specialist_block=specialist_block, max_steps=config.max_steps,
                 max_tool_calls=config.max_tool_calls_per_intent)
                 + source_line
+                + (("\n\n" + payload_block) if payload_block else "")
                 + (("\n\n" + worker_graph_line) if worker_graph_line else "")
                 + (("\n\n" + self._target_memory_block)
                    if self._target_memory_block else "")

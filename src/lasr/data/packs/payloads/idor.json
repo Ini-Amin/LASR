@@ -1,0 +1,32 @@
+[
+  {
+    "bug_class": "idor",
+    "context": "object identifier parameter",
+    "tech": "rest",
+    "waf": "none",
+    "payload": "id=2",
+    "encoding": "none",
+    "expected_signal": "peer object returned to wrong identity",
+    "verify": "compare identity A vs identity B with identical request"
+  },
+  {
+    "bug_class": "idor",
+    "context": "object identifier parameter",
+    "tech": "rest",
+    "waf": "none",
+    "payload": "id=../2",
+    "encoding": "url",
+    "expected_signal": "path normalization exposes other object",
+    "verify": "compare responses across identities"
+  },
+  {
+    "bug_class": "idor",
+    "context": "uuid/object id",
+    "tech": "rest",
+    "waf": "none",
+    "payload": "id=00000000-0000-0000-0000-000000000001",
+    "encoding": "none",
+    "expected_signal": "object readable without ownership check",
+    "verify": "verify with two identities and record both responses"
+  }
+]

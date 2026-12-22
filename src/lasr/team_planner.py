@@ -20,6 +20,7 @@ from .runtime_context import (compile_state_buckets, graph_context_block,
 from .skills import (resolve_specialist)
 from .target_memory import load_target_memory, render_target_memory
 from .tools import _schema
+from .tools_base import TOOL_SCHEMAS
 
 
 from .team_scheduler import Intent, TeamEngineState, _SharedBudget, _bounded_json
@@ -108,7 +109,10 @@ PLANNER_TOOLS = [
              "reason": {"type": "string", "description": "Why the hunt can conclude"},
              "goal_proven": {"type": "boolean", "default": False}},
             ["summary"]),
-]
+] + [schema for schema in TOOL_SCHEMAS
+     if str((schema.get("function") or {}).get("name") or "") in {
+         "payload_lookup", "compose_payload", "research_search",
+         "research_scrape"}]
 
 PLANNER_PROMPT = """You are the LASR hunt planner. You decompose the goal into intents for workers; you never execute target tools yourself.
 
@@ -482,6 +486,21 @@ class PlannerMixin(TeamEngineState):
                 + "\n".join(f"- {item['text']}" for item in operator_messages[-5:]))
         planner_graph_line = self._graph_context(
             config.goal, role="planner", intent_id=None)
+        planner_payload_block = ""
+        try:
+            from .payloads import render_payload_block, select_payload_cards
+            planner_payload_block = render_payload_block(select_payload_cards(
+                f"{config.goal} {config.target or ''}", limit=3))
+        except Exception:
+            planner_payload_block = ""
+        if not planner_payload_block:
+            planner_payload_block = (
+                "PAYLOAD CARDS: call payload_lookup(bug_class=..., context=..., "
+                "tech=..., waf=...) or read_pack(item_id='payloads/<class>.json') "
+                "to ground worker intents in curated payloads; name the skill "
+                "and specialist for the bug class. Escalate after two 403/"
+                "challenge responses or duplicates with browser / "
+                "research_scrape / read_pack.")
         messages = [
             {"role": "system", "content": self.planner_prompt_template.format(
                 goal=config.goal, target=config.target or "(see scope)",
@@ -490,6 +509,8 @@ class PlannerMixin(TeamEngineState):
                 skill_catalog=self.skills.prompt_catalog(),
                 specialist_catalog=self.specialists.prompt_catalog(),
                 pack_catalog=default_prompt_block())
+                + (("\n\n" + planner_payload_block)
+                   if planner_payload_block else "")
                 + (("\n\n" + planner_graph_line) if planner_graph_line else "")
                 + (("\n\n" + self._target_memory_block)
                    if self._target_memory_block else "")},
@@ -527,12 +548,16 @@ class PlannerMixin(TeamEngineState):
                 turn_tools = [tool for tool in turn_tools
                               if tool["function"]["name"] not in
                               ("search_trace", "read_pack", "search_packs",
-                               "list_playbooks", "attack_chain")]
+                               "list_playbooks", "attack_chain",
+                               "payload_lookup", "compose_payload",
+                               "research_search", "research_scrape")]
             if search_only_turns >= 3 and outcome["added"] == 0 \
                     and not outcome["concluded"]:
                 turn_tools = [tool for tool in turn_tools
                               if tool["function"]["name"] not in
-                              ("search_trace", "attack_chain")]
+                              ("search_trace", "attack_chain",
+                               "payload_lookup", "compose_payload",
+                               "research_search", "research_scrape")]
                 if search_only_turns == 3:
                     messages.append({
                         "role": "user",
@@ -540,7 +565,9 @@ class PlannerMixin(TeamEngineState):
                             "Runtime nudge: you used 3 turns searching without "
                             "queueing an intent. Call add_intent now based on "
                             "the existing facts, or call conclude explicitly. "
-                            "search_trace and attack_chain are disabled this turn.")})
+                            "search_trace, attack_chain, payload_lookup, "
+                            "compose_payload, research_search and research_scrape "
+                            "are disabled this turn.")})
             response = self._chat("planner", self.planner, messages,
                                   turn_tools, budget)
             messages.append(response.to_message())
@@ -567,14 +594,19 @@ class PlannerMixin(TeamEngineState):
                             "packs and produced no intent or conclude. Call "
                             "add_intent now using what you found, or call "
                             "conclude explicitly. search_trace, read_pack, "
-                            "search_packs, list_playbooks and attack_chain are "
-                            "disabled this turn.")})
+                            "search_packs, list_playbooks, attack_chain, "
+                            "payload_lookup, compose_payload, research_search "
+                            "and research_scrape are disabled this turn.")})
                     continue
                 break
             call_names = {call.name for call in response.tool_calls}
-            if call_names and call_names <= {"search_trace", "read_pack"}:
+            exploratory_tools = {
+                "search_trace", "read_pack", "search_packs", "list_playbooks",
+                "payload_lookup", "compose_payload", "research_search",
+                "research_scrape"}
+            if call_names and call_names <= exploratory_tools:
                 exploratory_only = True
-            elif any(name not in {"search_trace", "read_pack"}
+            elif any(name not in exploratory_tools
                      for name in call_names):
                 exploratory_only = False
             mutating = False
@@ -712,8 +744,21 @@ class PlannerMixin(TeamEngineState):
                         seen.add(node)
                         stack.extend(graph.get(node, ()))
                 skill = str(args.get("skill") or "").strip()
+                raw_specialist = str(args.get("specialist") or "").strip()
+                binding = None
+                try:
+                    from .payloads import resolve_bug_class_binding
+                    binding = resolve_bug_class_binding(
+                        f"{title} {instruction} {reason}")
+                except Exception:
+                    binding = None
+                if not skill and binding and binding.get("skill"):
+                    skill = str(binding["skill"])
+                explicit_specialist = raw_specialist or (
+                    str(binding.get("specialist") or "")
+                    if binding and not raw_specialist else "")
                 specialist = resolve_specialist(
-                    self.specialists, str(args.get("specialist") or "").strip() or None,
+                    self.specialists, explicit_specialist or None,
                     skill=skill, title=title, instruction=instruction, reason=reason)
                 intent = Intent(id=new_id, title=title, instruction=instruction,
                                 reason=reason, skill=skill,
@@ -818,6 +863,13 @@ class PlannerMixin(TeamEngineState):
             if call_id:
                 context["call_id"] = call_id
             return self._execute_tool("search_trace", args, budget, context)
+        if name in {"payload_lookup", "compose_payload",
+                    "research_search", "research_scrape"}:
+            context = {"role": "planner",
+                       "model": getattr(self.planner, "model", "")}
+            if call_id:
+                context["call_id"] = call_id
+            return self._execute_tool(name, args, budget, context)
         if name == "attack_chain":
             try:
                 return self._attack_chains_view(

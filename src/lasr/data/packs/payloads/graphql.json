@@ -1,0 +1,42 @@
+[
+  {
+    "bug_class": "graphql",
+    "context": "introspection query",
+    "tech": "graphql",
+    "waf": "none",
+    "payload": "{__schema{types{name fields{name}}}}",
+    "encoding": "json",
+    "expected_signal": "schema types listed",
+    "verify": "POST JSON to /graphql; inspect response data"
+  },
+  {
+    "bug_class": "graphql",
+    "context": "field suggestion leak",
+    "tech": "graphql",
+    "waf": "none",
+    "payload": "{__typename}",
+    "encoding": "json",
+    "expected_signal": "typename returned; disable suggestion probing",
+    "verify": "POST and inspect errors for field names"
+  },
+  {
+    "bug_class": "graphql",
+    "context": "alias-based batch auth bypass",
+    "tech": "graphql",
+    "waf": "none",
+    "payload": "{a:__typename b:__typename}",
+    "encoding": "json",
+    "expected_signal": "aliases resolve",
+    "verify": "compare with a mutation field requiring auth"
+  },
+  {
+    "bug_class": "graphql",
+    "context": "deep query depth",
+    "tech": "graphql",
+    "waf": "none",
+    "payload": "{__schema{types{fields{type{fields{name}}}}}}",
+    "encoding": "json",
+    "expected_signal": "bounded deep query accepted",
+    "verify": "observe response time and errors; low volume"
+  }
+]

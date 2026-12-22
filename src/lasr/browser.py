@@ -305,6 +305,29 @@ class CamoufoxBackend:
     def eval(self, page: Any, js: str) -> Any:
         return page.evaluate(js)
 
+    def challenge_click(self, page: Any) -> str:
+        """Try clicking common Cloudflare/Turnstile challenge controls.
+
+        Searches the main frame and child frames because Turnstile widgets
+        usually live inside a cross-origin iframe. Returns the selector that
+        was clicked, or an empty string when nothing matched.
+        """
+        selectors = (
+            'input[type="checkbox"]', '.ctp-checkbox-label',
+            '#challenge-stage', 'label[for*="challenge"]',
+            'button[type="submit"]')
+        frames = list(getattr(page, "frames", []) or [page])
+        for frame in frames:
+            for selector in selectors:
+                try:
+                    locator = frame.locator(selector).first
+                    if locator.count() > 0:
+                        locator.click(timeout=1500)
+                        return selector
+                except Exception:
+                    continue
+        return ""
+
     def screenshot(self, page: Any) -> bytes:
         return page.screenshot(full_page=False)
 
@@ -881,6 +904,28 @@ class BrowserTool:
         deadline = time.monotonic() + wait_seconds
         cookies: list[dict[str, Any]] = []
         clearance: list[dict[str, str]] = []
+        challenge_clicks: list[str] = []
+        next_click = time.monotonic() + min(0.5, wait_seconds / 2.0)
+        click_js = (
+            "() => {"
+            " const text = ((document.title || '') + ' ' +"
+            " ((document.body && document.body.innerText) || '')).toLowerCase();"
+            " const challenged = ['just a moment', 'checking your browser',"
+            " 'verify you are human', 'attention required', 'challenge']"
+            " .some(marker => text.includes(marker));"
+            " if (!challenged) return '';"
+            " const selectors = ['input[type=\"checkbox\"]',"
+            " '.ctp-checkbox-label', '#challenge-stage',"
+            " 'label[for*=\"challenge\"]', 'button[type=\"submit\"]'];"
+            " for (const selector of selectors) {"
+            "  const el = document.querySelector(selector);"
+            "  if (el) { try { el.click(); return selector; } catch (e) {} }"
+            " }"
+            " return '';"
+            "}")
+        can_click = bool(
+            hasattr(backend, "challenge_click")
+            or (hasattr(backend, "eval") and callable(backend.eval)))
         while True:
             cookies = self._export_browser_cookies(backend, worker_key, tab_id)
             effective_vendor = vendor or infer_vendor_from_cookie_names(
@@ -890,6 +935,23 @@ class BrowserTool:
                 clearance = clearance_from_browser(cookies, "")
             if clearance or time.monotonic() >= deadline:
                 break
+            now = time.monotonic()
+            if can_click and now >= next_click and now < deadline:
+                next_click = now + 0.75
+                clicked = ""
+                try:
+                    if hasattr(backend, "challenge_click"):
+                        clicked = self._call(
+                            "challenge_click", context,
+                            {**args, "tab_id": tab_id})
+                    else:
+                        clicked = self._call(
+                            "eval", context,
+                            {**args, "tab_id": tab_id}, click_js)
+                except Exception:
+                    clicked = ""
+                if isinstance(clicked, str) and clicked.strip():
+                    challenge_clicks.append(clicked.strip()[:80])
             time.sleep(min(0.1, max(0.01, deadline - time.monotonic())))
         effective_vendor = vendor or infer_vendor_from_cookie_names(
             [item.get("name") for item in cookies]) or infer_vendor_from_cookie_names(
@@ -935,6 +997,7 @@ class BrowserTool:
             "run_id": self.run_id, "url": final_url, "host": final_host,
             "vendor": effective_vendor, "cleared": bool(clearance),
             "clearance_cookie_names": clearance_names,
+            "challenge_clicks": len(challenge_clicks),
             "cookie_count": len(cookies),
             "seeded_cookie_count": seeded,
             "synced_identities": synced_identities,
@@ -952,6 +1015,7 @@ class BrowserTool:
             "cleared": bool(clearance),
             "vendor": effective_vendor,
             "clearance_cookie_names": clearance_names,
+            "challenge_clicks": len(challenge_clicks),
             "cookie_count": len(cookies),
             "seeded_cookie_count": seeded,
             "synced_identities": synced_identities,

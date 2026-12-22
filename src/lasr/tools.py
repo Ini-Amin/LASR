@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 from .blackboard import Blackboard
 from .codemode_child import check_script
+from .escalation import EscalationTracker, PROBE_TOOLS
 from .gate import ExecutionGate
 from .knowledge import detect_install_suggestion
 from .network_guard import NetworkGuard
@@ -61,6 +62,7 @@ from .tools_findings import (FindingsToolsMixin, _HONEYPOT_BACKUP_RE,
                              finding_fingerprint)
 from .tools_http import HttpToolsMixin
 from .tools_knowledge import KnowledgeToolsMixin
+from .tools_research import ResearchToolsMixin
 from .tools_shell import ShellToolsMixin
 from .url_policy import AmbiguousURLError, parse_strict_url
 from .waf import WafResilience
@@ -151,7 +153,8 @@ __all__ = [
 
 @dataclass
 class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
-                   FindingsToolsMixin, KnowledgeToolsMixin):
+                   FindingsToolsMixin, KnowledgeToolsMixin,
+                   ResearchToolsMixin):
     store: EventStore
     run_id: str
     workspace: Path
@@ -205,6 +208,8 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
     scripts: Any = None
     _honeypot_read_only_hosts: set[str] = field(default_factory=set, repr=False)
     duplicate_actions: DuplicateActionCache = field(default_factory=DuplicateActionCache, repr=False)
+    escalation: Any = None
+    research_keys: dict[str, str] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -218,6 +223,9 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                                          entries=self.notes)
         if self.scripts is None:
             self.scripts = ScriptStore(self.workspace)
+        if self.escalation is None:
+            self.escalation = EscalationTracker(
+                store=self.store, run_id=self.run_id)
         if self.sandbox_limits is None:
             self.sandbox_limits = SandboxLimits()
         if not self.sandbox_info:
@@ -465,6 +473,43 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                     **attribution})
                 return result
         arguments = decision.effective_arguments
+        escalation = getattr(self, "escalation", None)
+        escalation_context = {**context, **attribution}
+        escalation_active = bool(escalation is not None
+                                 and context.get("intent_id"))
+        if escalation_active:
+            # A blocked host whose WAF ladder is about to trigger an automatic
+            # browser handoff satisfies escalation inside this probe.
+            allow_waf_handoff = False
+            if (name in PROBE_TOOLS and self.browser is not None
+                    and self.waf is not None):
+                url = str(arguments.get("url") or "")
+                if url:
+                    try:
+                        host = urlsplit(url).hostname or ""
+                        state = (self.waf.state_for(host)
+                                 if hasattr(self.waf, "state_for") else None)
+                    except Exception:
+                        state = None
+                    if isinstance(state, dict) and state.get("blocked"):
+                        ladder = list(state.get("ladder") or [])
+                        attempt = int(state.get("attempt") or 0)
+                        next_index = min(attempt + 1, max(0, len(ladder) - 1))
+                        next_action = ladder[next_index] if ladder else ""
+                        if next_action in {"browser_handoff", "sync_cookie"}:
+                            allow_waf_handoff = True
+            blocked_escalation = None
+            if not allow_waf_handoff:
+                blocked_escalation = escalation.pre_check(
+                    name, arguments, context.get("intent_id"),
+                    escalation_context)
+            if blocked_escalation is not None:
+                result = self.output.process_result(blocked_escalation, tool=name)
+                self.store.append("hunt.tool_result", {
+                    "run_id": self.run_id, "tool": name,
+                    "status": self._result_status(result),
+                    "result": _bounded_for_store(result), **attribution})
+                return result
         self.duplicate_actions.invalidate_search_trace_if_event_seq_changed(
             entry_event_seq)
         cached = self.duplicate_actions.lookup(name, arguments)
@@ -476,6 +521,10 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
             if name in {"search_trace", "trace_search"}:
                 self.duplicate_actions.note_search_trace_event_position(
                     self.store.latest_event_position()[0])
+            if escalation_active:
+                cached = escalation.post_check(
+                    name, arguments, cached, context.get("intent_id"),
+                    duplicate=True, context=escalation_context)
             return cached
         handler = {
             "http_request": self._http_request,
@@ -503,6 +552,10 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
             "inspect_evidence": self._inspect_evidence,
             "search_packs": self._search_packs,
             "read_pack": self._read_pack,
+            "payload_lookup": self._payload_lookup,
+            "compose_payload": self._compose_payload,
+            "research_search": self._research_search,
+            "research_scrape": self._research_scrape,
             "fetch_source": self._fetch_source,
             "knowledge_retrieve": self._knowledge_retrieve,
             "browser": self._browser,
@@ -533,6 +586,10 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                 result = handler(arguments or {}, handler_context)
             except Exception as exc:  # tool errors go back to the model, loop continues
                 result = {"error": "tool_error", "tool": name, "message": str(exc)}
+        if escalation_active:
+            result = escalation.post_check(
+                name, arguments, result, context.get("intent_id"),
+                context=escalation_context)
         if self.ttda_guard is not None \
                 and hasattr(self.ttda_guard, "observe_result"):
             try:

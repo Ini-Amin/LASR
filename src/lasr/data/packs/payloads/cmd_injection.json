@@ -1,0 +1,42 @@
+[
+  {
+    "bug_class": "cmd_injection",
+    "context": "shell parameter",
+    "tech": "linux",
+    "waf": "none",
+    "payload": "; id",
+    "encoding": "none",
+    "expected_signal": "command output in response",
+    "verify": "search body for uid=; compare baseline"
+  },
+  {
+    "bug_class": "cmd_injection",
+    "context": "shell parameter",
+    "tech": "linux",
+    "waf": "none",
+    "payload": "| id",
+    "encoding": "none",
+    "expected_signal": "pipeline output in response",
+    "verify": "body contains uid=; baseline diff"
+  },
+  {
+    "bug_class": "cmd_injection",
+    "context": "shell parameter",
+    "tech": "linux",
+    "waf": "waf-basic",
+    "payload": ";${IFS}id",
+    "encoding": "none",
+    "expected_signal": "IFS-separated bypass executes",
+    "verify": "search body for uid=; use browser if challenged"
+  },
+  {
+    "bug_class": "cmd_injection",
+    "context": "time-based blind",
+    "tech": "linux",
+    "waf": "none",
+    "payload": "; sleep 3",
+    "encoding": "none",
+    "expected_signal": "response delayed ~3s",
+    "verify": "measure elapsed_seconds; avoid high volume"
+  }
+]

@@ -1310,6 +1310,23 @@ def main() -> None:
     hunt_bench.add_argument("--notes", default="", help="free-form note stored with the record")
     hunt_bench.add_argument("--case", action="append", dest="cases",
                             help="limit to a benchmark case id (repeatable)")
+    hunt_bench.add_argument("--outcome-store", metavar="PATH",
+                            help="append payload outcomes as JSONL to this path")
+
+    lab_eval = sub.add_parser(
+        "lab-eval",
+        help="run configured payload checks against a Juice Shop/DVWA/"
+             "PortSwigger lab target")
+    lab_eval.add_argument("--lab", required=True,
+                          choices=["dvwa", "juice_shop",
+                                   "portswigger_academy"],
+                          help="lab configuration id")
+    lab_eval.add_argument("--case", action="append", dest="cases",
+                          help="limit to a lab case id (repeatable)")
+    lab_eval.add_argument("--outcome-store", metavar="PATH",
+                          help="append payload outcomes as JSONL to this path")
+    lab_eval.add_argument("--timeout", type=float, default=10.0,
+                          help="per-request timeout in seconds")
 
     waf_bench = sub.add_parser(
         "waf-bench",
@@ -1504,13 +1521,20 @@ def main() -> None:
     elif args.command == "hunt-benchmark":
         from .benchmark_records import record_benchmark
         from .hunt_benchmark import hunt_benchmark_json, run_hunt_benchmark
-        result = run_hunt_benchmark(case_ids=args.cases)
+        result = run_hunt_benchmark(
+            case_ids=args.cases, outcome_path=args.outcome_store)
         print(hunt_benchmark_json(result))
         if args.record:
             record = record_benchmark(result, args.record, label=args.label,
                                       notes=args.notes)
             print(f"Recorded benchmark: {args.record} "
                   f"(record_hash={record['record_hash']})", file=sys.stderr)
+    elif args.command == "lab-eval":
+        from .hunt_benchmark import run_lab_eval
+        result = run_lab_eval(
+            args.lab, case_ids=args.cases,
+            outcome_path=args.outcome_store, timeout=args.timeout)
+        print(json.dumps(result, indent=2, sort_keys=True))
     elif args.command == "waf-bench":
         from .waf_benchmark import run_waf_benchmark
         result = run_waf_benchmark()

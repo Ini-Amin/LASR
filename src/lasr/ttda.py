@@ -81,6 +81,10 @@ TOOL_CAPABILITY_CLASSES = {
     "shell": "shell_exec",
     "search_packs": "local_analysis",
     "read_pack": "source_read",
+    "payload_lookup": "local_analysis",
+    "compose_payload": "local_analysis",
+    "research_search": "passive_observation",
+    "research_scrape": "passive_observation",
     "knowledge_retrieve": "local_analysis",
     "abstain": "local_analysis",
 }

@@ -11,9 +11,12 @@ and compare against the same lab and scoring predicates.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -21,6 +24,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from .delivery import proof_level_for_finding
 from .identities import IdentityJar
+from .payloads import PayloadOutcomeStore
 from .store import EventStore
 from .tools import HuntScope, ToolExecutor
 from .verifier import IndependentEvidenceVerifier
@@ -57,6 +61,238 @@ CASES: list[dict[str, Any]] = [
         "severity": "medium",
     },
 ]
+
+LAB_CONFIGS: dict[str, dict[str, Any]] = {
+    "portswigger_academy": {
+        "lab_id": "portswigger_academy",
+        "title": "PortSwigger Web Security Academy lab",
+        "base_url": "https://portswigger.net/web-security",
+        "env_var": "LASR_LAB_URL_PORTSWIGGER",
+        "requires_operator_url": True,
+        "bug_classes": ["xss", "sqli"],
+        "headers": {},
+        "cases": [
+            {
+                "case_id": "portswigger_reflected_xss",
+                "title": "Reflected XSS in search",
+                "bug_class": "xss",
+                "tech": "html",
+                "waf": "none",
+                "method": "GET",
+                "path_template": "/?search={payload}",
+                "baseline_value": "lasrbaseline",
+                "payload": "<script>alert(1)</script>",
+                "success_signals": ["<script>alert(1)</script>"],
+                "verify": "verbatim payload reflection in HTML response",
+            },
+        ],
+        "notes": (
+            "Set LASR_LAB_URL_PORTSWIGGER to the ephemeral "
+            "https://<lab-id>.web-security-academy.net instance URL."
+        ),
+    },
+    "juice_shop": {
+        "lab_id": "juice_shop",
+        "title": "OWASP Juice Shop local lab",
+        "base_url": "http://127.0.0.1:3000",
+        "env_var": "LASR_LAB_URL_JUICE_SHOP",
+        "requires_operator_url": False,
+        "bug_classes": ["sqli", "broken_access_control"],
+        "headers": {},
+        "cases": [
+            {
+                "case_id": "juice_shop_search_sqli",
+                "title": "SQL injection in product search",
+                "bug_class": "sqli",
+                "tech": "nodejs",
+                "waf": "none",
+                "method": "GET",
+                "path_template": "/rest/products/search?q={payload}",
+                "baseline_value": "lasrbaseline",
+                "payload": "' OR 1=1--",
+                "success_signals": ["Apple Juice"],
+                "verify": "boolean-true payload returns the full product catalog",
+            },
+        ],
+        "notes": "Start with docker run -p 3000:3000 bkimminich/juice-shop.",
+    },
+    "dvwa": {
+        "lab_id": "dvwa",
+        "title": "Damn Vulnerable Web Application local lab",
+        "base_url": "http://127.0.0.1:18080",
+        "env_var": "LASR_LAB_URL_DVWA",
+        "requires_operator_url": False,
+        "bug_classes": ["xss", "sqli"],
+        "headers": {},
+        "header_env": {"Cookie": "LASR_LAB_DVWA_COOKIE"},
+        "cases": [
+            {
+                "case_id": "dvwa_reflected_xss",
+                "title": "Reflected XSS in name parameter",
+                "bug_class": "xss",
+                "tech": "php",
+                "waf": "none",
+                "method": "GET",
+                "path_template": "/vulnerabilities/xss_r/?name={payload}",
+                "baseline_value": "lasrbaseline",
+                "payload": "<script>alert(1)</script>",
+                "success_signals": ["<script>alert(1)</script>"],
+                "verify": "verbatim payload reflection in HTML response",
+            },
+            {
+                "case_id": "dvwa_sqli",
+                "title": "SQL injection in id parameter",
+                "bug_class": "sqli",
+                "tech": "php",
+                "waf": "none",
+                "method": "GET",
+                "path_template": "/vulnerabilities/sqli/?id={payload}&Submit=Submit",
+                "baseline_value": "1",
+                "payload": "' OR '1'='1",
+                "success_signals": ["First name"],
+                "verify": "boolean-true payload returns multiple user rows",
+            },
+        ],
+        "notes": (
+            "Start with docker run -p 18080:80 vulnerables/web-dvwa; set "
+            "LASR_LAB_DVWA_COOKIE to an authenticated low-security session cookie."
+        ),
+    },
+}
+
+
+def get_lab_config(lab_id: str) -> dict[str, Any]:
+    """Return a lab config copy with env URL/header overrides applied."""
+    raw = LAB_CONFIGS.get(lab_id)
+    if raw is None:
+        raise KeyError(f"unknown lab: {lab_id}")
+    config = dict(raw)
+    config["cases"] = [dict(case) for case in raw.get("cases", [])]
+    base_url = os.environ.get(str(raw.get("env_var") or "")) or raw["base_url"]
+    config["base_url"] = str(base_url).rstrip("/")
+    headers = dict(raw.get("headers") or {})
+    for header, env_name in (raw.get("header_env") or {}).items():
+        value = os.environ.get(str(env_name), "")
+        if value:
+            headers[header] = value
+    config["headers"] = headers
+    return config
+
+
+def _default_lab_client(method: str, url: str, headers: dict[str, Any] | None = None,
+                        timeout: float = 10.0) -> dict[str, Any]:
+    request = urllib.request.Request(
+        url, headers={str(k): str(v) for k, v in (headers or {}).items()},
+        method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read(65536).decode("utf-8", "replace")
+            return {
+                "status": int(getattr(response, "status", 200) or 200),
+                "body": body,
+                "headers": dict(response.headers.items()),
+            }
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(65536).decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        return {
+            "status": int(exc.code),
+            "body": body,
+            "headers": dict(exc.headers.items()) if exc.headers else {},
+            "error": f"HTTP {exc.code}",
+        }
+    except Exception as exc:
+        return {"status": None, "body": "", "headers": {},
+                "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _lab_url(base_url: str, template: str, payload: str) -> str:
+    path = template.replace("{payload}", quote(payload, safe=""))
+    if not path.startswith("/"):
+        path = "/" + path
+    return base_url.rstrip("/") + path
+
+
+def run_lab_eval(lab_id: str, *, client: Callable[..., dict[str, Any]] | None = None,
+                 outcome_path: str | Path | None = None,
+                 case_ids: list[str] | None = None,
+                 timeout: float = 10.0) -> dict[str, Any]:
+    """Run configured payload checks against one external/lab target.
+
+    The default client is a bounded stdlib HTTP GET; tests or operators can
+    inject a custom client. Successful (or failed) payload outcomes are
+    persisted when ``outcome_path`` is supplied.
+    """
+    config = get_lab_config(lab_id)
+    selected = [case for case in config["cases"]
+                if not case_ids or case["case_id"] in set(case_ids)]
+    if not selected:
+        raise ValueError("case_ids selected no lab cases")
+    http_client = client or _default_lab_client
+    store = PayloadOutcomeStore(outcome_path) if outcome_path else None
+    headers = config["headers"]
+    rows: list[dict[str, Any]] = []
+    recorded = 0
+    for case in selected:
+        payload = str(case["payload"])
+        baseline_value = str(case.get("baseline_value") or "lasrbaseline")
+        baseline_url = _lab_url(
+            config["base_url"], str(case["path_template"]), baseline_value)
+        probe_url = _lab_url(
+            config["base_url"], str(case["path_template"]), payload)
+        baseline = http_client(
+            str(case.get("method") or "GET"), baseline_url, headers, timeout)
+        probe = http_client(
+            str(case.get("method") or "GET"), probe_url, headers, timeout)
+        status = probe.get("status")
+        baseline_body = str(baseline.get("body") or "")
+        body = str(probe.get("body") or "")
+        signals = [str(item) for item in (case.get("success_signals") or [])]
+        matched = [signal for signal in signals if signal in body]
+        success = (
+            isinstance(status, int) and 200 <= status < 400
+            and bool(signals) and len(matched) == len(signals)
+            and body != baseline_body
+        )
+        if store is not None:
+            store.record(
+                bug_class=str(case["bug_class"]), tech=str(case.get("tech") or ""),
+                waf=str(case.get("waf") or ""), payload=payload,
+                success=success, target=probe_url,
+                note=f"lab={lab_id} case={case['case_id']} eval")
+            recorded += 1
+        rows.append({
+            "case_id": case["case_id"],
+            "title": case.get("title", ""),
+            "bug_class": case["bug_class"],
+            "payload": payload,
+            "probe_url": probe_url,
+            "baseline_url": baseline_url,
+            "status": status,
+            "baseline_status": baseline.get("status"),
+            "error": probe.get("error", ""),
+            "matched_signals": matched,
+            "success": bool(success),
+            "outcome_recorded": store is not None,
+        })
+    passed = sum(1 for row in rows if row["success"])
+    return {
+        "benchmark": "lasr-lab-eval-v1",
+        "lab": {
+            "lab_id": config["lab_id"],
+            "title": config["title"],
+            "base_url": config["base_url"],
+            "env_var": config["env_var"],
+        },
+        "cases": rows,
+        "total": len(rows),
+        "passed": passed,
+        "failed": len(rows) - passed,
+        "outcome_path": str(outcome_path) if outcome_path else None,
+        "outcome_recorded": recorded,
+    }
 
 _PROFILE = {
     "alice": {"id": 1, "owner": "alice", "email": "alice@example.test",
@@ -263,7 +499,8 @@ def _evidence_quote(store: EventStore, digest: str) -> str:
     return blob.decode("utf-8", errors="replace")
 
 
-def _baseline_case(case_id: str, lab: _Lab, workdir: Path) -> dict[str, Any]:
+def _baseline_case(case_id: str, lab: _Lab, workdir: Path,
+                   outcome_store: PayloadOutcomeStore | None = None) -> dict[str, Any]:
     case_dir = workdir / case_id
     case_dir.mkdir(parents=True, exist_ok=True)
     identities_path = _write_identities(case_dir, lab.base)
@@ -276,6 +513,7 @@ def _baseline_case(case_id: str, lab: _Lab, workdir: Path) -> dict[str, Any]:
     started = time.perf_counter()
     before_requests = lab.requests
     finding_args: dict[str, Any] = {}
+    payload = ""
     if case_id == "bola_profile":
         own = tools.execute("http_request", {
             "method": "GET", "url": lab.base + "/api/profile?id=1",
@@ -436,6 +674,14 @@ def _baseline_case(case_id: str, lab: _Lab, workdir: Path) -> dict[str, Any]:
         "lab_requests": lab_requests,
         "latency_ms": round(elapsed_ms, 3),
     }
+    if outcome_store is not None and payload:
+        matched_xss = any(
+            item["status"] == "confirmed" and item["matched"]
+            for item in findings)
+        outcome_store.record(
+            bug_class="xss", tech="html", waf="none", payload=payload,
+            success=matched_xss, target=lab.base + "/search",
+            note="local hunt benchmark reflected_xss")
     store.close()
     return result
 
@@ -477,7 +723,8 @@ def _summarize(rows: list[dict[str, Any]], *, label: str) -> dict[str, Any]:
 def run_hunt_benchmark(*, live_provider: Any = None,
                        live_provider_factory: Callable[[str], Any] | None = None,
                        case_ids: list[str] | None = None,
-                       max_steps: int = 8) -> dict[str, Any]:
+                       max_steps: int = 8,
+                       outcome_path: str | Path | None = None) -> dict[str, Any]:
     """Run the local-lab benchmark and optional live-provider comparison."""
     selected = [case for case in CASES
                 if not case_ids or case["case_id"] in set(case_ids)]
@@ -485,11 +732,14 @@ def run_hunt_benchmark(*, live_provider: Any = None,
         raise ValueError("case_ids selected no benchmark cases")
     lab = _Lab()
     started = time.perf_counter()
+    outcome_store = PayloadOutcomeStore(outcome_path) if outcome_path else None
+    outcomes_before = len(outcome_store.entries()) if outcome_store else 0
     try:
         with tempfile.TemporaryDirectory(prefix="lasr-hunt-bench-") as tmp:
             workdir = Path(tmp)
-            baseline_rows = [_baseline_case(case["case_id"], lab, workdir)
-                             for case in selected]
+            baseline_rows = [
+                _baseline_case(case["case_id"], lab, workdir, outcome_store)
+                for case in selected]
             baseline = _summarize(
                 baseline_rows, label="deterministic-scripted-baseline")
             result: dict[str, Any] = {
@@ -499,6 +749,12 @@ def run_hunt_benchmark(*, live_provider: Any = None,
                 "expected_findings": len(selected),
                 "baseline": baseline,
                 "live": None,
+                "payload_outcomes": (
+                    {
+                        "path": str(outcome_path),
+                        "recorded": len(outcome_store.entries()) - outcomes_before,
+                    }
+                    if outcome_store is not None else None),
             }
             if live_provider is not None or live_provider_factory is not None:
                 live_rows = []

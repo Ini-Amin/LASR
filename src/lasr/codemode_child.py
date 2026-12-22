@@ -36,6 +36,8 @@ EXPOSED_TOOL_NAMES = frozenset({
     "oob_issue", "oob_poll", "read_file", "write_file", "record_finding",
     "abstain", "add_note", "search_trace", "inspect_evidence",
     "fetch_source", "knowledge_retrieve", "search_packs", "read_pack",
+    "payload_lookup", "compose_payload", "research_search",
+    "research_scrape",
     "browser", "credential_status", "inbox_alias",
     "inbox_find_verification", "inbox_triager_updates",
 })
@@ -337,6 +339,37 @@ def main() -> None:
             payload["query"] = query
         return rpc.call("read_pack", payload)
 
+    def payload_lookup(bug_class, context="", tech="", waf="", limit=5):
+        payload = {"bug_class": bug_class, "limit": limit}
+        if context:
+            payload["context"] = context
+        if tech:
+            payload["tech"] = tech
+        if waf:
+            payload["waf"] = waf
+        return rpc.call("payload_lookup", payload)
+
+    def compose_payload(bug_class, snippet="", char_left="", char_right="",
+                        encoding="none", waf=""):
+        payload = {"bug_class": bug_class, "encoding": encoding}
+        if snippet:
+            payload["snippet"] = snippet
+        if char_left:
+            payload["char_left"] = char_left
+        if char_right:
+            payload["char_right"] = char_right
+        if waf:
+            payload["waf"] = waf
+        return rpc.call("compose_payload", payload)
+
+    def research_search(query, num_results=3):
+        return rpc.call("research_search", {
+            "query": query, "num_results": num_results})
+
+    def research_scrape(url, max_chars=8000):
+        return rpc.call("research_scrape", {
+            "url": url, "max_chars": max_chars})
+
     def browser(action, **kwargs):
         return rpc.call("browser", {"action": action, **kwargs})
 
@@ -398,6 +431,10 @@ def main() -> None:
         "inspect_evidence": inspect_evidence,
         "search_packs": search_packs,
         "read_pack": read_pack,
+        "payload_lookup": payload_lookup,
+        "compose_payload": compose_payload,
+        "research_search": research_search,
+        "research_scrape": research_scrape,
         "fetch_source": fetch_source,
         "knowledge_retrieve": knowledge_retrieve,
         "browser": browser,
