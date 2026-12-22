@@ -379,26 +379,6 @@
               </button>
             </div>
             <div id="details"></div>
-            <nav class="tool-dock" aria-label="Workspace tools">
-              <button data-panel-target="opplan" data-focus="dock-opplan">
-                <span data-icon="route"></span><span>Plan</span>
-              </button>
-              <button data-panel-target="browser" data-focus="dock-browser">
-                <span data-icon="browser"></span><span>Browser</span>
-              </button>
-              <button data-panel-target="terminal" data-focus="dock-terminal">
-                <span data-icon="terminal"></span><span>Terminal</span>
-              </button>
-              <button data-panel-target="graph" data-focus="dock-graph">
-                <span data-icon="graph"></span><span>Graph</span>
-              </button>
-              <button data-panel-target="files" data-focus="dock-files">
-                <span data-icon="folder"></span><span>Files</span>
-              </button>
-              <button data-panel-target="controls" data-focus="dock-controls">
-                <span data-icon="controls"></span><span>Controls</span>
-              </button>
-            </nav>
           </aside>
         </div>
       </div>
@@ -693,9 +673,11 @@
         and personal notes are saved in this browser for each session.
       </p>
       <p>
-        The terminal panel lists recorded tool events. Shell commands and raw
-        output are not available here. Recorded browser actions and screenshots
-        appear in the Browser panel when present.
+        The terminal panel shows recorded tool events in read-only form.
+        There is no interactive shell attached; shell input and raw output are
+        not available here. Use Live controls to pause, resume, stop or send a
+        steering message to a running hunt. Recorded browser actions and
+        screenshots appear in the Browser panel when present.
       </p>
       <p>
         Graph connections come from LASR's recorded exploration relationships.

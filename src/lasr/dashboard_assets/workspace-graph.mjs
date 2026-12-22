@@ -7,23 +7,55 @@ function svgEl(tag, attrs = {}, text) {
   if (text != null) n.textContent = text;
   return n;
 }
+const GRAPH_PAD_X = 96;
+const GRAPH_PAD_Y = 56;
+const GRAPH_COL_GAP = 190;
+const GRAPH_ROW_GAP = 76;
+const GRAPH_TARGET_ASPECT = 1.85;
+
+function graphColumns(groups, rows) {
+  const columns = [];
+  for (const group of groups) {
+    if (!group.length) continue;
+    for (let i = 0; i < group.length; i += rows)
+      columns.push(group.slice(i, i + rows));
+  }
+  return columns;
+}
+
 export function graphPositions(nodes) {
-  const columns = [[], [], []];
+  if (!nodes.length) return { positions: new Map(), width: 520, height: 260 };
+  const groups = [[], [], []];
   for (const node of nodes)
-    columns[node.type === "intent" ? 0 : node.type === "tool" ? 1 : 2].push(
+    groups[node.type === "intent" ? 0 : node.type === "tool" ? 1 : 2].push(
       node,
     );
-  const height = Math.max(260, ...columns.map((c) => c.length * 82 + 60));
+  const maxRows = Math.max(...groups.map((group) => group.length));
+  let best = null;
+  for (let rows = 1; rows <= maxRows; rows += 1) {
+    const columns = graphColumns(groups, rows);
+    const width = GRAPH_PAD_X * 2 + (columns.length - 1) * GRAPH_COL_GAP;
+    const height = GRAPH_PAD_Y * 2 + (rows - 1) * GRAPH_ROW_GAP;
+    const score = Math.max(width / GRAPH_TARGET_ASPECT, height);
+    if (
+      !best ||
+      score < best.score - 1e-9 ||
+      (Math.abs(score - best.score) < 1e-9 &&
+        width * height < best.width * best.height)
+    )
+      best = { rows, columns, width, height, score };
+  }
   const positions = new Map();
-  columns.forEach((col, i) =>
-    col.forEach((node, j) =>
+  best.columns.forEach((column, columnIndex) => {
+    const offset = (best.rows - column.length) / 2;
+    column.forEach((node, rowIndex) => {
       positions.set(node.id, {
-        x: 80 + i * 180,
-        y: 50 + (j + 0.5) * ((height - 100) / col.length),
-      }),
-    ),
-  );
-  return { positions, width: 520, height };
+        x: GRAPH_PAD_X + columnIndex * GRAPH_COL_GAP,
+        y: GRAPH_PAD_Y + (rowIndex + offset) * GRAPH_ROW_GAP,
+      });
+    });
+  });
+  return { positions, width: best.width, height: best.height };
 }
 export function graphViewBox(width, height, zoom = 1, pan = { x: 0, y: 0 }) {
   const safeZoom = Math.min(
@@ -84,19 +116,21 @@ export function graphSvg(
         class: "graph-line",
       }),
     );
-    if (!mini)
-      svg.append(
-        svgEl(
-          "text",
-          {
-            x: (a.x + b.x) / 2 + (sameColumn ? 42 : 0),
-            y: (a.y + b.y) / 2 - 8,
-            "text-anchor": "middle",
-            class: "graph-edge-label",
-          },
-          edge.relation,
-        ),
-      );
+    if (!mini) {
+      if (selected === edge.source || selected === edge.target)
+        svg.append(
+          svgEl(
+            "text",
+            {
+              x: (a.x + b.x) / 2 + (sameColumn ? 42 : 0),
+              y: (a.y + b.y) / 2 - 8,
+              "text-anchor": "middle",
+              class: "graph-edge-label",
+            },
+            edge.relation,
+          ),
+        );
+    }
   }
   for (const n of nodes) {
     const p = positions.get(n.id);
@@ -150,7 +184,7 @@ export function graphSvg(
             "text-anchor": "middle",
             class: "graph-label",
           },
-          n.label.length > 23 ? `${n.label.slice(0, 21)}…` : n.label,
+          n.label.length > 18 ? `${n.label.slice(0, 17)}…` : n.label,
         ),
       );
       group.addEventListener("click", () => onSelect(n.id));
@@ -187,7 +221,6 @@ export function graphSvg(
         moved: false,
       };
       dragged = false;
-      svg.setPointerCapture?.(event.pointerId);
     });
     svg.addEventListener("pointermove", (event) => {
       if (!drag || event.pointerId !== drag.id) return;
@@ -199,6 +232,8 @@ export function graphSvg(
       if (!drag.moved && distance > 3) {
         drag.moved = true;
         dragged = true;
+        // Capture only once dragging starts so plain clicks still reach nodes.
+        svg.setPointerCapture?.(event.pointerId);
       }
       if (!drag.moved) return;
       drag.last = apply({
