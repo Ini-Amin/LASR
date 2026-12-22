@@ -132,7 +132,7 @@ def test_gate_enforces_never_list_for_shell_file_and_http(tmp_path, lab):
     never = NeverList(hosts=("blocked.example.test",))
     tools, store = _executor(
         tmp_path, lab.base, never_list=never,
-        scope_extra=["blocked.example.test"])
+        scope_extra=["blocked.example.test"], approver=lambda _req: True)
     # shell never-list path denied before any process runs
     result = tools.execute("shell", {"command": "cat ~/.ssh/id_rsa"})
     assert result["error"] == "never_list_violation"

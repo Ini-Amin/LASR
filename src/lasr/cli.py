@@ -1352,6 +1352,9 @@ def main() -> None:
         "surface", help="export the knowledge_retrieve schema and worker tools")
     sec_ace_surface.add_argument("--codemode", action="store_true",
                                  help="export the codemode worker schema list")
+    sec_ace_surface.add_argument(
+        "--source-index",
+        help="validate/configure a knowledge source index for the export")
     sec_ace_surface.add_argument("--out", help="write the JSON manifest to this path")
     sec_ace_report = sec_ace_sub.add_parser(
         "report", help="summarize retrieval trace utilization and defensive "
@@ -1554,8 +1557,18 @@ def main() -> None:
         from .sec_ace_adapter import (adapter_surface_manifest,
                                       retrieval_utilization_summary)
         if args.sec_ace_command == "surface":
+            source_index_configured = False
+            if args.source_index:
+                from .knowledge import SourceIndex
+                try:
+                    SourceIndex.load(args.source_index)
+                except (OSError, ValueError) as exc:
+                    print(f"lasr sec-ace surface: {exc}", file=sys.stderr)
+                    raise SystemExit(2) from exc
+                source_index_configured = True
             sec_ace_payload: dict[str, Any] = adapter_surface_manifest(
-                codemode=args.codemode)
+                codemode=args.codemode,
+                source_index_configured=source_index_configured)
         else:
             if not args.db and not args.defensive_results:
                 print("lasr sec-ace report: pass --db and/or "

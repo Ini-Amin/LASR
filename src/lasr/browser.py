@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 
-from .canary import detect_canary
+from .canary import detect_canary, public_canary_signals
 from .network_guard import NetworkGuard
 from .url_policy import AmbiguousURLError, StrictURL, parse_strict_url
 from .identities import REDACTED, SECRET_HEADERS
@@ -792,7 +792,8 @@ class BrowserTool:
                     "run_id": self.run_id, "source": "browser",
                     "action": action,
                     "url": record.get("url"), "status": record.get("status"),
-                    "evidence_sha256": digest, "signals": signals})
+                    "evidence_sha256": digest,
+                    "signals": public_canary_signals(signals)})
             if self.pacer is not None:
                 host = (urlsplit(str(record.get("url") or "")).hostname
                         or "").lower().rstrip(".")

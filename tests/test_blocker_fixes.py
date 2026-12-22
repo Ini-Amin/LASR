@@ -41,7 +41,8 @@ def _scripted_hunt(tmp_path, **config_overrides):
     provider = ScriptedProvider(responses=responses)
     store = EventStore(tmp_path / "lasr.db")
     config = HuntConfig(goal="g", target=TARGET, workspace=tmp_path / "ws",
-                        max_steps=30, max_tool_calls=50, **config_overrides)
+                        max_steps=30, max_tool_calls=50,
+                        loop_guard_repeats=50, **config_overrides)
     summary = HuntEngine(provider, store, config).run()
     input_chars = sum(len(json.dumps(c["messages"])) for c in provider.calls)
     store.close()
@@ -51,6 +52,7 @@ def _scripted_hunt(tmp_path, **config_overrides):
 def test_bounded_context_cuts_input_chars_vs_old_caps(tmp_path):
     old_summary, old_chars, old_calls = _scripted_hunt(
         tmp_path / "old", context_char_budget=120_000,
+        proactive_context_cap=120_000,
         tool_result_char_cap=12_000, snapshot_char_cap=60_000)
     new_summary, new_chars, new_calls = _scripted_hunt(tmp_path / "new")
     assert old_summary.status == new_summary.status == "finished"

@@ -123,7 +123,7 @@ def test_http_request_blocks_private_resolution_before_connecting(tmp_path):
     guard = NetworkGuard(resolver=lambda _h, _p: ["10.0.0.5"])
     tools = ToolExecutor(store=store, run_id="r-net", workspace=tmp_path / "ws",
                          scope=_scope("https://lab.example"),
-                         network_guard=guard)
+                         network_guard=guard, approver=lambda _req: True)
     try:
         result = tools.execute("http_request", {
             "method": "GET", "url": "https://lab.example/admin"})
@@ -142,6 +142,7 @@ def test_http_request_blocks_dns_failure(tmp_path):
     tools = ToolExecutor(
         store=store, run_id="r-dns", workspace=tmp_path / "ws",
         scope=_scope("https://missing.example"),
+        approver=lambda _req: True,
         network_guard=NetworkGuard(resolver=_fail))
     try:
         result = tools.execute("http_request", {
@@ -177,6 +178,7 @@ def test_redirect_to_private_resolved_host_is_blocked(tmp_path, lab):
     tools = ToolExecutor(
         store=store, run_id="r-redirect", workspace=tmp_path / "ws",
         scope=_scope(lab.base, "internal.example"),
+        approver=lambda _req: True,
         network_guard=NetworkGuard(resolver=_resolve))
     try:
         result = tools.execute("http_request", {
@@ -203,6 +205,7 @@ def test_fetch_source_blocks_private_resolution(tmp_path):
     tools = ToolExecutor(
         store=store, run_id="r-src", workspace=tmp_path / "ws",
         scope=_scope("https://lab.example"), source_index=index,
+        approver=lambda _req: True,
         network_guard=NetworkGuard(
             resolver=lambda _h, _p: ["127.0.0.1"]))
     try:
@@ -314,6 +317,7 @@ def test_http_request_pins_resolved_address_against_dns_rebinding(tmp_path, lab,
     tools = ToolExecutor(
         store=store, run_id="r-pin", workspace=tmp_path / "ws",
         scope=_scope(f"http://rebind.test:{lab.port}"),
+        approver=lambda _req: True,
         network_guard=NetworkGuard(resolver=resolver))
     try:
         result = tools.execute("http_request", {

@@ -18,6 +18,7 @@ from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
                             NetworkBlockedError)
 from .packs import MAX_SEARCH_LIMIT, PackError, get_default_pack_library
 from .proxy import ForcedProxyHandler
+from .redaction import redact_text_for_model
 from .tools_base import MAX_PACK_READ_CHARS, ToolExecutorState
 
 
@@ -116,6 +117,7 @@ class KnowledgeToolsMixin(ToolExecutorState):
             if self.proxy_url:
                 handlers.append(ForcedProxyHandler(self.proxy_url))
             elif self.network_guard is not None:
+                handlers.append(urllib.request.ProxyHandler({}))
                 handlers.append(GuardedHTTPHandler(self.network_guard, self.scope))
                 handlers.append(GuardedHTTPSHandler(self.network_guard, self.scope))
             handlers.append(_NoRedirectHandler())
@@ -532,9 +534,10 @@ class KnowledgeToolsMixin(ToolExecutorState):
                         "message": str(exc)}
             spans = [match for _, match in zip(range(20), pattern.finditer(text))]
             matches = [{"offset": match.start(),
-                        "excerpt": match.group(0)[:200]} for match in spans]
+                        "excerpt": redact_text_for_model(
+                            match.group(0)[:200])} for match in spans]
             offset = spans[0].start() if spans else start
-        content = text[offset:offset + raw_limit]
+        content = redact_text_for_model(text[offset:offset + raw_limit])
         remaining = len(text) > offset + len(content)
         payload: dict[str, Any] = {
             "tool": "inspect_evidence",

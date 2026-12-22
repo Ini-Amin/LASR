@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from minisweagent.agents.ghsa_agent import GhsaAgent
@@ -97,4 +98,28 @@ class LasrGhsaAgent(GhsaAgent):
             if container_id else "CodeGraph context unavailable: no container."
         )
         self.extra_template_vars["lasr_context"] = context
+        self._lasr_started_at = time.monotonic()
+        self._lasr_steps = 0
         return super().run(task, **kwargs)
+
+    def _lasr_step_guard(self) -> None:
+        self._lasr_steps = int(getattr(self, "_lasr_steps", 0)) + 1
+        raw_max = os.environ.get("LASR_SEC_ACE_MAX_STEPS", "").strip()
+        max_steps = int(raw_max) if raw_max else int(
+            getattr(self.config, "step_limit", 0) or 0)
+        if max_steps > 0 and self._lasr_steps > max_steps:
+            raise RuntimeError(
+                f"LASR Sec-ACE step guard exceeded: {max_steps} steps")
+        raw_seconds = os.environ.get("LASR_SEC_ACE_MAX_SECONDS", "").strip()
+        max_seconds = float(raw_seconds) if raw_seconds else 0.0
+        started = getattr(self, "_lasr_started_at", None)
+        if max_seconds > 0 and started is not None:
+            elapsed = time.monotonic() - started
+            if elapsed > max_seconds:
+                raise RuntimeError(
+                    "LASR Sec-ACE time guard exceeded: "
+                    f"{elapsed:.1f}s > {max_seconds:.1f}s")
+
+    def step(self, *args, **kwargs):
+        self._lasr_step_guard()
+        return super().step(*args, **kwargs)

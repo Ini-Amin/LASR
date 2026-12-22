@@ -773,6 +773,7 @@ def test_gate_fetch_source_branches(tmp_path, monkeypatch):
     identify = ("X-Bug-Bounty", "Ini-Amin")
     try:
         def make_gate(**kwargs):
+            kwargs.setdefault("approval_mode", "risk")
             return ExecutionGate(
                 store=store, run_id="r", scope=scope, identify=identify,
                 workspace=tmp_path / "ws", **kwargs)

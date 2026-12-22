@@ -224,7 +224,7 @@ def test_approval_modes_timeout_always_blocks_and_no_production_allow(tmp_path, 
         ExecutionGate(store=store, run_id="r", scope=HuntScope.build("https://example.test"),
                       identify=("X-Bug-Bounty", "Ini-Amin"),
                       workspace=tmp_path / "ws", approval_mode="allow")
-    # auto on production with an approver asks; without an approver it allows
+    # auto on production with an approver asks; without one it fails closed
     prod_store = EventStore(tmp_path / "prod.db")
     asked = []
     gate = ExecutionGate(store=prod_store, run_id="r",
@@ -239,8 +239,8 @@ def test_approval_modes_timeout_always_blocks_and_no_production_allow(tmp_path, 
                           scope=HuntScope.build("https://example.test"),
                           identify=("X-Bug-Bounty", "Ini-Amin"),
                           workspace=tmp_path / "ws", approval_mode="auto")
-    assert gate2.approval_mode == "allow"
-    assert gate2.check("shell", {"command": "echo hi"}).allowed
+    assert gate2.approval_mode == "ask"
+    assert not gate2.check("shell", {"command": "echo hi"}).allowed
     assert scope_is_production(("127.0.0.1",)) is False
     assert scope_is_production(("*.example.test",)) is True
     prod_store.close()

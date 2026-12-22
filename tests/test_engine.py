@@ -170,7 +170,8 @@ def test_shell_tool_runs_bounded_and_files_confined(tmp_path, target_server):
 def test_shell_timeout_is_bounded(tmp_path):
     store = EventStore(tmp_path / "lasr.db")
     tools = ToolExecutor(store=store, run_id="t", workspace=tmp_path / "ws",
-                         scope=HuntScope.build("https://example.test"))
+                         scope=HuntScope.build("https://example.test"),
+                         approver=lambda _req: True)
     result = tools.execute("shell", {"command": "sleep 5", "timeout": 1})
     assert result["timed_out"] is True and result["exit_code"] is None
     store.close()
@@ -329,7 +330,8 @@ def test_shell_timeout_kills_process_group_and_keeps_partial(tmp_path):
     import time as _time
     store = EventStore(tmp_path / "lasr.db")
     tools = ToolExecutor(store=store, run_id="t", workspace=tmp_path / "ws",
-                         scope=HuntScope.build("https://example.test"))
+                         scope=HuntScope.build("https://example.test"),
+                         approver=lambda _req: True)
     started = _time.monotonic()
     result = tools.execute("shell", {
         "command": "python3 -c \"import subprocess,time; "
@@ -348,7 +350,8 @@ def test_shell_timeout_kills_process_group_and_keeps_partial(tmp_path):
 def test_shell_stdin_closed_and_normal_command_unaffected(tmp_path):
     store = EventStore(tmp_path / "lasr.db")
     tools = ToolExecutor(store=store, run_id="t", workspace=tmp_path / "ws",
-                         scope=HuntScope.build("https://example.test"))
+                         scope=HuntScope.build("https://example.test"),
+                         approver=lambda _req: True)
     interactive = tools.execute("shell", {
         "command": "python3 -c \"import sys; print(repr(sys.stdin.read()))\"",
         "timeout": 5})

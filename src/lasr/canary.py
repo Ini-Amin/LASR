@@ -438,3 +438,13 @@ def detect_canary(*, status: int | None, headers: dict[str, Any] | None,
         signal["raw_headers"] = dict(raw_headers)
         signal["raw_cookies"] = dict(raw_cookies)
     return signals
+
+
+def public_canary_signals(signals: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copy signals without local-ledger-only raw header/cookie values."""
+    return [
+        {key: value for key, value in signal.items()
+         if key not in {"raw_headers", "raw_cookies"}}
+        if isinstance(signal, dict) else signal
+        for signal in signals
+    ]

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .budget import BudgetExceeded, BudgetLedger
+from .blackboard import LoopGuard
 from .coverage import analyze_hunt
 from .dashboard import ControlPlane, SteeringController
 from .delivery import finalize_delivery
@@ -196,6 +197,9 @@ def compact_messages(messages: list[dict[str, Any]], budget: int, *,
     return messages
 
 
+PROACTIVE_CONTEXT_CAP = 24_000
+
+
 @dataclass
 class HuntConfig:
     goal: str
@@ -208,6 +212,7 @@ class HuntConfig:
     timeout_seconds: float = 1800.0
     workspace: str | Path | None = None
     context_char_budget: int = 48_000
+    proactive_context_cap: int = PROACTIVE_CONTEXT_CAP
     tool_result_char_cap: int = 4_000
     snapshot_char_cap: int = 12_000
     tokenizer: str | None = None
@@ -335,7 +340,7 @@ class HuntConfig:
                 raise ValueError(
                     f"provider budget for {provider_name!r} must be a mapping")
         if self.context_char_budget < 2000 or self.tool_result_char_cap < 500 \
-                or self.snapshot_char_cap < 1000:
+                or self.snapshot_char_cap < 1000 or self.proactive_context_cap < 2000:
             raise ValueError("context caps are below usable minimums")
         if self.max_llm_calls is None:
             self.max_llm_calls = self.max_steps
@@ -1046,8 +1051,11 @@ class HuntEngine:
         self._safe_append("context.compacted", {"run_id": self.run_id, **info})
 
     def _compact(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return compact_messages(messages, self.config.context_char_budget,
-                                on_compaction=self._on_context_compacted)
+        return compact_messages(
+            messages,
+            min(self.config.context_char_budget,
+                self.config.proactive_context_cap),
+            on_compaction=self._on_context_compacted)
 
     def _compiled_state(self) -> tuple[str, dict[str, Any]]:
         entries = list(self.tools.notes)
@@ -1375,6 +1383,7 @@ class HuntEngine:
                 self._safe_append("hunt.message", {
                     "run_id": self.run_id, "message": redact_value(message)})
         seen_operator_ids: set[str] = set()
+        loop_guard = LoopGuard(threshold=config.loop_guard_repeats)
         stage_tracker.start("hunt", {"mode": "single"})
         try:
             while True:
@@ -1475,6 +1484,20 @@ class HuntEngine:
                         "message": redact_value(
                             {"role": "tool", "tool_call_id": call.id,
                              "content": content})})
+                    hit = loop_guard.observe(call.name, call.arguments, result)
+                    if hit is not None:
+                        guard_payload = {"run_id": self.run_id,
+                                         "step": summary.steps,
+                                         **hit.to_dict()}
+                        self._safe_append("hunt.loop_guard", guard_payload)
+                        messages.append({"role": "user",
+                                         "content": f"[{hit.message}]"})
+                        if hit.block:
+                            summary.status = "loop_detected"
+                            summary.error = hit.message
+                            break
+                if summary.status == "loop_detected":
+                    break
                 try:
                     refresh_draft_report(
                         workspace=self.tools.workspace,

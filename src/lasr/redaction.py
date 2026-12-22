@@ -162,6 +162,12 @@ def _finalize(artifact_type: str, source: Any) -> FinalizedArtifact:
     )
 
 
+def redact_text_for_model(value: str) -> str:
+    """Redact credential-like text/fields before exposing it to the model."""
+    if not value:
+        return value
+    return _redact_text(value)[0]
+
 def finalize_report_draft(report: Any) -> FinalizedArtifact:
     """Redact a copy of report content at the report-drafting boundary only."""
     return _finalize("report_draft", report)

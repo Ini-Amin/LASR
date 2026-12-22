@@ -75,7 +75,13 @@ class HostRegistry:
         self.run_id = run_id
 
     def _events(self, event_type: str) -> list[dict[str, Any]]:
-        return [event.payload for event in self.store.events_by_type(event_type)]
+        payloads = [event.payload for event in self.store.events_by_type(event_type)]
+        if self.run_id is None:
+            return payloads
+        return [
+            payload for payload in payloads
+            if payload.get("run_id") in (None, self.run_id)
+        ]
 
     def discovered_hosts(self) -> dict[str, dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
@@ -263,7 +269,14 @@ _CURL_DANGEROUS = {"-K", "--config", "-x", "--proxy", "--proxy1.0",
                    "--netrc-file", "--url-query"}
 _WGET_DANGEROUS = {"-e", "--execute", "--config", "-i", "--input-file",
                    "--no-proxy", "--max-redirect", "--load-cookies",
-                   "--post-file", "--body-file"}
+                   "--post-file", "--body-file", "-r", "--recursive",
+                   "-m", "--mirror", "-p", "--page-requisites",
+                   "-H", "--span-hosts", "-D", "--domains",
+                   "-I", "--include-directories", "-X", "--exclude-directories",
+                   "-l", "--level", "--no-parent", "-B", "--base",
+                   "--follow-tags", "--save-cookies", "--user", "--password",
+                   "--http-user", "--http-password", "--proxy-user",
+                   "--proxy-password"}
 _CURL_VALUE_SHORT = set("odAHbcueXmwTFrYy")
 _CURL_VALUE_LONG = {
     "--output", "--data", "--data-raw", "--data-binary", "--data-urlencode",
@@ -275,12 +288,33 @@ _CURL_VALUE_LONG = {
     "--dump-header", "--trace", "--trace-ascii", "--stderr", "--proxy-user",
     "--interface", "--dns-servers",
 }
-_WGET_VALUE_SHORT = set("OoUtTP")
+_WGET_VALUE_SHORT = set("OoUtTPaARlDwQBIX")
 _WGET_VALUE_LONG = {
     "--output-document", "--output-file", "--user-agent", "--tries",
     "--timeout", "--directory-prefix", "--post-data", "--post-file",
-    "--body-data", "--body-file", "--header",
+    "--body-data", "--body-file", "--header", "--referer", "--base",
+    "--level", "--accept", "--reject", "--domains",
+    "--include-directories", "--exclude-directories", "--wait", "--quota",
+    "--read-timeout", "--connect-timeout", "--waitretry",
+    "--save-cookies", "--user", "--password", "--http-user",
+    "--http-password", "--proxy-user", "--proxy-password",
 }
+_WGET_LONG_OPTIONS = frozenset(
+    {option for option in _WGET_DANGEROUS if option.startswith("--")}
+    | _WGET_VALUE_LONG
+    | {"--header"}
+)
+
+def _canonical_wget_long_option(flag: str) -> str:
+    """Expand unambiguous GNU getopt_long prefixes before safety checks."""
+    if not flag.startswith("--") or flag in _WGET_LONG_OPTIONS:
+        return flag
+    matches = sorted(
+        option for option in _WGET_LONG_OPTIONS if option.startswith(flag)
+    )
+    if len(matches) == 1:
+        return matches[0]
+    return flag
 
 def _python_heredoc_has_network_indicator(command: str) -> bool:
     lines = command.splitlines()
@@ -383,8 +417,9 @@ class ShellPolicy:
                 error="python network access in shell is not verifiable; "
                       "use http_request or curl")
         try:
-            lexer = shlex.shlex(_strip_heredoc_bodies(command), posix=True,
-                                punctuation_chars=";&|")
+            lexer = shlex.shlex(_strip_heredoc_bodies(command).strip(), posix=True,
+                                punctuation_chars=";&|\n\r")
+            lexer.whitespace = " \t"
             lexer.whitespace_split = True
             lexer.commenters = ""
             tokens = _merge_redirection_tokens(list(lexer))
@@ -394,11 +429,20 @@ class ShellPolicy:
         segments: list[list[str]] = [[]]
         separators: list[str] = []
         for token in tokens:
-            if token and all(c in ";&|" for c in token):
+            if token and all(c in ";&|\n\r" for c in token):
+                if all(c in "\n\r" for c in token):
+                    if not segments[-1]:
+                        continue
+                    separators.append("\n")
+                    segments.append([])
+                    continue
                 separators.append(token)
                 segments.append([])
             else:
                 segments[-1].append(token)
+        if len(segments) > 1 and not segments[-1]:
+            segments.pop()
+            separators.pop()
         if any(not segment for segment in segments):
             return ShellPolicyResult(False, reason="shell_empty_segment",
                                      error="shell_empty_segment")
@@ -567,18 +611,9 @@ class ShellPolicy:
                 continue
 
             # wget path
-            if token in _WGET_DANGEROUS:
-                if token in {"--execute", "-e"}:
-                    return False, args, "wget_execute_not_verifiable", \
-                        "wget --execute can add arbitrary headers; remove it", []
-                return bad_flag(token)
-            if token.startswith("-e") and token != "-e":
-                return False, args, "wget_execute_not_verifiable", \
-                    "wget --execute can add arbitrary headers; remove it", []
-            if token.startswith("-i") and token != "-i":
-                return bad_flag("-i")
             if token.startswith("--"):
                 flag, has_eq, value = token.partition("=")
+                flag = _canonical_wget_long_option(flag)
                 if flag in _WGET_DANGEROUS:
                     if flag == "--execute":
                         return False, args, "wget_execute_not_verifiable", \
@@ -614,17 +649,21 @@ class ShellPolicy:
                 index += 1
                 continue
             if token.startswith("-") and len(token) > 1:
-                for ch in token[1:]:
-                    if ch in {"e", "i"}:
-                        if ch == "e":
-                            return False, args, "wget_execute_not_verifiable", \
-                                "wget --execute can add arbitrary headers; remove it", []
+                short_token = token[1:]
+                consume_next = False
+                for position, ch in enumerate(short_token):
+                    if ch == "e":
+                        return False, args, "wget_execute_not_verifiable", \
+                            "wget --execute can add arbitrary headers; remove it", []
+                    if ch == "i":
+                        return bad_flag("-i")
+                    if ("-" + ch) in _WGET_DANGEROUS:
                         return bad_flag("-" + ch)
                     if ch in _WGET_VALUE_SHORT:
+                        if position == len(short_token) - 1 and index + 1 < len(args):
+                            consume_next = True
                         break
-                short = token[1]
-                if len(token) == 2 and short in _WGET_VALUE_SHORT \
-                        and index + 1 < len(args):
+                if consume_next:
                     cleaned.extend(args[index:index + 2])
                     index += 2
                     continue
@@ -656,6 +695,7 @@ class ShellPolicy:
         else:
             prefix = [f"--header={h_name}: {h_val}"
                       for h_name, h_val in protected_headers.items()]
+            prefix.append("--max-redirect=0")
             cleaned = [*prefix, *cleaned]
         return True, cleaned, "", "", urls
 
@@ -702,7 +742,7 @@ class ExecutionGate:
             raise ValueError(
                 "production target rejects approval mode 'allow'; use ask, risk, or block")
         if approval_mode == "auto":
-            approval_mode = "ask" if (production and approver is not None) else "allow"
+            approval_mode = "ask" if production else "allow"
         self.approval_mode = approval_mode
         self.approval = ApprovalGate(mode=approval_mode, timeout=approval_timeout,
                                      approver=approver, store=store, run_id=run_id)
@@ -767,7 +807,7 @@ class ExecutionGate:
                       "hexdump", "base64", "nl", "column", "sed", "awk",
                       "true", "false"}
         try:
-            segments = re.split(r"\s*(?:&&|\|\||;|\|)\s*", command)
+            segments = re.split(r"\s*(?:&&|\|\||;|\||\n|\r)\s*", command)
         except re.error:
             return False
         for segment in segments:

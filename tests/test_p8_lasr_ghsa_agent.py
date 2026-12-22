@@ -43,10 +43,16 @@ def _load_adapter(monkeypatch):
     class FakeGhsaAgent:
         def __init__(self, *args, **kwargs):
             self.config = types.SimpleNamespace(
-                instance_template=kwargs.get("instance_template", "{{task}}")
+                instance_template=kwargs.get("instance_template", "{{task}}"),
+                step_limit=2,
             )
             self.env = args[1] if len(args) > 1 else types.SimpleNamespace()
             self.extra_template_vars = {}
+            self.steps = 0
+
+        def step(self, *args, **kwargs):
+            self.steps += 1
+            return self.steps
 
         def run(self, task: str = "", **kwargs):
             values = {"task": task, **kwargs, **self.extra_template_vars}
@@ -173,3 +179,17 @@ def test_indexer_handles_adapter_repo_snapshot(tmp_path):
         assert snapshot.changed
     finally:
         store.close()
+
+def test_lasr_agent_step_guard_bounds_official_loop(monkeypatch):
+    import pytest as _pytest
+
+    module = _load_adapter(monkeypatch)
+    agent = module.LasrGhsaAgent(
+        object(), types.SimpleNamespace(container_id="c1"),
+        instance_template="{{task}}")
+    monkeypatch.setattr(module, "build_code_context", lambda cid, task: "ctx")
+    agent.run("patch")
+    assert agent.step() == 1
+    assert agent.step() == 2
+    with _pytest.raises(RuntimeError, match="step guard exceeded"):
+        agent.step()
