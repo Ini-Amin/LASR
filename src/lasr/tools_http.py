@@ -10,7 +10,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from . import tls_fingerprint
-from .canary import detect_canary, has_blocking_signal
+from .canary import detect_canary, has_blocking_signal, public_canary_signals
 from .identities import identity_fingerprint, normalize_identity_name
 from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
                             NetworkBlockedError)
@@ -316,6 +316,7 @@ class HttpToolsMixin(ToolExecutorState):
         if effective_proxy_url:
             handlers.append(ForcedProxyHandler(effective_proxy_url))
         elif self.network_guard is not None:
+            handlers.append(urllib.request.ProxyHandler({}))
             handlers.append(GuardedHTTPHandler(self.network_guard, scope))
             handlers.append(GuardedHTTPSHandler(self.network_guard, scope))
         handlers.append(_RedirectHandler())
@@ -485,7 +486,8 @@ class HttpToolsMixin(ToolExecutorState):
                 "run_id": self.run_id, "source": "http_request",
                 "url": final_url, "status": status,
                 "identity": identity_name or None,
-                "evidence_sha256": digest, "signals": canary_signals})
+                "evidence_sha256": digest,
+                "signals": public_canary_signals(canary_signals)})
         discovered = []
         for candidate in (final_url, *(v for k, v in resp_headers.items()
                                         if k.lower() == "location")):
@@ -581,7 +583,7 @@ class HttpToolsMixin(ToolExecutorState):
                 "region": "", "label": "",
                 "selected": True}
         if canary_signals:
-            result["_canary"] = canary_signals
+            result["_canary"] = public_canary_signals(canary_signals)
         if waf_decision is not None and (
                 waf_decision.get("blocked")
                 or waf_decision.get("state") not in {"clear", "detected"}

@@ -26,9 +26,30 @@ DEFAULT_TIMEOUT = 120.0
 class LLMError(RuntimeError):
     """Provider call failed after any permitted retries."""
 
-    def __init__(self, message: str, *, status: int | None = None):
+    def __init__(self, message: str, *, status: int | None = None,
+                 kind: str | None = None):
         super().__init__(message)
         self.status = status
+        if kind is None:
+            if status == 429:
+                kind = "rate_limit"
+            elif status in {401, 403}:
+                kind = "auth"
+            elif status == 402:
+                kind = "quota"
+            elif status is not None and status >= 500:
+                kind = "server"
+            elif status is not None and status >= 400:
+                kind = "client"
+            else:
+                kind = "transport"
+        self.kind = kind
+        # Rate limiting (429) is transient, not a credential/quota failure.
+        self.credential_error = kind in {"auth", "quota"}
+
+    @property
+    def retryable(self) -> bool:
+        return self.kind in {"rate_limit", "server", "transport"}
 
 
 @dataclass(frozen=True)

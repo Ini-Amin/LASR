@@ -30,6 +30,15 @@ BANNED_NAMES = {
     "breakpoint", "help", "globals", "locals", "vars",
     "getattr", "delattr",
 }
+EXPOSED_TOOL_NAMES = frozenset({
+    "http_request", "identity_diff", "auth_diff", "http_burst",
+    "recon_surface", "list_playbooks", "run_playbook", "attack_chain",
+    "oob_issue", "oob_poll", "read_file", "write_file", "record_finding",
+    "abstain", "add_note", "search_trace", "inspect_evidence",
+    "fetch_source", "knowledge_retrieve", "search_packs", "read_pack",
+    "browser", "credential_status", "inbox_alias",
+    "inbox_find_verification", "inbox_triager_updates",
+})
 
 
 def check_script(code: str) -> str | None:
@@ -286,6 +295,18 @@ def main() -> None:
             payload["kind"] = kind
         return rpc.call("search_trace", payload)
 
+    def inspect_evidence(sha256_or_path, query="", regex="", start=0,
+                         length=4000, json_path=""):
+        payload = {"sha256_or_path": sha256_or_path, "start": start,
+                   "length": length}
+        if query:
+            payload["query"] = query
+        if regex:
+            payload["regex"] = regex
+        if json_path:
+            payload["json_path"] = json_path
+        return rpc.call("inspect_evidence", payload)
+
     def fetch_source(name="", query="", max_chunks=3, timeout=30,
                      max_bytes=524288):
         payload = {"max_chunks": max_chunks, "timeout": timeout,
@@ -374,6 +395,7 @@ def main() -> None:
         "abstain": abstain,
         "add_note": add_note,
         "search_trace": search_trace,
+        "inspect_evidence": inspect_evidence,
         "search_packs": search_packs,
         "read_pack": read_pack,
         "fetch_source": fetch_source,

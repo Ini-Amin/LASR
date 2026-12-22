@@ -10,6 +10,7 @@ No benchmark sweep is run by importing or calling this module.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, Mapping
 
 from .tools import TOOL_SCHEMAS, worker_tool_schemas
@@ -87,8 +88,17 @@ def normalize_retrieval_result(result: Mapping[str, Any]) -> dict[str, Any]:
 class SecAceAdapterSurface:
     """Small adapter-facing surface around a ToolExecutor retrieval call."""
 
-    def __init__(self, tool_executor: Any):
+    def __init__(self, tool_executor: Any, *, source_index: Any = None,
+                 source_index_path: str | Path | None = None):
         self.tools = tool_executor
+        if source_index is None and source_index_path is not None:
+            from .knowledge import SourceIndex
+            source_index = SourceIndex.load(source_index_path)
+        if source_index is not None:
+            self.tools.source_index = source_index
+            gate = getattr(self.tools, "gate", None)
+            if gate is not None:
+                gate.source_index = source_index
 
     def tool_schemas(self, *, codemode: bool = False) -> list[dict[str, Any]]:
         return sec_ace_worker_tool_schemas(codemode=codemode)
@@ -101,7 +111,8 @@ class SecAceAdapterSurface:
         return normalize_retrieval_result(result)
 
 
-def adapter_surface_manifest(*, codemode: bool = False) -> dict[str, Any]:
+def adapter_surface_manifest(*, codemode: bool = False,
+                             source_index_configured: bool = False) -> dict[str, Any]:
     """Return an exportable manifest of the offline adapter surface.
 
     The manifest explicitly records that the official Sec-ACE harness is not
@@ -113,6 +124,7 @@ def adapter_surface_manifest(*, codemode: bool = False) -> dict[str, Any]:
         "codemode": bool(codemode),
         "retrieval_tool": retrieval_tool_schema(),
         "worker_tool_names": sec_ace_tool_names(codemode=codemode),
+        "source_index_configured": bool(source_index_configured),
         "honest_result_labels": sorted(HONEST_RESULT_LABELS),
         "official_harness_vendored": False,
         "official_score_claimed": False,

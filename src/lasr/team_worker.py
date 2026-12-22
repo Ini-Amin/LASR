@@ -589,8 +589,10 @@ class WorkerMixin(TeamEngineState):
                         f"{config.max_tool_calls_per_intent} tool calls. Stop "
                         "probing. Record your fact or finding with add_note / "
                         "record_finding now, then finish with a summary.]"})
-                messages = compact_messages(messages, config.context_char_budget,
-                                            on_compaction=self._on_context_compacted)
+                messages = compact_messages(
+                    messages, min(config.context_char_budget,
+                                  config.proactive_context_cap),
+                    on_compaction=self._on_context_compacted)
                 try:
                     intent_budget.reserve(requests=1)
                 except ScopedBudgetExceeded as exc:

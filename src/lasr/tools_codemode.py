@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .codemode_child import check_script
+from .codemode_child import EXPOSED_TOOL_NAMES, check_script
 from .knowledge import detect_install_suggestion
 from .runtime_security import DEFAULT_DOCKER_IMAGE
 from .scripts import ScriptError
@@ -393,18 +393,7 @@ class CodemodeToolsMixin(ToolExecutorState):
                         trace_read = True
                     else:
                         fresh_untrusted = True
-                if tool not in {"http_request", "identity_diff", "auth_diff",
-                                "http_burst",
-                                "recon_surface", "list_playbooks",
-                                "run_playbook", "attack_chain", "oob_issue",
-                                "oob_poll", "credential_status", "inbox_alias",
-                                "inbox_find_verification",
-                                "inbox_triager_updates", "read_file",
-                                "write_file", "record_finding", "abstain",
-                                "add_note", "search_trace",
-                                "inspect_evidence", "search_packs",
-                                "read_pack", "fetch_source",
-                                "knowledge_retrieve", "browser"}:
+                if tool not in EXPOSED_TOOL_NAMES:
                     inner_result: dict[str, Any] = {
                         "error": "tool_not_exposed_in_codemode", "tool": tool}
                 elif inner_calls >= self.codemode_max_inner_calls:

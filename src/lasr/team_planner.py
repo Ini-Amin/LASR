@@ -518,8 +518,10 @@ class PlannerMixin(TeamEngineState):
         retry_used = False
         retry_only = False
         for turn in range(1, max_planner_turns + 1):
-            messages = compact_messages(messages, config.context_char_budget,
-                                        on_compaction=self._on_context_compacted)
+            messages = compact_messages(
+                messages,
+                min(config.context_char_budget, config.proactive_context_cap),
+                on_compaction=self._on_context_compacted)
             turn_tools = PLANNER_TOOLS + self.extra_planner_tools
             if retry_only:
                 turn_tools = [tool for tool in turn_tools
