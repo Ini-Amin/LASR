@@ -665,23 +665,41 @@ UNTRUSTED_TOOLS = {"http_request", "shell", "read_file", "browser", "fetch_sourc
 _LOCAL_TRACE_RE = re.compile(
     r"(?:^|/)spill(?:/|$)|(?:^|/)(?:trace|traces)(?:/|$)|"
     r"trace[-_.]?(?:json|md|jsonl|txt)\b", re.I)
+_LOCAL_ARTIFACT_RE = re.compile(
+    r"(?:^|/)spill(?:/|$)|(?:^|/)(?:trace|traces)(?:/|$)|"
+    r"trace[-_.]?(?:json|md|jsonl|txt)\b|"
+    r"report-draft\.(?:md|json)\b|"
+    r"lasr\.db(?:\.[a-z0-9]+)?\b|"
+    r"(?:^|/)(?:lasr-runs|reports|workspace)(?:/|$)", re.I)
+_LOCAL_READ_COMMANDS = re.compile(
+    r"\b(?:cat|head|tail|less|more|grep|egrep|fgrep|sed|awk|python|python3|"
+    r"jq|wc|strings|sqlite3|read_file|sort|cut|uniq|tr)\b", re.I)
+_NETWORK_FETCH_COMMANDS = re.compile(
+    r"\b(?:curl|wget|nc|ncat|socat|openssl|fetch)\b", re.I)
 _TRACE_READ_COMMANDS = ("cat", "head", "tail", "less", "more", "grep", "sed",
                         "awk", "python", "python3", "jq", "wc", "strings",
-                        "read_file")
+                        "read_file", "sqlite3")
 
 
 def is_local_trace_read(tool: str, args: dict[str, Any] | None = None) -> bool:
-    """True when a local filesystem tool is reading LASR's own spill/trace."""
+    """True when a local filesystem tool replays previously seen target text."""
     args = args or {}
     if tool == "read_file":
-        return bool(_LOCAL_TRACE_RE.search(str(args.get("path") or "")))
+        # read_file is confined to the run workspace, so its output is always
+        # a local artifact that may replay target text scanned earlier.
+        return True
     if tool == "shell":
         command = str(args.get("command") or "")
+        if _NETWORK_FETCH_COMMANDS.search(command):
+            return False
+        if _LOCAL_ARTIFACT_RE.search(command) \
+                and _LOCAL_READ_COMMANDS.search(command):
+            return True
         if _LOCAL_TRACE_RE.search(command):
             return True
         lowered = command.lower()
         return any(token in lowered for token in _TRACE_READ_COMMANDS) \
-            and bool(re.search(r"spill|trace", lowered))
+            and bool(re.search(r"spill|trace|report-draft|lasr\.db", lowered))
     if tool in {"search_trace", "trace_search", "inspect_evidence"}:
         return True
     return False

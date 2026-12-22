@@ -88,20 +88,25 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-def _redact_text(value: str) -> tuple[str, int]:
+def _redact_text(value: str,
+                 secrets: tuple[str, ...] | None = None) -> tuple[str, int]:
     result = value
     count = 0
     for pattern, replacement in _TEXT_PATTERNS:
         result, substitutions = pattern.subn(replacement, result)
         count += substitutions
-    for secret in sorted(secret_values().values(), key=len, reverse=True):
+    if secrets is None:
+        secrets = tuple(sorted(set(secret_values().values()), key=len,
+                               reverse=True))
+    for secret in secrets:
         if secret in result:
             count += result.count(secret)
             result = result.replace(secret, "[REDACTED]")
     return result, count
 
 
-def _redact_final_value(value: Any) -> tuple[Any, int]:
+def _redact_final_value(value: Any,
+                        secrets: tuple[str, ...] | None = None) -> tuple[Any, int]:
     if isinstance(value, dict):
         result: dict[str, Any] = {}
         count = 0
@@ -110,19 +115,19 @@ def _redact_final_value(value: Any) -> tuple[Any, int]:
                 result[str(key)] = "[REDACTED]"
                 count += 1
             else:
-                result[str(key)], added = _redact_final_value(item)
+                result[str(key)], added = _redact_final_value(item, secrets)
                 count += added
         return result, count
     if isinstance(value, (list, tuple)):
         redacted_items: list[Any] = []
         count = 0
         for item in value:
-            redacted, added = _redact_final_value(item)
+            redacted, added = _redact_final_value(item, secrets)
             redacted_items.append(redacted)
             count += added
         return redacted_items, count
     if isinstance(value, str):
-        return _redact_text(value)
+        return _redact_text(value, secrets)
     if value is None or isinstance(value, (bool, int, float)):
         return value, 0
     raise TypeError(f"finalization supports JSON-compatible values, not {type(value).__name__}")
@@ -144,7 +149,8 @@ class FinalizedArtifact:
 
 def _finalize(artifact_type: str, source: Any) -> FinalizedArtifact:
     source_hash = hashlib.sha256(_canonical(source).encode("utf-8")).hexdigest()
-    content, count = _redact_final_value(source)
+    secrets = tuple(sorted(set(secret_values().values()), key=len, reverse=True))
+    content, count = _redact_final_value(source, secrets)
     output_hash = hashlib.sha256(_canonical(content).encode("utf-8")).hexdigest()
     return FinalizedArtifact(
         artifact_type=artifact_type,

@@ -210,6 +210,8 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                       help="one bounded final summary turn after an unclean stop")
     hunt.add_argument("--provider-max-concurrency", type=int, default=4,
                       help="max concurrent provider calls per role (0 disables the cap)")
+    hunt.add_argument("--provider-max-rpm", type=float, default=0.0,
+                      help="max provider calls per minute (0 disables the client-side limiter)")
     hunt.add_argument("--circuit-failure-threshold", type=int, default=3,
                       help="consecutive provider failures before the circuit opens")
     hunt.add_argument("--circuit-cooldown", type=float, default=30.0,
@@ -1856,6 +1858,7 @@ def main() -> None:
                 min_free_disk_bytes=args.min_free_disk_bytes,
                 settlement_enabled=args.settlement,
                 provider_max_concurrency=args.provider_max_concurrency,
+                provider_max_rpm=args.provider_max_rpm,
                 circuit_failure_threshold=args.circuit_failure_threshold,
                 circuit_cooldown_seconds=args.circuit_cooldown,
                 skills_dir=args.skills_dir,

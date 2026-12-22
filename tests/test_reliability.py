@@ -597,5 +597,6 @@ def test_cli_usage_cleanup_and_hunt_flags(tmp_path):
     assert proc.returncode == 0, proc.stderr
     for flag in ("--max-cost-usd", "--prices-file", "--max-workspace-bytes",
                  "--settlement", "--provider-max-concurrency",
+                 "--provider-max-rpm",
                  "--circuit-failure-threshold", "--fallback-provider"):
         assert flag in proc.stdout
