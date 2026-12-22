@@ -11,7 +11,7 @@ from typing import Any
 
 from .leases import LeaseConflict
 from .runtime_security import DEFAULT_DOCKER_IMAGE
-from .secret_hygiene import sanitized_shell_env
+from .secret_hygiene import redact_secrets, sanitized_shell_env
 from .tools_base import (MAX_FILE_BYTES, MAX_SHELL_CHARS,
                          ToolExecutorState)
 
@@ -19,13 +19,21 @@ from .tools_base import (MAX_FILE_BYTES, MAX_SHELL_CHARS,
 class ShellToolsMixin(ToolExecutorState):
     def _shell(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         from . import tools as _tool_runtime
-        command = str(args.get("command") or "")
+        raw_command = str(args.get("command") or "")
+        command = raw_command
         if not command.strip():
             return {"error": "empty_command"}
         timeout = max(1.0, min(float(args.get("timeout") or 120), 600.0))
         env = sanitized_shell_env()
         env["LASR_RUN_ID"] = self.run_id
         env["LASR_WORKSPACE"] = str(self.workspace)
+        broker = getattr(self, "credential_broker", None)
+        scoped_env: dict[str, str] = {}
+        injected_var_names: list[str] = []
+        if broker is not None:
+            scoped_env, injected_var_names = broker.env_for_shell_command(raw_command)
+            if scoped_env:
+                env.update(scoped_env)
         if self.proxy_url:
             for key in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"):
                 env[key] = self.proxy_url
@@ -51,6 +59,8 @@ class ShellToolsMixin(ToolExecutorState):
                     "LASR_RUN_ID": self.run_id,
                     "LASR_WORKSPACE": str(self.workspace),
                 }
+                if scoped_env:
+                    docker_env.update(scoped_env)
                 if self.proxy_url:
                     for key in ("http_proxy", "https_proxy",
                                 "HTTP_PROXY", "HTTPS_PROXY"):
@@ -96,14 +106,24 @@ class ShellToolsMixin(ToolExecutorState):
                 except subprocess.TimeoutExpired:
                     stdout = stdout or ""
                     stderr = stderr or ""
+        if broker is not None:
+            stdout = broker.mask_text(stdout)
+            stderr = broker.mask_text(stderr)
+        else:
+            stdout = redact_secrets(stdout)
+            stderr = redact_secrets(stderr)
         max_chars = min(MAX_SHELL_CHARS, int(limits.max_output_bytes))
-        result = {"exit_code": exit_code, "timed_out": timed_out,
-                  "status": "timeout" if timed_out else "ok",
-                  "timeout_seconds": timeout,
-                  "stdout": stdout[:max_chars], "stderr": stderr[:max_chars],
-                  "stdout_truncated": len(stdout) > max_chars,
-                  "stderr_truncated": len(stderr) > max_chars,
-                  "elapsed_seconds": round(time.monotonic() - started, 3)}
+        result: dict[str, Any] = {
+            "exit_code": exit_code, "timed_out": timed_out,
+            "status": "timeout" if timed_out else "ok",
+            "timeout_seconds": timeout,
+            "stdout": stdout[:max_chars], "stderr": stderr[:max_chars],
+            "stdout_truncated": len(stdout) > max_chars,
+            "stderr_truncated": len(stderr) > max_chars,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+        if injected_var_names:
+            result["broker_injected_vars"] = injected_var_names
         result["evidence_sha256"] = self._put_evidence(
             (f"status={'timeout' if timed_out else 'ok'} "
              f"timeout_seconds={timeout} exit_code={exit_code}\n"

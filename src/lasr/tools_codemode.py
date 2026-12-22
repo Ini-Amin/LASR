@@ -377,11 +377,13 @@ class CodemodeToolsMixin(ToolExecutorState):
                                 "http_burst",
                                 "recon_surface", "list_playbooks",
                                 "run_playbook", "attack_chain", "oob_issue",
-                                "oob_poll", "read_file", "write_file",
-                                "record_finding", "abstain", "add_note",
-                                "search_trace", "search_packs", "read_pack",
-                                "fetch_source", "knowledge_retrieve",
-                                "browser"}:
+                                "oob_poll", "credential_status", "inbox_alias",
+                                "inbox_find_verification",
+                                "inbox_triager_updates", "read_file",
+                                "write_file", "record_finding", "abstain",
+                                "add_note", "search_trace", "search_packs",
+                                "read_pack", "fetch_source",
+                                "knowledge_retrieve", "browser"}:
                     inner_result: dict[str, Any] = {
                         "error": "tool_not_exposed_in_codemode", "tool": tool}
                 elif inner_calls >= self.codemode_max_inner_calls:

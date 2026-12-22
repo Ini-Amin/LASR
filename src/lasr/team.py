@@ -28,6 +28,7 @@ from .defensive import build_defensive_pack
 from .frontier import build_frontier
 from .playbooks import derive_attack_chains
 from .delivery import finalize_delivery
+from .hunt_flow import resolve_runtime_broker_and_identities
 from .hypotheses import HypothesisError, HypothesisLedger, portfolio_gaps
 from .identities import IdentityJar
 from .engine import (CODEMODE_GUIDANCE, HuntConfig, compact_messages,
@@ -309,8 +310,12 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
         self.pacer = HostPacer(self.guidelines, store=store,
                                run_id=self.run_id,
                                notify=self._on_traffic_alert)
+        (self.extra_headers, self.credential_broker, self.imap_client,
+         self.identities, self._owns_broker) = resolve_runtime_broker_and_identities(
+             config, workspace)
         self.browser = BrowserTool(store=store, run_id=self.run_id, workspace=workspace,
                                    scope=self.scope, identify=self.identify,
+                                   extra_headers=self.extra_headers,
                                    backend=browser_backend, backend_factory=browser_factory,
                                    max_tabs=config.max_browser_tabs,
                                    canary_config=(self.policy.canary
@@ -321,13 +326,13 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
                                if config.sandbox_limits_path else SandboxLimits())
         self.source_index = (SourceIndex.load(config.source_index_path)
                              if config.source_index_path else None)
-        self.identities = (IdentityJar.load(
-            config.identities_path,
-            jar_path=workspace / "identity_jars.json")
-            if config.identities_path else None)
         self.tools = tool_executor or ToolExecutor(
             store=store, run_id=self.run_id, workspace=workspace,
-            scope=self.scope, identify=self.identify, browser=self.browser,
+            scope=self.scope, identify=self.identify,
+            extra_headers=self.extra_headers,
+            credential_broker=self.credential_broker,
+            imap_client=self.imap_client,
+            browser=self.browser,
             identities=self.identities, policy=self.policy, roe=self.roe,
             proxy_pool=config.proxy_pool,
             pacing_guidelines=self.guidelines, pacer=self.pacer,
@@ -373,6 +378,8 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
             "read_file", "search_trace", "trace_search", "search_packs",
             "read_pack", "fetch_source", "knowledge_retrieve",
             "identity_diff", "auth_diff", "oob_poll", "browser",
+            "credential_status", "inbox_alias", "inbox_find_verification",
+            "inbox_triager_updates",
         }
         for schema in _worker_schemas(codemode=False):
             function = schema.get("function") or {}
@@ -396,7 +403,7 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
         if config.record_proxy:
             self.proxy = RecordingProxy(
                 store=store, run_id=self.run_id, scope=self.scope,
-                identify=self.identify,
+                identify=self.identify, extra_headers=self.extra_headers,
                 host_registry=getattr(getattr(self.tools, "gate", None),
                                       "host_registry", None),
                 never_list=self.never_list, port=config.proxy_port).start()

@@ -319,6 +319,28 @@ def main() -> None:
     def browser(action, **kwargs):
         return rpc.call("browser", {"action": action, **kwargs})
 
+    def credential_status():
+        return rpc.call("credential_status", {})
+
+    def inbox_alias(tag=""):
+        return rpc.call("inbox_alias", {"tag": tag})
+
+    def inbox_find_verification(to_address="", sender="", subject_contains="",
+                                since_seconds=900, wait_seconds=0):
+        return rpc.call("inbox_find_verification", {
+            "to_address": to_address,
+            "sender": sender,
+            "subject_contains": subject_contains,
+            "since_seconds": since_seconds,
+            "wait_seconds": wait_seconds,
+        })
+
+    def inbox_triager_updates(senders=None, max_messages=50):
+        payload = {"max_messages": max_messages}
+        if senders is not None:
+            payload["senders"] = list(senders)
+        return rpc.call("inbox_triager_updates", payload)
+
     def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
         if level:
             raise ImportError("relative imports are not allowed")
@@ -357,6 +379,10 @@ def main() -> None:
         "fetch_source": fetch_source,
         "knowledge_retrieve": knowledge_retrieve,
         "browser": browser,
+        "credential_status": credential_status,
+        "inbox_alias": inbox_alias,
+        "inbox_find_verification": inbox_find_verification,
+        "inbox_triager_updates": inbox_triager_updates,
     }
     status = "ok"
     error = ""

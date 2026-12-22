@@ -22,7 +22,9 @@ from .budget import BudgetExceeded, BudgetLedger
 from .coverage import analyze_hunt
 from .dashboard import ControlPlane, SteeringController
 from .delivery import finalize_delivery
-from .identities import IdentityJar
+from .hunt_flow import (HuntStageTracker, resolve_runtime_broker_and_identities,
+                        run_draft_report_stage, run_recon_stage,
+                        run_verify_stage)
 from .knowledge import SourceIndex, knowledge_utilization
 from .knowledge_evaluation import citation_metrics
 from .model_evaluation import abstention_summary, calibration_report
@@ -288,6 +290,15 @@ class HuntConfig:
     proxy_pool: Any = None
     proxy_file: str | Path | None = None
     resume_run_id: str | None = None
+    extra_headers: dict[str, str] = field(default_factory=dict)
+    secret_header_names: tuple[str, ...] = ()
+    vault_path: str | Path | None = None
+    program_slug: str = ""
+    credential_names: list[str] = field(default_factory=list)
+    mailbox_name: str = ""
+    auto_recon: bool = False
+    credential_broker: Any = None
+    imap_client: Any = None
 
     def __post_init__(self) -> None:
         if not self.goal.strip():
@@ -629,6 +640,8 @@ class HuntSummary:
     resumed_from: str = ""
     manifest: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    pipeline: dict[str, Any] = field(default_factory=dict)
+    draft_report: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -648,6 +661,8 @@ class HuntSummary:
             "reviewer": self.reviewer,
             "delivery": self.delivery,
             "delivery_completeness": self.delivery_completeness,
+            "pipeline": self.pipeline,
+            "draft_report": self.draft_report,
             "cost_usd": self.cost_usd,
             "usd": self.usd,
             "disk": self.disk,
@@ -725,10 +740,9 @@ class HuntEngine:
                                if config.sandbox_limits_path else SandboxLimits())
         self.source_index = (SourceIndex.load(config.source_index_path)
                              if config.source_index_path else None)
-        self.identities = (IdentityJar.load(
-            config.identities_path,
-            jar_path=workspace / "identity_jars.json")
-            if config.identities_path else None)
+        (self.extra_headers, self.credential_broker, self.imap_client,
+         self.identities, self._owns_broker) = resolve_runtime_broker_and_identities(
+             config, workspace)
         self.policy = (PolicyGate.load(config.policy_path)
                        if config.policy_path else None)
         self.roe = RoE.load(config.roe_path) if config.roe_path else None
@@ -739,6 +753,9 @@ class HuntEngine:
                                notify=self._on_traffic_alert)
         self.tools = ToolExecutor(store=store, run_id=self.run_id, workspace=workspace,
                                   scope=self.scope, identify=self.identify,
+                                  extra_headers=self.extra_headers,
+                                  credential_broker=self.credential_broker,
+                                  imap_client=self.imap_client,
                                   identities=self.identities,
                                   proxy_pool=config.proxy_pool,
                                   policy=self.policy,
@@ -779,6 +796,8 @@ class HuntEngine:
             "read_file", "search_trace", "trace_search", "search_packs",
             "read_pack", "fetch_source", "knowledge_retrieve",
             "identity_diff", "auth_diff", "oob_poll", "browser",
+            "credential_status", "inbox_alias", "inbox_find_verification",
+            "inbox_triager_updates",
         }
         for schema in single_tool_schemas(codemode=bool(config.codemode)):
             function = schema.get("function") or {}
@@ -809,7 +828,7 @@ class HuntEngine:
         if config.record_proxy:
             self.proxy = RecordingProxy(
                 store=store, run_id=self.run_id, scope=self.scope,
-                identify=self.identify,
+                identify=self.identify, extra_headers=self.extra_headers,
                 host_registry=getattr(getattr(self.tools, "gate", None),
                                       "host_registry", None),
                 never_list=self.never_list, port=config.proxy_port).start()
@@ -924,6 +943,13 @@ class HuntEngine:
         if self.proxy is not None:
             try:
                 self.proxy.close()
+            except Exception:
+                pass
+
+    def _close_broker(self) -> None:
+        if getattr(self, "_owns_broker", False) and self.credential_broker is not None:
+            try:
+                self.credential_broker.close()
             except Exception:
                 pass
 
@@ -1260,6 +1286,21 @@ class HuntEngine:
                 "notes": len(self.resume_state["notes"])})
         self._disk_event("start")
         self._prepare_code_graph()
+        stage_tracker = HuntStageTracker(self.run_id, self._safe_append)
+        run_recon_stage(
+            stage_tracker,
+            tools=self.tools,
+            target=config.target,
+            scope=list(self.scope.allowed_hosts),
+            identify=self.identify,
+            extra_headers=self.extra_headers,
+            credential_broker=self.credential_broker,
+            imap_client=self.imap_client,
+            program_name=config.program_name,
+            auto_recon=bool(config.auto_recon),
+            resumed=bool(self.resume_state),
+            blackboard=getattr(self.tools, "blackboard", None),
+        )
         source_line = ""
         if self.source_index is not None and self.source_index.entries:
             selected_source = self.source_index.select(config.goal)
@@ -1279,6 +1320,10 @@ class HuntEngine:
         graph_line = self._graph_context(
             config.goal, role="single", intent_id=None)
         memory_line = self._refresh_target_memory()
+        broker_line = (
+            self.credential_broker.prompt_block()
+            if self.credential_broker is not None else ""
+        )
         system_message = {"role": "system", "content": SYSTEM_PROMPT.format(
             goal=config.goal, target=config.target or "(see scope)",
             scope=", ".join(self.scope.allowed_hosts),
@@ -1286,6 +1331,7 @@ class HuntEngine:
             max_steps=config.max_steps, max_tool_calls=config.max_tool_calls,
             timeout_seconds=int(config.timeout_seconds))
             + "\n\n" + self.guidelines.prompt_block()
+            + (("\n\n" + broker_line) if broker_line else "")
             + source_line
             + (("\n\n" + graph_line) if graph_line else "")
             + (("\n\n" + memory_line) if memory_line else "")
@@ -1317,6 +1363,7 @@ class HuntEngine:
                 self._safe_append("hunt.message", {
                     "run_id": self.run_id, "message": redact_value(message)})
         seen_operator_ids: set[str] = set()
+        stage_tracker.start("hunt", {"mode": "single"})
         try:
             while True:
                 if summary.steps >= config.max_steps:
@@ -1437,17 +1484,46 @@ class HuntEngine:
         except Exception as exc:  # summary must still be written
             summary.status = "error"
             summary.error = f"{type(exc).__name__}: {exc}"
+        stage_tracker.complete("hunt", status=summary.status, details={
+            "steps": summary.steps,
+            "tool_calls": summary.tool_calls,
+            "findings": len(self.tools.findings),
+            "held_findings": len(self.tools.held_findings),
+        })
+        try:
+            try:
+                summary.settlement = self._settlement_turn(summary)
+            except Exception as exc:
+                self.degrade.record("settlement_failed", "skip_settlement",
+                                    f"{type(exc).__name__}: {exc}")
+                summary.settlement = settlement_record(
+                    attempted=False, status="failed", reason="exception",
+                    error=f"{type(exc).__name__}: {exc}")
+            run_verify_stage(
+                stage_tracker,
+                tools=self.tools,
+                store=self.store,
+                run_id=self.run_id,
+                emit=self._safe_append,
+            )
+            stage_tracker.start("judge", {
+                "enabled": bool(self.reviewer_provider is not None
+                                and self.config.reviewer_enabled),
+                "candidates": len(self.tools.findings),
+            })
+            self._run_reviewer(summary)
+            stage_tracker.complete(
+                "judge",
+                status=("completed"
+                        if self.reviewer_provider is not None
+                        and self.config.reviewer_enabled else "skipped"),
+                details={
+                    "findings": len(self.tools.findings),
+                    "held_findings": len(self.tools.held_findings),
+                },
+            )
         finally:
             self._close_proxy()
-        try:
-            summary.settlement = self._settlement_turn(summary)
-        except Exception as exc:
-            self.degrade.record("settlement_failed", "skip_settlement",
-                                f"{type(exc).__name__}: {exc}")
-            summary.settlement = settlement_record(
-                attempted=False, status="failed", reason="exception",
-                error=f"{type(exc).__name__}: {exc}")
-        self._run_reviewer(summary)
         summary.findings = list(self.tools.findings)
         summary.held_findings = list(self.tools.held_findings)
         summary.notes = len(self.tools.notes)
@@ -1497,6 +1573,17 @@ class HuntEngine:
         self._safe_append("hunt.delivery", {
             "run_id": self.run_id, "delivery": delivery,
             "completeness": completeness})
+        draft_stage = run_draft_report_stage(
+            stage_tracker,
+            delivery=delivery,
+            workspace=self.tools.workspace,
+            run_id=self.run_id,
+            emit=self._safe_append,
+            credential_broker=self.credential_broker,
+            disk_pressure=self._disk_pressure,
+        )
+        summary.draft_report = dict(draft_stage.get("details") or {})
+        summary.pipeline = stage_tracker.snapshot()
         disk_status = self._disk_event("end")
         usage = self.usage.summary()
         summary.usd = usage
@@ -1509,4 +1596,5 @@ class HuntEngine:
         summary.alerts = list(self.alerts)
         summary.elapsed_seconds = time.monotonic() - started
         self._safe_append("hunt.summary", summary.to_dict())
+        self._close_broker()
         return summary

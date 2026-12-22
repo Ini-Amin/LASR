@@ -100,6 +100,16 @@ class FalsificationReviewer:
         replay_info: dict[str, Any] = {}
         replay_request = finding.get("replay_request")
         if isinstance(replay_request, dict) and replay_request:
+            if finding.get("replay_verified") is True:
+                replay_verified = True
+                replay_info = {
+                    "match_mode": "preverified",
+                    "status": None,
+                    "minimal_request": finding.get("minimized_replay_request"),
+                    "removed_fields": [],
+                    "minimization_attempts": 0,
+                }
+                return reasons, replay_verified, replay_info
             expected = str(finding.get("evidence_sha256") or "")
             context = {"role": "reviewer", "intent_id": finding.get("intent_id")}
             outcome = verify_replay(

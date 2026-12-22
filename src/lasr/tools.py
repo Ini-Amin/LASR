@@ -156,6 +156,9 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
     workspace: Path
     scope: HuntScope
     identify: tuple[str, str] = ("X-Bug-Bounty", "Ini-Amin")
+    extra_headers: dict[str, str] = field(default_factory=dict)
+    credential_broker: Any = None
+    imap_client: Any = None
     findings: list[dict[str, Any]] = field(default_factory=list)
     held_findings: list[dict[str, Any]] = field(default_factory=list)
     notes: list[dict[str, Any]] = field(default_factory=list)
@@ -233,10 +236,24 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
         if self.pacer is None:
             self.pacer = HostPacer(self.pacing_guidelines, store=self.store,
                                    run_id=self.run_id)
+        shell_extra_headers = dict(self.extra_headers)
+        if self.credential_broker is not None:
+            # Shell curl/wget receives ONLY non-secret operator headers (secret
+            # program headers stay inside in-process http_request / browser).
+            from .credential_broker import is_secret_header_name
+            shell_extra_headers = {
+                **self.credential_broker.non_secret_headers(),
+                **{k: v for k, v in shell_extra_headers.items()
+                   if not is_secret_header_name(k)},
+            }
+            if self.imap_client is None and self.credential_broker.mailbox is not None:
+                from .imap_client import ReadOnlyImapClient
+                self.imap_client = ReadOnlyImapClient(self.credential_broker.mailbox)
         if self.gate is None:
             self.gate = ExecutionGate(
                 store=self.store, run_id=self.run_id, scope=self.scope,
-                identify=self.identify, workspace=self.workspace,
+                identify=self.identify, extra_headers=shell_extra_headers,
+                workspace=self.workspace,
                 approval_mode=self.approval_mode,
                 approval_timeout=self.approval_timeout,
                 approver=self.approver,
@@ -293,6 +310,14 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                 self.browser.never_list = self.never_list
             if getattr(self.browser, "roe", None) is None:
                 self.browser.roe = self.roe
+            combined_browser_headers: dict[str, str] = {}
+            if self.credential_broker is not None:
+                combined_browser_headers.update(self.credential_broker.headers_for_http())
+            combined_browser_headers.update(self.extra_headers)
+            if combined_browser_headers:
+                existing_bh = dict(getattr(self.browser, "extra_headers", None) or {})
+                existing_bh.update(combined_browser_headers)
+                self.browser.extra_headers = existing_bh
 
     def quarantine_intent_findings(self, intent_id: str, reason: str) -> int:
         """Move an intent's confirmed findings to held/suspected_decoy."""
@@ -462,6 +487,10 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
             "attack_chain": self._attack_chain,
             "oob_issue": self._oob_issue,
             "oob_poll": self._oob_poll,
+            "credential_status": self._credential_status,
+            "inbox_alias": self._inbox_alias,
+            "inbox_find_verification": self._inbox_find_verification,
+            "inbox_triager_updates": self._inbox_triager_updates,
             "shell": self._shell,
             "read_file": self._read_file,
             "write_file": self._write_file,
