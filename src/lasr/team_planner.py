@@ -510,12 +510,29 @@ class PlannerMixin(TeamEngineState):
             "added": 0, "rejected": 0, "concluded": False,
             "goal_proven": False, "summary": "",
             "provider_refused": False, "provider_refusal": ""}
-        # Planner may need a few turns to emit all intents; cap at 5 per round.
-        for _ in range(5):
+        # Planner may need a few turns to recall trace state before queueing.
+        # After search-only turns, disable exploratory tools and nudge it to act.
+        max_planner_turns = 8
+        search_only_turns = 0
+        for turn in range(1, max_planner_turns + 1):
             messages = compact_messages(messages, config.context_char_budget,
                                         on_compaction=self._on_context_compacted)
+            turn_tools = PLANNER_TOOLS + self.extra_planner_tools
+            if search_only_turns >= 3 and outcome["added"] == 0 \
+                    and not outcome["concluded"]:
+                turn_tools = [tool for tool in turn_tools
+                              if tool["function"]["name"] not in
+                              ("search_trace", "attack_chain")]
+                if search_only_turns == 3:
+                    messages.append({
+                        "role": "user",
+                        "content": (
+                            "Runtime nudge: you used 3 turns searching without "
+                            "queueing an intent. Call add_intent now based on "
+                            "the existing facts, or call conclude explicitly. "
+                            "search_trace and attack_chain are disabled this turn.")})
             response = self._chat("planner", self.planner, messages,
-                                  PLANNER_TOOLS + self.extra_planner_tools, budget)
+                                  turn_tools, budget)
             messages.append(response.to_message())
             if is_refusal_finish_reason(response.finish_reason):
                 outcome["provider_refused"] = True
@@ -525,7 +542,12 @@ class PlannerMixin(TeamEngineState):
                 if response.content.strip() and not outcome["summary"]:
                     outcome["summary"] = response.content.strip()
                 break
+            mutating = False
             for call in response.tool_calls:
+                if call.name in ("add_intent", "add_hint", "add_note",
+                                 "add_hypothesis", "update_hypothesis",
+                                 "conclude"):
+                    mutating = True
                 result = self._planner_tool(call.name, call.arguments, budget,
                                             call_id=call.id)
                 if call.name == "add_intent":
@@ -542,6 +564,10 @@ class PlannerMixin(TeamEngineState):
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
             if outcome["concluded"]:
                 break
+            if mutating:
+                search_only_turns = 0
+            else:
+                search_only_turns += 1
         return outcome
 
     def _reject_intent(self, *, title: str, instruction: str, reason: str,
