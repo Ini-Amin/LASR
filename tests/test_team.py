@@ -91,6 +91,31 @@ def test_planner_round_cap_scales_with_workers_and_remaining_tools(
     store.close()
 
 
+def test_planner_gets_extra_turns_after_search_trace_before_queueing(
+        tmp_path, target_server):
+    base, _ = target_server
+    planner = _planner(
+        *[tool_call_response("search_trace", {"query": f"state {i}"},
+                             call_id=f"s{i}") for i in range(5)],
+        tool_call_response("add_intent", {"title": "API check",
+                                          "instruction": "GET /api",
+                                          "reason": "untested API lead"},
+                           call_id="a1"),
+        text_response("queued one"),
+        tool_call_response("conclude", {"summary": "done"}, call_id="c1"),
+    )
+    worker = _worker(
+        tool_call_response("add_note", {"text": "GET /api observed"},
+                           call_id="w1"),
+        text_response("done"),
+    )
+    engine, store = _team(tmp_path, planner, worker, base, workers=1,
+                          max_tool_calls=40, max_rounds=2)
+    summary = engine.run()
+    assert summary.intents_by_state == {"done": 1}
+    assert summary.status == "finished"
+    store.close()
+
 def test_worker_gets_wrap_up_nudge_before_tool_budget_runs_out(
         tmp_path, target_server):
     base, _ = target_server
