@@ -707,9 +707,10 @@ def test_workspace_api_exposes_live_control_queues_and_decisions(tmp_path):
         status, data = _get_json(base + "/api/workspace")
         assert data["controls"]["approvals"]["pending"] == []
         recent = data["controls"]["approvals"]["recent"][-1]
-        assert set(recent) == {"seq", "tool", "approved"}
+        assert set(recent) == {"seq", "tool", "approved", "created_at"}
         assert recent["approved"] is True
         assert recent["tool"] == "write_file"
+        assert recent["created_at"]
 
         server.control.approvals.request({
             "request_id": "req-deny", "tool": "shell",

@@ -47,6 +47,7 @@ export function controlsSignature(controls) {
       item.seq || 0,
       item.tool || "",
       Boolean(item.approved),
+      item.created_at || "",
     ]),
     steering: steering.map((item) => [
       item.id || "",

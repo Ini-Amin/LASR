@@ -66,6 +66,21 @@ test("control signature changes with queues and decisions", () => {
     },
   };
   assert.notEqual(controlsSignature(base), controlsSignature(decision));
+  const timed = {
+    ...base,
+    approvals: {
+      ...base.approvals,
+      recent: [
+        {
+          seq: 7,
+          tool: "shell",
+          approved: true,
+          created_at: "2026-12-22T00:58:16+00:00",
+        },
+      ],
+    },
+  };
+  assert.notEqual(controlsSignature(decision), controlsSignature(timed));
   const totals = {
     ...base,
     steering: { ...base.steering, pending_total: 21 },

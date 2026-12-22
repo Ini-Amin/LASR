@@ -410,9 +410,9 @@ def check_mission_workspace(page):
         "button", name="Open Assessment plan", exact=True
     ).click()
     expect(page.locator("#details")).to_contain_text("ASSESSMENT PLAN")
-    page.locator(".tool-dock").get_by_role("button", name="Browser", exact=True).click()
+    page.locator("#details .tool-tabs").get_by_role("button", name="Browser", exact=True).click()
     expect(page.locator("#details")).to_contain_text("No browser recording connected.")
-    page.locator(".tool-dock").get_by_role("button", name="Files", exact=True).click()
+    page.locator("#details .tool-tabs").get_by_role("button", name="Files", exact=True).click()
     expect(page.locator("#details")).to_contain_text("SAVED REPORT FILES")
     modes.get_by_role("button", name="Pentest", exact=True).click()
     expect(page.locator("#experience-label")).to_have_text("PENTEST WORKSPACE")

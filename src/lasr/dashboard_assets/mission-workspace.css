@@ -568,6 +568,45 @@ body {
   line-height: 1.8;
 }
 
+.control-recent li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+}
+
+.control-recent code {
+  color: var(--faint);
+  font: 11px var(--mono);
+}
+
+.control-recent time {
+  margin-left: auto;
+  color: var(--faint);
+}
+
+.graph-canvas {
+  height: clamp(360px, 46vh, 480px);
+}
+
+.graph-canvas .graph-label {
+  font-size: 14px;
+}
+
+.graph-canvas .graph-edge-label {
+  font-size: 11px;
+}
+
+.graph-line {
+  vector-effect: non-scaling-stroke;
+}
+
+.workspace.tools-hidden #open-details {
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid var(--border-control);
+}
+
 .team-strip .mascot {
   filter: saturate(0.7) drop-shadow(0 2px 3px #0005);
 }
@@ -578,9 +617,8 @@ body {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface-input);
-  flex-wrap: nowrap;
-  overflow: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  overflow: visible;
 }
 
 .tool-tab {
@@ -607,48 +645,6 @@ body {
 .detail-note,
 .panel-title + .detail-note {
   color: #85858d;
-}
-
-.tool-dock {
-  display: none;
-  position: sticky;
-  z-index: 5;
-  bottom: 8px;
-  width: fit-content;
-  margin: 14px 0 0 auto;
-  align-items: center;
-  gap: 3px;
-  padding: 5px;
-  border: 1px solid var(--border-control);
-  border-radius: 15px;
-  background: #222225e8;
-  box-shadow: 0 12px 35px #0000006e;
-  backdrop-filter: blur(12px);
-}
-
-.workspace.tools-wide .tool-dock {
-  display: flex;
-}
-
-.tool-dock button {
-  display: grid;
-  width: 47px;
-  height: 43px;
-  place-items: center;
-  gap: 2px;
-  border-radius: 10px;
-  color: var(--faint);
-  font-size: var(--label-size);
-}
-
-.tool-dock button:hover {
-  color: #f1f1f3;
-  background: var(--line);
-}
-
-.tool-dock .icon {
-  width: 16px;
-  height: 16px;
 }
 
 .plan-preview {
@@ -1111,9 +1107,6 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .tool-dock {
-    display: none !important;
-  }
 }
 
 @media (max-width: 700px) {
@@ -1765,5 +1758,11 @@ body:has(#report-dialog[open]) :is(#sessions-list, #sessions-dialog, #detail-dia
   .composer textarea:not(:placeholder-shown) {
     height: 3lh;
     max-height: 14dvh;
+  }
+}
+
+@media (max-width: 700px) {
+  .graph-canvas {
+    height: clamp(210px, 40dvh, 300px);
   }
 }

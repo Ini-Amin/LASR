@@ -231,7 +231,7 @@ without changing ledger records. Redaction remains best effort.
 - Chat: 50 questions per session, up to 2,000 characters each; responses up to 18,000 characters and 15 references.
 - Hunt launch: goal required, workers 1 to 8, rounds 1 to 20, specialist names validated against the built-in registry.
 - Notes: 50 per session, up to 6,000 characters each.
-- Live controls: up to 20 pending approvals and 20 pending steering commands shown, with full counts. Approval arguments are truncated to 1,200 characters and steering messages to 500; recent decisions show up to 20 entries with only sequence, tool and approved flag.
+- Live controls: up to 20 pending approvals and 20 pending steering commands shown, with full counts. Approval arguments are truncated to 1,200 characters and steering messages to 500; recent decisions show up to 20 entries with sequence, tool, approved flag and event time.
 
 Malformed browser history is not overwritten. Failed storage writes preserve the
 draft and show an error without fabricating a saved reply. Local storage is tied

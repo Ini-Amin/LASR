@@ -68,12 +68,13 @@ def _control_steering_view(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 def _control_decision_view(item: dict[str, Any]) -> dict[str, Any]:
-    """Match the audit-log boundary: only decision outcome and tool label."""
+    """Match the audit-log boundary: outcome, tool label, and event time."""
     seq = item.get("seq")
     return {
         "seq": seq if isinstance(seq, int) and not isinstance(seq, bool) else 0,
         "tool": _text(item.get("tool"), 120),
         "approved": bool(item.get("approved")),
+        "created_at": _text(item.get("created_at"), 64),
     }
 
 def _controls_view(snapshot: dict[str, Any]) -> dict[str, Any]:

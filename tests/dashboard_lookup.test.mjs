@@ -147,8 +147,33 @@ test("graph layout supports empty and large single-type graphs", () => {
   }));
   const g = graphPositions(nodes);
   assert.equal(g.positions.size, 80);
-  assert.equal(new Set([...g.positions.values()].map((p) => p.y)).size, 80);
-  assert.ok([...g.positions.values()].every((p) => p.y > 0 && p.y < g.height));
+  const points = [...g.positions.values()];
+  assert.ok(new Set(points.map((p) => p.x)).size > 1);
+  assert.ok(new Set(points.map((p) => p.y)).size > 1);
+  assert.equal(new Set(points.map((p) => `${p.x},${p.y}`)).size, 80);
+  assert.ok(
+    points.every((p) => p.x > 0 && p.x < g.width && p.y > 0 && p.y < g.height),
+  );
+});
+
+test("graph layout spreads mixed records into a landscape, non-overlapping view", () => {
+  const counts = [
+    ["intent", 4],
+    ["tool", 8],
+    ["fact", 18],
+  ];
+  const nodes = counts.flatMap(([type, count]) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `${type}-${i}`,
+      type,
+    })),
+  );
+  const g = graphPositions(nodes);
+  assert.equal(g.positions.size, 30);
+  const ratio = g.width / g.height;
+  assert.ok(ratio > 1.4 && ratio < 4, `unexpected graph aspect ${ratio}`);
+  const points = [...g.positions.values()];
+  assert.equal(new Set(points.map((p) => `${p.x},${p.y}`)).size, 30);
 });
 
 function packFixture() {

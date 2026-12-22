@@ -1872,9 +1872,14 @@ let toolsOpenedFromOpener = false;
 function syncToolsOpener() {
   const compact = compactTools.matches;
   toolsOpener.setAttribute("aria-controls", compact ? toolsDialog.id : "workspace-tools");
-  toolsOpener.setAttribute("aria-expanded", String(
-    compact ? toolsDialog.open : !workspaceForTools.classList.contains("tools-hidden"),
-  ));
+  const expanded = compact
+    ? toolsDialog.open
+    : !workspaceForTools.classList.contains("tools-hidden");
+  toolsOpener.setAttribute("aria-expanded", String(expanded));
+  toolsOpener.setAttribute(
+    "title",
+    expanded ? "Workspace tools" : "Show workspace tools",
+  );
 }
 function restoreToolsFocusWhenLost() {
   const active = document.activeElement;
@@ -2010,7 +2015,7 @@ function showPanel(panel) {
   workspace.classList.remove("tools-hidden");
   workspace.classList.toggle(
     "tools-wide",
-    ["opplan", "browser", "graph", "files", "controls"].includes(panel),
+    ["opplan", "terminal", "browser", "graph", "files", "controls"].includes(panel),
   );
   renderDetails();
   document.querySelector(".inspector").scrollTop = 0;
@@ -2496,9 +2501,15 @@ function controlsPanel() {
         "ul",
         { class: "control-recent" },
         ...recent.map((item) =>
-          el("li", {
-            text: `${item.tool || "tool"} · ${item.approved ? "approved" : "denied"}`,
-          }),
+          el(
+            "li",
+            {},
+            el("code", { text: `#${item.seq || 0}` }),
+            el("span", {
+              text: `${item.tool || "tool"} · ${item.approved ? "approved" : "denied"}`,
+            }),
+            item.created_at ? stamp(item.created_at) : null,
+          ),
         ),
       ),
     );
@@ -2834,12 +2845,12 @@ function buildPanel() {
       el(
         "div",
         { class: "panel-title" },
-        el("h2", { text: "Tool activity" }),
-        tag("Recorded"),
+        el("h2", { text: "Terminal" }),
+        tag("Read-only · recorded"),
       ),
       el("p", {
         class: "detail-note",
-        text: "Read-only event metadata. Shell input, raw output, and browser control are not available in this panel.",
+        text: "Recorded event metadata only. No interactive shell is attached to this workspace; shell input, raw output, and browser control are not available here.",
       }),
     );
     const items = state.data?.tool_activity || [];
@@ -3052,7 +3063,7 @@ function buildPanel() {
     frag.append(
       el("p", {
         class: "detail-note",
-        text: "Edges retain LASR’s recorded relationship labels. They are not inferred attack paths or proof of causality.",
+        text: "Select a node to see its labeled connections. Edges retain LASR’s recorded relationships; they are not inferred attack paths or proof of causality.",
       }),
     );
     return frag;
