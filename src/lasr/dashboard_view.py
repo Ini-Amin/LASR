@@ -310,6 +310,8 @@ def _all_sessions(events: list[Any]) -> list[dict[str, Any]]:
                 title=session_title(p.get("goal"), p.get("target") or run_id),
                 status="recorded",
             )
+        elif event.event_type == "hunt.resumed":
+            session["status"] = "running"
         elif event.event_type == "hunt.summary":
             session["status"] = _text(p.get("status") or "finished", 80)
     return sorted(sessions.values(), key=lambda s: s["last_seq"], reverse=True)
@@ -414,7 +416,11 @@ def project_workspace(events: list[Any], snapshot: dict[str, Any], *,
     screenshots: list[dict[str, Any]] = []
     validations: deque[dict[str, Any]] = deque(maxlen=VALIDATION_LIMIT)
     validation_total = observation_total = 0
-    finished = any(e.event_type == "hunt.summary" for e in selected)
+    last_resumed_seq = max(
+        (e.seq for e in selected if e.event_type == "hunt.resumed"), default=0)
+    finished = any(
+        e.event_type == "hunt.summary" and e.seq > last_resumed_seq
+        for e in selected)
     for event in selected:
         p, etype = event.payload, event.event_type
         if etype == "defensive.pack_built" or (

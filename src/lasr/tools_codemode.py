@@ -17,7 +17,8 @@ from .knowledge import detect_install_suggestion
 from .runtime_security import DEFAULT_DOCKER_IMAGE
 from .scripts import ScriptError
 from .secret_hygiene import contains_operator_secret, sanitized_shell_env
-from .tools_base import ToolExecutorState
+from .tools_base import (ToolExecutorState, UNTRUSTED_TOOLS,
+                         downgrade_trace_signals, is_local_trace_read)
 from .tools_findings import detect_deception_signals, detect_honeypot_signals
 
 
@@ -170,6 +171,8 @@ class CodemodeToolsMixin(ToolExecutorState):
         started = time.monotonic()
         inner_calls = 0
         cap_reached = False
+        fresh_untrusted = False
+        trace_read = False
 
         def finish(status: str, stdout: str, result: Any = None,
                    error: str = "", result_error: str = "") -> dict[str, Any]:
@@ -211,11 +214,20 @@ class CodemodeToolsMixin(ToolExecutorState):
                 cleaned = error.replace(str(self.workspace), "<workspace>")
                 out["error"] = cleaned[-2_000:]
             # Script stdout can relay target text: untrusted, scanned here.
+            # Reading LASR's own trace/spill files replays old target text;
+            # rescanning that as fresh injection is self-harm.
             blob = stdout + " " + (json.dumps(result) if result is not None else "")
-            signals = detect_deception_signals(blob)
-            install_signals = detect_install_suggestion(blob)
-            if install_signals:
-                signals = [*signals, *install_signals]
+            skip_scan = trace_read and not fresh_untrusted
+            if skip_scan:
+                signals: list[dict[str, Any]] = []
+                install_signals: list[dict[str, Any]] = []
+            else:
+                signals = detect_deception_signals(blob)
+                if trace_read:
+                    signals = downgrade_trace_signals(signals)
+                install_signals = detect_install_suggestion(blob)
+                if install_signals:
+                    signals = [*signals, *install_signals]
             taint_labels: list[dict[str, Any]] = []
             if signals:
                 out["_deception_signals"] = signals
@@ -236,6 +248,9 @@ class CodemodeToolsMixin(ToolExecutorState):
                         detail=", ".join(str(s.get("signal") or "")
                                          for s in signals)))
             honeypot = detect_honeypot_signals(blob)
+            if skip_scan:
+                honeypot = {**honeypot, "signals": [], "suspected": False,
+                            "score": 0}
             if honeypot["signals"]:
                 out["_honeypot"] = honeypot
                 self.store.append("honeypot.signal", {
@@ -373,6 +388,11 @@ class CodemodeToolsMixin(ToolExecutorState):
                     break
                 tool = str(message.get("tool") or "")
                 inner_args = message.get("args") or {}
+                if tool in UNTRUSTED_TOOLS:
+                    if is_local_trace_read(tool, inner_args):
+                        trace_read = True
+                    else:
+                        fresh_untrusted = True
                 if tool not in {"http_request", "identity_diff", "auth_diff",
                                 "http_burst",
                                 "recon_surface", "list_playbooks",
@@ -381,7 +401,8 @@ class CodemodeToolsMixin(ToolExecutorState):
                                 "inbox_find_verification",
                                 "inbox_triager_updates", "read_file",
                                 "write_file", "record_finding", "abstain",
-                                "add_note", "search_trace", "search_packs",
+                                "add_note", "search_trace",
+                                "inspect_evidence", "search_packs",
                                 "read_pack", "fetch_source",
                                 "knowledge_retrieve", "browser"}:
                     inner_result: dict[str, Any] = {

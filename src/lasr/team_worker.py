@@ -112,7 +112,11 @@ class WorkerMixin(TeamEngineState):
                            for c in response.tool_calls],
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
+            "cached_input_tokens": getattr(response, "cached_input_tokens", 0),
             "usage_estimated": response.usage_estimated,
+            **({"cost_usd": float(settlement["cost_usd"]),
+                "priced": bool(settlement.get("priced", True))}
+               if "cost_usd" in settlement else {}),
             **prompt_composition(messages, tools)})
         self._note_provider_refusal(role, provider, response, intent_id)
         self._write_status()
@@ -140,13 +144,18 @@ class WorkerMixin(TeamEngineState):
             stats.output_tokens += response.output_tokens
             self._usage_estimated = self._usage_estimated or response.usage_estimated
         model = response.model or getattr(provider, "model", "")
+        settlement = getattr(provider, "last_settlement", None) or {}
         self.store.append("hunt.llm_call", {
             "run_id": self.run_id, "role": role, "intent_id": None,
             "model": model, "finish_reason": response.finish_reason,
             "content": response.content[:8000], "tool_calls": [],
             "input_tokens": response.input_tokens,
             "output_tokens": response.output_tokens,
-            "usage_estimated": response.usage_estimated})
+            "cached_input_tokens": getattr(response, "cached_input_tokens", 0),
+            "usage_estimated": response.usage_estimated,
+            **({"cost_usd": float(settlement["cost_usd"]),
+                "priced": bool(settlement.get("priced", True))}
+               if "cost_usd" in settlement else {})})
         self._note_provider_refusal(role, provider, response)
         self._write_status()
 

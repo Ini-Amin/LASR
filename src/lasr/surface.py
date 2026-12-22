@@ -572,6 +572,68 @@ def detect_document(url: str, content_type: str, body: Any) -> str:
     return "other"
 
 
+_ABS_HOST_RE = re.compile(
+    r"(?:https?:)?//([A-Za-z0-9](?:[A-Za-z0-9.\-]{0,250}[A-Za-z0-9])?)")
+_SCRIPT_SRC_RE = re.compile(
+    r"""<script\b[^>]*?\bsrc\s*=\s*(?:"([^"]{1,500})"|'([^']{1,500})')""",
+    re.I)
+_ASSET_LINK_RE = re.compile(
+    r"""<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]{1,500})"|'([^']{1,500})')""",
+    re.I)
+
+
+def extract_hosts(base_url: str, body: Any) -> list[str]:
+    """Extract hostnames from response text, relative to base_url."""
+    text = body.decode("utf-8", "replace") if isinstance(body, bytes) \
+        else str(body or "")
+    hosts: set[str] = set()
+    base_host = _norm_host_from_url(base_url)
+    if base_host:
+        hosts.add(base_host)
+    for match in _ABS_HOST_RE.finditer(text[:400_000]):
+        host = _norm_host(match.group(1))
+        if host and "." in host:
+            hosts.add(host)
+    return sorted(hosts)
+
+
+def extract_js_assets(base_url: str, headers: dict[str, Any] | None,
+                      body: Any) -> list[str]:
+    """Return absolute same/in-scope-looking JS bundle URLs in an HTML/JS body."""
+    text = body.decode("utf-8", "replace") if isinstance(body, bytes) \
+        else str(body or "")
+    header_map = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    content_type = header_map.get("content-type", "").lower()
+    urls: list[str] = []
+    seen: set[str] = set()
+    candidates: list[str] = []
+    if "html" in content_type or "<script" in text[:5000].lower() \
+            or "<link" in text[:5000].lower():
+        for match in _ASSET_LINK_RE.finditer(text[:400_000]):
+            raw = match.group(1) or match.group(2) or ""
+            if raw.strip():
+                candidates.append(raw.strip())
+    for raw in candidates:
+        if raw.startswith(("data:", "javascript:", "#")):
+            continue
+        try:
+            absolute = urljoin(base_url, raw)
+        except ValueError:
+            continue
+        try:
+            path = (urlsplit(absolute).path or "").lower()
+        except ValueError:
+            path = ""
+        if not (path.endswith((".js", ".mjs")) or path.endswith(".js.map")):
+            continue
+        if path.endswith(".js.map"):
+            continue
+        if absolute not in seen:
+            seen.add(absolute)
+            urls.append(absolute)
+    return urls
+
+
 def parse_response(url: str, status: int, headers: dict[str, Any] | None,
                    body: Any) -> dict[str, Any]:
     header_map = {str(key).lower(): str(value)

@@ -87,6 +87,7 @@ def list_runs(store: EventStore) -> list[dict[str, Any]]:
             entry["target"] = payload.get("target")
         elif event.event_type == "hunt.resumed":
             entry["resumed"] = True
+            entry["status"] = "running"
         elif event.event_type == "hunt.summary":
             entry["status"] = str(payload.get("status") or entry["status"])
     return sorted(runs.values(), key=lambda item: item["run_id"], reverse=True)

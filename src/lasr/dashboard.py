@@ -565,13 +565,19 @@ def build_snapshot(store: Any, run_id: str | None = None, *,
     run_events = [event for event in events if _event_in_run(event, selected)]
     started: dict[str, Any] = {}
     summary_payload: dict[str, Any] = {}
+    status_override = ""
     for event in run_events:
         etype = getattr(event, "event_type", "")
         payload = getattr(event, "payload", None) or {}
         if etype == "hunt.started":
             started = payload
+        elif etype == "hunt.resumed":
+            # A resumed run is live again; any prior summary is stale.
+            summary_payload = {}
+            status_override = "running"
         elif etype == "hunt.summary":
             summary_payload = payload
+            status_override = str(payload.get("status") or "finished")
     analysis = analyze_hunt(store, selected, events=events)
     intents: list[dict[str, Any]] = []
     for node in analysis.exploration_graph.nodes_of_type("intent"):
@@ -613,7 +619,7 @@ def build_snapshot(store: Any, run_id: str | None = None, *,
     ][-20:]
     pending_approvals = control.approvals.pending() if control is not None else []
     pending_steering = control.steering.pending() if control is not None else []
-    status = str(summary_payload.get("status") or "")
+    status = status_override or str(summary_payload.get("status") or "")
     if not status:
         status = "running" if started else ("finished" if summary_payload else "idle")
     summary_view: dict[str, Any] = {}

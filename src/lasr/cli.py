@@ -110,11 +110,13 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                            "or LASR_CODEMODE env; off is the baseline)")
     hunt.add_argument("--codemode-max-inner-calls", type=int, default=50,
                       help="cap on inner tool calls per execute_code script")
-    hunt.add_argument("--approval-mode", choices=["auto", "ask", "block", "allow"],
+    hunt.add_argument("--approval-mode", choices=["auto", "ask", "block", "allow", "risk"],
                       default="auto",
                       help="medium/high-risk tool approval: auto (ask on production "
-                           "when an approver exists), ask, block, or allow "
-                           "(loopback only; rejected for production targets)")
+                           "when an approver exists), ask, block, allow "
+                           "(loopback only; rejected for production targets), "
+                           "or risk (auto-approve read-only in-scope tools; ask "
+                           "only for state-changing/shell-write/credential actions)")
     hunt.add_argument("--approval-timeout", type=float, default=30.0,
                       help="seconds to wait for approval; timeout always blocks")
     hunt.add_argument("--kill-switch", help="path to a kill switch file; while it "

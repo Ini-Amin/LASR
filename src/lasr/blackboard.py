@@ -22,6 +22,7 @@ import hashlib
 import json
 import re
 import threading
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -226,6 +227,28 @@ class Blackboard:
             self.store.append(event_type, {"run_id": self.run_id, **entry})
         return entry
 
+    @staticmethod
+    def _quote_variants(text: str) -> list[str]:
+        """Normalize typography/whitespace so pretty quotes still match."""
+        raw = str(text or "")
+        variants = [raw]
+        normalized = unicodedata.normalize("NFKC", raw)
+        replacements = {
+            "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+            "\u2032": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"',
+            "\u201f": '"', "\u2033": '"', "\u2013": "-", "\u2014": "-",
+            "\u2212": "-", "\u2026": "...", "\u00a0": " ",
+        }
+        for old_char, new_char in replacements.items():
+            normalized = normalized.replace(old_char, new_char)
+        if normalized != raw:
+            variants.append(normalized)
+        for value in list(variants):
+            collapsed = re.sub(r"\s+", " ", value).strip()
+            if collapsed not in variants:
+                variants.append(collapsed)
+        return [value for value in variants if value]
+
     def _validate_evidence(self, evidence_sha256: str, quote: str) -> None:
         if not evidence_sha256:
             return
@@ -239,10 +262,15 @@ class Blackboard:
                 "evidence_not_found",
                 f"no evidence blob with sha256 {evidence_sha256}")
         if quote:
-            if quote.encode("utf-8") not in blob \
-                    and quote not in blob.decode("utf-8", "replace"):
-                snippet = " ".join(
-                    blob.decode("utf-8", "replace")[:120].split())
+            text_blob = blob.decode("utf-8", "replace")
+            quote_variants = self._quote_variants(quote)
+            blob_variants = [text_blob, *self._quote_variants(text_blob)[1:]]
+            matched = any(
+                q.encode("utf-8") in blob or q in text_blob
+                or any(q in bv for bv in blob_variants)
+                for q in quote_variants)
+            if not matched:
+                snippet = " ".join(text_blob[:120].split())
                 raise BlackboardError(
                     "quote_not_in_evidence",
                     "quote does not occur verbatim in the evidence blob; "
@@ -296,10 +324,42 @@ class Blackboard:
                 queue = pending.get(key)
                 arguments = queue.pop(0) if queue else {}
                 result = payload.get("result") or {}
-                if str(result.get("evidence_sha256") or "") == evidence_sha256:
-                    candidates.append({"tool": str(payload.get("tool") or ""),
+                tool_name = str(payload.get("tool") or "")
+                direct = (
+                    str(result.get("evidence_sha256") or "") == evidence_sha256
+                    or str(result.get("response_body_sha256") or "") == evidence_sha256
+                    or str(result.get("inspected_sha256") or "") == evidence_sha256)
+                if direct:
+                    candidates.append({"tool": tool_name,
                                        "arguments": arguments,
                                        "result": result})
+                # An inspect_evidence result links a blob back to the HTTP
+                # tool result that originally produced it. Prefer that origin
+                # over a shell wrapper (which has no HTTP metadata itself).
+                inspected = (str(result.get("inspected_sha256") or "")
+                             == evidence_sha256
+                             or str(result.get("sha256_or_path") or "")
+                             == evidence_sha256)
+                origin = result.get("origin") if isinstance(
+                    result.get("origin"), dict) else {}
+                if tool_name == "inspect_evidence" and inspected and origin:
+                    origin_tool = str(origin.get("tool") or "")
+                    if origin_tool and origin_tool != "shell":
+                        candidates.insert(0, {
+                            "tool": origin_tool,
+                            "arguments": {
+                                "method": origin.get("method") or "GET",
+                                "url": origin.get("url") or "",
+                                "identity": origin.get("identity") or "anonymous"},
+                            "result": {"status": origin.get("status")}})
+                    elif origin.get("url"):
+                        candidates.append({
+                            "tool": origin_tool or "shell",
+                            "arguments": {
+                                "method": origin.get("method") or "GET",
+                                "url": origin.get("url") or "",
+                                "identity": origin.get("identity") or "anonymous"},
+                            "result": {"status": origin.get("status")}})
             elif event.event_type == "identity.request":
                 if str(payload.get("evidence_sha256") or "") == evidence_sha256:
                     candidates.append({"tool": "identity_request",

@@ -17,7 +17,8 @@ from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
 from .pacing import parse_retry_after, request_fingerprint
 from .proxy import ForcedProxyHandler, redact_headers as _redact_response_headers
 from .proxy_pool import redact_proxy_url
-from .surface import SurfaceGraph, parse_response, recon_probe_targets
+from .surface import (SurfaceGraph, extract_hosts, extract_js_assets,
+                      parse_response, recon_probe_targets)
 from .tools_base import (MAX_BURST_REQUESTS, MAX_HTTP_BYTES,
                          ToolExecutorState)
 from .url_policy import AmbiguousURLError, parse_strict_url
@@ -1001,17 +1002,16 @@ class HttpToolsMixin(ToolExecutorState):
             return {"error": "invalid_url", "url": url,
                     "message": "only absolute http(s) URLs are accepted"}
         graph = SurfaceGraph()
-        graph.add_host(parsed.netloc.lower())
+        base_host = parsed.netloc.lower()
+        graph.add_host(base_host)
         targets = recon_probe_targets(url)
         probe_results: list[dict[str, Any]] = []
+        discovery_results: list[dict[str, Any]] = []
+        discovered_hosts: set[str] = set()
+        fetched_urls: set[str] = set()
         budget_stopped = False
-        for target in targets:
-            budget_error = self._reserve_inner(context, "http_request")
-            if budget_error is not None:
-                if not probe_results:
-                    return budget_error
-                budget_stopped = True
-                break
+
+        def request_kwargs(target: dict[str, Any]) -> dict[str, Any]:
             request_args: dict[str, Any] = {
                 "method": target["method"], "url": target["url"],
                 "_skip_surface_ingest": True}
@@ -1021,10 +1021,24 @@ class HttpToolsMixin(ToolExecutorState):
             for key in ("identity", "timeout", "max_bytes"):
                 if args.get(key) is not None:
                     request_args[key] = args[key]
-            inner_context = {**context}
-            inner_context.pop("_reserve_inner_tool", None)
-            inner_context["_no_dedupe"] = True
-            result = self.execute("http_request", request_args, inner_context)
+            return request_args
+
+        def inner_ctx() -> dict[str, Any]:
+            ctx = {**context}
+            ctx.pop("_reserve_inner_tool", None)
+            ctx["_no_dedupe"] = True
+            return ctx
+
+        for target in targets:
+            budget_error = self._reserve_inner(context, "http_request")
+            if budget_error is not None:
+                if not probe_results:
+                    return budget_error
+                budget_stopped = True
+                break
+            fetched_urls.add(str(target["url"]))
+            result = self.execute("http_request", request_kwargs(target),
+                                  inner_ctx())
             entry: dict[str, Any] = {
                 "purpose": target.get("purpose", ""),
                 "method": target["method"], "url": target["url"]}
@@ -1044,6 +1058,143 @@ class HttpToolsMixin(ToolExecutorState):
                 "endpoints": inventory["counts"]["endpoints"],
                 "evidence_sha256": result.get("evidence_sha256", "")})
             probe_results.append(entry)
+            for host in extract_hosts(str(result.get("url") or target["url"]),
+                                      result.get("body") or ""):
+                if self.scope.allows(host):
+                    graph.add_host(host)
+                    discovered_hosts.add(host)
+
+        # Active discovery: root DOM, same-scope JS bundles (routes/config
+        # hints), and config endpoints. These are not counted in the fixed
+        # six-probe compatibility list.
+        try:
+            max_discovery = int(args.get("max_discovery_requests", 8))
+        except (TypeError, ValueError):
+            max_discovery = 8
+        max_discovery = max(0, min(max_discovery, 12))
+        if not budget_stopped and max_discovery > 0 \
+                and not args.get("active_recon") is False:
+            root_path = parsed.path or "/"
+            root_url = f"{parsed.scheme}://{parsed.netloc}{root_path}"
+            if parsed.query:
+                root_url += "?" + parsed.query
+            inventories: list[dict[str, Any]] = []
+
+            def discover(purpose: str, target_url: str
+                         ) -> tuple[dict[str, Any] | None, str, dict[str, Any] | None]:
+                nonlocal budget_stopped
+                if len(discovery_results) >= max_discovery or budget_stopped:
+                    return None, "", None
+                if target_url in fetched_urls:
+                    return None, "", None
+                budget_error = self._reserve_inner(context, "http_request")
+                if budget_error is not None:
+                    budget_stopped = True
+                    return None, "", None
+                fetched_urls.add(target_url)
+                request_args = {
+                    "method": "GET", "url": target_url,
+                    "_skip_surface_ingest": True}
+                for key in ("identity", "timeout", "max_bytes"):
+                    if args.get(key) is not None:
+                        request_args[key] = args[key]
+                result = self.execute("http_request", request_args, inner_ctx())
+                entry: dict[str, Any] = {
+                    "purpose": purpose, "method": "GET", "url": target_url}
+                if result.get("error"):
+                    entry["error"] = result["error"]
+                    discovery_results.append(entry)
+                    return result, "", None
+                body_text = str(result.get("body") or "")
+                inventory = parse_response(
+                    str(result.get("url") or target_url),
+                    int(result.get("status") or 0),
+                    result.get("headers") or {}, body_text)
+                graph.merge_inventory(inventory)
+                for host in extract_hosts(str(result.get("url") or target_url),
+                                          body_text):
+                    if self.scope.allows(host):
+                        graph.add_host(host)
+                        discovered_hosts.add(host)
+                entry.update({
+                    "status": result.get("status"),
+                    "document": inventory["document"],
+                    "endpoints": inventory["counts"]["endpoints"],
+                    "evidence_sha256": result.get("evidence_sha256", "")})
+                discovery_results.append(entry)
+                return result, body_text, inventory
+
+            root_result, root_body, root_inventory = discover(
+                "root_dom", root_url)
+            if root_inventory is not None:
+                inventories.append(root_inventory)
+            js_candidates: list[str] = []
+            if root_result is not None and root_body:
+                for asset in extract_js_assets(
+                        str(root_result.get("url") or root_url),
+                        root_result.get("headers") or {}, root_body):
+                    asset_host = (urlsplit(asset).hostname or "").lower().rstrip(".")
+                    if asset_host and self.scope.allows(asset_host) \
+                            and asset not in js_candidates:
+                        js_candidates.append(asset)
+            js_fetched = 0
+            while js_candidates and js_fetched < 4 \
+                    and len(discovery_results) < max_discovery \
+                    and not budget_stopped:
+                asset = js_candidates.pop(0)
+                js_fetched += 1
+                result, body, inventory = discover("js_bundle", asset)
+                if inventory is not None:
+                    inventories.append(inventory)
+                if result is None:
+                    continue
+                if body:
+                    for extra in extract_js_assets(
+                            str(result.get("url") or asset),
+                            result.get("headers") or {}, body):
+                        extra_host = (urlsplit(extra).hostname or "").lower().rstrip(".")
+                        if extra_host and self.scope.allows(extra_host) \
+                                and extra not in js_candidates \
+                                and extra not in fetched_urls:
+                            js_candidates.append(extra)
+            config_paths: list[str] = []
+            seen_config_paths: set[str] = set()
+            for inventory in inventories:
+                for endpoint in inventory.get("endpoints") or []:
+                    if str(endpoint.get("method") or "").upper() != "GET":
+                        continue
+                    host = str(endpoint.get("host") or "").lower()
+                    if host != base_host:
+                        continue
+                    path = str(endpoint.get("path") or "")
+                    low = path.lower()
+                    if not path or len(path) > 200:
+                        continue
+                    if (".json" in low or ".js" in low or "config" in low
+                            or "/env" in low or "settings" in low
+                            or "manifest" in low):
+                        normalized = path.split("?", 1)[0]
+                        if normalized not in seen_config_paths:
+                            seen_config_paths.add(normalized)
+                            config_paths.append(normalized)
+            for fallback in ("/config.json", "/env.js", "/config.js",
+                             "/api/config", "/runtime-config.js"):
+                if fallback not in seen_config_paths:
+                    seen_config_paths.add(fallback)
+                    config_paths.append(fallback)
+            config_fetched = 0
+            for path in config_paths:
+                if config_fetched >= 3 or len(discovery_results) >= max_discovery \
+                        or budget_stopped:
+                    break
+                target_url = f"{parsed.scheme}://{parsed.netloc}{path}"
+                if target_url in fetched_urls:
+                    continue
+                config_fetched += 1
+                result, body, inventory = discover("config_endpoint", target_url)
+                if inventory is not None:
+                    inventories.append(inventory)
+
         graph_dict = graph.to_dict()
         self.store.append("surface.inventory", {
             "run_id": self.run_id, "url": url, "source": "recon_surface",
@@ -1051,12 +1202,17 @@ class HttpToolsMixin(ToolExecutorState):
             "endpoints": graph_dict["endpoints"],
             "counts": graph_dict["counts"],
             "probes": len(probe_results),
+            "discovery_requests": len(discovery_results),
+            "discovered_hosts": sorted(discovered_hosts),
             "budget_stopped": budget_stopped,
             "role": context.get("role"),
             "intent_id": context.get("intent_id")})
         return {
             "url": url, "run_id": self.run_id,
-            "probes": probe_results, "budget_stopped": budget_stopped,
+            "probes": probe_results,
+            "discovery": discovery_results,
+            "discovered_hosts": sorted(discovered_hosts),
+            "budget_stopped": budget_stopped,
             "hosts": graph_dict["hosts"],
             "endpoints": graph_dict["endpoints"],
             "endpoint_rows": graph_dict["endpoint_rows"],

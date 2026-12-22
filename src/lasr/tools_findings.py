@@ -9,8 +9,9 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .finding_policy import normalize_stubbed, validate_finding_controls
 from .model_evaluation import finding_schema_errors
-from .tools_base import (MAX_SHELL_CHARS, SEVERITIES,
-                         ToolExecutorState)
+from .tools_base import (MAX_SHELL_CHARS, SEVERITIES, UNTRUSTED_TOOLS,
+                         ToolExecutorState, downgrade_trace_signals,
+                         is_local_trace_read)
 from .verifier import IndependentEvidenceVerifier, VerificationError
 
 _TITLE_STOPWORDS = {"a", "an", "the", "in", "on", "at", "via", "of", "to",
@@ -58,10 +59,6 @@ def finding_fingerprint(finding: dict[str, Any]) -> str:
                     str(finding.get("severity") or "info").lower()])
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
-
-UNTRUSTED_TOOLS = {"http_request", "shell", "read_file", "browser", "fetch_source",
-                   "oob_poll"}
-"""Tools whose results carry target-controlled content: data, not instructions."""
 
 MAX_UNTRUSTED_SCAN = 64 * 1024
 

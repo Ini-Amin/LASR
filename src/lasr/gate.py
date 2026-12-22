@@ -29,7 +29,7 @@ from .taint import TaintTracker
 from .tls_fingerprint import normalize_impersonate
 from .url_policy import AmbiguousURLError, parse_strict_url, strict_url_allowed
 
-APPROVAL_MODES = ("auto", "ask", "block", "allow")
+APPROVAL_MODES = ("auto", "ask", "block", "allow", "risk")
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -178,7 +178,7 @@ class GateDecision:
 
 
 class ApprovalGate:
-    """ask/block/allow approval policy. Timeout always blocks; no approve-all."""
+    """ask/risk/block/allow approval policy. Timeout always blocks; no approve-all."""
 
     def __init__(self, *, mode: str, timeout: float, approver: Callable[[dict[str, Any]], Any] | None,
                  store: Any, run_id: str):
@@ -700,7 +700,7 @@ class ExecutionGate:
         production = scope_is_production(getattr(scope, "allowed_hosts", ()))
         if approval_mode == "allow" and production:
             raise ValueError(
-                "production target rejects approval mode 'allow'; use ask or block")
+                "production target rejects approval mode 'allow'; use ask, risk, or block")
         if approval_mode == "auto":
             approval_mode = "ask" if (production and approver is not None) else "allow"
         self.approval_mode = approval_mode
@@ -743,6 +743,75 @@ class ExecutionGate:
             message=(f"host {host} is paused after repeated blocks; "
                      f"retry in {info['retry_after_seconds']}s"),
             taint_labels=active_taint)
+
+    @staticmethod
+    def _shell_read_only(command: str) -> bool:
+        command = str(command or "").strip()
+        if not command:
+            return False
+        if re.search(r"(^|[^<])>>?(?![&])|`|\$\(", command):
+            return False
+        if re.search(r"\b(tee|rm|rmdir|mv|cp|ln|touch|mkdir|chmod|chown|"
+                     r"truncate|dd|install|patch|tar|unzip|gunzip|gzip)\b",
+                     command):
+            return False
+        if re.search(r"\bsed\s+(?:-[A-Za-z]*i|--in-place)", command):
+            return False
+        if re.search(r"\bfind\b[^|;&]*\s-(?:exec|delete|execdir|ok)\b",
+                     command):
+            return False
+        safe_heads = {"cat", "head", "tail", "less", "more", "grep", "rg",
+                      "wc", "ls", "stat", "file", "find", "jq", "readlink",
+                      "sha256sum", "md5sum", "echo", "printf", "pwd", "which",
+                      "command", "cut", "sort", "uniq", "tr", "xxd",
+                      "hexdump", "base64", "nl", "column", "sed", "awk",
+                      "true", "false"}
+        try:
+            segments = re.split(r"\s*(?:&&|\|\||;|\|)\s*", command)
+        except re.error:
+            return False
+        for segment in segments:
+            words = segment.strip().split()
+            while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
+                words.pop(0)
+            if not words:
+                continue
+            head = os.path.basename(words[0])
+            if head not in safe_heads:
+                return False
+        return True
+
+    def _risk_requires_approval(self, tool: str, args: dict[str, Any],
+                                risk: str) -> bool:
+        """Risk-tiered approval: read-only in-scope calls auto-approve.
+
+        Only state-changing HTTP, shell writes, credential use, browser
+        interaction, or potentially mutating code execution ask the operator.
+        """
+        if tool in {"inspect_evidence", "search_trace", "trace_search",
+                    "recon_surface", "search_packs", "read_pack",
+                    "list_playbooks", "read_file", "list_scripts",
+                    "record_finding", "abstain", "add_note", "add_hint",
+                    "add_reason", "oob_poll", "fetch_source"}:
+            return False
+        if tool in {"http_request", "http_burst"}:
+            method = str(args.get("method") or "GET").upper()
+            identity = str(args.get("identity") or "").strip().lower()
+            return method not in {"GET", "HEAD", "OPTIONS"} \
+                or identity not in {"", "anonymous"}
+        if tool == "shell":
+            return not self._shell_read_only(str(args.get("command") or ""))
+        if tool == "browser":
+            action = str(args.get("action") or "").lower()
+            return action in {"click", "fill", "press", "select", "upload",
+                              "type", "drag", "eval", "evaluate"}
+        if tool in {"write_file", "save_script", "run_script", "execute_code",
+                    "identity_diff", "auth_diff", "run_playbook",
+                    "credential_status", "inbox_alias",
+                    "inbox_find_verification", "inbox_triager_updates",
+                    "oob_issue"}:
+            return True
+        return risk in {"medium", "high"}
 
     def _risk(self, tool: str, args: dict[str, Any]) -> str:
         if tool == "shell":
@@ -1187,9 +1256,18 @@ class ExecutionGate:
 
         disposition = "restrict" if tool == "shell" else "allow"
         reason = "shell_restricted_verifiable" if tool == "shell" else "gate_allow"
-        needs_approval = (
-            (risk in {"medium", "high"} and self.approval_mode != "allow")
-            or roe_requires_approval)
+        if self.approval_mode == "risk":
+            needs_approval = (
+                self._risk_requires_approval(tool, effective, risk)
+                or roe_requires_approval)
+            if not needs_approval:
+                signals.append({
+                    "signal": "risk_mode_auto_approved", "weight": 0.4,
+                    "detail": "read-only in-scope tool auto-approved by risk mode"})
+        else:
+            needs_approval = (
+                (risk in {"medium", "high"} and self.approval_mode != "allow")
+                or roe_requires_approval)
         if needs_approval:
             approved, approval_reason, approval_disposition = self.approval.request(
                 tool, effective, risk, context,

@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import re
 import time
 import urllib.request
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -328,6 +331,8 @@ class KnowledgeToolsMixin(ToolExecutorState):
     def _search_trace(self, args: dict[str, Any],
                       context: dict[str, Any] | None = None) -> dict[str, Any]:
         from .skills import search_trace
+        limit = max(1, min(int(args.get("limit") or 10), 8))
+        max_snippet = max(80, min(int(args.get("max_snippet") or 400), 320))
         result = search_trace(
             self.store,
             query=str(args.get("query") or ""),
@@ -335,10 +340,225 @@ class KnowledgeToolsMixin(ToolExecutorState):
             tool=str(args.get("tool") or ""),
             intent_id=str(args.get("intent_id") or ""),
             kind=str(args.get("kind") or ""),
-            limit=int(args.get("limit") or 10),
-            max_snippet=int(args.get("max_snippet") or 400))
+            limit=limit,
+            max_snippet=max_snippet)
+        matches = []
+        for match in list(result.get("matches") or []):
+            item = dict(match)
+            snippet = str(item.get("snippet") or "")
+            if len(snippet) > max_snippet:
+                item["snippet"] = snippet[:max_snippet]
+            matches.append(item)
+        result = {**result, "matches": matches,
+                  "count": len(matches),
+                  "compacted": True,
+                  "hint": ("use inspect_evidence(sha256_or_path=...) for "
+                           "full text of a specific evidence blob")}
+        # Hard cap: keep search_trace inline and out of the spill loop.
+        budget = 6000
+        while len(json.dumps(result, default=str)) > budget and result["matches"]:
+            result["matches"] = result["matches"][:-1]
+            result["count"] = len(result["matches"])
+            result["truncated"] = True
         result["_untrusted"] = True
         return result
+
+    @staticmethod
+    def _json_path_get(value: Any, path: str) -> Any:
+        tokens = re.findall(r"[^.\[\]]+|\[\d+\]", str(path or ""))
+        current = value
+        for token in tokens:
+            if token.startswith("[") and token.endswith("]"):
+                index = int(token[1:-1])
+                current = current[index]
+            elif isinstance(current, dict):
+                current = current[token]
+            else:
+                raise KeyError(token)
+        return current
+
+    def _evidence_origin(self, sha: str) -> dict[str, Any]:
+        """Find the original tool result metadata that produced evidence sha."""
+        if not sha:
+            return {}
+        try:
+            events = self.store.list_events(limit=1_000_000)
+        except Exception:
+            return {}
+        pending: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        origin: dict[str, Any] = {}
+        for event in events:
+            payload = getattr(event, "payload", None) or {}
+            if event.event_type == "hunt.tool_call":
+                key = (str(payload.get("tool") or ""),
+                       str(payload.get("intent_id") or ""),
+                       str(payload.get("role") or ""))
+                pending.setdefault(key, []).append(
+                    payload.get("arguments") or {})
+            elif event.event_type == "hunt.tool_result":
+                key = (str(payload.get("tool") or ""),
+                       str(payload.get("intent_id") or ""),
+                       str(payload.get("role") or ""))
+                queue = pending.get(key)
+                arguments = queue.pop(0) if queue else {}
+                result = payload.get("result") or {}
+                tool_name = str(payload.get("tool") or "")
+                matched = (
+                    str(result.get("evidence_sha256") or "") == sha
+                    or str(result.get("response_body_sha256") or "") == sha)
+                if matched:
+                    method = str(arguments.get("method") or "GET").upper()
+                    url = str(arguments.get("url") or result.get("url") or "")
+                    status = result.get("status")
+                    if tool_name == "shell":
+                        command = str(arguments.get("command") or "")
+                        url_match = re.search(
+                            r"https?://[^\s\"'|;<>)]+", command)
+                        if url_match:
+                            url = url_match.group(0).rstrip(".,;:")
+                        req = re.search(
+                            r"(?:-X|--request)\s+([A-Za-z]+)", command)
+                        if req:
+                            method = req.group(1).upper()
+                        elif re.search(r"(?:^|\s)(?:-d|--data|--data-raw)(?:\s|=)",
+                                       command):
+                            method = "POST"
+                        status = None
+                        status_match = re.search(
+                            r"HTTP/\d(?:\.\d)?\s+(\d{3})", command)
+                        if status_match:
+                            status = int(status_match.group(1))
+                    origin = {
+                        "tool": tool_name,
+                        "method": method,
+                        "url": url,
+                        "identity": str(arguments.get("identity")
+                                        or result.get("identity") or "anonymous"),
+                        "status": status,
+                    }
+            elif event.event_type == "identity.request":
+                if str(payload.get("evidence_sha256") or "") == sha:
+                    origin = {
+                        "tool": "identity_request", "method": "GET",
+                        "url": str(payload.get("url") or ""),
+                        "identity": str(payload.get("identity") or "anonymous"),
+                        "status": payload.get("status")}
+        return origin
+
+    def _inspect_evidence(self, args: dict[str, Any],
+                          context: dict[str, Any] | None = None) -> dict[str, Any]:
+        ref = str(args.get("sha256_or_path") or "").strip()
+        if not ref:
+            return {"error": "evidence_ref_required", "tool": "inspect_evidence",
+                    "message": "sha256_or_path is required"}
+        raw: bytes | None = None
+        source = ""
+        path_label = ""
+        sha = ref if re.fullmatch(r"[0-9a-f]{64}", ref) else ""
+        if sha:
+            try:
+                raw = self.store.get_evidence(sha)
+            except Exception:
+                raw = None
+            if raw is not None:
+                source = "evidence_store"
+        if raw is None:
+            workspace = Path(self.workspace)
+            candidate = Path(ref)
+            if not candidate.is_absolute():
+                candidate = workspace / ref
+            try:
+                resolved = candidate.resolve()
+                root = workspace.resolve()
+                if resolved != root and root not in resolved.parents:
+                    return {"error": "path_outside_workspace",
+                            "tool": "inspect_evidence", "path": ref}
+            except OSError:
+                resolved = candidate
+            if not resolved.is_file():
+                # Allow sha prefix lookup in the spill directory.
+                prefix = ref[:12]
+                matches = sorted(
+                    (workspace / "spill").glob(f"*{prefix}*")) \
+                    if (workspace / "spill").is_dir() else []
+                if not matches:
+                    return {"error": "evidence_not_found",
+                            "tool": "inspect_evidence",
+                            "message": f"no evidence blob or workspace file {ref!r}"}
+                resolved = matches[0]
+            try:
+                raw = resolved.read_bytes()[:2_000_000]
+            except OSError as exc:
+                return {"error": "evidence_unreadable",
+                        "tool": "inspect_evidence", "message": str(exc)}
+            source = "workspace"
+            try:
+                path_label = str(resolved.relative_to(workspace.resolve()))
+            except ValueError:
+                path_label = str(resolved)
+        inspected_sha = hashlib.sha256(raw).hexdigest()
+        origin = self._evidence_origin(sha or inspected_sha)
+        try:
+            raw_limit = max(1, min(int(args.get("length") or 4000), 8000))
+        except (TypeError, ValueError):
+            raw_limit = 4000
+        try:
+            start = max(0, int(args.get("start") or 0))
+        except (TypeError, ValueError):
+            start = 0
+        text = raw.decode("utf-8", "replace")
+        json_path = str(args.get("json_path") or "").strip()
+        if json_path:
+            try:
+                parsed = json.loads(text)
+                selected = self._json_path_get(parsed, json_path)
+                text = selected if isinstance(selected, str) else json.dumps(
+                    selected, ensure_ascii=False, indent=2)
+            except Exception as exc:
+                return {"error": "json_path_not_found",
+                        "tool": "inspect_evidence",
+                        "json_path": json_path,
+                        "message": f"{type(exc).__name__}: {exc}"}
+        query = str(args.get("query") or "")
+        regex = str(args.get("regex") or "")
+        matches: list[dict[str, Any]] = []
+        offset = start
+        if regex or query:
+            try:
+                pattern = (re.compile(regex, re.I) if regex
+                           else re.compile(re.escape(query), re.I))
+            except re.error as exc:
+                return {"error": "invalid_regex", "tool": "inspect_evidence",
+                        "message": str(exc)}
+            spans = [match for _, match in zip(range(20), pattern.finditer(text))]
+            matches = [{"offset": match.start(),
+                        "excerpt": match.group(0)[:200]} for match in spans]
+            offset = spans[0].start() if spans else start
+        content = text[offset:offset + raw_limit]
+        remaining = len(text) > offset + len(content)
+        payload: dict[str, Any] = {
+            "tool": "inspect_evidence",
+            "sha256_or_path": ref,
+            "source": source,
+            "inspected_sha256": inspected_sha,
+            "total_chars": len(text),
+            "offset": offset,
+            "length": len(content),
+            "content": content,
+            "truncated": remaining,
+        }
+        if path_label:
+            payload["path"] = path_label
+        if json_path:
+            payload["json_path"] = json_path
+        if query or regex:
+            payload["matches"] = matches
+            payload["match_count"] = len(matches)
+        if origin:
+            payload["origin"] = origin
+            if origin.get("tool"):
+                payload["evidence_sha256"] = sha or inspected_sha
+        return payload
 
     def _abstain(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         reason = str(args.get("reason") or "").strip()
