@@ -1,6 +1,7 @@
 """Interactive LASR home TUI (stdlib curses).
 
-The menu enumerates every user-facing LASR subcommand, grouped by section.
+Progressive disclosure: Operate primaries up front, every other LASR
+subcommand one expand or one filter away, grouped by section.
 XSS is one lane of the product, not the product. Every item hands off to the
 real CLI command in the same terminal after curses exits.
 """
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
-from .identity import banner
+from .identity import banner, compact_header
 
 # Prompt spec: (field, label, required, default). Empty input uses default;
 # empty required input aborts back to the menu. "extra" prompts accept raw
@@ -210,29 +211,85 @@ SECTIONS: list[tuple[str, list[Item]]] = [
 ITEMS: list[Item] = [it for _s, items in SECTIONS for it in items]
 MENU = [(it.key, it.label, it.desc) for it in ITEMS]
 PRESETS = ["quick", "deep", "bounty"]
+PRIMARY_KEYS = ("hunt", "xss", "dashboard", "status")
+# Collapsed-by-default sections: (display name, section names whose items
+# they hold). "Operate more" keeps the two non-primary Operate items
+# discoverable without crowding the first screen.
+COLLAPSED = [
+    ("Operate more", ("Operate",)),
+    ("Analyze", ("Analyze",)),
+    ("Knowledge", ("Knowledge",)),
+    ("Labs & Benchmarks", ("Labs & Benchmarks",)),
+    ("Setup", ("Setup",)),
+]
+
+
+@dataclass(frozen=True)
+class Row:
+    kind: str  # "item" or "section"
+    section: str = ""
+    item: Item | None = None
+
+
+def _section_items(name: str) -> list[Item]:
+    if name == "Operate more":
+        return [it for it in dict(SECTIONS)["Operate"]
+                if it.key not in PRIMARY_KEYS]
+    return list(dict(SECTIONS)[name])
+
+
+def _item_section(item: Item) -> str:
+    for section, items in SECTIONS:
+        if item in items:
+            return section or "Operate"
+    return ""
 
 
 @dataclass
 class MenuState:
-    index: int = 0  # index into visible items
+    index: int = 0  # index into rows()
     preset_index: int = 2  # bounty default
     filter: str = ""
+    expanded: str | None = None  # one collapsed section at a time
+
+    def rows(self) -> list[Row]:
+        if self.filter:
+            return [Row("item", _item_section(it), it)
+                    for it in self.visible()]
+        rows = [Row("item", "Operate", it) for it in ITEMS
+                if it.key in PRIMARY_KEYS]
+        # keep primary order Hunt, XSS Scan, Dashboard, Status
+        rows.sort(key=lambda r: PRIMARY_KEYS.index(r.item.key))
+        for name, _secs in COLLAPSED:
+            rows.append(Row("section", name))
+            if self.expanded == name:
+                rows += [Row("item", name, it)
+                         for it in _section_items(name)]
+        rows.append(Row("item", "", next(it for it in ITEMS
+                                         if it.key == "quit")))
+        return rows
 
     def visible(self) -> list[Item]:
+        """Items matching filter across ALL sections, collapsed included."""
         if not self.filter:
-            return list(ITEMS)
+            return [r.item for r in self.rows() if r.item is not None]
         f = self.filter.lower()
         return [it for it in ITEMS
                 if f in it.label.lower() or f in it.command.lower()
-                or f in it.desc.lower()]
+                or f in it.desc.lower()
+                or f in _item_section(it).lower()]
+
+    def _clamp(self) -> None:
+        n = len(self.rows())
+        self.index = max(0, min(self.index, n - 1)) if n else 0
 
     def move(self, delta: int) -> None:
-        n = len(self.visible())
+        n = len(self.rows())
         if n:
             self.index = (self.index + delta) % n
 
     def jump(self, pos: int) -> None:
-        n = len(self.visible())
+        n = len(self.rows())
         if n:
             self.index = max(0, min(pos, n - 1))
 
@@ -247,19 +304,66 @@ class MenuState:
         self.preset_index = (self.preset_index + delta) % len(PRESETS)
 
     @property
+    def selected_row(self) -> Row | None:
+        rows = self.rows()
+        return rows[self.index] if rows else None
+
+    @property
     def selected(self) -> str:
-        vis = self.visible()
-        return vis[self.index].key if vis else "quit"
+        row = self.selected_row
+        if row is None:
+            return "quit"
+        return row.item.key if row.item else f"section:{row.section}"
 
     @property
     def selected_item(self) -> Item | None:
-        vis = self.visible()
-        return vis[self.index] if vis else None
+        row = self.selected_row
+        return row.item if row else None
+
+    def _select_section(self, name: str) -> None:
+        for i, row in enumerate(self.rows()):
+            if row.kind == "section" and row.section == name:
+                self.index = i
+                return
+
+    def expand(self, name: str | None = None) -> bool:
+        row = self.selected_row
+        name = name or (row.section if row and row.kind == "section"
+                        else None)
+        if not name or name not in dict(COLLAPSED):
+            return False
+        self.expanded = name  # expanding one collapses the previous
+        self._select_section(name)
+        return True
+
+    def collapse(self) -> bool:
+        if not self.expanded:
+            return False
+        name, self.expanded = self.expanded, None
+        self._select_section(name)
+        return True
+
+    def toggle_section(self) -> bool:
+        row = self.selected_row
+        if row is None or row.kind != "section":
+            return False
+        return self.collapse() if self.expanded == row.section \
+            else self.expand(row.section)
+
+    def hotkey(self, digit: int) -> bool:
+        """1-4 jump to Hunt / XSS Scan / Dashboard / Status."""
+        if not 1 <= digit <= len(PRIMARY_KEYS):
+            return False
+        self.filter = ""
+        for i, row in enumerate(self.rows()):
+            if row.item and row.item.key == PRIMARY_KEYS[digit - 1]:
+                self.index = i
+                return True
+        return False
 
     @property
     def preset(self) -> str:
         return PRESETS[self.preset_index]
-
 
 def provider_status(env=None) -> str:
     """Configured provider/model label without secrets, or setup guidance."""
@@ -287,43 +391,60 @@ def status_line(cwd=None) -> str:
 
 
 def _menu_lines(state: MenuState) -> tuple[list[str], int]:
-    """Full menu lines plus line number of the selected item."""
-    vis = {it.key for it in state.visible()}
-    selected_key = state.selected
+    """Visible rows plus line number of the selected row."""
     lines: list[str] = []
     selected_line = 0
-    for section, items in SECTIONS:
-        shown = [it for it in items if it.key in vis]
-        if not shown:
-            continue
-        if section:
-            lines.append(f"[{section}]")
-        for it in shown:
-            mark = ">" if it.key == selected_key else " "
-            if it.key == selected_key:
+    if state.filter:
+        rows = state.rows()
+        if not rows:
+            return ["  (no match, esc clears filter)"], 0
+        for i, row in enumerate(rows):
+            mark = ">" if i == state.index else " "
+            if i == state.index:
                 selected_line = len(lines)
-            lines.append(f" {mark} {it.label:<20} {it.desc}")
-    if not lines:
-        lines = ["  (no match, esc clears filter)"]
+            lines.append(f" {mark} {row.item.label:<20} "
+                         f"[{row.section}] {row.item.desc}")
+        return lines, selected_line
+    lines.append("[Operate]")
+    hot = {k: str(i + 1) for i, k in enumerate(PRIMARY_KEYS)}
+    for i, row in enumerate(state.rows()):
+        mark = ">" if i == state.index else " "
+        if i == state.index:
+            selected_line = len(lines)
+        if row.kind == "section":
+            count = len(_section_items(row.section))
+            if state.expanded == row.section:
+                lines.append(f" {mark} - {row.section} ({count})"
+                             "   left/h collapse")
+            else:
+                lines.append(f" {mark} + {row.section} ({count})"
+                             "   enter/right expand")
+        elif row.item.key in PRIMARY_KEYS:
+            lines.append(f" {mark} {hot[row.item.key]} {row.item.label:<18} "
+                         f"{row.item.desc}")
+        elif row.item.key == "quit":
+            lines.append(f" {mark}   {row.item.label:<18} {row.item.desc}")
+        else:
+            lines.append(f" {mark}     {row.item.label:<18} {row.item.desc}")
     return lines, selected_line
 
 
 def render_home(state: MenuState, width=100, height: int | None = None) -> list[str]:
-    head = banner(color=False).splitlines()
-    head += ["", status_line()]
+    head = [compact_header(),
+            "hunt | xss | dashboard | analyze | knowledge | labs | setup",
+            status_line()]
     if state.filter:
-        head.append(f"filter: {state.filter}")
+        head.append(f"filter: {state.filter}  (all sections)")
     head.append("")
     menu, selected_line = _menu_lines(state)
-    foot = ["", "up/down or j/k move   PgUp/PgDn page   g/G top/bottom   "
-            "/ filter   enter select   q quit"]
+    foot = ["", "1-4 jump   up/down or j/k   right/l expand   left/h collapse",
+            "PgUp/PgDn page   g/G top/bottom   / filter all   enter select   q quit"]
     if height is not None:
         room = max(3, height - len(head) - len(foot))
         if len(menu) > room:
             start = max(0, min(selected_line - room // 2, len(menu) - room))
             menu = menu[start:start + room]
     return [x[:width] for x in head + menu + foot]
-
 
 def render_preset_picker(state: MenuState, target: str, width=100) -> list[str]:
     lines = [f"XSS Scan  target={target}", "", "preset:"]
@@ -518,13 +639,23 @@ def run_home_tui() -> int:
                 state.jump(0)
             elif key == ord("G"):
                 state.jump(len(state.visible()) - 1)
+            elif ord("1") <= key <= ord("4"):
+                state.hotkey(key - ord("0"))
+            elif key in (curses.KEY_RIGHT, ord("l")):
+                state.expand()
+            elif key in (curses.KEY_LEFT, ord("h")):
+                state.collapse()
             elif key == ord("/"):
                 filtering = True
             elif key == 27 and state.filter:
                 state.set_filter("")
+            elif key == 27 and state.expanded:
+                state.collapse()
             elif key in (ord("q"), 27):
                 return
             elif key in (10, 13, curses.KEY_ENTER):
+                if state.toggle_section():
+                    continue
                 item = state.selected_item
                 if item is None or item.key == "quit":
                     return

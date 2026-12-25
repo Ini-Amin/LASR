@@ -141,3 +141,54 @@ def test_menu_filter_page_and_argv_samples():
     sessions = next(it for it in ITEMS if it.key == "sessions")
     assert validate(sessions, {"sub": "show", "run_id": ""})
     assert not validate(sessions, {"sub": "list", "run_id": ""})
+
+
+def test_progressive_disclosure_first_screen():
+    st = MenuState()
+    lines = render_home(st, height=24)
+    text = "\n".join(lines)
+    assert len(lines) <= 24
+    for label in ("1 Hunt", "2 XSS Scan", "3 Dashboard", "4 Status",
+                  "+ Analyze (11)", "+ Knowledge (4)",
+                  "+ Labs & Benchmarks (16)", "+ Setup (6)", "Quit"):
+        assert label in text
+    # collapsed items are not on the first screen
+    assert "XSS Eval" not in text and "Coverage" not in text
+    assert "Skills" not in text and "Vault" not in text
+
+
+def test_expand_collapse_one_section_at_a_time():
+    st = MenuState()
+    assert st.expand("Labs & Benchmarks")
+    assert st.selected == "section:Labs & Benchmarks"
+    text = "\n".join(render_home(st, height=60))
+    assert "XSS Eval" in text and "- Labs & Benchmarks (16)" in text
+    st.move(1)
+    assert st.selected == "lab"
+    assert st.expand("Analyze")  # collapses Labs
+    assert st.expanded == "Analyze"
+    text = "\n".join(render_home(st, height=60))
+    assert "Coverage" in text and "XSS Eval" not in text
+    assert st.collapse()
+    assert st.selected == "section:Analyze"
+    assert not st.collapse()
+
+
+def test_filter_searches_collapsed_sections_with_labels():
+    st = MenuState()
+    st.set_filter("eval")
+    labels = [it.label for it in st.visible()]
+    assert "XSS Eval" in labels  # inside collapsed Labs
+    text = "\n".join(render_home(st, height=24))
+    assert "XSS Eval" in text and "[Labs & Benchmarks]" in text
+    st.set_filter("vault")
+    assert [it.label for it in st.visible()] == ["Vault"]
+    assert "[Setup]" in "\n".join(render_home(st, height=24))
+
+
+def test_hotkeys_jump_to_operate_primaries():
+    st = MenuState()
+    assert st.hotkey(2) and st.selected == "xss"
+    assert st.hotkey(4) and st.selected == "status"
+    assert st.hotkey(1) and st.selected == "hunt"
+    assert not st.hotkey(9)
