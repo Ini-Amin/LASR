@@ -19,6 +19,8 @@ from .delivery import (CompletenessGate, build_delivery, build_report_draft,
                        render_markdown, render_report_draft, repair_delivery)
 from .demo import run_demo
 from .engine import HuntConfig, HuntEngine
+from .home_tui import run_home_tui
+from .identity import banner as identity_banner
 from .llm import OpenAICompatibleProvider
 from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
                         preset_defaults, resolve_fallback_provider,
@@ -1299,9 +1301,14 @@ def _cmd_scope(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="lasr", description="LASR runtime prototype")
+    parser = argparse.ArgumentParser(
+        prog="lasr",
+        description=identity_banner(color=False),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version=f"LASR {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
+    sub.add_parser("tui", help="interactive LASR home: hunt, XSS lane, "
+                               "eval, dashboard, sessions")
 
     demo = sub.add_parser("demo", help="run an offline architecture demonstration")
     demo.add_argument("--db", default="lasr-demo.db", help="SQLite database path")
@@ -1526,6 +1533,8 @@ def main() -> None:
     add_xss_gui_parser(sub)
 
     args = parser.parse_args()
+    if args.command in (None, "tui"):
+        raise SystemExit(run_home_tui())
     if args.command in ("xss-scan", "xss"):
         raise SystemExit(cmd_xss_scan(args))
     elif args.command == "xss-eval":
