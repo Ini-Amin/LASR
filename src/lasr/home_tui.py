@@ -52,9 +52,6 @@ SECTIONS: list[tuple[str, list[Item]]] = [
         Item("xss", "XSS Scan", "deterministic XSS lane with canary confirmation",
              "xss", (("target", "target URL", True, ""),),
              ("xss", "{target}", "--preset", "{preset}", "--tui")),
-        Item("xss-gui", "XSS Report GUI", "serve an xss-scan report on loopback",
-             "xss-gui", (("report", "report JSON path", True, ""), EXTRA),
-             ("xss-gui", "--report", "{report}", "{extra}")),
         Item("dashboard", "Dashboard",
              "live ledger, approvals, steering (loopback)", "dashboard",
              (DB, EXTRA), ("dashboard", "--db", "{db}", "{extra}")),
@@ -77,7 +74,7 @@ SECTIONS: list[tuple[str, list[Item]]] = [
 ITEMS: list[Item] = [it for _s, items in SECTIONS for it in items]
 MENU = [(it.key, it.label, it.desc) for it in ITEMS]
 PRESETS = ["quick", "deep", "bounty"]
-PRIMARY_KEYS = ("hunt", "xss", "xss-gui", "dashboard", "steer", "status")
+PRIMARY_KEYS = ("hunt", "xss", "dashboard", "steer", "status")
 
 
 @dataclass
@@ -125,7 +122,7 @@ class MenuState:
         return item.key if item else "quit"
 
     def hotkey(self, digit: int) -> bool:
-        """1-6 jump to the core Operate items."""
+        """1-5 jump to the core Operate items."""
         if not 1 <= digit <= len(PRIMARY_KEYS):
             return False
         self.filter = ""
@@ -180,7 +177,7 @@ def render_home(state: MenuState, width=100,
         mark = ">" if i == state.index else " "
         num = hot.get(it.key, " ")
         menu.append(f" {mark} {num} {it.label:<18} {it.desc}")
-    foot = ["", "1-6 jump   up/down or j/k   / filter   enter select   q quit"]
+    foot = ["", "1-5 jump   up/down or j/k   / filter   enter select   q quit"]
     lines = head + menu + foot
     if height is not None:
         lines = lines[:height]

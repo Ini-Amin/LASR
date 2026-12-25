@@ -55,8 +55,6 @@ def test_preset_picker_and_argv():
         "hunt", "--target", "http://x/", "--goal", "g", "--scope", "x"]
     assert build_argv("dashboard") == ["dashboard", "--db", "lasr.db"]
     assert build_argv("status") == ["status"]
-    assert build_argv("xss-gui", values={"report": "r.json"}) == [
-        "xss-gui", "--report", "r.json"]
     assert build_argv("steer") == ["steer", "pending", "--db", "lasr.db"]
 
 
@@ -113,8 +111,7 @@ def test_menu_is_curated_subset_of_help():
     # curated core only; every menu command is a real CLI subcommand,
     # the rest stay shell-only and are not in the TUI menu
     assert menu_cmds <= help_cmds
-    assert menu_cmds == {"hunt", "xss", "xss-gui", "dashboard",
-                         "steer", "status"}
+    assert menu_cmds == {"hunt", "xss", "dashboard", "steer", "status"}
     assert [s for s, _ in SECTIONS if s] == ["Operate"]
 
 
@@ -122,7 +119,7 @@ def test_menu_filter_and_argv_samples():
     from lasr.home_tui import ITEMS, MenuState, render_home, validate
     st = MenuState()
     st.set_filter("xss")
-    assert [it.label for it in st.visible()] == ["XSS Scan", "XSS Report GUI"]
+    assert [it.label for it in st.visible()] == ["XSS Scan"]
     st.set_filter("eval")
     assert st.visible() == []
     assert "no match" in "\n".join(render_home(st))
@@ -139,8 +136,8 @@ def test_first_screen_core_only():
     lines = render_home(st, height=24)
     text = "\n".join(lines)
     assert len(lines) <= 24
-    for label in ("1 Hunt", "2 XSS Scan", "3 XSS Report GUI",
-                  "4 Dashboard", "5 Steer / Approvals", "6 Status", "Quit"):
+    for label in ("1 Hunt", "2 XSS Scan", "3 Dashboard",
+                  "4 Steer / Approvals", "5 Status", "Quit"):
         assert label in text
     for gone in ("Analyze", "Knowledge", "Labs", "Setup", "XSS Eval",
                  "Coverage", "Skills", "Vault", "expand"):
@@ -151,9 +148,9 @@ def test_first_screen_core_only():
 def test_hotkeys_jump_to_core_items():
     st = MenuState()
     assert st.hotkey(2) and st.selected == "xss"
-    assert st.hotkey(3) and st.selected == "xss-gui"
-    assert st.hotkey(5) and st.selected == "steer"
-    assert st.hotkey(6) and st.selected == "status"
+    assert st.hotkey(3) and st.selected == "dashboard"
+    assert st.hotkey(4) and st.selected == "steer"
+    assert st.hotkey(5) and st.selected == "status"
     assert st.hotkey(1) and st.selected == "hunt"
-    assert not st.hotkey(7)
+    assert not st.hotkey(6)
     assert not st.hotkey(9)
