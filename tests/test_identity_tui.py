@@ -12,7 +12,8 @@ def test_banner_identity_whole_product():
     text = banner(color=False)
     assert "LASR" in text and __version__ in text
     assert "evidence-verified hackbot runtime" in text
-    assert "hunt | xss | dashboard" in text and "labs | setup" in text
+    assert "hunt | xss | dashboard" in text
+    assert "labs" not in text and "analyze" not in text
     assert all(len(line) <= 80 for line in text.splitlines())
     assert "\033[" not in text
     assert "\033[" in banner(color=True)
@@ -54,8 +55,9 @@ def test_preset_picker_and_argv():
         "hunt", "--target", "http://x/", "--goal", "g", "--scope", "x"]
     assert build_argv("dashboard") == ["dashboard", "--db", "lasr.db"]
     assert build_argv("status") == ["status"]
-    assert build_argv("sessions") == ["sessions", "list", "--db", "lasr.db"]
-    assert build_argv("eval") == ["xss-eval"]
+    assert build_argv("xss-gui", values={"report": "r.json"}) == [
+        "xss-gui", "--report", "r.json"]
+    assert build_argv("steer") == ["steer", "pending", "--db", "lasr.db"]
 
 
 def test_provider_status_no_secret(monkeypatch):
@@ -98,7 +100,7 @@ def test_pause_gate_blocks_apply_until_resume():
     assert done == [True]
 
 
-def test_menu_enumerates_all_subcommands():
+def test_menu_is_curated_subset_of_help():
     import re
     import subprocess
     import sys
@@ -106,89 +108,52 @@ def test_menu_enumerates_all_subcommands():
     out = subprocess.run([sys.executable, "-m", "lasr.cli", "--help"],
                          capture_output=True, text=True).stdout
     m = re.search(r"\{([a-z0-9,\-]+)\}", out)
-    help_cmds = set(m.group(1).split(","))
+    help_cmds = set(m.group(1).split(",")) | {"xss"}
     menu_cmds = {it.command for it in ITEMS if it.command}
-    # tui is this menu itself; xss-scan is the long name of the xss alias item
-    assert help_cmds - {"tui", "xss-scan"} <= menu_cmds
-    assert "xss-eval" in menu_cmds
-    assert [s for s, _ in SECTIONS if s] == [
-        "Operate", "Analyze", "Knowledge", "Labs & Benchmarks", "Setup"]
+    # curated core only; every menu command is a real CLI subcommand,
+    # the rest stay shell-only and are not in the TUI menu
+    assert menu_cmds <= help_cmds
+    assert menu_cmds == {"hunt", "xss", "xss-gui", "dashboard",
+                         "steer", "status"}
+    assert [s for s, _ in SECTIONS if s] == ["Operate"]
 
 
-def test_menu_filter_page_and_argv_samples():
-    from lasr.home_tui import MenuState, build_argv, render_home, validate
-    from lasr.home_tui import ITEMS
+def test_menu_filter_and_argv_samples():
+    from lasr.home_tui import ITEMS, MenuState, render_home, validate
     st = MenuState()
+    st.set_filter("xss")
+    assert [it.label for it in st.visible()] == ["XSS Scan", "XSS Report GUI"]
     st.set_filter("eval")
-    labels = [it.label for it in st.visible()]
-    assert "XSS Eval" in labels and "Lab Eval" in labels
+    assert st.visible() == []
+    assert "no match" in "\n".join(render_home(st))
     st.set_filter("")
     st.jump(10**6)
     assert st.selected == "quit"
-    st.page(-1, 10)
-    assert st.selected != "quit"
-    lines = "\n".join(render_home(MenuState(), height=24))
-    assert "[Operate]" in lines and "Hunt" in lines
-    assert build_argv("coverage", values={"run_id": "r1"}) == [
-        "coverage", "--db", "lasr.db", "--run-id", "r1"]
-    assert build_argv("waf-live", values={"url": "http://x/"}) == [
-        "waf-live", "--url", "http://x/"]
-    assert build_argv("skills", values={"sub": "show", "name": "xss"}) == [
-        "skills", "show", "xss"]
-    assert build_argv("eval", values={"baseline": "b.json"}) == [
-        "xss-eval", "--baseline", "b.json"]
-    assert build_argv("provider") == ["provider", "list"]
-    sessions = next(it for it in ITEMS if it.key == "sessions")
-    assert validate(sessions, {"sub": "show", "run_id": ""})
-    assert not validate(sessions, {"sub": "list", "run_id": ""})
+    steer = next(it for it in ITEMS if it.key == "steer")
+    assert validate(steer, {"sub": "approve", "text": ""})
+    assert not validate(steer, {"sub": "pending", "text": ""})
 
 
-def test_progressive_disclosure_first_screen():
+def test_first_screen_core_only():
     st = MenuState()
     lines = render_home(st, height=24)
     text = "\n".join(lines)
     assert len(lines) <= 24
-    for label in ("1 Hunt", "2 XSS Scan", "3 Dashboard", "4 Status",
-                  "+ Analyze (11)", "+ Knowledge (4)",
-                  "+ Labs & Benchmarks (16)", "+ Setup (6)", "Quit"):
+    for label in ("1 Hunt", "2 XSS Scan", "3 XSS Report GUI",
+                  "4 Dashboard", "5 Steer / Approvals", "6 Status", "Quit"):
         assert label in text
-    # collapsed items are not on the first screen
-    assert "XSS Eval" not in text and "Coverage" not in text
-    assert "Skills" not in text and "Vault" not in text
+    for gone in ("Analyze", "Knowledge", "Labs", "Setup", "XSS Eval",
+                 "Coverage", "Skills", "Vault", "expand"):
+        assert gone not in text
+    assert "hunt | xss | dashboard" in text
 
 
-def test_expand_collapse_one_section_at_a_time():
-    st = MenuState()
-    assert st.expand("Labs & Benchmarks")
-    assert st.selected == "section:Labs & Benchmarks"
-    text = "\n".join(render_home(st, height=60))
-    assert "XSS Eval" in text and "- Labs & Benchmarks (16)" in text
-    st.move(1)
-    assert st.selected == "lab"
-    assert st.expand("Analyze")  # collapses Labs
-    assert st.expanded == "Analyze"
-    text = "\n".join(render_home(st, height=60))
-    assert "Coverage" in text and "XSS Eval" not in text
-    assert st.collapse()
-    assert st.selected == "section:Analyze"
-    assert not st.collapse()
-
-
-def test_filter_searches_collapsed_sections_with_labels():
-    st = MenuState()
-    st.set_filter("eval")
-    labels = [it.label for it in st.visible()]
-    assert "XSS Eval" in labels  # inside collapsed Labs
-    text = "\n".join(render_home(st, height=24))
-    assert "XSS Eval" in text and "[Labs & Benchmarks]" in text
-    st.set_filter("vault")
-    assert [it.label for it in st.visible()] == ["Vault"]
-    assert "[Setup]" in "\n".join(render_home(st, height=24))
-
-
-def test_hotkeys_jump_to_operate_primaries():
+def test_hotkeys_jump_to_core_items():
     st = MenuState()
     assert st.hotkey(2) and st.selected == "xss"
-    assert st.hotkey(4) and st.selected == "status"
+    assert st.hotkey(3) and st.selected == "xss-gui"
+    assert st.hotkey(5) and st.selected == "steer"
+    assert st.hotkey(6) and st.selected == "status"
     assert st.hotkey(1) and st.selected == "hunt"
+    assert not st.hotkey(7)
     assert not st.hotkey(9)

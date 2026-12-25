@@ -8,7 +8,7 @@ import sys
 from . import __version__
 
 TAGLINE = "evidence-verified hackbot runtime"
-LANES_LINE = "hunt | xss | dashboard | analyze | knowledge | labs | setup"
+LANES_LINE = "hunt | xss | dashboard"
 
 BANNER_LINES = [
     r"  _        _    ____  ____  ",

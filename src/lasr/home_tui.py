@@ -1,9 +1,9 @@
 """Interactive LASR home TUI (stdlib curses).
 
-Progressive disclosure: Operate primaries up front, every other LASR
-subcommand one expand or one filter away, grouped by section.
-XSS is one lane of the product, not the product. Every item hands off to the
-real CLI command in the same terminal after curses exits.
+Curated core menu only: Hunt, XSS lane, dashboard, steering, status.
+Other CLI subcommands stay available from the shell, not this menu.
+Every item hands off to the real CLI command in the same terminal
+after curses exits.
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ from .identity import banner, compact_header
 P = tuple  # (field, label, required, default)
 
 DB = ("db", "db path", False, "lasr.db")
-RUN = ("run_id", "run id (blank = latest)", False, "")
 EXTRA = ("extra", "extra args (blank ok)", False, "")
 
 
@@ -40,8 +39,6 @@ class Item:
     argv: tuple = ()
 
 
-def _db_run(cmd: str) -> tuple:
-    return (cmd, "--db", "{db}", "--run-id", "{run_id}", "{extra}")
 
 
 SECTIONS: list[tuple[str, list[Item]]] = [
@@ -72,137 +69,6 @@ SECTIONS: list[tuple[str, list[Item]]] = [
              (("path", "status file path (blank = default)", False, ""),),
              ("status", "{path}")),
     ]),
-    ("Analyze", [
-        Item("sessions", "Sessions", "list hunt runs, inspect resumable state",
-             "sessions",
-             (("sub", "list|show", False, "list"),
-              ("run_id", "run id (for show, blank ok)", False, ""), DB),
-             ("sessions", "{sub}", "{run_id}", "--db", "{db}")),
-        Item("coverage", "Coverage", "asset/exploration graphs, coverage matrix",
-             "coverage", (DB, RUN, EXTRA), _db_run("coverage")),
-        Item("chains", "Chains", "derived attack-chain graph for a run",
-             "chains", (DB, RUN, EXTRA), _db_run("chains")),
-        Item("state-graph", "State Graph",
-             "bounded state graph from the event ledger", "state-graph",
-             (DB, RUN, EXTRA), _db_run("state-graph")),
-        Item("delivery", "Delivery", "typed delivery contract and proof summary",
-             "delivery", (DB, RUN, EXTRA), _db_run("delivery")),
-        Item("usage", "Usage", "USD usage ledger and budget summary", "usage",
-             (DB, RUN, EXTRA), _db_run("usage")),
-        Item("memory", "Memory", "cross-run target memory from prior runs",
-             "memory", (("target", "target URL or host", True, ""), DB, EXTRA),
-             ("memory", "show", "{target}", "--db", "{db}", "{extra}")),
-        Item("blackboard", "Blackboard",
-             "typed facts, hints, reasons, notes for a run", "blackboard",
-             (DB, RUN, EXTRA), _db_run("blackboard")),
-        Item("trace-search", "Trace Search", "search a hunt run event trace",
-             "trace-search",
-             (("query", "query (blank ok)", False, ""), DB, RUN, EXTRA),
-             ("trace-search", "--query", "{query}", "--db", "{db}",
-              "--run-id", "{run_id}", "{extra}")),
-        Item("replay", "Replay", "replay a saved context selection record",
-             "replay", (("record", "replay JSON record path", True, ""),),
-             ("replay", "{record}")),
-        Item("diff-identity", "Diff Identity",
-             "content-addressed identity for a working-tree diff",
-             "diff-identity",
-             (("repo", "git repo path", False, "."), EXTRA),
-             ("diff-identity", "--repo", "{repo}", "{extra}")),
-    ]),
-    ("Knowledge", [
-        Item("skills", "Skills", "skill playbooks and specialist roles", "skills",
-             (("sub", "list|show", False, "list"),
-              ("name", "skill/specialist name (for show, blank ok)", False, ""),
-              EXTRA),
-             ("skills", "{sub}", "{name}", "{extra}")),
-        Item("packs", "Packs", "bundled offline skill/knowledge packs", "packs",
-             (("sub", "list|show|search|read|verify", False, "list"),
-              ("arg", "pack / query / item id (blank ok)", False, ""), EXTRA),
-             ("packs", "{sub}", "{arg}", "{extra}")),
-        Item("vulnintel", "VulnIntel",
-             "offline KEV/EPSS/GHSA enrichment", "vulnintel",
-             (("ghsa", "GHSA advisories JSON file", True, ""), EXTRA),
-             ("vulnintel", "enrich", "--ghsa", "{ghsa}", "{extra}")),
-        Item("scope", "Scope", "inspect or approve discovered hosts", "scope",
-             (("sub", "list|approve", False, "list"),
-              ("host", "host (for approve, blank ok)", False, ""),
-              ("reason", "approval reason (blank ok)", False, ""), DB),
-             ("scope", "{sub}", "{host}", "--reason", "{reason}",
-              "--db", "{db}")),
-    ]),
-    ("Labs & Benchmarks", [
-        Item("lab", "Lab", "loopback local lab target for first hunts", "lab",
-             (("port", "port", False, "8765"),), ("lab", "--port", "{port}")),
-        Item("safety-lab", "Safety Lab", "loopback safety lab, harmless fixtures",
-             "safety-lab", (("port", "port", False, "8766"),),
-             ("safety-lab", "--port", "{port}")),
-        Item("safety-demo", "Safety Demo", "offline scripted hunt, safety lab",
-             "safety-demo", (EXTRA,), ("safety-demo", "{extra}")),
-        Item("quickstart", "Quickstart", "beginner path, optional demo",
-             "quickstart", (EXTRA,), ("quickstart", "{extra}")),
-        Item("demo", "Demo", "offline architecture demonstration", "demo",
-             (EXTRA,), ("demo", "{extra}")),
-        Item("benchmark", "Benchmark", "offline context retrieval benchmark",
-             "benchmark", (EXTRA,), ("benchmark", "{extra}")),
-        Item("hunt-benchmark", "Hunt Benchmark",
-             "local-lab hunt benchmark, deterministic baseline",
-             "hunt-benchmark", (EXTRA,), ("hunt-benchmark", "{extra}")),
-        Item("lab-eval", "Lab Eval",
-             "payload checks vs DVWA/Juice Shop/PortSwigger lab", "lab-eval",
-             (("lab", "dvwa|juice_shop|portswigger_academy", False,
-               "juice_shop"), EXTRA),
-             ("lab-eval", "--lab", "{lab}", "{extra}")),
-        Item("waf-bench", "WAF Bench", "deterministic local WAF benchmark",
-             "waf-bench", (EXTRA,), ("waf-bench", "{extra}")),
-        Item("waf-live", "WAF Live", "probe one live URL for WAF signals",
-             "waf-live", (("url", "URL", True, ""), EXTRA),
-             ("waf-live", "--url", "{url}", "{extra}")),
-        Item("evaluate", "Evaluate",
-             "knowledge utilization and calibration reports", "evaluate",
-             (DB, RUN, EXTRA), _db_run("evaluate")),
-        Item("eval", "XSS Eval", "ground-truth XSS eval, precision/recall/F1",
-             "xss-eval",
-             (("baseline", "baseline JSON (blank ok)", False, ""), EXTRA),
-             ("xss-eval", "--baseline", "{baseline}", "{extra}")),
-        Item("sec-ace", "Sec-ACE", "offline Sec-ACE adapter surface and reports",
-             "sec-ace",
-             (("sub", "surface|report", False, "surface"), EXTRA),
-             ("sec-ace", "{sub}", "{extra}")),
-        Item("benchmark-records", "Benchmark Records",
-             "verify or list local benchmark record files", "benchmark-records",
-             (("sub", "list|verify", False, "list"),
-              ("path", "record file path", True, "")),
-             ("benchmark-records", "{sub}", "{path}")),
-        Item("defensive-pack", "Defensive Pack",
-             "candidate rules from confirmed findings, 0-FP validated",
-             "defensive-pack", (DB, RUN, EXTRA), _db_run("defensive-pack")),
-        Item("opplan", "OpPlan", "validate an OPPLAN DAG, readiness/status",
-             "opplan", (("file", "OPPLAN JSON file", True, ""), EXTRA),
-             ("opplan", "--file", "{file}", "{extra}")),
-    ]),
-    ("Setup", [
-        Item("init", "Init", "interactive provider setup wizard", "init",
-             (EXTRA,), ("init", "{extra}")),
-        Item("provider", "Provider", "reusable provider profiles", "provider",
-             (("sub", "add|list|show|test|use|remove", False, "list"),
-              ("name", "profile name (blank ok)", False, ""), EXTRA),
-             ("provider", "{sub}", "{name}", "{extra}")),
-        Item("vault", "Vault",
-             "headers, tool credentials, IMAP, program profiles", "vault",
-             (("sub", "status|header|cred|mailbox|program", False, "status"),
-              EXTRA),
-             ("vault", "{sub}", "{extra}")),
-        Item("imap", "IMAP", "read-only IMAP: test, OTP lookup, triager status",
-             "imap",
-             (("sub", "test|alias|verify|triager", False, "test"), EXTRA),
-             ("imap", "{sub}", "{extra}")),
-        Item("cleanup", "Cleanup", "clean spill temp files in a workspace",
-             "cleanup", (("workspace", "workspace path", False, "."), EXTRA),
-             ("cleanup", "{workspace}", "{extra}")),
-        Item("migrations", "Migrations", "inspect SQLite schema migrations",
-             "migrations", (DB, EXTRA),
-             ("migrations", "status", "--db", "{db}", "{extra}")),
-    ]),
     ("", [
         Item("quit", "Quit", "exit LASR", ""),
     ]),
@@ -211,85 +77,30 @@ SECTIONS: list[tuple[str, list[Item]]] = [
 ITEMS: list[Item] = [it for _s, items in SECTIONS for it in items]
 MENU = [(it.key, it.label, it.desc) for it in ITEMS]
 PRESETS = ["quick", "deep", "bounty"]
-PRIMARY_KEYS = ("hunt", "xss", "dashboard", "status")
-# Collapsed-by-default sections: (display name, section names whose items
-# they hold). "Operate more" keeps the two non-primary Operate items
-# discoverable without crowding the first screen.
-COLLAPSED = [
-    ("Operate more", ("Operate",)),
-    ("Analyze", ("Analyze",)),
-    ("Knowledge", ("Knowledge",)),
-    ("Labs & Benchmarks", ("Labs & Benchmarks",)),
-    ("Setup", ("Setup",)),
-]
-
-
-@dataclass(frozen=True)
-class Row:
-    kind: str  # "item" or "section"
-    section: str = ""
-    item: Item | None = None
-
-
-def _section_items(name: str) -> list[Item]:
-    if name == "Operate more":
-        return [it for it in dict(SECTIONS)["Operate"]
-                if it.key not in PRIMARY_KEYS]
-    return list(dict(SECTIONS)[name])
-
-
-def _item_section(item: Item) -> str:
-    for section, items in SECTIONS:
-        if item in items:
-            return section or "Operate"
-    return ""
+PRIMARY_KEYS = ("hunt", "xss", "xss-gui", "dashboard", "steer", "status")
 
 
 @dataclass
 class MenuState:
-    index: int = 0  # index into rows()
+    index: int = 0  # index into visible()
     preset_index: int = 2  # bounty default
     filter: str = ""
-    expanded: str | None = None  # one collapsed section at a time
-
-    def rows(self) -> list[Row]:
-        if self.filter:
-            return [Row("item", _item_section(it), it)
-                    for it in self.visible()]
-        rows = [Row("item", "Operate", it) for it in ITEMS
-                if it.key in PRIMARY_KEYS]
-        # keep primary order Hunt, XSS Scan, Dashboard, Status
-        rows.sort(key=lambda r: PRIMARY_KEYS.index(r.item.key))
-        for name, _secs in COLLAPSED:
-            rows.append(Row("section", name))
-            if self.expanded == name:
-                rows += [Row("item", name, it)
-                         for it in _section_items(name)]
-        rows.append(Row("item", "", next(it for it in ITEMS
-                                         if it.key == "quit")))
-        return rows
 
     def visible(self) -> list[Item]:
-        """Items matching filter across ALL sections, collapsed included."""
         if not self.filter:
-            return [r.item for r in self.rows() if r.item is not None]
+            return list(ITEMS)
         f = self.filter.lower()
         return [it for it in ITEMS
                 if f in it.label.lower() or f in it.command.lower()
-                or f in it.desc.lower()
-                or f in _item_section(it).lower()]
-
-    def _clamp(self) -> None:
-        n = len(self.rows())
-        self.index = max(0, min(self.index, n - 1)) if n else 0
+                or f in it.desc.lower()]
 
     def move(self, delta: int) -> None:
-        n = len(self.rows())
+        n = len(self.visible())
         if n:
             self.index = (self.index + delta) % n
 
     def jump(self, pos: int) -> None:
-        n = len(self.rows())
+        n = len(self.visible())
         if n:
             self.index = max(0, min(pos, n - 1))
 
@@ -304,59 +115,22 @@ class MenuState:
         self.preset_index = (self.preset_index + delta) % len(PRESETS)
 
     @property
-    def selected_row(self) -> Row | None:
-        rows = self.rows()
-        return rows[self.index] if rows else None
+    def selected_item(self) -> Item | None:
+        vis = self.visible()
+        return vis[self.index] if vis else None
 
     @property
     def selected(self) -> str:
-        row = self.selected_row
-        if row is None:
-            return "quit"
-        return row.item.key if row.item else f"section:{row.section}"
-
-    @property
-    def selected_item(self) -> Item | None:
-        row = self.selected_row
-        return row.item if row else None
-
-    def _select_section(self, name: str) -> None:
-        for i, row in enumerate(self.rows()):
-            if row.kind == "section" and row.section == name:
-                self.index = i
-                return
-
-    def expand(self, name: str | None = None) -> bool:
-        row = self.selected_row
-        name = name or (row.section if row and row.kind == "section"
-                        else None)
-        if not name or name not in dict(COLLAPSED):
-            return False
-        self.expanded = name  # expanding one collapses the previous
-        self._select_section(name)
-        return True
-
-    def collapse(self) -> bool:
-        if not self.expanded:
-            return False
-        name, self.expanded = self.expanded, None
-        self._select_section(name)
-        return True
-
-    def toggle_section(self) -> bool:
-        row = self.selected_row
-        if row is None or row.kind != "section":
-            return False
-        return self.collapse() if self.expanded == row.section \
-            else self.expand(row.section)
+        item = self.selected_item
+        return item.key if item else "quit"
 
     def hotkey(self, digit: int) -> bool:
-        """1-4 jump to Hunt / XSS Scan / Dashboard / Status."""
+        """1-6 jump to the core Operate items."""
         if not 1 <= digit <= len(PRIMARY_KEYS):
             return False
         self.filter = ""
-        for i, row in enumerate(self.rows()):
-            if row.item and row.item.key == PRIMARY_KEYS[digit - 1]:
+        for i, it in enumerate(self.visible()):
+            if it.key == PRIMARY_KEYS[digit - 1]:
                 self.index = i
                 return True
         return False
@@ -364,6 +138,7 @@ class MenuState:
     @property
     def preset(self) -> str:
         return PRESETS[self.preset_index]
+
 
 def provider_status(env=None) -> str:
     """Configured provider/model label without secrets, or setup guidance."""
@@ -390,61 +165,27 @@ def status_line(cwd=None) -> str:
             f"cwd={cwd or Path.cwd()}")
 
 
-def _menu_lines(state: MenuState) -> tuple[list[str], int]:
-    """Visible rows plus line number of the selected row."""
-    lines: list[str] = []
-    selected_line = 0
+def render_home(state: MenuState, width=100,
+                height: int | None = None) -> list[str]:
+    head = [compact_header(), "hunt | xss | dashboard", status_line()]
     if state.filter:
-        rows = state.rows()
-        if not rows:
-            return ["  (no match, esc clears filter)"], 0
-        for i, row in enumerate(rows):
-            mark = ">" if i == state.index else " "
-            if i == state.index:
-                selected_line = len(lines)
-            lines.append(f" {mark} {row.item.label:<20} "
-                         f"[{row.section}] {row.item.desc}")
-        return lines, selected_line
-    lines.append("[Operate]")
+        head.append(f"filter: {state.filter}")
+    head += ["", "[Operate]"]
     hot = {k: str(i + 1) for i, k in enumerate(PRIMARY_KEYS)}
-    for i, row in enumerate(state.rows()):
+    menu: list[str] = []
+    vis = state.visible()
+    if not vis:
+        menu.append("  (no match, esc clears filter)")
+    for i, it in enumerate(vis):
         mark = ">" if i == state.index else " "
-        if i == state.index:
-            selected_line = len(lines)
-        if row.kind == "section":
-            count = len(_section_items(row.section))
-            if state.expanded == row.section:
-                lines.append(f" {mark} - {row.section} ({count})"
-                             "   left/h collapse")
-            else:
-                lines.append(f" {mark} + {row.section} ({count})"
-                             "   enter/right expand")
-        elif row.item.key in PRIMARY_KEYS:
-            lines.append(f" {mark} {hot[row.item.key]} {row.item.label:<18} "
-                         f"{row.item.desc}")
-        elif row.item.key == "quit":
-            lines.append(f" {mark}   {row.item.label:<18} {row.item.desc}")
-        else:
-            lines.append(f" {mark}     {row.item.label:<18} {row.item.desc}")
-    return lines, selected_line
-
-
-def render_home(state: MenuState, width=100, height: int | None = None) -> list[str]:
-    head = [compact_header(),
-            "hunt | xss | dashboard | analyze | knowledge | labs | setup",
-            status_line()]
-    if state.filter:
-        head.append(f"filter: {state.filter}  (all sections)")
-    head.append("")
-    menu, selected_line = _menu_lines(state)
-    foot = ["", "1-4 jump   up/down or j/k   right/l expand   left/h collapse",
-            "PgUp/PgDn page   g/G top/bottom   / filter all   enter select   q quit"]
+        num = hot.get(it.key, " ")
+        menu.append(f" {mark} {num} {it.label:<18} {it.desc}")
+    foot = ["", "1-6 jump   up/down or j/k   / filter   enter select   q quit"]
+    lines = head + menu + foot
     if height is not None:
-        room = max(3, height - len(head) - len(foot))
-        if len(menu) > room:
-            start = max(0, min(selected_line - room // 2, len(menu) - room))
-            menu = menu[start:start + room]
-    return [x[:width] for x in head + menu + foot]
+        lines = lines[:height]
+    return [x[:width] for x in lines]
+
 
 def render_preset_picker(state: MenuState, target: str, width=100) -> list[str]:
     lines = [f"XSS Scan  target={target}", "", "preset:"]
@@ -546,18 +287,8 @@ def _choose_preset(stdscr, state: MenuState, target: str) -> str | None:
 
 
 def validate(item: Item, values: dict) -> str:
-    """Conditional required fields per subcommand; '' means ok."""
+    """Conditional required fields; '' means ok."""
     sub = values.get("sub", "")
-    if item.key == "sessions" and sub == "show" and not values.get("run_id"):
-        return "run id is required for sessions show"
-    if item.key == "skills" and sub == "show" and not values.get("name"):
-        return "name is required for skills show"
-    if item.key == "packs" and sub in ("show", "search", "read") \
-            and not values.get("arg"):
-        return f"argument is required for packs {sub}"
-    if item.key == "scope" and sub == "approve" and not (
-            values.get("host") and values.get("reason")):
-        return "host and reason are required for scope approve"
     if item.key == "steer" and sub in ("message", "approve", "deny") \
             and not values.get("text"):
         return f"text/request id is required for steer {sub}"
@@ -631,31 +362,19 @@ def run_home_tui() -> int:
                 state.move(-1)
             elif key in (curses.KEY_DOWN, ord("j")):
                 state.move(1)
-            elif key == curses.KEY_PPAGE:
-                state.page(-1, max(3, h - 16))
-            elif key == curses.KEY_NPAGE:
-                state.page(1, max(3, h - 16))
             elif key == ord("g"):
                 state.jump(0)
             elif key == ord("G"):
                 state.jump(len(state.visible()) - 1)
-            elif ord("1") <= key <= ord("4"):
+            elif ord("1") <= key <= ord("6"):
                 state.hotkey(key - ord("0"))
-            elif key in (curses.KEY_RIGHT, ord("l")):
-                state.expand()
-            elif key in (curses.KEY_LEFT, ord("h")):
-                state.collapse()
             elif key == ord("/"):
                 filtering = True
             elif key == 27 and state.filter:
                 state.set_filter("")
-            elif key == 27 and state.expanded:
-                state.collapse()
             elif key in (ord("q"), 27):
                 return
             elif key in (10, 13, curses.KEY_ENTER):
-                if state.toggle_section():
-                    continue
                 item = state.selected_item
                 if item is None or item.key == "quit":
                     return
@@ -667,7 +386,7 @@ def run_home_tui() -> int:
                         "or set LASR_LLM_BASE_URL / LASR_LLM_API_KEY / "
                         "LASR_LLM_MODEL.",
                         "",
-                        "Other lanes work without a provider.",
+                        "XSS Scan works without a provider.",
                     ])
                     continue
                 argv = _collect(stdscr, state, item)
