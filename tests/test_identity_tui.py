@@ -12,7 +12,7 @@ def test_banner_identity_whole_product():
     text = banner(color=False)
     assert "LASR" in text and __version__ in text
     assert "evidence-verified hackbot runtime" in text
-    assert "hunt engine" in text and "XSS lane" in text
+    assert "hunt | xss | dashboard" in text and "labs | setup" in text
     assert all(len(line) <= 80 for line in text.splitlines())
     assert "\033[" not in text
     assert "\033[" in banner(color=True)
@@ -52,8 +52,10 @@ def test_preset_picker_and_argv():
         "xss", "http://x/", "--preset", "deep", "--tui"]
     assert build_argv("hunt", target="http://x/", goal="g", scope="x") == [
         "hunt", "--target", "http://x/", "--goal", "g", "--scope", "x"]
-    assert build_argv("dashboard") == ["dashboard"]
-    assert build_argv("status") == ["sessions", "list"]
+    assert build_argv("dashboard") == ["dashboard", "--db", "lasr.db"]
+    assert build_argv("status") == ["status"]
+    assert build_argv("sessions") == ["sessions", "list", "--db", "lasr.db"]
+    assert build_argv("eval") == ["xss-eval"]
 
 
 def test_provider_status_no_secret(monkeypatch):
@@ -94,3 +96,48 @@ def test_pause_gate_blocks_apply_until_resume():
     st.toggle_pause()
     t.join(timeout=2)
     assert done == [True]
+
+
+def test_menu_enumerates_all_subcommands():
+    import re
+    import subprocess
+    import sys
+    from lasr.home_tui import ITEMS, SECTIONS
+    out = subprocess.run([sys.executable, "-m", "lasr.cli", "--help"],
+                         capture_output=True, text=True).stdout
+    m = re.search(r"\{([a-z0-9,\-]+)\}", out)
+    help_cmds = set(m.group(1).split(","))
+    menu_cmds = {it.command for it in ITEMS if it.command}
+    # tui is this menu itself; xss-scan is the long name of the xss alias item
+    assert help_cmds - {"tui", "xss-scan"} <= menu_cmds
+    assert "xss-eval" in menu_cmds
+    assert [s for s, _ in SECTIONS if s] == [
+        "Operate", "Analyze", "Knowledge", "Labs & Benchmarks", "Setup"]
+
+
+def test_menu_filter_page_and_argv_samples():
+    from lasr.home_tui import MenuState, build_argv, render_home, validate
+    from lasr.home_tui import ITEMS
+    st = MenuState()
+    st.set_filter("eval")
+    labels = [it.label for it in st.visible()]
+    assert "XSS Eval" in labels and "Lab Eval" in labels
+    st.set_filter("")
+    st.jump(10**6)
+    assert st.selected == "quit"
+    st.page(-1, 10)
+    assert st.selected != "quit"
+    lines = "\n".join(render_home(MenuState(), height=24))
+    assert "[Operate]" in lines and "Hunt" in lines
+    assert build_argv("coverage", values={"run_id": "r1"}) == [
+        "coverage", "--db", "lasr.db", "--run-id", "r1"]
+    assert build_argv("waf-live", values={"url": "http://x/"}) == [
+        "waf-live", "--url", "http://x/"]
+    assert build_argv("skills", values={"sub": "show", "name": "xss"}) == [
+        "skills", "show", "xss"]
+    assert build_argv("eval", values={"baseline": "b.json"}) == [
+        "xss-eval", "--baseline", "b.json"]
+    assert build_argv("provider") == ["provider", "list"]
+    sessions = next(it for it in ITEMS if it.key == "sessions")
+    assert validate(sessions, {"sub": "show", "run_id": ""})
+    assert not validate(sessions, {"sub": "list", "run_id": ""})
