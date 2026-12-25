@@ -629,21 +629,38 @@ BROWSER_SCHEMA = _schema(
     "Drive a real Camoufox browser (optional extra) inside the scope allowlist. "
     "Actions: goto(url), click(selector), fill(selector, value), press(key), "
     "text(), links(), forms(), eval(js), screenshot(), new_tab(url?), "
-    "close_tab(tab_id?), list_tabs(), network(limit?), solve(wait_seconds?). "
+    "close_tab(tab_id?), list_tabs(), network(limit?), solve(wait_seconds?), "
+    "xss_probe(url, nonce, wait_ms?, screenshot_always?). "
     "One shared browser for all workers; you reuse your current tab by "
     "default, pass tab_id to act on another tab. Use action='solve' when a "
     "Cloudflare/challenge interstitial blocks the page. Navigation out of "
     "scope is blocked; the identification header is set on the browser "
     "context. Request/response metadata is recorded via page events (no TLS "
-    "MITM), bounded and redacted, and stored as evidence. If the browser is "
+    "MITM), bounded and redacted, and stored as evidence. Dialog, console, "
+    "and pageerror events are captured the same way and returned as "
+    "page_events. For XSS, embed the canary JS "
+    "document.documentElement.setAttribute('data-lasr-xss','NONCE');"
+    "console.log('LASR_XSS_NONCE');alert('NONCE') "
+    "in your payload, then call xss_probe with the payload URL and the same "
+    "nonce: executed=true only when a dialog, console line, or the canary "
+    "window value carries that nonce, and a proof screenshot is saved as "
+    "evidence. Run xss_probe once more with a benign URL as the negative "
+    "control before recording an XSS finding. If the browser is "
     "unavailable the tool returns browser_unavailable and you should continue "
     "with http_request.",
     {"action": {"type": "string",
                 "enum": ["goto", "click", "fill", "press", "text", "links",
                          "forms", "eval", "screenshot", "new_tab",
-                         "close_tab", "list_tabs", "network", "solve"]},
+                         "close_tab", "list_tabs", "network", "solve",
+                         "xss_probe"]},
      "tab_id": {"type": "string", "description": "Tab to act on (default: your current tab)"},
      "url": {"type": "string"},
+     "nonce": {"type": "string",
+               "description": "XSS canary nonce embedded in the payload (xss_probe)"},
+     "wait_ms": {"type": "integer", "default": 750,
+                 "description": "Settle time after navigation before reading XSS signals (xss_probe)"},
+     "screenshot_always": {"type": "boolean", "default": False,
+                           "description": "Screenshot even when XSS did not execute (xss_probe)"},
      "selector": {"type": "string"},
      "value": {"type": "string"},
      "key": {"type": "string"},

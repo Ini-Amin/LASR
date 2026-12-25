@@ -218,12 +218,14 @@ _BUILTIN_SKILLS: tuple[Skill, ...] = (
         steps=(
             "Find every place input is reflected or stored, including HTML, attributes, scripts, and JSON.",
             "Start with a harmless marker, then test context-appropriate payloads one at a time.",
-            "Confirm execution in the browser tool when available; otherwise quote the unencoded output.",
+            "Embed a unique canary nonce in the payload (window.__lasr_xss, console, alert) and confirm with browser xss_probe; reflection alone is not execution.",
+            "Run xss_probe with a benign URL as the negative control; it must return executed=false.",
             "Check whether a CSP or encoding blocks execution before claiming impact.",
         ),
         evidence=(
             "Quote the exact response fragment showing the unencoded payload.",
-            "For stored XSS, verify the payload persists on a fresh read.",
+            "Attach the xss_probe evidence bundle and proof screenshot carrying the nonce.",
+            "For stored XSS, verify the payload persists and executes on a fresh read, ideally as another identity.",
         ),
     ),
     Skill(

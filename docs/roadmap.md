@@ -161,3 +161,59 @@ For P5 onward, the offline release-evidence gate checks phase order, acceptance 
 - Compare alternatives on the same corpus, model, objective, prompt, task subset and resource budget.
 - Keep raw evidence and operational history immutable; finalization redaction must not mutate canonical records.
 - Treat external content and model output as untrusted data, never as authorization policy.
+
+## Post-scanner hardening backlog (merged 2026-12-25)
+
+Source: operator opencode LASR session list (development items plus hardening
+items), merged after the XSS scanner lane MVP and Juice Shop test. Phase 2
+(SPA route discovery plus fragment/DOM lane) was in progress when this was
+written. Status notes reflect the VM clone at merge time; verify against code
+before starting an item, several hunt utilities above already cover parts.
+
+Already covered or partially covered, do not rebuild:
+
+- Evidence hash-bound bundles for XSS (`xss_probe` JSON bundle plus proof
+  screenshot, SHA-256). General raw-response evidence for non-XSS findings is
+  still item 1 below.
+- Scanner-native rate limit and hard request budget, scope check on every URL
+  including redirects, finding dedup per URL template and parameter, JSON and
+  Markdown report export, `--no-browser` reflection-only mode (partial
+  dry-run).
+- Hunt utilities already listed above: polite pacing with Retry-After/backoff
+  and block circuit breaker, operator policy gate, identity jars, OOB
+  correlator, session resume, cooperative mutation leases, optional
+  bubblewrap shell sandbox.
+
+Priority order:
+
+1. General evidence verifier: store raw request/response plus body hash for
+   every finding type, reject confirmed findings without valid raw evidence
+   and hash. Motivating case: CORS finding held for missing raw response.
+2. Global rate limiter and scope/guardrail checker in the hunt engine: token
+   bucket across workers (program rules such as 1 req/s, concurrency 1,
+   50 RPM enforced by tools, not model instructions), pre-request validation
+   of in-scope domain, allowed methods, and required identification header.
+3. Sandbox tool and secret hygiene: bound worker shell/curl commands and
+   flags, API keys never in logs, SSRF/redirect limits, redact cookies and
+   headers in raw evidence before finalization without mutating canonical
+   records.
+4. Semantic finding dedup and replication: cluster similar findings, mark
+   duplicates and contradictions automatically (fingerprint dedup misses the
+   same issue under different titles).
+5. Report generator: submission-ready output per platform (HackerOne first)
+   with CVSS, evidence links, reproduction steps, triage status.
+6. Multi-host targets: several origins at once, identification header
+   attached per origin instead of a single origin.
+7. OpenAI Responses API adapter: use Responses-API models (for example subq)
+   directly instead of only `/v1/chat/completions`.
+8. Execution isolation and state recovery: journal, lock file, graceful
+   shutdown against duplicate processes, task checkpoints so restart does not
+   lose progress. Telemetry: structured log of requests, response codes,
+   findings, verifier decisions. Full dry-run mode simulating the whole flow
+   with zero real requests.
+
+9. Retry/backoff plus IP rotation: smarter opencode2api retry, rotate only on
+   429, never blindly. Status: operator decided 2026-12-25 it stays on the
+   roadmap. Assistant concern on record: rotation used to defeat a program
+   rate limit can breach program rules; retry with backoff and Retry-After
+   has no such issue. Scope details settled with operator at implementation.

@@ -290,3 +290,59 @@ def test_browser_tool_without_recorder_keeps_old_results(tmp_path):
     assert "network" not in result
     tool.close()
     store.close()
+
+
+def test_pinning_proxy_rewrites_absolute_form_to_origin_form():
+    """Express serve-static broke on absolute-form targets forwarded
+    verbatim by the pinning proxy (SPA assets fell back to index.html).
+    The proxy must rewrite the request line to origin-form."""
+    import socket
+    import threading
+
+    from lasr.browser import _PinningProxy
+
+    captured: list[bytes] = []
+    upstream = socket.socket()
+    upstream.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    upstream.bind(("127.0.0.1", 0))
+    upstream.listen(1)
+    upstream_port = upstream.getsockname()[1]
+
+    def serve_once():
+        conn, _addr = upstream.accept()
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        captured.append(data)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                     b"Connection: close\r\n\r\nok")
+        conn.close()
+        upstream.close()
+
+    thread = threading.Thread(target=serve_once, daemon=True)
+    thread.start()
+
+    class Guard:
+        def resolve_checked(self, host, port, scope=None):
+            return True, "", ["127.0.0.1"]
+
+    proxy = _PinningProxy(Guard(), scope=None).start()
+    try:
+        with socket.create_connection(("127.0.0.1", proxy.port),
+                                      timeout=5) as client:
+            client.sendall(
+                f"GET http://127.0.0.1:{upstream_port}/main.js?v=1 "
+                "HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                "Connection: close\r\n\r\n".encode())
+            response = client.recv(4096)
+        assert b"200 OK" in response
+    finally:
+        proxy.close()
+    thread.join(timeout=5)
+    assert captured
+    request_line = captured[0].split(b"\r\n", 1)[0]
+    assert request_line == b"GET /main.js?v=1 HTTP/1.1"
+    assert b"Connection: close" in captured[0]

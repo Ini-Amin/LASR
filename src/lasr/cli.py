@@ -34,6 +34,8 @@ from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
                      search_trace)
 from .store import EventStore
 from .team import TeamEngine
+from .xss_scan import (add_xss_eval_parser, add_xss_scan_parser,
+                       cmd_xss_eval, cmd_xss_scan)
 from .vault_cli import (add_imap_parser, add_vault_parser,
                         apply_program_defaults_to_hunt_args, cmd_imap,
                         cmd_vault)
@@ -1518,9 +1520,15 @@ def main() -> None:
 
     add_vault_parser(sub)
     add_imap_parser(sub)
+    add_xss_scan_parser(sub)
+    add_xss_eval_parser(sub)
 
     args = parser.parse_args()
-    if args.command == "demo":
+    if args.command == "xss-scan":
+        raise SystemExit(cmd_xss_scan(args))
+    elif args.command == "xss-eval":
+        raise SystemExit(cmd_xss_eval(args))
+    elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":
         from .benchmark import run_benchmark

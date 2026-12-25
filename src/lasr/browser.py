@@ -21,12 +21,18 @@ workspace), new_page(worker_key) -> page, close_page(page),
 page_alive(page) -> bool, goto(page, url), click(page, selector),
 fill(page, selector, value), press(page, key), text(page), links(page),
 forms(page), eval(page, js), screenshot(page), current_url(page), close().
+Optional: drain_network(page=None) and drain_page_events(page=None)
+(dialog/console/pageerror records captured via page listeners; dialog is
+the XSS execution signal). Buffers are per page so concurrent probes in
+different tabs never drain each other's events; page=None drains all.
 """
 from __future__ import annotations
 
 import json
 import os
 import queue
+import re
+import secrets
 import select
 import socket
 import socketserver
@@ -53,6 +59,37 @@ MAX_NETWORK_URL_CHARS = 2000
 MAX_NETWORK_HEADER_CHARS = 500
 MAX_NETWORK_HEADERS = 50
 MAX_NETWORK_POST_CHARS = 2000
+MAX_PAGE_EVENTS = 200
+MAX_PAGE_EVENT_LOG = 500
+MAX_PAGE_EVENT_BUFFER = 500
+MAX_PAGE_EVENT_TEXT_CHARS = 500
+
+_XSS_NONCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$")
+
+
+def valid_xss_nonce(nonce: str) -> bool:
+    return bool(_XSS_NONCE_RE.match(nonce or ""))
+
+
+def xss_canary_js(nonce: str) -> str:
+    """JS expression a payload embeds so execution is provable three ways.
+
+    Stamps the nonce on ``<html data-lasr-xss>`` and ``window.__lasr_xss``,
+    logs it to the console, and raises an alert carrying it. The
+    dialog/console hooks capture the last two; xss_probe reads the DOM
+    stamp back via eval (a window property alone is invisible when eval
+    runs in an isolated world, as Firefox/Camoufox does). A reflected
+    marker alone produces none of these signals.
+    """
+    if not valid_xss_nonce(nonce):
+        raise ValueError("xss nonce must be 8-64 chars of [A-Za-z0-9_-]")
+    # Single quotes only: the nonce charset excludes quotes, and double
+    # quotes would break out of a double-quoted HTML attribute payload
+    # such as <svg onload="...canary..."> before the JS ever runs.
+    return (f"document.documentElement.setAttribute('data-lasr-xss','{nonce}');"
+            f"window.__lasr_xss='{nonce}';"
+            f"console.log('LASR_XSS_'+'{nonce}');alert('{nonce}')")
+
 
 INSTALL_HINT = ("browser tool unavailable: install the optional extra with "
                 "pip install 'lasr-prototype[browser]' and then run "
@@ -238,7 +275,25 @@ class _PinningProxy:
                 if rest:
                     upstream.sendall(rest)
             else:
-                upstream.sendall(head_block)
+                # Rewrite the absolute-form request target a proxy
+                # receives into origin-form for the upstream server.
+                # Forwarding absolute-form verbatim breaks static-file
+                # handlers that match on the raw path (Express
+                # serve-static fell back to index.html for every asset,
+                # so SPAs never bootstrapped in the browser).
+                origin = parsed.path or "/"
+                if parsed.query:
+                    origin += "?" + parsed.query
+                lines = head_block.split(b"\r\n")
+                lines[0] = f"{method} {origin} {_version}".encode("latin-1")
+                # Force one request per proxy connection: a kept-alive
+                # connection would relay later absolute-form requests
+                # verbatim past this rewrite.
+                lines = [lines[0], b"Connection: close"] + [
+                    line for line in lines[1:]
+                    if not line.lower().startswith(
+                        (b"connection:", b"proxy-connection:"))]
+                upstream.sendall(b"\r\n".join(lines))
                 if rest:
                     upstream.sendall(rest)
             self._relay(client, upstream)
@@ -286,9 +341,14 @@ class CamoufoxBackend:
         self._camoufox: Any = None
         self._context: Any = None
         self._pinning_proxy: _PinningProxy | None = None
-        self._network: list[dict[str, Any]] = []
+        # Per-page buffers keyed by id(page): concurrent tabs must never
+        # drain each other's dialog/console/network records.
+        self._network: dict[int, list[dict[str, Any]]] = {}
         self._network_lock = threading.Lock()
         self._network_limit = MAX_NETWORK_BUFFER
+        self._page_events: dict[int, list[dict[str, Any]]] = {}
+        self._page_events_lock = threading.Lock()
+        self._page_events_limit = MAX_PAGE_EVENT_BUFFER
 
     def start(self, scope: Any, identify: tuple[str, str],
               workspace: Path | None = None) -> None:
@@ -381,7 +441,73 @@ class CamoufoxBackend:
     def new_page(self, worker_key: str) -> Any:
         page = self._context.new_page()
         self._attach_network_listeners(page)
+        self._attach_page_listeners(page)
         return page
+
+    def _attach_page_listeners(self, page: Any) -> None:
+        """Capture dialog/console/pageerror events via Playwright page events.
+
+        The dialog hook is the deterministic XSS execution signal: a payload
+        that only reflects never fires it. Dialogs are recorded, then
+        dismissed so navigation and later actions never hang on an alert.
+        """
+        def record(item: dict[str, Any]) -> None:
+            item.setdefault("url", str(getattr(page, "url", "") or ""))
+            item.setdefault("ts", time.time())
+            with self._page_events_lock:
+                buf = self._page_events.setdefault(id(page), [])
+                buf.append(item)
+                if len(buf) > self._page_events_limit:
+                    del buf[:-self._page_events_limit]
+
+        def on_dialog(dialog: Any) -> None:
+            try:
+                record({
+                    "kind": "dialog",
+                    "type": str(getattr(dialog, "type", "") or ""),
+                    "message": str(getattr(dialog, "message", "") or ""),
+                    "default_value": str(
+                        getattr(dialog, "default_value", "") or ""),
+                })
+            except Exception:
+                pass
+            try:
+                dialog.dismiss()
+            except Exception:
+                pass
+
+        def on_console(message: Any) -> None:
+            try:
+                record({
+                    "kind": "console",
+                    "type": str(getattr(message, "type", "") or ""),
+                    "text": str(getattr(message, "text", "") or ""),
+                })
+            except Exception:
+                pass
+
+        def on_pageerror(error: Any) -> None:
+            try:
+                record({"kind": "pageerror", "message": str(error or "")})
+            except Exception:
+                pass
+
+        for event, handler in (("dialog", on_dialog),
+                               ("console", on_console),
+                               ("pageerror", on_pageerror)):
+            try:
+                page.on(event, handler)
+            except Exception:
+                pass
+
+    def drain_page_events(self, page: Any = None) -> list[dict[str, Any]]:
+        with self._page_events_lock:
+            if page is not None:
+                return self._page_events.pop(id(page), [])
+            records = [item for buf in self._page_events.values()
+                       for item in buf]
+            self._page_events.clear()
+        return records
 
     def _attach_network_listeners(self, page: Any) -> None:
         """Record page request/response metadata via Playwright page events.
@@ -391,9 +517,10 @@ class CamoufoxBackend:
         """
         def record(item: dict[str, Any]) -> None:
             with self._network_lock:
-                self._network.append(item)
-                if len(self._network) > self._network_limit:
-                    del self._network[:-self._network_limit]
+                buf = self._network.setdefault(id(page), [])
+                buf.append(item)
+                if len(buf) > self._network_limit:
+                    del buf[:-self._network_limit]
 
         def on_request(request: Any) -> None:
             try:
@@ -430,9 +557,12 @@ class CamoufoxBackend:
         except Exception:
             pass
 
-    def drain_network(self) -> list[dict[str, Any]]:
+    def drain_network(self, page: Any = None) -> list[dict[str, Any]]:
         with self._network_lock:
-            records = list(self._network)
+            if page is not None:
+                return self._network.pop(id(page), [])
+            records = [item for buf in self._network.values()
+                       for item in buf]
             self._network.clear()
         return records
 
@@ -483,8 +613,12 @@ class CamoufoxBackend:
         return page.evaluate(
             "() => Array.from(document.querySelectorAll('form')).map(f => ({"
             "action: f.action, method: (f.method || 'get').toUpperCase(),"
+            "enctype: (f.enctype || 'application/x-www-form-urlencoded')"
+            ".toLowerCase(),"
             "inputs: Array.from(f.querySelectorAll('input,select,textarea'))"
-            ".map(i => ({name: i.name || '', type: i.type || i.tagName.toLowerCase()}))}))")
+            ".map(i => ({name: i.name || '',"
+            " type: i.type || i.tagName.toLowerCase(),"
+            " value: i.value || ''}))}))")
 
     def eval(self, page: Any, js: str) -> Any:
         return page.evaluate(js)
@@ -512,6 +646,62 @@ class CamoufoxBackend:
                     continue
         return ""
 
+    def post_submit(self, page: Any, action_url: str,
+                    fields: list[list[str]]) -> str:
+        """Build and submit a POST form, waiting for the navigation.
+
+        expect_navigation lets Playwright process dialog/console
+        events while waiting; polling page.url from Python starved
+        event delivery and the dialog landed after the drain.
+        """
+        js = (
+            "() => { const fields = " + json.dumps(fields) + ";"
+            " const f = document.createElement('form');"
+            " f.method = 'POST'; f.action = " + json.dumps(action_url) + ";"
+            " for (const [name, value] of fields) {"
+            "   const i = document.createElement('input');"
+            "   i.type = 'hidden'; i.name = name; i.value = value;"
+            "   f.appendChild(i); }"
+            " document.body.appendChild(f); f.submit(); return true; }")
+        try:
+            with page.expect_navigation(wait_until="domcontentloaded",
+                                        timeout=20_000):
+                page.evaluate(js)
+        except Exception:
+            # No navigation (SPA handler, blocked submit, timeout):
+            # signals are read from whatever page is present.
+            try:
+                page.wait_for_load_state("domcontentloaded",
+                                         timeout=5_000)
+            except Exception:
+                pass
+        return str(getattr(page, "url", "") or "")
+
+    def set_extra_headers(self, page: Any,
+                          headers: dict[str, str]) -> dict[str, Any]:
+        """Per-tab extra HTTP headers (header-injection lane)."""
+        page.set_extra_http_headers(headers)
+        return {"header_names": sorted(headers)}
+
+    def set_content(self, page: Any, html: str) -> dict[str, Any]:
+        """Load attacker-harness HTML (about:blank origin).
+
+        Used by the postMessage lane: the harness iframes the target
+        and posts messages from a null origin, which is exactly the
+        cross-origin attacker position. No navigation to a harness
+        host is needed, so scope rails stay intact.
+        """
+        page.set_content(html, wait_until="domcontentloaded",
+                         timeout=30_000)
+        return {"url": page.url}
+
+    def wait_load(self, page: Any, timeout_ms: int = 5000) -> None:
+        try:
+            page.wait_for_load_state("domcontentloaded",
+                                     timeout=timeout_ms)
+        except Exception:
+            pass
+
     def screenshot(self, page: Any) -> bytes:
         return page.screenshot(full_page=False)
 
@@ -526,6 +716,14 @@ class CamoufoxBackend:
             return list(self._context.cookies() or [])
         except Exception:
             return []
+
+    def clear_cookies(self) -> None:
+        if self._context is None:
+            return
+        try:
+            self._context.clear_cookies()
+        except Exception:
+            pass
 
     def add_cookies(self, cookies: list[dict[str, Any]]) -> None:
         if self._context is None or not cookies:
@@ -638,6 +836,7 @@ class BrowserTool:
         self._current_tab: dict[str, str] = {}
         self._tab_counter = 0
         self._network_log: list[dict[str, Any]] = []
+        self._page_event_log: list[dict[str, Any]] = []
         # Single-flight start: one caller starts the backend, concurrent
         # callers wait and share the outcome. The old lockless lazy start
         # let two workers each create a backend; the second sync-API
@@ -735,13 +934,21 @@ class BrowserTool:
             "screenshot": self._screenshot, "new_tab": self._new_tab,
             "close_tab": self._close_tab, "list_tabs": self._list_tabs,
             "network": self._network, "solve": self._solve,
+            "xss_probe": self._xss_probe,
+            "xss_post_probe": self._xss_post_probe,
+            "xss_header_probe": self._xss_header_probe,
+            "xss_postmessage_probe": self._xss_postmessage_probe,
+            "set_identity": self._set_identity,
         }.get(action)
         if handler is None:
             return {"error": "unknown_browser_action", "action": action,
                     "allowed": ["goto", "click", "fill", "press", "text",
                                 "links", "forms", "eval", "screenshot",
                                 "new_tab", "close_tab", "list_tabs",
-                                "network", "solve"]}
+                                "network", "solve", "xss_probe",
+                                "xss_post_probe", "xss_header_probe",
+                                "xss_postmessage_probe",
+                                "set_identity"]}
         if action == "network":
             self._drain_network(action, context)
         try:
@@ -753,10 +960,24 @@ class BrowserTool:
         except Exception as exc:  # page errors go back to the model
             result = {"error": "browser_error", "action": action,
                       "message": f"{type(exc).__name__}: {exc}"}
+        result_tab = (result.get("tab_id") if isinstance(result, dict)
+                      else None) or args.get("tab_id")
         if action != "network":
-            network = self._drain_network(action, context)
+            network = self._drain_network(action, context,
+                                          tab_id=result_tab)
             if network and isinstance(result, dict):
                 result = {**result, "network": network}
+        if action not in ("xss_probe", "xss_post_probe",
+                          "xss_header_probe", "xss_postmessage_probe"):
+            # xss_probe drains inside its handler so the events land in its
+            # evidence bundle; every other action surfaces dialog/console
+            # events here, so a plain goto that fires an alert shows it.
+            # Scoped to the action's tab so concurrent probes in other
+            # tabs keep their own dialog/console records.
+            page_events = self._drain_page_events(action, context,
+                                                  tab_id=result_tab)
+            if page_events and isinstance(result, dict):
+                result = {**result, "page_events": page_events}
         result_payload = result if isinstance(result, dict) else {}
         browser_event = {
             "run_id": self.run_id, "action": action,
@@ -765,7 +986,8 @@ class BrowserTool:
             "tab_id": result_payload.get("tab_id"),
             "url": result_payload.get("url"),
             "error": result_payload.get("error")}
-        for key in ("evidence_sha256", "path", "byte_length"):
+        for key in ("evidence_sha256", "path", "byte_length",
+                    "executed", "nonce"):
             if result_payload.get(key) is not None:
                 browser_event[key] = result_payload[key]
         self.store.append("hunt.browser_action", browser_event)
@@ -964,14 +1186,35 @@ class BrowserTool:
             out.append(item)
         return out
 
+    def _call_drain(self, drain: Any, tab_id: str | None) -> list[Any]:
+        """Browser-thread drain, scoped to one tab when tab_id is known.
+
+        Backends with a per-page buffer accept drain(page); legacy/fake
+        backends accept drain() and keep the old drain-all behavior.
+        """
+        def dispatch() -> list[Any]:
+            page = self._tabs.get(tab_id) if tab_id else None
+            if tab_id and page is None:
+                # Tab already closed: its records are gone with it.
+                # Never fall back to draining other tabs' records.
+                return []
+            if page is None:
+                return list(drain() or [])
+            try:
+                return list(drain(page) or [])
+            except TypeError:
+                return list(drain() or [])
+        return self._thread.call(dispatch)
+
     def _drain_network(self, action: str,
-                       context: dict[str, Any]) -> dict[str, Any] | None:
+                       context: dict[str, Any],
+                       tab_id: str | None = None) -> dict[str, Any] | None:
         backend = self._backend if self._started else None
         drain = getattr(backend, "drain_network", None)
         if drain is None:
             return None
         try:
-            raw = self._thread.call(lambda: list(drain() or []))
+            raw = self._call_drain(drain, tab_id)
         except Exception:
             return None
         records = self._sanitize_network_records(raw)
@@ -1014,6 +1257,63 @@ class BrowserTool:
                     self.pacer.observe(host, record.get("status"),
                                        record.get("headers"), signals)
         return {"count": len(records), "evidence_sha256": digest}
+
+    # -- page events (dialog / console / pageerror) --------------------------
+    @staticmethod
+    def _sanitize_page_events(records: Any) -> list[dict[str, Any]]:
+        if not isinstance(records, (list, tuple)):
+            return []
+        out: list[dict[str, Any]] = []
+        for record in list(records)[:MAX_PAGE_EVENTS]:
+            if not isinstance(record, dict):
+                continue
+            item: dict[str, Any] = {}
+            for key in ("kind", "type"):
+                if record.get(key) is not None:
+                    item[key] = redact_secrets(str(record[key]))[:100]
+            for key in ("message", "text", "default_value"):
+                if record.get(key) is not None:
+                    item[key] = redact_secrets(
+                        str(record[key]))[:MAX_PAGE_EVENT_TEXT_CHARS]
+            if record.get("url") is not None:
+                item["url"] = redact_secrets(
+                    str(record["url"]))[:MAX_NETWORK_URL_CHARS]
+            if isinstance(record.get("ts"), (int, float)):
+                item["ts"] = float(record["ts"])
+            out.append(item)
+        return out
+
+    def _drain_page_events(self, action: str,
+                           context: dict[str, Any],
+                           tab_id: str | None = None) -> dict[str, Any] | None:
+        backend = self._backend if self._started else None
+        drain = getattr(backend, "drain_page_events", None)
+        if drain is None:
+            return None
+        try:
+            raw = self._call_drain(drain, tab_id)
+        except Exception:
+            return None
+        records = self._sanitize_page_events(raw)
+        if not records:
+            return None
+        with self._lock:
+            self._page_event_log.extend(records)
+            if len(self._page_event_log) > MAX_PAGE_EVENT_LOG:
+                self._page_event_log = self._page_event_log[-MAX_PAGE_EVENT_LOG:]
+        blob = json.dumps(records, sort_keys=True).encode("utf-8")
+        digest = self.store.put_evidence(
+            blob, "application/json", run_id=self.run_id, tool="browser",
+            tool_call_id=str(context.get("_tool_call_id")
+                             or context.get("call_id") or ""))
+        self.store.append("browser.page_events", {
+            "run_id": self.run_id, "action": action,
+            "role": context.get("role"), "intent_id": context.get("intent_id"),
+            "worker_id": context.get("worker_id"),
+            "count": len(records), "evidence_sha256": digest,
+            "dialogs": [r for r in records if r.get("kind") == "dialog"]})
+        return {"count": len(records), "events": records,
+                "evidence_sha256": digest}
 
     # -- challenge handoff ---------------------------------------------------
     def _seed_identity_in_browser(self, backend: Any, identity_name: str,
@@ -1311,21 +1611,472 @@ class BrowserTool:
             rendered = rendered[:MAX_TEXT_CHARS]
         return {"action": "eval", "result": rendered}
 
-    def _screenshot(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-        raw = self._call("screenshot", context, args)
-        if not isinstance(raw, (bytes, bytearray)):
-            return {"error": "browser_error", "message": "backend returned no screenshot bytes"}
+    def _save_screenshot(self, raw: bytes, context: dict[str, Any],
+                         prefix: str = "shot") -> dict[str, Any]:
         with self._lock:
             self._shots += 1
             number = self._shots
         shots_dir = self.workspace / "screenshots"
         shots_dir.mkdir(parents=True, exist_ok=True)
-        path = shots_dir / f"shot-{int(time.time())}-{number}.png"
+        path = shots_dir / f"{prefix}-{int(time.time())}-{number}.png"
         path.write_bytes(bytes(raw))
         digest = self.store.put_evidence(
             bytes(raw), "image/png", run_id=self.run_id, tool="browser",
             tool_call_id=str(context.get("_tool_call_id")
                              or context.get("call_id") or ""))
-        return {"action": "screenshot", "path": str(path.relative_to(self.workspace)),
-                "byte_length": len(raw), "evidence_sha256": digest,
+        return {"path": str(path.relative_to(self.workspace)),
+                "byte_length": len(raw), "evidence_sha256": digest}
+
+    def _screenshot(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        raw = self._call("screenshot", context, args)
+        if not isinstance(raw, (bytes, bytearray)):
+            return {"error": "browser_error", "message": "backend returned no screenshot bytes"}
+        saved = self._save_screenshot(bytes(raw), context)
+        return {"action": "screenshot", **saved,
                 "url": self._call("current_url", context, args)}
+
+    def _xss_probe(self, args: dict[str, Any],
+                   context: dict[str, Any]) -> dict[str, Any]:
+        """Navigate to a payload URL and prove (or refute) XSS execution.
+
+        The worker embeds ``xss_canary_js(nonce)`` in its payload and passes
+        the same nonce here. Execution counts only when a signal carries
+        that nonce: a dialog message, a console line, or
+        ``window.__lasr_xss`` read back via eval. Reflection alone, a
+        site-owned alert, and console noise all stay ``executed: false``,
+        which is what makes the same call a usable negative control with a
+        benign URL. On execution a proof banner naming the nonce is drawn
+        into the page and screenshotted, so the screenshot, the dialog
+        record, and the evidence bundle all carry the same nonce.
+        """
+        url = str(args.get("url") or "")
+        if not url:
+            return {"error": "url_required", "action": "xss_probe",
+                    "executed": False}
+        nonce = str(args.get("nonce") or "").strip()
+        if not nonce:
+            nonce = "lasr-" + secrets.token_hex(6)
+        if not valid_xss_nonce(nonce):
+            return {"error": "invalid_nonce", "action": "xss_probe",
+                    "executed": False,
+                    "message": "nonce must be 8-64 chars of [A-Za-z0-9_-]"}
+        try:
+            wait_ms = int(args.get("wait_ms") or 750)
+        except (TypeError, ValueError):
+            wait_ms = 750
+        wait_ms = max(0, min(wait_ms, 5000))
+        # Drop stale events from earlier actions on this tab so they cannot
+        # be attributed to this probe. Scoped to this tab: a concurrent
+        # probe in another tab keeps its own dialog/console records.
+        self._drain_page_events("xss_probe_pre", context,
+                                tab_id=args.get("tab_id"))
+        goto_result = self._goto(args, context)
+        if not isinstance(goto_result, dict) or goto_result.get("error"):
+            return {"action": "xss_probe", "executed": False, "nonce": nonce,
+                    "canary_js": xss_canary_js(nonce),
+                    **(goto_result if isinstance(goto_result, dict) else {})}
+        return self._probe_verdict(
+            args, context, nonce=nonce, wait_ms=wait_ms,
+            url=goto_result.get("url") or url,
+            status=goto_result.get("status"),
+            title=goto_result.get("title"),
+            tab_id=goto_result.get("tab_id"), kind="xss_probe")
+
+    def _probe_verdict(self, args: dict[str, Any],
+                       context: dict[str, Any], *, nonce: str,
+                       wait_ms: int, url: str, status: Any,
+                       title: Any, tab_id: Any,
+                       kind: str) -> dict[str, Any]:
+        """Shared signal/screenshot/evidence tail for XSS probes.
+
+        Execution counts only when a signal carries the probe nonce:
+        dialog message, console line, or the DOM canary stamp.
+        """
+        if wait_ms:
+            time.sleep(wait_ms / 1000.0)
+        # Stored content often renders inside carousels/pagination
+        # where only the active item is in the DOM. Advance generic
+        # next controls, checking the canary after each step.
+        try:
+            advance = max(0, min(int(args.get("advance_clicks") or 0), 30))
+        except (TypeError, ValueError):
+            advance = 0
+        for _step in range(advance):
+            try:
+                current = self._call(
+                    "eval", context, args,
+                    "() => (document.documentElement"
+                    ".getAttribute('data-lasr-xss') || null)")
+            except Exception:
+                current = None
+            if current == nonce:
+                break
+            try:
+                clicked = self._call(
+                    "eval", context, args,
+                    "() => { const sels = ['.g-nav-next',"
+                    " '[aria-label*=next i]',"
+                    " '.carousel-control-next', '.slick-next',"
+                    " '[class*=next]'];"
+                    " for (const sel of sels) {"
+                    "   const el = document.querySelector(sel);"
+                    "   if (el) { el.click(); return sel; } }"
+                    " return null; }")
+            except Exception:
+                clicked = None
+            if not clicked:
+                break
+            time.sleep(0.45)
+        canary_value: Any = None
+        try:
+            canary_value = self._call(
+                "eval", context, args,
+                "() => (document.documentElement"
+                ".getAttribute('data-lasr-xss') || window.__lasr_xss || null)")
+        except Exception:
+            canary_value = None
+        drained = self._drain_page_events(
+            kind, context, tab_id=tab_id or args.get("tab_id"))
+        events = list((drained or {}).get("events") or [])
+        # Exact-match signals only. A substring check false-fires on
+        # browser warnings that embed the page URL (Firefox Quirks
+        # Mode warning carries the payload URL, nonce included),
+        # which would confirm XSS on a fully encoded reflection.
+        signals = {
+            "dialog": any(e.get("kind") == "dialog"
+                          and str(e.get("message") or "").strip() == nonce
+                          for e in events),
+            "console": any(e.get("kind") == "console"
+                           and str(e.get("text") or "").strip()
+                           == f"LASR_XSS_{nonce}"
+                           for e in events),
+            "canary_window": canary_value == nonce,
+        }
+        executed = any(signals.values())
+        screenshot: dict[str, Any] | None = None
+        overlay_error: str | None = None
+        if executed or bool(args.get("screenshot_always")):
+            if executed:
+                banner = (f"LASR XSS EXECUTED nonce={nonce} "
+                          f"signals={','.join(k for k, v in signals.items() if v)}")
+                overlay_js = (
+                    "() => { const d = document.createElement('div');"
+                    "d.id = 'lasr-xss-proof';"
+                    f"d.textContent = {json.dumps(banner)};"
+                    "d.style.cssText = 'position:fixed;top:0;left:0;right:0;"
+                    "z-index:2147483647;background:#b00020;color:#fff;"
+                    "font:700 20px monospace;padding:14px 18px;"
+                    "text-align:center';"
+                    "(document.body || document.documentElement)"
+                    ".appendChild(d); return true; }")
+                try:
+                    self._call("eval", context, args, overlay_js)
+                except Exception as exc:
+                    overlay_error = f"{type(exc).__name__}: {exc}"
+            raw = self._call("screenshot", context, args)
+            if isinstance(raw, (bytes, bytearray)):
+                screenshot = self._save_screenshot(
+                    bytes(raw), context, prefix=f"xss-{nonce}")
+        bundle = {
+            "kind": kind, "url": url, "status": status, "nonce": nonce,
+            "canary_js": xss_canary_js(nonce), "executed": executed,
+            "signals": signals, "canary_window_value": canary_value,
+            "page_events": events,
+            "page_events_evidence_sha256": (drained or {}).get(
+                "evidence_sha256"),
+            "screenshot": screenshot, "overlay_error": overlay_error,
+            "ts": time.time(),
+        }
+        digest = self.store.put_evidence(
+            json.dumps(bundle, sort_keys=True).encode("utf-8"),
+            "application/json", run_id=self.run_id, tool="browser",
+            tool_call_id=str(context.get("_tool_call_id")
+                             or context.get("call_id") or ""))
+        self.store.append("browser.xss_probe", {
+            "run_id": self.run_id, "url": url, "nonce": nonce,
+            "kind": kind,
+            "executed": executed, "signals": signals,
+            "screenshot_path": (screenshot or {}).get("path"),
+            "screenshot_evidence_sha256": (screenshot or {}).get(
+                "evidence_sha256"),
+            "evidence_sha256": digest,
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id"),
+            "worker_id": context.get("worker_id")})
+        return {"action": kind, "executed": executed, "nonce": nonce,
+                "canary_js": xss_canary_js(nonce),
+                "url": url, "status": status, "title": title,
+                "tab_id": tab_id,
+                "signals": signals, "page_events": events,
+                "screenshot": screenshot, "overlay_error": overlay_error,
+                "evidence_sha256": digest}
+
+    def _set_identity(self, args: dict[str, Any],
+                      context: dict[str, Any]) -> dict[str, Any]:
+        """Swap the shared context to one identity's cookies.
+
+        One Camoufox per run stays the rule; identities are separated
+        by clearing context cookies (and web storage on the origin,
+        where SPA auth tokens often live) and seeding only the named
+        identity's cookies. Cookie values are never echoed back or
+        recorded; only names and counts leave this handler.
+        """
+        cookies = [c for c in (args.get("cookies") or [])
+                   if isinstance(c, dict) and c.get("name")]
+        local_storage = {str(k): str(v) for k, v in
+                         (args.get("local_storage") or {}).items()
+                         if isinstance(k, str) and v}
+        origin_url = str(args.get("origin_url") or "")
+        if origin_url:
+            _parsed, denial = self._check_navigation_url(origin_url)
+            if denial is not None:
+                return denial
+        backend = self._ensure_backend()
+        clear = getattr(backend, "clear_cookies", None)
+        add = getattr(backend, "add_cookies", None)
+
+        def dispatch() -> None:
+            if clear is not None:
+                clear()
+            if add is not None and cookies:
+                add(cookies)
+
+        self._thread.call(dispatch)
+        storage_cleared = False
+        if origin_url:
+            goto_result = self._goto(
+                {"action": "goto", "url": origin_url,
+                 "tab_id": args.get("tab_id")}, context)
+            if isinstance(goto_result, dict)                     and not goto_result.get("error"):
+                try:
+                    seed_js = (
+                        "() => { try { localStorage.clear(); } catch(e) {}"
+                        " try { sessionStorage.clear(); } catch(e) {}")
+                    for key, value in local_storage.items():
+                        seed_js += (
+                            " try { localStorage.setItem("
+                            + json.dumps(key) + ", "
+                            + json.dumps(value) + "); } catch(e) {}")
+                    seed_js += " return true; }"
+                    self._call(
+                        "eval", context,
+                        {"tab_id": goto_result.get("tab_id")}, seed_js)
+                    storage_cleared = True
+                except Exception:
+                    storage_cleared = False
+        return {"action": "set_identity",
+                "cookie_names": sorted(str(c["name"]) for c in cookies),
+                "cookie_count": len(cookies),
+                "local_storage_keys": sorted(local_storage),
+                "storage_cleared": storage_cleared}
+
+    def _xss_post_probe(self, args: dict[str, Any],
+                        context: dict[str, Any]) -> dict[str, Any]:
+        """Confirm POST-reflected/stored execution via real form submit.
+
+        xss_probe can only GET a URL. Here the browser navigates to
+        the form page, builds a form with the exact fields (hidden
+        CSRF fields included by the caller), and submits it, so the
+        response renders as a real navigation under the dialog hook.
+        Signals and evidence match xss_probe exactly.
+        """
+        page_url = str(args.get("page_url") or "")
+        action_url = str(args.get("action_url") or "")
+        nonce = str(args.get("nonce") or "").strip()
+        if not nonce:
+            nonce = "lasr-" + secrets.token_hex(6)
+        if not valid_xss_nonce(nonce):
+            return {"error": "invalid_nonce", "action": "xss_post_probe",
+                    "executed": False}
+        for candidate in (page_url, action_url):
+            _parsed, denial = self._check_navigation_url(candidate)
+            if denial is not None:
+                return {"action": "xss_post_probe", "executed": False,
+                        "nonce": nonce, **denial}
+        try:
+            wait_ms = int(args.get("wait_ms") or 750)
+        except (TypeError, ValueError):
+            wait_ms = 750
+        wait_ms = max(0, min(wait_ms, 5000))
+        fields = [[str(k), str(v)] for k, v in (args.get("fields") or [])]
+        self._drain_page_events("xss_post_probe_pre", context,
+                                tab_id=args.get("tab_id"))
+        goto_result = self._goto(
+            {"action": "goto", "url": page_url,
+             "tab_id": args.get("tab_id")}, context)
+        if not isinstance(goto_result, dict) or goto_result.get("error"):
+            return {"action": "xss_post_probe", "executed": False,
+                    "nonce": nonce,
+                    **(goto_result if isinstance(goto_result, dict)
+                       else {})}
+        tab_id = goto_result.get("tab_id") or args.get("tab_id")
+        backend = self._backend if self._started else None
+        try:
+            if backend is not None and hasattr(backend, "post_submit"):
+                self._call("post_submit", context, {"tab_id": tab_id},
+                           action_url, fields)
+            else:
+                submit_js = (
+                    "() => { const fields = " + json.dumps(fields) + ";"
+                    " const f = document.createElement('form');"
+                    " f.method = 'POST'; f.action = "
+                    + json.dumps(action_url) + ";"
+                    " for (const [name, value] of fields) {"
+                    "   const i = document.createElement('input');"
+                    "   i.type = 'hidden'; i.name = name; i.value = value;"
+                    "   f.appendChild(i); }"
+                    " document.body.appendChild(f); f.submit();"
+                    " return true; }")
+                self._call("eval", context, {"tab_id": tab_id}, submit_js)
+                if backend is not None and hasattr(backend, "wait_load"):
+                    self._call("wait_load", context, {"tab_id": tab_id},
+                               5000)
+        except Exception as exc:
+            return {"action": "xss_post_probe", "executed": False,
+                    "nonce": nonce, "tab_id": tab_id,
+                    "error": f"form_submit_failed: {type(exc).__name__}"}
+        return self._probe_verdict(
+            {"tab_id": tab_id,
+             "screenshot_always": args.get("screenshot_always")},
+            context, nonce=nonce, wait_ms=wait_ms, url=action_url,
+            status=None, title=None, tab_id=tab_id,
+            kind="xss_post_probe")
+
+    def _xss_header_probe(self, args: dict[str, Any],
+                          context: dict[str, Any]) -> dict[str, Any]:
+        """Navigate with injected extra headers; verdict as xss_probe.
+
+        The payload rides in a header/cookie value instead of the URL.
+        Extra headers are per-tab and cleared after the probe so later
+        actions on the tab stay clean. Identification header is added
+        by the route guard on in-scope requests as usual.
+        """
+        url = str(args.get("url") or "")
+        nonce = str(args.get("nonce") or "").strip() \
+            or "lasr-" + secrets.token_hex(6)
+        if not url or not valid_xss_nonce(nonce):
+            return {"action": "xss_header_probe", "executed": False,
+                    "nonce": nonce, "error": "url_or_nonce_invalid"}
+        _parsed, denial = self._check_navigation_url(url)
+        if denial is not None:
+            return {"action": "xss_header_probe", "executed": False,
+                    "nonce": nonce, **denial}
+        headers = {str(k): str(v) for k, v in
+                   (args.get("headers") or {}).items()
+                   if isinstance(k, str) and v is not None}
+        try:
+            wait_ms = max(0, min(int(args.get("wait_ms") or 750), 5000))
+        except (TypeError, ValueError):
+            wait_ms = 750
+        self._drain_page_events("xss_header_probe_pre", context,
+                                tab_id=args.get("tab_id"))
+        backend = self._backend if self._started else None
+        tab_id = args.get("tab_id")
+        try:
+            if backend is not None and hasattr(backend,
+                                               "set_extra_headers"):
+                set_result = self._call("set_extra_headers", context,
+                                        args, headers)
+                tab_id = (set_result or {}).get("tab_id") or tab_id
+            goto_result = self._goto({**args, "tab_id": tab_id}, context)
+        finally:
+            if backend is not None and hasattr(backend,
+                                               "set_extra_headers"):
+                try:
+                    self._call("set_extra_headers", context,
+                               {"tab_id": tab_id}, {})
+                except Exception:
+                    pass
+        if not isinstance(goto_result, dict) or goto_result.get("error"):
+            return {"action": "xss_header_probe", "executed": False,
+                    "nonce": nonce,
+                    **(goto_result if isinstance(goto_result, dict)
+                       else {})}
+        return self._probe_verdict(
+            {"tab_id": goto_result.get("tab_id"),
+             "screenshot_always": args.get("screenshot_always")},
+            context, nonce=nonce, wait_ms=wait_ms,
+            url=goto_result.get("url") or url,
+            status=goto_result.get("status"),
+            title=goto_result.get("title"),
+            tab_id=goto_result.get("tab_id"), kind="xss_header_probe")
+
+    def _xss_postmessage_probe(self, args: dict[str, Any],
+                               context: dict[str, Any]) -> dict[str, Any]:
+        """Attacker-harness postMessage probe.
+
+        Loads harness HTML at about:blank (null origin), iframes the
+        target URL, waits for load, then postMessages the payload
+        shape with targetOrigin '*'. Execution signals are dialog /
+        console from the target frame; the DOM canary stamp lives in
+        the cross-origin frame and is not readable from the harness,
+        so canary_window stays false by design. A listener with a
+        real origin check never fires for the null origin.
+        """
+        url = str(args.get("url") or "")
+        nonce = str(args.get("nonce") or "").strip() \
+            or "lasr-" + secrets.token_hex(6)
+        if not url or not valid_xss_nonce(nonce):
+            return {"action": "xss_postmessage_probe", "executed": False,
+                    "nonce": nonce, "error": "url_or_nonce_invalid"}
+        _parsed, denial = self._check_navigation_url(url)
+        if denial is not None:
+            return {"action": "xss_postmessage_probe", "executed": False,
+                    "nonce": nonce, **denial}
+        message = args.get("message")
+        try:
+            wait_ms = max(0, min(int(args.get("wait_ms") or 1200), 8000))
+        except (TypeError, ValueError):
+            wait_ms = 1200
+        self._drain_page_events("xss_postmessage_probe_pre", context,
+                                tab_id=args.get("tab_id"))
+        harness = (
+            "<!doctype html><title>LASR postMessage harness</title>"
+            "<body style='font-family:monospace'>"
+            "<div>LASR postMessage harness (null origin attacker)</div>"
+            "<script>window.__lasr_pm_ready=false;"
+            "const f=document.createElement('iframe');f.id='t';"
+            "f.style.cssText='width:100%;height:80vh';"
+            f"f.src={json.dumps(url)};"
+            "f.addEventListener('load',()=>{"
+            "window.__lasr_pm_ready=true;"
+            f"const msg={json.dumps(message)};"
+            "let n=0;const iv=setInterval(()=>{"
+            "try{f.contentWindow.postMessage(msg,'*')}catch(e){}"
+            "if(++n>=6)clearInterval(iv);},400);});"
+            "document.body.appendChild(f);</script></body>")
+        backend = self._backend if self._started else None
+        if backend is None or not hasattr(backend, "set_content"):
+            return {"action": "xss_postmessage_probe", "executed": False,
+                    "nonce": nonce, "error": "backend_no_set_content"}
+        set_result = self._call("set_content", context, args, harness)
+        tab_id = (set_result or {}).get("tab_id") or args.get("tab_id")
+        # Wait for iframe load (bounded), then post the message.
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                ready = self._call(
+                    "eval", context, {"tab_id": tab_id},
+                    "() => window.__lasr_pm_ready === true")
+            except Exception:
+                ready = False
+            if ready:
+                break
+            time.sleep(0.25)
+        try:
+            harness_state = self._call(
+                "eval", context, {"tab_id": tab_id},
+                "() => { const f = document.getElementById('t');"
+                " return {ready: window.__lasr_pm_ready === true,"
+                " src: f ? f.src : null,"
+                " frames: window.frames.length}; }")
+        except Exception:
+            harness_state = None
+        result = self._probe_verdict(
+            {"tab_id": tab_id,
+             "screenshot_always": args.get("screenshot_always")},
+            context, nonce=nonce, wait_ms=wait_ms, url=url,
+            status=None, title=None, tab_id=tab_id,
+            kind="xss_postmessage_probe")
+        result["harness_state"] = harness_state
+        return result

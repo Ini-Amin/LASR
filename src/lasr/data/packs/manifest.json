@@ -5596,8 +5596,8 @@
       "source_commit": "lasr-original-v1",
       "license": "LASR-Original",
       "attribution": "LASR-authored structured payload cards curated from PayloadsAllTheThings, HackTricks, SecLists, and nuclei-templates contributors.",
-      "sha256": "5152952e45549fc3e74e4dbbdff773e7b7ea359a9f12183fcb38001de33630e6",
-      "bytes": 2796,
+      "sha256": "43cc76c28250bc6af0605fb70d95cd55ebd650c348b5db5df1338f34afed3eb3",
+      "bytes": 3648,
       "media_type": "application/json"
     },
     {

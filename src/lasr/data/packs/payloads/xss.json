@@ -7,7 +7,7 @@
     "payload": "<script>alert(1)</script>",
     "encoding": "none",
     "expected_signal": "alert dialog / script executes",
-    "verify": "browser eval document.title or dialog hook; screenshot DOM"
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   },
   {
     "bug_class": "xss",
@@ -17,7 +17,7 @@
     "payload": "\"><svg/onload=alert(1)>",
     "encoding": "none",
     "expected_signal": "svg fires onload after attribute breakout",
-    "verify": "browser goto, then eval typeof window.__xss or dialog handler"
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   },
   {
     "bug_class": "xss",
@@ -27,7 +27,7 @@
     "payload": "'><img src=x onerror=alert(1)>",
     "encoding": "none",
     "expected_signal": "img onerror fires",
-    "verify": "browser screenshot + eval DOM contains injected img"
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   },
   {
     "bug_class": "xss",
@@ -37,7 +37,7 @@
     "payload": "<svg/onload=alert(1)>",
     "encoding": "url",
     "expected_signal": "svg onload executes",
-    "verify": "browser goto and check DOM/console; if 403 use browser or research_scrape"
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   },
   {
     "bug_class": "xss",
@@ -47,7 +47,7 @@
     "payload": "javascript:alert(1)",
     "encoding": "url",
     "expected_signal": "javascript URI executes when clicked or navigated",
-    "verify": "browser click or goto javascript: URL while in scope"
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   },
   {
     "bug_class": "xss",
@@ -57,7 +57,7 @@
     "payload": "</script><script>alert(1)</script>",
     "encoding": "none",
     "expected_signal": "script tag closes early and new script runs",
-    "verify": "browser eval document.scripts and console"
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   },
   {
     "bug_class": "xss",
@@ -67,7 +67,7 @@
     "payload": "[x](javascript:alert(1))",
     "encoding": "none",
     "expected_signal": "rendered link uses javascript scheme",
-    "verify": "browser links() and click"
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   },
   {
     "bug_class": "xss",
@@ -77,7 +77,7 @@
     "payload": "${alert(1)}",
     "encoding": "none",
     "expected_signal": "template interpolation executes",
-    "verify": "browser eval and console capture"
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   },
   {
     "bug_class": "xss",
@@ -87,6 +87,6 @@
     "payload": "<img src=x onerror=alert(1)>",
     "encoding": "html_entity",
     "expected_signal": "entity-encoded or raw tag executes after decode",
-    "verify": "browser DOM verification"
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   }
 ]
