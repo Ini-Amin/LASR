@@ -21,6 +21,7 @@ from .demo import run_demo
 from .engine import HuntConfig, HuntEngine
 from .home_tui import run_home_tui
 from .identity import banner as identity_banner
+from .harness_cli import add_harness_parser, cmd_harness
 from .llm import OpenAICompatibleProvider
 from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
                         preset_defaults, resolve_fallback_provider,
@@ -37,8 +38,7 @@ from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
 from .store import EventStore
 from .team import TeamEngine
 from .xss_gui import add_xss_gui_parser, cmd_xss_gui
-from .xss_scan import (add_xss_eval_parser, add_xss_scan_parser,
-                       cmd_xss_eval, cmd_xss_scan)
+from .xss_scan import add_xss_scan_parser, cmd_xss_scan
 from .vault_cli import (add_imap_parser, add_vault_parser,
                         apply_program_defaults_to_hunt_args, cmd_imap,
                         cmd_vault)
@@ -1528,8 +1528,8 @@ def main() -> None:
 
     add_vault_parser(sub)
     add_imap_parser(sub)
+    add_harness_parser(sub)
     add_xss_scan_parser(sub)
-    add_xss_eval_parser(sub)
     add_xss_gui_parser(sub)
 
     args = parser.parse_args()
@@ -1537,8 +1537,6 @@ def main() -> None:
         raise SystemExit(run_home_tui())
     if args.command in ("xss-scan", "xss"):
         raise SystemExit(cmd_xss_scan(args))
-    elif args.command == "xss-eval":
-        raise SystemExit(cmd_xss_eval(args))
     elif args.command == "xss-gui":
         raise SystemExit(cmd_xss_gui(args))
     elif args.command == "demo":
@@ -1848,6 +1846,8 @@ def main() -> None:
         _cmd_dashboard(args)
     elif args.command == "steer":
         _cmd_steer(args)
+    elif args.command == "harness":
+        cmd_harness(args)
     elif args.command == "vault":
         cmd_vault(args)
     elif args.command == "imap":

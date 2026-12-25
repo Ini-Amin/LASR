@@ -73,8 +73,6 @@ from typing import Any, Callable
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 from .browser import xss_canary_js
-from .xss_eval import (compare_evals, compare_exit_code, run_eval,
-                       write_eval_reports)
 from .xss_ai import (XssAiClient, XssAiConfig, XssPointContext,
                      run_ai_fallback)
 from .xss_graphql import GraphQLLaneConfig, GraphQLXssLane
@@ -6284,49 +6282,6 @@ def cmd_xss_scan(args: argparse.Namespace) -> int:
     print(summary_card(report, json_path, md_path))
     return 0
 
-
-def add_xss_eval_parser(sub: argparse._SubParsersAction) -> None:
-    ev = sub.add_parser(
-        "xss-eval",
-        help="ground-truth XSS scanner eval on a labeled local target",
-        description="Run the scanner against a labeled local target "
-                    "and score precision/recall/F1 per tier. "
-                    "--baseline gates regressions (nonzero exit on "
-                    "TP->FN or TN->FP flips).")
-    ev.add_argument("--out", default="lasr-xss-eval-out")
-    ev.add_argument("--baseline", default="",
-                    help="baseline xss-eval.json to compare against")
-    ev.add_argument("--juice-shop-url", default="",
-                    help="optional external Juice Shop URL, scored "
-                         "separately")
-    ev.add_argument("--blind-wait", type=float, default=25.0)
-
-
-def cmd_xss_eval(args: argparse.Namespace) -> int:
-    def runner(kwargs: dict[str, Any]) -> dict[str, Any]:
-        return XssScanner(XssScanConfig(**kwargs)).run()
-
-    result = run_eval(runner, out_dir=Path(args.out),
-                      blind_wait=args.blind_wait,
-                      juice_shop_url=args.juice_shop_url or None)
-    scanner_report = result.pop("scanner_report", None)
-    json_path, md_path = write_eval_reports(result, Path(args.out))
-    if scanner_report is not None:
-        write_reports(scanner_report, Path(args.out) / "scanner")
-    core = result.get("core") or {}
-    print(f"core precision={core.get('precision')} "
-          f"recall={core.get('recall')} f1={core.get('f1')} "
-          f"tp={core.get('tp')} fp={core.get('fp')} "
-          f"fn={core.get('fn')} tn={core.get('tn')}")
-    print(f"report: {json_path}")
-    print(f"report: {md_path}")
-    if args.baseline:
-        baseline = json.loads(Path(args.baseline).read_text(
-            encoding="utf-8"))
-        comparison = compare_evals(result, baseline)
-        print(json.dumps(comparison, indent=2))
-        return compare_exit_code(comparison)
-    return 0
 
 
 __all__ = [
