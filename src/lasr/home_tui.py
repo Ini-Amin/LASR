@@ -14,7 +14,6 @@ from .identity import banner
 MENU = [
     ("hunt", "Hunt", "autonomous planner/worker hunt on an in-scope target"),
     ("xss", "XSS Scan", "deterministic XSS lane with canary confirmation"),
-    ("eval", "XSS Eval", "ground-truth eval, precision/recall/F1"),
     ("dashboard", "Dashboard", "live ledger, approvals, steering (loopback)"),
     ("status", "Status / Sessions", "recent hunt runs from the event store"),
     ("quit", "Quit", "exit LASR"),
@@ -101,8 +100,6 @@ def build_argv(action: str, *, target="", goal="", scope="",
         return argv
     if action == "xss":
         return ["xss", target, "--preset", preset, "--tui"]
-    if action == "eval":
-        return ["xss-eval"]
     if action == "dashboard":
         return ["dashboard"]
     if action == "status":
@@ -204,7 +201,7 @@ def run_home_tui() -> int:
                             "or set LASR_LLM_BASE_URL / LASR_LLM_API_KEY / "
                             "LASR_LLM_MODEL.",
                             "",
-                            "XSS Scan and XSS Eval work without a provider.",
+                            "XSS Scan works without a provider.",
                         ])
                         continue
                     target = _prompt(stdscr, "target URL: ")

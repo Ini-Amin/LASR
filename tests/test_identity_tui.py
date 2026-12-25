@@ -54,7 +54,6 @@ def test_preset_picker_and_argv():
         "hunt", "--target", "http://x/", "--goal", "g", "--scope", "x"]
     assert build_argv("dashboard") == ["dashboard"]
     assert build_argv("status") == ["sessions", "list"]
-    assert build_argv("eval") == ["xss-eval"]
 
 
 def test_provider_status_no_secret(monkeypatch):
