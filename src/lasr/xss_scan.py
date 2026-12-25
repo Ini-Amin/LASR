@@ -21,7 +21,7 @@ Phase 3 adds POST form discovery with POST-reflected confirmation via
 real browser form submission, plus an opt-in stored lane (--stored)
 with identity separation: identity A plants, identity B (or a fresh
 anonymous session) views, and execution must fire in the viewer
-context. Planted content is reported with cleanup status. Katana integration, Telegram alerts, and GUI remain out of scope.
+context. Planted content is reported with cleanup status. Katana seed expansion (--katana), Telegram/webhook confirmed alerts, and GUI report viewer (lasr xss-gui) are wired.
 Phase 9 adds opt-in GraphQL stored (--graphql-stored), multipart
 SVG/HTML upload (--upload), and AI payload fallback
 (--ai-fallback, after tier-1+tier-2 fail, sanitized context only). Phase 6 adds an
@@ -78,6 +78,14 @@ from .xss_eval import (compare_evals, compare_exit_code, run_eval,
 from .xss_ai import (XssAiClient, XssAiConfig, XssPointContext,
                      run_ai_fallback)
 from .xss_graphql import GraphQLLaneConfig, GraphQLXssLane
+from .xss_graphql_ext import GraphQLExtConfig, GraphQLExtLane
+from .xss_katana import (KatanaNotFoundError, add_katana_arguments,
+                         katana_config_from_args, run_katana)
+from .xss_alerts import (add_alert_arguments, alert_config_from_args,
+                         send_confirmed_alerts)
+from .xss_ux import expand_preset, summary_card
+from .xss_tui import TuiState, run_tui
+from .xss_oob import OobPollClient, OobPollConfig
 from .xss_upload import UploadLaneConfig, UploadXssLane
 from .identities import Identity, IdentityJar
 from .tools_base import HuntScope, parse_identify_header
@@ -166,6 +174,13 @@ class XssScanConfig:
     register: bool = False
     api_config: str = ""
     max_api_endpoints: int = 12
+    # Render discovery for one API field: every discovered route is a
+    # candidate for viewer B, ranked by content keywords and checked
+    # in that order up to this cap. Interactions (search/filter plus
+    # pagination/load-more clicks) are capped per route and replayed
+    # for payload confirmation and the negative control.
+    max_api_render_routes: int = 24
+    max_api_render_interactions: int = 12
     # Phase 5. Tier-2 bypass variants run only after tier-1 fails on
     # a proven reflection/render (or WAF block), capped per point.
     bypass: bool = True
@@ -175,6 +190,10 @@ class XssScanConfig:
     blind: bool = False
     oob_url: str = ""
     oob_listen: int = 0
+    # External OOB: JSON callback-log poll URL. Empty defaults to
+    # <oob_url>/__lasr/callbacks (see xss_oob operator contract).
+    oob_poll_url: str = ""
+    oob_poll_interval: float = 2.0
     blind_wait: float = 30.0
     max_blind_plants: int = 20
     # Phase 7. postMessage probing is browser-only and plants
@@ -212,11 +231,17 @@ class XssScanConfig:
         self.max_upload_attempts = max(0, int(self.max_upload_attempts))
         self.ai_max_calls = max(0, int(self.ai_max_calls))
         self.ai_max_attempts = max(0, int(self.ai_max_attempts))
+        self.max_api_render_routes = max(
+            0, min(64, int(self.max_api_render_routes)))
+        self.max_api_render_interactions = max(
+            0, min(30, int(self.max_api_render_interactions)))
         self.blind_wait = max(0.0, float(self.blind_wait))
+        self.oob_poll_interval = max(0.05, float(self.oob_poll_interval))
         if self.blind and not (self.oob_url or self.oob_listen):
             raise ValueError(
                 "--blind requires --oob-url <base> or "
                 "--oob-listen <port>")
+    progress_callback: Any = None
     identify: tuple[str, str] = ("X-Bug-Bounty", "Ini-Amin")
     timeout: float = 10.0
     max_payloads_per_point: int = 8
@@ -1693,6 +1718,245 @@ def _session_like_cookie(name: str) -> bool:
     return bool(_SESSION_COOKIE_RE.search(name or ""))
 
 
+def _render_marker_js(marker: str, plant_id: Any = None) -> str:
+    """JS: is the marker in the rendered DOM, plus detail links.
+
+    Leaf-element text/attributes are checked first (precise landing
+    context), then visible body text (marker split across inline
+    elements). Same-origin links carrying the plant id or marker are
+    returned as detail-route candidates for the caller to visit.
+    """
+    return (
+        "() => { const m = " + json.dumps(marker) + ";"
+        " const pid = " + json.dumps(
+            "" if plant_id is None else str(plant_id)) + ";"
+        " let best = null;"
+        " for (const el of document.querySelectorAll('*')) {"
+        "   const attrs = Array.from(el.attributes || [])"
+        "     .map(a => a.name + '=' + a.value).join(' ');"
+        "   const val = ('value' in el) ? String(el.value || '') : '';"
+        "   const text = el.children.length === 0"
+        "     ? (el.textContent || '') : '';"
+        "   const hay = text + ' ' + attrs + ' ' + val;"
+        "   if (hay.includes(m)) {"
+        "     const item = {tag: el.tagName.toLowerCase(),"
+        "       id: el.id || null,"
+        "       snippet: hay.trim().slice(0, 160), size: hay.length};"
+        "     if (!best || item.size < best.size) best = item;"
+        "   }"
+        " }"
+        " if (!best && document.body"
+        "     && (document.body.innerText || '').includes(m)) {"
+        "   best = {tag: 'body', id: null, snippet: '', size: 0};"
+        " }"
+        " const links = [];"
+        " for (const a of document.querySelectorAll('a[href]')) {"
+        "   try { const u = new URL(a.href, location.href);"
+        "     if (u.origin !== location.origin) continue;"
+        "     const seg = u.pathname.split('/').concat("
+        "       (u.hash || '').split('/'));"
+        "     if ((pid && seg.includes(pid))"
+        "         || u.href.includes(m)) links.push(u.href);"
+        "   } catch (e) {}"
+        "   if (links.length >= 5) break;"
+        " }"
+        " return {found: best, detail_links: links,"
+        "   url: location.href}; }")
+
+
+def _render_click_js() -> str:
+    """JS: click one pagination/load-more/carousel-next control.
+
+    Only visible, enabled controls whose label looks like paging are
+    clicked. Destructive or transactional labels (delete, logout,
+    payment, checkout, buy, submit-order shapes) are never clicked,
+    and javascript: links are skipped.
+    """
+    return (
+        "() => {"
+        " const bad = /(delete|remove|logout|log out|sign out|payment|"
+        "checkout|buy|purchase|place order|confirm order|cancel)/i;"
+        " const good = /(load more|show more|more results|more items|"
+        "view more|see more|next|older|load older|show older)/i;"
+        " const visible = el => { const r = el.getBoundingClientRect();"
+        "   const s = getComputedStyle(el);"
+        "   return r.width > 0 && r.height > 0"
+        "     && s.display !== 'none' && s.visibility !== 'hidden'"
+        "     && !el.disabled"
+        "     && el.getAttribute('aria-disabled') !== 'true'; };"
+        " const label = el => [el.innerText || el.textContent || '',"
+        "   el.getAttribute('aria-label') || '', el.title || '',"
+        "   el.className || '', el.id || ''].join(' ');"
+        " const sels = ['.g-nav-next', '[aria-label*=next i]',"
+        "   '.carousel-control-next', '.slick-next',"
+        "   '[class*=load-more i]', '[class*=loadmore i]',"
+        "   '[class*=show-more i]', '[rel=next]'];"
+        " for (const sel of sels) {"
+        "   for (const el of document.querySelectorAll(sel)) {"
+        "     if (!visible(el) || bad.test(label(el))) continue;"
+        "     const href = el.getAttribute('href') || '';"
+        "     if (/^javascript:/i.test(href)) continue;"
+        "     el.click(); return {clicked: sel,"
+        "       label: label(el).trim().slice(0, 80)};"
+        "   }"
+        " }"
+        " for (const el of document.querySelectorAll("
+        "     'button, a, [role=button], input[type=button]')) {"
+        "   if (!visible(el)) continue;"
+        "   const text = label(el);"
+        "   if (bad.test(text) || !good.test(text)) continue;"
+        "   const href = el.getAttribute('href') || '';"
+        "   if (/^javascript:/i.test(href)) continue;"
+        "   el.click(); return {clicked: 'label',"
+        "     label: text.trim().slice(0, 80)};"
+        " }"
+        " return null; }")
+
+
+def _render_search_js(term: str) -> str:
+    """JS: type the term into a search/filter input and submit it.
+
+    Only inputs that look like search/filter (type, name, id,
+    placeholder, aria-label, role, or form action) are used, never
+    credential or identity fields. POST forms are filled and given
+    input/change/Enter events but not submitted, so the probe does
+    not create records through a search box.
+    """
+    return (
+        "() => { const term = " + json.dumps(term) + ";"
+        " const hint = /(search|filter|query|keyword|find)/i;"
+        " const bad = /(pass|email|user|login|token|otp|code)/i;"
+        " const visible = el => { const r = el.getBoundingClientRect();"
+        "   const s = getComputedStyle(el);"
+        "   return r.width > 0 && r.height > 0"
+        "     && s.display !== 'none' && s.visibility !== 'hidden'"
+        "     && !el.disabled && !el.readOnly; };"
+        " let target = null;"
+        " for (const el of document.querySelectorAll("
+        "     'input, [role=searchbox]')) {"
+        "   const type = (el.getAttribute('type') || 'text')"
+        "     .toLowerCase();"
+        "   if (!['search', 'text', ''].includes(type)) continue;"
+        "   if (!visible(el)) continue;"
+        "   const form = el.closest('form');"
+        "   const meta = [el.name || '', el.id || '',"
+        "     el.placeholder || '',"
+        "     el.getAttribute('aria-label') || '',"
+        "     el.className || '', type,"
+        "     form ? (form.action || '') : '',"
+        "     form ? (form.getAttribute('role') || '') : '']"
+        "     .join(' ');"
+        "   if (bad.test(meta)) continue;"
+        "   if (type === 'search'"
+        "       || el.getAttribute('role') === 'searchbox'"
+        "       || hint.test(meta)) { target = el; break; }"
+        " }"
+        " if (!target) return null;"
+        " target.focus();"
+        " const proto = target instanceof HTMLTextAreaElement"
+        "   ? HTMLTextAreaElement.prototype"
+        "   : HTMLInputElement.prototype;"
+        " const setter = Object.getOwnPropertyDescriptor("
+        "   proto, 'value');"
+        " if (setter && setter.set) setter.set.call(target, term);"
+        " else target.value = term;"
+        " target.dispatchEvent(new Event('input', {bubbles: true}));"
+        " target.dispatchEvent(new Event('change', {bubbles: true}));"
+        " const form = target.closest('form');"
+        " let submitted = false;"
+        " const scope = form || target.parentElement || document;"
+        " for (const btn of scope.querySelectorAll("
+        "     'button, input[type=submit], [role=button]')) {"
+        "   const text = [btn.innerText || btn.value || '',"
+        "     btn.getAttribute('aria-label') || ''].join(' ');"
+        "   if (/(search|filter|apply|find|go)/i.test(text)"
+        "       && !/(delete|logout|payment|checkout)/i.test(text)) {"
+        "     btn.click(); submitted = true; break;"
+        "   }"
+        " }"
+        " if (!submitted && form) {"
+        "   const method = (form.method || 'get').toLowerCase();"
+        "   if (method === 'get' && form.requestSubmit) {"
+        "     form.requestSubmit(); submitted = true;"
+        "   }"
+        " }"
+        " if (!submitted) {"
+        "   for (const kind of ['keydown', 'keypress', 'keyup']) {"
+        "     target.dispatchEvent(new KeyboardEvent(kind,"
+        "       {key: 'Enter', code: 'Enter', keyCode: 13,"
+        "        bubbles: true}));"
+        "   }"
+        " }"
+        " return {searched: true, submitted: submitted,"
+        "   name: target.name || target.id || ''}; }")
+
+
+def _render_network_js(marker: str,
+                       known_api_paths: list[str] | None = None,
+                       urls: list[str] | None = None) -> str:
+    """JS: re-fetch this route's API resources, check for the marker.
+
+    With ``urls`` empty, candidate resources come from the page's own
+    performance entries (fetch/XHR the route actually loaded), which
+    is what makes a hit route correlation rather than a guess. With
+    explicit ``urls`` it is a cache refresh for known read endpoints.
+    Same-origin GET only, capped, cache reload so a stale HTTP cache
+    entry cannot hide a fresh plant. A bearer token already in local
+    storage is attached in-page and never returned.
+    """
+    return (
+        "async () => { const marker = " + json.dumps(marker) + ";"
+        " const known = " + json.dumps(list(known_api_paths or [])) + ";"
+        " const explicit = " + json.dumps(list(urls or [])) + ";"
+        " let candidates = explicit.slice(0, 3);"
+        " if (!candidates.length) {"
+        "   const seen = new Set();"
+        "   for (const e of performance.getEntriesByType('resource')) {"
+        "     let u; try { u = new URL(e.name, location.href); }"
+        "     catch (err) { continue; }"
+        "     if (u.origin !== location.origin) continue;"
+        "     const apiish = e.initiatorType === 'fetch'"
+        "       || e.initiatorType === 'xmlhttprequest'"
+        "       || u.pathname.includes('/api/')"
+        "       || u.pathname.endsWith('.json');"
+        "     if (!apiish || seen.has(u.href)) continue;"
+        "     if (/(logout|delete|remove|mark-read|consume|redeem)/i"
+        "         .test(u.pathname)) continue;"
+        "     seen.add(u.href); candidates.push(u.href);"
+        "     if (candidates.length >= 8) break;"
+        "   }"
+        " }"
+        " const headers = {'Accept': 'application/json'};"
+        " try { for (const k of ['token', 'access_token',"
+        "        'auth_token']) {"
+        "   const v = localStorage.getItem(k);"
+        "   if (v && v.length > 10) {"
+        "     headers['Authorization'] = 'Bearer ' + v; break; }"
+        " } } catch (e) {}"
+        " const out = [];"
+        " for (const href of candidates) {"
+        "   let u; try { u = new URL(href, location.href); }"
+        "   catch (e) { continue; }"
+        "   if (u.origin !== location.origin) continue;"
+        "   try {"
+        "     const r = await fetch(u.href, {method: 'GET',"
+        "       credentials: 'include', cache: 'reload',"
+        "       headers: headers});"
+        "     const text = (await r.text()).slice(0, 200000);"
+        "     out.push({url: u.href, path: u.pathname,"
+        "       status: r.status,"
+        "       contains_marker: marker ? text.includes(marker)"
+        "         : false,"
+        "       known: known.includes(u.pathname)});"
+        "   } catch (e) {"
+        "     out.push({url: u.href, path: u.pathname, status: 0,"
+        "       contains_marker: false,"
+        "       known: known.includes(u.pathname)});"
+        "   }"
+        " }"
+        " return out; }")
+
+
 class BrowserConfirmer:
     """Confirm execution with the real Camoufox browser via xss_probe."""
 
@@ -1752,6 +2016,14 @@ class BrowserConfirmer:
                 "network_urls": [r.get("url") for r in network
                                  if isinstance(r, dict) and r.get("url")]}
 
+    def _eval_result(self, tab_id: str, js: str) -> Any:
+        result = self._tool.execute(
+            {"action": "eval", "js": js, "tab_id": tab_id},
+            dict(self._CTX)) or {}
+        if result.get("error"):
+            raise RuntimeError(str(result.get("error")))
+        return result.get("result")
+
     def marker(self, url: str, marker: str, reset_url: str | None = None,
                wait_ms: int = 900,
                advance_clicks: int = 0) -> dict[str, Any]:
@@ -1760,50 +2032,20 @@ class BrowserConfirmer:
         if not tab_id:
             return {"landed": None, "context": None,
                     "error": "browser_unavailable"}
-        if wait_ms:
-            time.sleep(wait_ms / 1000.0)
-        js = (
-            "() => { const m = " + json.dumps(marker) + ";"
-            " let best = null;"
-            " for (const el of document.querySelectorAll('*')) {"
-            "   const attrs = Array.from(el.attributes || [])"
-            "     .map(a => a.name + '=' + a.value).join(' ');"
-            "   const val = ('value' in el) ? String(el.value || '') : '';"
-            "   const text = el.children.length === 0"
-            "     ? (el.textContent || '') : '';"
-            "   const hay = text + ' ' + attrs + ' ' + val;"
-            "   if (hay.includes(m)) {"
-            "     const item = {tag: el.tagName.toLowerCase(),"
-            "       id: el.id || null,"
-            "       snippet: hay.trim().slice(0, 160),"
-            "       size: hay.length};"
-            "     if (!best || item.size < best.size) best = item;"
-            "   }"
-            " }"
-            " return best; }")
-        found: dict[str, Any] = {}
         try:
+            if wait_ms:
+                time.sleep(wait_ms / 1000.0)
+            result: Any = None
             for _step in range(max(0, advance_clicks) + 1):
-                found = self._tool.execute(
-                    {"action": "eval", "js": js, "tab_id": tab_id},
-                    dict(self._CTX)) or {}
-                result = found.get("result")
-                if isinstance(result, dict) and result.get("tag"):
+                result = self._eval_result(
+                    tab_id, _render_marker_js(marker))
+                found = (result.get("found")
+                         if isinstance(result, dict) else None)
+                if isinstance(found, dict) and found.get("tag"):
                     break
                 if _step >= advance_clicks:
                     break
-                clicked = self._tool.execute(
-                    {"action": "eval", "tab_id": tab_id, "js":
-                     "() => { const sels = ['.g-nav-next',"
-                     " '[aria-label*=next i]',"
-                     " '.carousel-control-next', '.slick-next',"
-                     " '[class*=next]'];"
-                     " for (const sel of sels) {"
-                     "   const el = document.querySelector(sel);"
-                     "   if (el) { el.click(); return sel; } }"
-                     " return null; }"},
-                    dict(self._CTX)) or {}
-                if not clicked.get("result"):
+                if not self._eval_result(tab_id, _render_click_js()):
                     break
                 time.sleep(0.45)
         except Exception as exc:
@@ -1811,17 +2053,203 @@ class BrowserConfirmer:
                     "error": f"{type(exc).__name__}: {exc}"}
         finally:
             self._close_tab(tab_id)
-        if found.get("error"):
-            return {"landed": None, "context": None,
-                    "error": found.get("error")}
-        result = found.get("result")
-        if isinstance(result, dict) and result.get("tag"):
+        found = result.get("found") if isinstance(result, dict) else None
+        if isinstance(found, dict) and found.get("tag"):
             return {"landed": True,
-                    "context": {"tag": result.get("tag"),
-                                "id": result.get("id"),
-                                "snippet": result.get("snippet")},
+                    "context": {"tag": found.get("tag"),
+                                "id": found.get("id"),
+                                "snippet": found.get("snippet")},
+                    "detail_links": result.get("detail_links") or [],
                     "error": None}
-        return {"landed": False, "context": None, "error": None}
+        return {"landed": False, "context": None,
+                "detail_links": (result.get("detail_links") or []
+                                 if isinstance(result, dict) else []),
+                "error": None}
+
+    def render_marker(self, url: str, marker: str,
+                      wait_ms: int = 900,
+                      max_interactions: int = 12,
+                      plant_id: Any = None,
+                      known_api_paths: list[str] | None = None
+                      ) -> dict[str, Any]:
+        """Viewer render search on one route.
+
+        Order: DOM marker, network-response correlation (re-fetch the
+        API resources this route loaded; a marker hit makes the route
+        a candidate and the cache-reload fetch plus a page reload
+        gives the DOM a fresh chance), search/filter with the
+        marker, then pagination/load-more clicks. The interaction
+        plan that landed the marker is returned so payload
+        confirmation and the negative control replay the same steps.
+        """
+        interaction: dict[str, Any] = {
+            "search": False, "clicks": 0,
+            "network_correlated": False, "api_paths": []}
+        tab_id = self._fresh_tab(url)
+        if not tab_id:
+            return {"landed": None, "context": None,
+                    "interaction": interaction, "detail_links": [],
+                    "error": "browser_unavailable"}
+        budget = max(0, min(30, int(max_interactions)))
+        try:
+            if wait_ms:
+                time.sleep(wait_ms / 1000.0)
+
+            def probe() -> dict[str, Any]:
+                result = self._eval_result(
+                    tab_id, _render_marker_js(marker, plant_id))
+                return result if isinstance(result, dict) else {}
+
+            current = probe()
+            found = current.get("found")
+            if not (isinstance(found, dict) and found.get("tag")):
+                network = self._eval_result(
+                    tab_id,
+                    _render_network_js(marker, known_api_paths))
+                hits = [r for r in (network or [])
+                        if isinstance(r, dict)
+                        and r.get("contains_marker")]
+                if hits:
+                    interaction["network_correlated"] = True
+                    interaction["api_paths"] = [
+                        str(r.get("path")) for r in hits[:3]]
+                    self._tool.execute(
+                        {"action": "goto", "url": url,
+                         "tab_id": tab_id}, dict(self._CTX))
+                    if wait_ms:
+                        time.sleep(wait_ms / 1000.0)
+                    current = probe()
+                    found = current.get("found")
+            if not (isinstance(found, dict) and found.get("tag")) \
+                    and budget > 0:
+                searched = self._eval_result(
+                    tab_id, _render_search_js(marker))
+                if searched:
+                    interaction["search"] = True
+                    budget -= 1
+                    time.sleep(max(0.45, wait_ms / 2000.0))
+                    current = probe()
+                    found = current.get("found")
+            while not (isinstance(found, dict) and found.get("tag")) \
+                    and budget > 0:
+                clicked = self._eval_result(tab_id, _render_click_js())
+                if not clicked:
+                    break
+                interaction["clicks"] += 1
+                budget -= 1
+                time.sleep(0.45)
+                current = probe()
+                found = current.get("found")
+        except Exception as exc:
+            return {"landed": None, "context": None,
+                    "interaction": interaction, "detail_links": [],
+                    "error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            self._close_tab(tab_id)
+        landed = isinstance(found, dict) and bool(found.get("tag"))
+        return {"landed": landed,
+                "context": ({"tag": found.get("tag"),
+                             "id": found.get("id"),
+                             "snippet": found.get("snippet")}
+                            if landed else None),
+                "interaction": interaction,
+                "detail_links": current.get("detail_links") or [],
+                "final_url": current.get("url"),
+                "error": None}
+
+    def render_confirm(self, url: str, nonce: str,
+                       wait_ms: int = 750,
+                       interaction: dict[str, Any] | None = None,
+                       search_term: str | None = None,
+                       api_urls: list[str] | None = None
+                       ) -> dict[str, Any]:
+        """Confirm execution on a render route, replaying its plan.
+
+        First load goes through xss_probe (dialog/console capture).
+        Then known API reads are cache-refreshed and the page is
+        reloaded, search/filter runs with the search term (payload
+        nonce, or the benign token for the negative control), and
+        the recorded pagination clicks are replayed, checking the
+        canary stamp after each step.
+        """
+        plan = interaction or {}
+        tab_id = self._fresh_tab()
+        if not tab_id:
+            return {"executed": False, "signals": {},
+                    "screenshot": None, "evidence_sha256": None,
+                    "error": "browser_unavailable"}
+        signals: dict[str, Any] = {"dialog": False, "console": False,
+                                   "canary_window": False}
+        screenshot = None
+        evidence = None
+        executed = False
+        try:
+            # With API reads to refresh, the reload below gets the
+            # full settle wait; the first probe only needs a short
+            # chance to execute from a fresh cache.
+            first_wait = min(wait_ms, 400) if api_urls else wait_ms
+            result = self._tool.execute(
+                {"action": "xss_probe", "url": url, "nonce": nonce,
+                 "wait_ms": first_wait, "tab_id": tab_id},
+                dict(self._CTX)) or {}
+            executed = bool(result.get("executed"))
+            signals.update(result.get("signals") or {})
+            shot = result.get("screenshot") or {}
+            if shot.get("path"):
+                screenshot = str(self.workspace / shot["path"])
+            evidence = result.get("evidence_sha256")
+
+            def canary() -> bool:
+                value = self._eval_result(
+                    tab_id,
+                    "() => (document.documentElement"
+                    ".getAttribute('data-lasr-xss')"
+                    " || window.__lasr_xss || null)")
+                return value == nonce
+
+            if not executed and api_urls:
+                self._eval_result(
+                    tab_id, _render_network_js("", urls=api_urls[:3]))
+                self._tool.execute(
+                    {"action": "goto", "url": url, "tab_id": tab_id},
+                    dict(self._CTX))
+                if wait_ms:
+                    time.sleep(wait_ms / 1000.0)
+                executed = canary()
+            if not executed and plan.get("search"):
+                self._eval_result(
+                    tab_id,
+                    _render_search_js(search_term or nonce))
+                time.sleep(max(0.45, wait_ms / 2000.0))
+                executed = canary()
+            clicks = max(0, min(30, int(plan.get("clicks") or 0)))
+            for _step in range(clicks):
+                if executed:
+                    break
+                if not self._eval_result(tab_id, _render_click_js()):
+                    break
+                time.sleep(0.45)
+                executed = canary()
+            if executed:
+                signals["canary_window"] = True
+                if not screenshot:
+                    shot_result = self._tool.execute(
+                        {"action": "screenshot", "tab_id": tab_id},
+                        dict(self._CTX)) or {}
+                    if shot_result.get("path"):
+                        screenshot = str(
+                            self.workspace / shot_result["path"])
+                        evidence = shot_result.get("evidence_sha256")
+        except Exception as exc:
+            return {"executed": executed, "signals": signals,
+                    "screenshot": screenshot,
+                    "evidence_sha256": evidence,
+                    "error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            self._close_tab(tab_id)
+        return {"executed": executed, "signals": signals,
+                "screenshot": screenshot,
+                "evidence_sha256": evidence, "error": None}
 
     def __call__(self, url: str, nonce: str,
                  reset_url: str | None = None,
@@ -2042,12 +2470,16 @@ class XssScanner:
             "api_endpoints_discovered": 0, "api_content_endpoints": 0,
             "api_accounts_created": 0, "api_plants": 0,
             "api_rendered": 0, "api_confirmed": 0,
+            "api_render_routes_checked": 0,
+            "api_render_network_correlated": 0,
+            "api_render_interactions": 0,
             "bypass_enabled": bool(config.bypass),
             "bypass_attempts": 0, "bypass_confirmed": 0,
             "waf_blocked_points": 0,
             "blind_enabled": bool(config.blind),
             "blind_plants": 0, "blind_callbacks": 0,
             "blind_confirmed": 0, "blind_pending": 0,
+            "blind_poll_polls": 0,
             "postmessage_enabled": bool(config.postmessage),
             "postmessage_points": 0, "postmessage_confirmed": 0,
             "postmessage_skipped_no_listener": 0,
@@ -2068,6 +2500,7 @@ class XssScanner:
         self._bundle_message_info: dict[str, Any] = {
             "listeners": 0, "origin_check": False, "sink_hint": False}
         self.blind_plants: list[dict[str, Any]] = []
+        self._blind_poll_error: str = ""
         self._oob_listener: OobListener | None = None
         self._cookie_names_seen: set[str] = set()
         self._stats_lock = threading.Lock()
@@ -2463,7 +2896,7 @@ class XssScanner:
         result = run_ai_fallback(
             ctx, try_payload, client=self._ai_client,
             canary_js=xss_canary_js, deterministic_failed=True)
-        self._ai_calls_used += int(getattr(result, "calls", 0) or 0)
+        self._ai_calls_used += int(getattr(result, "calls_made", 0) or 0)
         self.stats["ai_calls"] = self._ai_calls_used
         finding["ai_fallback"] = result.to_dict()
 
@@ -3739,50 +4172,205 @@ class XssScanner:
         self._bump("api_plants")
         return status, parsed
 
-    def _api_render_routes(self, endpoint: ApiEndpoint) -> list[str]:
-        base = self._api_base()
-        routes: list[str] = []
-        for route in endpoint.render_routes:
-            routes.append(urljoin(base, "/#/" + route.strip("/"))
-                          if not route.startswith("http") else route)
-        words = _api_path_words(endpoint.path)
-        hints = [h for h in _API_CONTENT_HINTS if h in words]
-        scored: list[tuple[int, str]] = []
-        for route in self._spa_routes:
-            lowered = route.lower()
-            if any(bad in lowered for bad in
-                   ("admin", "login", "register", "checkout",
-                    "payment", "basket", "order")):
-                continue
-            score = 0
-            if any(hint in lowered for hint in hints):
-                score += 3
-            if "feedback" in words and lowered in ("about", "contact"):
-                score += 4
-            if any(word in lowered for word in
-                   ("about", "contact", "profile", "complain",
-                    "feedback", "review", "comment", "home")):
-                score += 1
-            if score:
-                scored.append((-score, route))
-        for _neg, route in sorted(scored)[:6]:
-            url = urljoin(base, "/#/" + route.strip("/"))
-            if url not in routes:
-                routes.append(url)
-        for seed in self.config.seeds[:1]:
-            if seed not in routes:
-                routes.append(seed)
-        return routes[:8]
+    # -- API render discovery -------------------------------------------
+    # Every discovered route is a viewer candidate: operator routes,
+    # seeds, all SPA routes, and all crawled pages, ranked by content
+    # keywords from the endpoint path and field, plus detail routes
+    # with the plant id substituted into route templates. Checking is
+    # capped (max_api_render_routes) and stops at the first DOM
+    # landing; a route whose own API response carries the marker is
+    # kept as a network-correlated candidate for the payload ladder
+    # even when the marker never becomes visible DOM text.
 
-    def _api_find_render(self, endpoint: ApiEndpoint, marker: str
-                         ) -> tuple[str, str] | None:
-        """Render check as viewer: API read-back, then SPA routes."""
+    @staticmethod
+    def _render_tokens(text: str) -> set[str]:
+        tokens: set[str] = set()
+        for token in re.split(r"[^a-z0-9]+", (text or "").lower()):
+            if not token:
+                continue
+            tokens.add(token)
+            if len(token) > 3 and token.endswith("s"):
+                tokens.add(token[:-1])
+            if len(token) > 4 and token.endswith("ies"):
+                tokens.add(token[:-3] + "y")
+        return tokens
+
+    def _api_render_score(self, url: str, endpoint: ApiEndpoint,
+                          field: str | None = None) -> int:
+        parts = urlsplit(url)
+        route_text = parts.path + " " + parts.fragment
+        tokens = self._render_tokens(route_text)
+        endpoint_tokens = self._render_tokens(endpoint.path) | \
+            self._render_tokens(field or "")
+        endpoint_tokens -= {"api", "rest", "v1", "v2", "v3", "id"}
+        # Singular and plural forms are one keyword, not two hits.
+        endpoint_tokens = {
+            token for token in endpoint_tokens
+            if not (len(token) > 3 and token.endswith("s")
+                    and token[:-1] in endpoint_tokens)}
+        score = 0
+        for token in endpoint_tokens:
+            if token in tokens:
+                score += 30
+            elif any(token in route_token or route_token in token
+                     for route_token in tokens if len(route_token) > 3):
+                score += 12
+        content_words = {
+            "comment": 14, "review": 14, "feedback": 14, "post": 12,
+            "feed": 12, "home": 10, "wall": 10, "guestbook": 12,
+            "forum": 10, "blog": 10, "article": 10, "message": 10,
+            "chat": 10, "timeline": 10, "dashboard": 8, "profile": 8,
+            "about": 8, "contact": 8, "list": 6, "detail": 6,
+            "view": 5, "item": 5, "note": 8, "ticket": 8,
+            "support": 6, "complaint": 10, "bio": 6,
+        }
+        for word, weight in content_words.items():
+            if word in tokens:
+                score += weight
+        if parts.path in ("", "/") and not parts.fragment.strip("/"):
+            score += 18  # home/feed renders stored content by default
+        penalties = {"login": 30, "register": 30, "signup": 30,
+                     "admin": 12, "basket": 20, "cart": 20,
+                     "order": 20, "checkout": 60, "payment": 60,
+                     "logout": 80, "delete": 80}
+        for word, penalty in penalties.items():
+            if word in tokens:
+                score -= penalty
+        return score
+
+    @staticmethod
+    def _substitute_plant_id(template: str,
+                             plant_id: Any) -> tuple[str, str | None]:
+        """Fill {id}/:id/[id] or a numeric segment with the plant id.
+
+        Returns (url, detail_template) where detail_template keeps a
+        {plant_id} placeholder so payload and control plants, which
+        get their own ids, can rebuild their detail URL.
+        """
+        if plant_id is None:
+            return template, None
+        pid = quote(str(plant_id), safe="")
+        patterns = (r"\{[^}]+\}", r":[A-Za-z_][A-Za-z0-9_]*",
+                    r"\[[^\]]+\]")
+        for pattern in patterns:
+            if re.search(pattern, template):
+                return (re.sub(pattern, pid, template, count=1),
+                        re.sub(pattern, "{plant_id}", template,
+                               count=1))
+        match = re.search(r"/(\d+|[0-9a-fA-F-]{36})(?=/|$|#|\?)",
+                          template)
+        if match:
+            start, end = match.span(1)
+            return (template[:start] + pid + template[end:],
+                    template[:start] + "{plant_id}" + template[end:])
+        return template, None
+
+    def _api_render_candidates(
+            self, endpoint: ApiEndpoint, field: str | None = None,
+            plant_id: Any = None) -> list[dict[str, Any]]:
+        base = self._api_base()
+        found: dict[str, dict[str, Any]] = {}
+
+        def add(url: str, source: str, bonus: int = 0,
+                detail_template: str | None = None,
+                force: bool = False) -> None:
+            if not url:
+                return
+            host = urlsplit(url).hostname
+            if not host or not self.scope.allows(host):
+                return
+            tokens = self._render_tokens(
+                urlsplit(url).path + " " + urlsplit(url).fragment)
+            if not force and tokens & {"logout", "delete", "payment",
+                                       "checkout"}:
+                return
+            score = bonus + self._api_render_score(url, endpoint, field)
+            existing = found.get(url)
+            if existing is None or score > existing["score"]:
+                found[url] = {"url": url, "source": source,
+                              "score": score,
+                              "detail_template": detail_template}
+
+        # Operator-named routes first; {id} placeholders take the
+        # plant id, bare names are SPA fragment routes.
+        for route in endpoint.render_routes:
+            if route.startswith("http"):
+                template = route
+            elif route.startswith("/"):
+                template = urljoin(base, route)
+            else:
+                template = urljoin(base, "/#/" + route.strip("/"))
+            url, detail = self._substitute_plant_id(template, plant_id)
+            add(url, "operator-route", bonus=100,
+                detail_template=detail, force=True)
+        for seed in self.config.seeds:
+            add(seed, "seed", bonus=45)
+        for route in self._spa_routes:
+            template = urljoin(base, "/#/" + route.strip("/"))
+            url, detail = self._substitute_plant_id(template, plant_id)
+            add(url, "spa-route", bonus=25, detail_template=detail)
+        for crawled in self._crawled_urls:
+            parts = urlsplit(crawled)
+            # Path only: query values from crawl are stale examples,
+            # and a query reflection is not a stored render.
+            template = urlunsplit((parts.scheme, parts.netloc,
+                                   parts.path or "/", "", ""))
+            if template.rstrip("/").endswith(
+                    ("/openapi.json", "/swagger.json")):
+                continue
+            url, detail = self._substitute_plant_id(template, plant_id)
+            add(url, "crawled-page", bonus=20, detail_template=detail)
+        # Synthesized detail routes from the collection segment:
+        # /comments/<id> and /#/comments/<id> shapes.
+        if plant_id is not None:
+            collection = re.sub(r"/\{[^}]+\}$", "", endpoint.path)
+            collection = re.sub(r"/:[A-Za-z_][A-Za-z0-9_]*$", "",
+                                collection)
+            segment = collection.rstrip("/").rsplit("/", 1)[-1]
+            if segment and segment not in ("api", "rest"):
+                pid = quote(str(plant_id), safe="")
+                for template in (
+                        urljoin(base, f"/{segment}/{{plant_id}}"),
+                        urljoin(base, f"/#/{segment}/{{plant_id}}")):
+                    # Guessed shape, so it ranks below proven list
+                    # routes and seeds but stays inside the cap.
+                    add(template.replace("{plant_id}", pid),
+                        "detail-route", bonus=15,
+                        detail_template=template)
+        ranked = sorted(found.values(),
+                        key=lambda c: (-c["score"], c["url"]))
+        return ranked[:self.config.max_api_render_routes]
+
+    def _api_render_routes(self, endpoint: ApiEndpoint) -> list[str]:
+        return [c["url"] for c in
+                self._api_render_candidates(endpoint)]
+
+    def _api_read_urls(self, endpoint: ApiEndpoint,
+                       plant_id: Any = None) -> list[str]:
         base = self._api_base()
         collection = re.sub(r"/\{[^}]+\}$", "", endpoint.path)
         collection = re.sub(r"/:[A-Za-z_][A-Za-z0-9_]*$", "", collection)
-        read_urls = [urljoin(base, collection)]
-        if collection != endpoint.path:
-            read_urls.append(endpoint.url(base))
+        urls = [urljoin(base, collection)]
+        if plant_id is not None:
+            urls.append(urljoin(
+                base, f"{collection}/{quote(str(plant_id), safe='')}"))
+        elif collection != endpoint.path:
+            urls.append(endpoint.url(base))
+        return urls
+
+    def _api_find_render(self, endpoint: ApiEndpoint, marker: str,
+                         field: str | None = None,
+                         plant_id: Any = None
+                         ) -> dict[str, Any] | None:
+        """Find where the marker renders, as viewer B.
+
+        Returns a render dict (url, via, interaction plan, detail
+        template, correlated API paths) or None when the marker is
+        not even readable back through the API. An api-readback-only
+        result proves storage, not a render sink, and the caller
+        does not plant payloads for it.
+        """
+        read_urls = self._api_read_urls(endpoint, plant_id)
         api_render: str | None = None
         for url in read_urls:
             status, _parsed, body = self._api_json(
@@ -3790,34 +4378,178 @@ class XssScanner:
             if status == 200 and marker in body:
                 api_render = url
                 break
+        candidates = self._api_render_candidates(
+            endpoint, field, plant_id)
+        known_paths = [urlsplit(u).path for u in read_urls]
         browser = self._dom_browser_or_none()
+        render_marker = getattr(browser, "render_marker", None) \
+            if browser else None
         marker_fn = getattr(browser, "marker", None) if browser else None
-        if marker_fn is not None and self.config.browser:
-            for url in self._api_render_routes(endpoint):
-                self._browser_set_identity(self.viewer, url)
+        correlated: dict[str, Any] | None = None
+        if self.config.browser and (render_marker or marker_fn):
+            queue = list(candidates)
+            seen: set[str] = set()
+            checked = 0
+            cap = self.config.max_api_render_routes
+            while queue and checked < cap:
+                candidate = queue.pop(0)
+                url = candidate["url"]
+                if url in seen:
+                    continue
+                seen.add(url)
+                checked += 1
                 self._bump("browser_navigations")
+                self._bump("api_render_routes_checked")
+                self._browser_set_identity(self.viewer, url)
                 try:
-                    probe = marker_fn(url, marker, reset_url=url,
-                                      wait_ms=self.config.dom_wait_ms,
-                                      advance_clicks=30)
-                except TypeError:
-                    try:
-                        probe = marker_fn(
-                            url, marker, reset_url=url,
-                            wait_ms=self.config.dom_wait_ms)
-                    except Exception:
-                        continue
+                    if render_marker is not None:
+                        probe = render_marker(
+                            url, marker,
+                            wait_ms=self.config.dom_wait_ms,
+                            max_interactions=self.config
+                            .max_api_render_interactions,
+                            plant_id=plant_id,
+                            known_api_paths=known_paths)
+                    else:
+                        try:
+                            probe = marker_fn(
+                                url, marker, reset_url=url,
+                                wait_ms=self.config.dom_wait_ms,
+                                advance_clicks=self.config
+                                .max_api_render_interactions)
+                        except TypeError:
+                            probe = marker_fn(
+                                url, marker, reset_url=url,
+                                wait_ms=self.config.dom_wait_ms)
                 except Exception:
                     continue
+                interaction = probe.get("interaction") or {
+                    "search": False, "clicks": 0,
+                    "network_correlated": False, "api_paths": []}
+                self._bump("api_render_interactions",
+                           int(interaction.get("clicks") or 0)
+                           + (1 if interaction.get("search") else 0))
+                if interaction.get("network_correlated"):
+                    self._bump("api_render_network_correlated")
+                    if correlated is None:
+                        correlated = {**candidate,
+                                      "interaction": interaction}
+                # Detail links carrying the plant id jump the queue,
+                # including a guessed candidate already ranked lower.
+                for link in reversed(probe.get("detail_links") or []):
+                    if link in seen:
+                        continue
+                    queue[:] = [c for c in queue if c["url"] != link]
+                    _u, detail = self._substitute_plant_id(
+                        link, plant_id)
+                    queue.insert(0, {
+                        "url": link, "source": "detail-route",
+                        "score": candidate["score"] + 40,
+                        "detail_template": detail})
                 if probe.get("landed"):
-                    return url, "spa-route"
+                    via = candidate["source"]
+                    if interaction.get("network_correlated"):
+                        via = "network-correlated"
+                    elif interaction.get("search"):
+                        via = "search-ui"
+                    elif interaction.get("clicks"):
+                        via = "pagination"
+                    return {"url": url, "via": via,
+                            "interaction": interaction,
+                            "detail_template":
+                                candidate.get("detail_template"),
+                            "score": candidate["score"],
+                            "source": candidate["source"]}
+        # Server-rendered fallback: marker in the HTML body as viewer
+        # (attribute or hydration renders the DOM check can miss).
+        # API JSON bodies do not count as a render.
+        http_checked = 0
+        for candidate in candidates:
+            if http_checked >= 12 or self.stats["budget_exhausted"]:
+                break
+            url = candidate["url"]
+            if "#" in url or urlsplit(url).path in known_paths:
+                continue
+            http_checked += 1
+            try:
+                result = self.fetcher.fetch(url, identity=self.viewer)
+            except BudgetExhausted:
+                self.stats["budget_exhausted"] = True
+                break
+            except FetchError:
+                continue
+            if marker in result.body and \
+                    "json" not in result.content_type:
+                return {"url": result.final_url, "via": "server-page",
+                        "interaction": {"search": False, "clicks": 0,
+                                        "network_correlated": False,
+                                        "api_paths": []},
+                        "detail_template":
+                            candidate.get("detail_template"),
+                        "score": candidate["score"],
+                        "source": candidate["source"]}
+        if correlated is not None:
+            # The route loads an API response carrying the marker;
+            # the payload ladder plus negative control decides
+            # execution even though marker text stayed out of the DOM.
+            return {"url": correlated["url"],
+                    "via": "network-correlated",
+                    "interaction": correlated["interaction"],
+                    "detail_template":
+                        correlated.get("detail_template"),
+                    "score": correlated["score"],
+                    "source": correlated["source"]}
         if api_render:
-            # Marker stored and readable by B, but no SPA route showed
-            # it; still return the read endpoint so the ladder and
-            # route confirms can run and the miss is reported.
-            routes = self._api_render_routes(endpoint)
-            return (routes[0] if routes else api_render), "api-readback"
+            return {"url": candidates[0]["url"] if candidates
+                    else api_render,
+                    "via": "api-readback",
+                    "interaction": {"search": False, "clicks": 0,
+                                    "network_correlated": False,
+                                    "api_paths": []},
+                    "detail_template": None, "score": 0,
+                    "source": "api-readback"}
         return None
+
+    def _api_confirm_render(self, render: dict[str, Any],
+                            endpoint: ApiEndpoint, nonce: str,
+                            plant_id: Any = None,
+                            search_term: str | None = None
+                            ) -> dict[str, Any]:
+        """Confirm one plant on its render route as viewer B.
+
+        Detail URLs are rebuilt with this plant's own id, the
+        recorded search/pagination plan is replayed, and known API
+        reads are cache-refreshed so a stale HTTP cache entry cannot
+        hide the payload plant.
+        """
+        url = render["url"]
+        template = render.get("detail_template")
+        if template and plant_id is not None:
+            url = template.replace(
+                "{plant_id}", quote(str(plant_id), safe=""))
+        self._browser_set_identity(self.viewer, url)
+        browser = self._dom_browser_or_none()
+        render_confirm = getattr(browser, "render_confirm", None) \
+            if browser else None
+        interaction = dict(render.get("interaction") or {})
+        if interaction.get("clicks"):
+            # The payload plant sits after the marker plant in an
+            # append-ordered list or carousel, so replay may need a
+            # few clicks past the marker position. Still capped.
+            interaction["clicks"] = min(
+                self.config.max_api_render_interactions,
+                int(interaction["clicks"]) + 3)
+        if render_confirm is not None and self.config.browser:
+            self._bump("browser_confirms")
+            self._bump("browser_navigations")
+            return render_confirm(
+                url, nonce, wait_ms=self.config.dom_wait_ms,
+                interaction=interaction,
+                search_term=search_term or nonce,
+                api_urls=self._api_read_urls(endpoint, plant_id))
+        return self._confirm_render(
+            url, nonce,
+            advance_clicks=int(interaction.get("clicks") or 0))
 
     def _cleanup_api_plants(self, endpoint: ApiEndpoint, field: str,
                             marker: str) -> str:
@@ -3861,11 +4593,15 @@ class XssScanner:
         if status not in (200, 201, 202):
             self._cleanup_api_plants(endpoint, field, marker)
             return None
-        found = self._api_find_render(endpoint, marker)
-        if found is None:
+        marker_plant_id = self.plants[-1].get("plant_id") \
+            if self.plants else None
+        render = self._api_find_render(
+            endpoint, marker, field=field, plant_id=marker_plant_id)
+        if render is None:
             self._cleanup_api_plants(endpoint, field, marker)
             return None
-        render_url, render_via = found
+        render_url = render["url"]
+        render_via = render["via"]
         self._bump("stored_rendered")
         self._bump("api_rendered")
         for plant in self.plants:
@@ -3877,6 +4613,9 @@ class XssScanner:
             "url": endpoint.url(self._api_base()),
             "method": endpoint.method, "source": endpoint.source,
             "render_url": render_url, "render_via": render_via,
+            "render_source": render.get("source"),
+            "render_score": render.get("score"),
+            "render_interaction": render.get("interaction"),
             "parameter": field, "location": "stored-api",
             "contexts": ["dom"], "chars": {}, "occurrences": 1,
             "status": "reflected", "payload": None,
@@ -3887,13 +4626,15 @@ class XssScanner:
             "marker": marker,
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
-        # Ladder only when the marker actually rendered in B's SPA
-        # DOM (or operator config named render routes). Raw JSON
-        # read-back alone is storage proof, not a render sink, and
-        # planting payloads there only pollutes the target.
+        # Ladder only when a render candidate is proven: marker in
+        # B's DOM (direct, search, pagination, detail, server page),
+        # a route whose API response carries the marker, or an
+        # operator-named route. Raw JSON read-back alone is storage
+        # proof, not a render sink, and planting payloads there only
+        # pollutes the target.
         finding["tier1_attempts"] = 0
         finding["bypass_attempts"] = 0
-        if self.config.browser and (render_via == "spa-route"
+        if self.config.browser and (render_via != "api-readback"
                                     or endpoint.render_routes):
             nonce = "lasr" + secrets.token_hex(6)
             entries = [{"name": e["name"], "payload": e["payload"],
@@ -3917,12 +4658,15 @@ class XssScanner:
                     break
                 self.plants[-1]["token"] = entry["nonce"]
                 self.plants[-1]["nonce"] = entry["nonce"]
+                payload_plant_id = self.plants[-1].get("plant_id")
                 self.plants[-1]["render_url"] = render_url
                 if entry["tier"] == 2:
                     self.plants[-1]["bypass_technique"] = \
                         entry["technique"]
-                verdict = self._confirm_render(
-                    render_url, entry["nonce"], advance_clicks=30)
+                verdict = self._api_confirm_render(
+                    render, endpoint, entry["nonce"],
+                    plant_id=payload_plant_id,
+                    search_term=entry["nonce"])
                 if verdict.get("executed"):
                     executed_entry = (entry, verdict)
                     break
@@ -3951,12 +4695,18 @@ class XssScanner:
                 benign = "lasrbenign" + secrets.token_hex(4)
                 self._api_plant(endpoint, field, benign,
                                 "negative-control")
+                control_plant_id = None
                 if self.plants and self.plants[-1]["kind"] == \
                         "negative-control":
                     self.plants[-1]["render_url"] = render_url
+                    control_plant_id = self.plants[-1].get("plant_id")
                 control_nonce = "lasr" + secrets.token_hex(6)
-                control = self._confirm_render(
-                    render_url, control_nonce, advance_clicks=30)
+                # Same route, same interaction plan, benign plant:
+                # search looks for the benign token so the control
+                # entry is the one rendered.
+                control = self._api_confirm_render(
+                    render, endpoint, control_nonce,
+                    plant_id=control_plant_id, search_term=benign)
                 finding.update({
                     "payload": entry["payload"],
                     "payload_name": entry["name"], "context": "dom",
@@ -4121,23 +4871,53 @@ class XssScanner:
                                          "benign-control")
             except (BudgetExhausted, FetchError):
                 pass
-        # Correlation window.
-        deadline = time.monotonic() + config.blind_wait
-        while time.monotonic() < deadline:
-            if self._oob_listener is not None and all(
-                    self._oob_listener.matched(p["nonce"])
-                    for p in self.blind_plants
-                    if p["kind"] != "control"):
-                break
-            time.sleep(0.25)
+        # Correlation window. Local listener matches in memory;
+        # external --oob-url polls the operator JSON callback log
+        # (xss_oob) for the same window. Poll failures leave plants
+        # pending with the error recorded, never a false confirm.
+        polled: dict[str, dict[str, Any]] = {}
+        if self._oob_listener is None and config.oob_url:
+            poll_client = OobPollClient(OobPollConfig.from_env(
+                oob_url=config.oob_url,
+                poll_url=config.oob_poll_url,
+                interval=config.oob_poll_interval,
+                timeout=config.timeout))
+            poll_result = poll_client.poll(
+                [p["nonce"] for p in self.blind_plants],
+                wait_seconds=config.blind_wait)
+            polled = poll_result.matched
+            self.stats["blind_poll_polls"] = poll_result.polls
+            self._blind_poll_error = poll_result.error
+            for nonce, callback in polled.items():
+                try:
+                    path = self._blind_state_path()
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(
+                            {"kind": "callback", **callback}) + "\n")
+                except OSError:
+                    pass
+        else:
+            deadline = time.monotonic() + config.blind_wait
+            while time.monotonic() < deadline:
+                if self._oob_listener is not None and all(
+                        self._oob_listener.matched(p["nonce"])
+                        for p in self.blind_plants
+                        if p["kind"] != "control"):
+                    break
+                time.sleep(0.25)
         findings: list[dict[str, Any]] = []
         control_callback = None
         if self._oob_listener is not None:
             control_callback = self._oob_listener.matched(control_nonce)
+        else:
+            control_callback = polled.get(control_nonce)
         for plant in self.blind_plants:
             callback = None
             if self._oob_listener is not None:
                 callback = self._oob_listener.matched(plant["nonce"])
+            else:
+                callback = polled.get(plant["nonce"])
             plant["callback"] = callback
             if plant["kind"] == "control":
                 plant["status"] = "control-callback" if callback \
@@ -4478,6 +5258,14 @@ class XssScanner:
         return findings
 
 
+    def _emit(self, event: dict[str, Any]) -> None:
+        cb = getattr(self.config, "progress_callback", None)
+        if cb is not None:
+            try:
+                cb(event)
+            except Exception:
+                pass
+
     def run_graphql_lane(self) -> list[dict[str, Any]]:
         render_urls = list(dict.fromkeys(
             list(self.config.seeds) + self._crawled_urls[:20]))
@@ -4517,6 +5305,53 @@ class XssScanner:
                 self.stats[key] = value
         if lane.stats.get("budget_exhausted"):
             self.stats["budget_exhausted"] = True
+        # Subscription + upload-mutation extension lane, same opt-in.
+        for endpoint in (lane.discovery.get("graphql_endpoints") or [])[:2]:
+            url = endpoint.get("url") if isinstance(endpoint, dict) else ""
+            if not url:
+                continue
+            ext = GraphQLExtLane(
+                GraphQLExtConfig(
+                    endpoint=url, render_urls=tuple(render_urls),
+                    assisted_subscriptions=tuple(
+                        self._api_config_data.get(
+                            "graphql_subscriptions") or ()),
+                    assisted_uploads=tuple(
+                        self._api_config_data.get(
+                            "graphql_uploads") or ()),
+                    extra_variables=self._api_config_data.get(
+                        "graphql_extra_variables") or {},
+                    max_plants=self.config.max_stored_plants,
+                    planter=self.planter, viewer=self.viewer),
+                post_json=lambda u, payload, identity:
+                    self.fetcher.request_json(
+                        "POST", u, payload, identity=identity),
+                post_multipart=lambda u, body, ctype, identity:
+                    self.fetcher.post_multipart(
+                        u, body, ctype, identity=identity),
+                fetch_page=lambda u, identity:
+                    self.fetcher.fetch(u, identity=identity),
+                confirm=lambda u, nonce: self._confirm_render(u, nonce),
+                register_plant=self.plants.append,
+                can_plant=lambda: self._stored_plant_count()
+                    < self.config.max_stored_plants)
+            # Re-introspect for schema-driven subscription/upload specs.
+            schema_payload = None
+            try:
+                from .xss_graphql import _INTROSPECTION_QUERY
+                resp = self.fetcher.request_json(
+                    "POST", url,
+                    {"query": _INTROSPECTION_QUERY,
+                     "operationName": "IntrospectionQuery"},
+                    identity=self.planter)
+                schema_payload = resp.parsed
+            except Exception:
+                schema_payload = None
+            findings.extend(ext.run(schema_payload))
+            for key, value in ext.stats.items():
+                if isinstance(value, (int, float)) and not isinstance(
+                        value, bool):
+                    self.stats[key] = self.stats.get(key, 0) + value
         return findings
 
     def run_upload_lane(self) -> list[dict[str, Any]]:
@@ -4559,7 +5394,10 @@ class XssScanner:
     def run(self) -> dict[str, Any]:
         started = datetime.now(timezone.utc)
         try:
+            self._emit({'kind':'lane','lane':'crawl','state':'running'})
             crawled = self.crawl()
+            self._emit({'kind':'lane','lane':'crawl','state':'done'})
+            self._emit({'kind':'lane','lane':'reflected','state':'running'})
             dom_points = self.discover_spa()
             self.stats["injection_points"] = len(self._points)
             findings: list[dict[str, Any]] = []
@@ -4584,6 +5422,8 @@ class XssScanner:
             # so parallel probes get the full tab cap.
             if dom_points and self._own_confirmer is not None:
                 self._own_confirmer.close_tabs()
+            self._emit({'kind':'lane','lane':'reflected','state':'done'})
+            self._emit({'kind':'lane','lane':'dom','state':'running'})
             dom_started = time.monotonic()
             if self.config.dom_tabs > 1 and len(dom_points) > 1:
                 with ThreadPoolExecutor(
@@ -4629,6 +5469,7 @@ class XssScanner:
                 findings.append(finding)
             # Phase 4 API/JSON stored lane, sequential for the same
             # identity-switching reason. Opt-in only.
+            self._emit({'kind':'lane','lane':'api','state':'running' if self.config.api_stored else 'skipped'})
             if self.config.api_stored:
                 for finding in self.run_api_lane():
                     key = (finding["url"], finding["parameter"],
@@ -4638,6 +5479,7 @@ class XssScanner:
                         continue
                     seen_findings.add(key)  # type: ignore[arg-type]
                     findings.append(finding)
+            self._emit({'kind':'lane','lane':'graphql','state':'running' if self.config.graphql_stored else 'skipped'})
             if self.config.graphql_stored:
                 for finding in self.run_graphql_lane():
                     key = (finding["url"], finding["parameter"],
@@ -4647,6 +5489,7 @@ class XssScanner:
                         continue
                     seen_findings.add(key)  # type: ignore[arg-type]
                     findings.append(finding)
+            self._emit({'kind':'lane','lane':'upload','state':'running' if self.config.upload else 'skipped'})
             if self.config.upload:
                 for finding in self.run_upload_lane():
                     key = (finding["url"], finding["parameter"],
@@ -4762,11 +5605,17 @@ class XssScanner:
                 "api_stored": self.config.api_stored,
                 "register": self.config.register,
                 "api_config_assisted": bool(self._api_config_data),
+                "max_api_render_routes":
+                    self.config.max_api_render_routes,
+                "max_api_render_interactions":
+                    self.config.max_api_render_interactions,
                 "bypass": self.config.bypass,
                 "max_bypass_attempts": self.config.max_bypass_attempts,
                 "blind": self.config.blind,
                 "oob_url": self.config.oob_url,
                 "oob_listen": self.config.oob_listen,
+                "oob_poll_url": self.config.oob_poll_url,
+                "oob_poll_interval": self.config.oob_poll_interval,
                 "blind_wait": self.config.blind_wait,
                 "max_blind_plants": self.config.max_blind_plants,
                 "postmessage": self.config.postmessage,
@@ -4786,6 +5635,7 @@ class XssScanner:
             },
             "graphql_discovery": self._graphql_discovery,
             "blind_plants": self.blind_plants,
+            "blind_poll_error": self._blind_poll_error,
             "blind_note": "pending plants carry nonce and oob_path; "
                           "correlate late callbacks with "
                           "--blind-check <out>/blind-state.jsonl. "
@@ -5048,13 +5898,28 @@ def write_reports(report: dict[str, Any], out_dir: Path) -> tuple[Path, Path]:
 
 def add_xss_scan_parser(sub: argparse._SubParsersAction) -> None:
     scan = sub.add_parser(
-        "xss-scan",
+        "xss-scan", aliases=["xss"],
+        epilog="Examples:\n"
+               "  lasr xss https://target.example/\n"
+               "  lasr xss https://target.example/ --preset deep\n"
+               "  lasr xss-scan --url https://target.example/ --preset bounty\n"
+               "Presets: quick=reflected+DOM, deep=+stored/api/graphql/"
+               "upload/headers (plants content), bounty=deep with "
+               "conservative rate. Register/blind always explicit.",
         help="deterministic XSS scanner: crawl, reflect, confirm in browser",
         description="Crawl seed URL(s) within a host allowlist, discover "
                     "injection points, classify reflection contexts, try "
                     "context payloads with a canary nonce, and confirm "
                     "execution in Camoufox via xss_probe. POST forms "
                     "included; stored lane is opt-in (--stored).")
+    scan.add_argument("target", nargs="?", default="",
+                      help="seed URL (positional, same as --url)")
+    scan.add_argument("--tui", action="store_true",
+                      help="curses TUI (plain fallback when not a tty)")
+    scan.add_argument("--preset", choices=["quick", "deep", "bounty"],
+                      default="",
+                      help="friendly preset; expanded choices are "
+                           "printed before the run")
     scan.add_argument("--url", action="append", default=[],
                       help="seed URL (repeatable)")
     scan.add_argument("--urls-file",
@@ -5128,6 +5993,15 @@ def add_xss_scan_parser(sub: argparse._SubParsersAction) -> None:
                            "Assisted mode, labelled in the report")
     scan.add_argument("--max-api-endpoints", type=int, default=12,
                       help="max API content endpoints tested")
+    scan.add_argument("--max-api-render-routes", type=int, default=24,
+                      help="max discovered routes checked as viewer "
+                           "for one API field's stored render, ranked "
+                           "by content keywords")
+    scan.add_argument("--max-api-render-interactions", type=int,
+                      default=12,
+                      help="max search/filter plus pagination/"
+                           "load-more steps per render route, "
+                           "replayed for confirmation")
     scan.add_argument("--identity-a", default="",
                       help="planter identity: cookie string, header "
                            "line, or path to a header file (values "
@@ -5154,6 +6028,13 @@ def add_xss_scan_parser(sub: argparse._SubParsersAction) -> None:
     scan.add_argument("--oob-url", default="",
                       help="operator callback base URL for blind "
                            "payloads (e.g. https://oob.example.com)")
+    scan.add_argument("--oob-poll-url", default="",
+                      help="JSON callback-log URL polled to confirm "
+                           "external --oob-url blind plants "
+                           "(default <oob-url>/__lasr/callbacks; "
+                           "auth via LASR_OOB_POLL_TOKEN env)")
+    scan.add_argument("--oob-poll-interval", type=float, default=2.0,
+                      help="seconds between OOB callback-log polls")
     scan.add_argument("--oob-listen", type=int, default=0,
                       help="run a local OOB callback listener on "
                            "127.0.0.1:<port> (lab/self-hosted)")
@@ -5200,13 +6081,16 @@ def add_xss_scan_parser(sub: argparse._SubParsersAction) -> None:
                       help="max LLM calls per scan for AI fallback")
     scan.add_argument("--ai-max-attempts", type=int, default=12,
                       help="max AI payload attempts per point")
+    add_katana_arguments(scan)
+    add_alert_arguments(scan)
     scan.add_argument("--max-bypass-attempts", type=int, default=24,
                       help="max tier-2 bypass attempts per point "
                            "(stored/API plants also count against "
                            "--max-stored-plants)")
 
 
-def cmd_blind_check(path: str) -> int:
+def cmd_blind_check(path: str, poll_url: str = "",
+                    oob_url: str = "") -> int:
     plants: dict[str, dict[str, Any]] = {}
     callbacks: dict[str, dict[str, Any]] = {}
     for line in Path(path).read_text(encoding="utf-8").splitlines():
@@ -5217,6 +6101,15 @@ def cmd_blind_check(path: str) -> int:
             plants[record["nonce"]] = record
         elif record.get("kind") == "callback":
             callbacks.setdefault(record["nonce"], record)
+    if poll_url or oob_url:
+        client = OobPollClient(OobPollConfig.from_env(
+            oob_url=oob_url, poll_url=poll_url))
+        result = client.poll(list(plants), wait_seconds=0)
+        for nonce, callback in result.matched.items():
+            callbacks.setdefault(nonce, callback)
+        if result.error:
+            print(f"blind-check poll error: {result.error}",
+                  file=sys.stderr)
     matched = 0
     for nonce, plant in plants.items():
         callback = callbacks.get(nonce)
@@ -5236,8 +6129,15 @@ def cmd_blind_check(path: str) -> int:
 
 def cmd_xss_scan(args: argparse.Namespace) -> int:
     if getattr(args, "blind_check", ""):
-        return cmd_blind_check(args.blind_check)
+        return cmd_blind_check(
+            args.blind_check,
+            poll_url=getattr(args, "oob_poll_url", ""),
+            oob_url=getattr(args, "oob_url", ""))
+    for line in expand_preset(args):
+        print(line)
     seeds = list(args.url)
+    if getattr(args, "target", ""):
+        seeds.insert(0, args.target)
     if args.urls_file:
         seeds.extend(line.strip() for line in
                      Path(args.urls_file).read_text(
@@ -5246,6 +6146,15 @@ def cmd_xss_scan(args: argparse.Namespace) -> int:
     if not seeds:
         print("lasr xss-scan: pass --url or --urls-file", file=sys.stderr)
         return 2
+    if getattr(args, "katana", False):
+        try:
+            feed = run_katana(seeds, list(args.scope),
+                              katana_config_from_args(args))
+        except KatanaNotFoundError as exc:
+            print(f"lasr xss-scan: {exc}", file=sys.stderr)
+            return 2
+        seeds = feed.seeds
+        print(f"katana urls={len(feed.urls)} seeds={len(seeds)}")
     try:
         identify = parse_identify_header(args.identify)
         config = XssScanConfig(
@@ -5266,11 +6175,17 @@ def cmd_xss_scan(args: argparse.Namespace) -> int:
             api_stored=args.api_stored, register=args.register,
             api_config=args.api_config,
             max_api_endpoints=max(0, args.max_api_endpoints),
+            max_api_render_routes=args.max_api_render_routes,
+            max_api_render_interactions=(
+                args.max_api_render_interactions),
             identity_a=args.identity_a, identity_b=args.identity_b,
             bypass=not args.no_bypass,
             max_bypass_attempts=args.max_bypass_attempts,
             blind=args.blind, oob_url=args.oob_url,
-            oob_listen=args.oob_listen, blind_wait=args.blind_wait,
+            oob_listen=args.oob_listen,
+            oob_poll_url=args.oob_poll_url,
+            oob_poll_interval=args.oob_poll_interval,
+            blind_wait=args.blind_wait,
             max_blind_plants=args.max_blind_plants,
             postmessage=not args.no_postmessage,
             max_postmessage_points=args.max_postmessage_points,
@@ -5288,11 +6203,26 @@ def cmd_xss_scan(args: argparse.Namespace) -> int:
             identify=identify, timeout=args.timeout,
             max_payloads_per_point=max(1, args.max_payloads))
         config.scope()  # validate early with a clean error
+        tui_state = None
+        if getattr(args, "tui", False):
+            tui_state = TuiState(
+                target=seeds[0], preset=getattr(args, "preset", ""),
+                scope=",".join(args.scope) or "seed hosts",
+                rate=args.rate)
+            config.progress_callback = tui_state.apply
     except ValueError as exc:
         print(f"lasr xss-scan: {exc}", file=sys.stderr)
         return 2
-    report = XssScanner(config).run()
+    if tui_state is not None:
+        report = run_tui(tui_state, lambda: XssScanner(config).run())
+    else:
+        report = XssScanner(config).run()
     json_path, md_path = write_reports(report, config.out_dir)
+    alert_cfg = alert_config_from_args(args)
+    if alert_cfg.telegram or alert_cfg.webhook:
+        for result in send_confirmed_alerts(report, alert_cfg):
+            print(f"alert {result.get('channel')} "
+                  f"{result.get('status')}")
     stats = report["stats"]
     discovery = report.get("discovery") or {}
     if discovery.get("routes_total"):
@@ -5351,8 +6281,7 @@ def cmd_xss_scan(args: argparse.Namespace) -> int:
               f"{finding.get('probe_url') or finding['url']}")
         if finding.get("screenshot"):
             print(f"  screenshot: {finding['screenshot']}")
-    print(f"report: {json_path}")
-    print(f"report: {md_path}")
+    print(summary_card(report, json_path, md_path))
     return 0
 
 

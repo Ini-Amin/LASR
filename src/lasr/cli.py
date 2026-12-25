@@ -34,6 +34,7 @@ from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
                      search_trace)
 from .store import EventStore
 from .team import TeamEngine
+from .xss_gui import add_xss_gui_parser, cmd_xss_gui
 from .xss_scan import (add_xss_eval_parser, add_xss_scan_parser,
                        cmd_xss_eval, cmd_xss_scan)
 from .vault_cli import (add_imap_parser, add_vault_parser,
@@ -1522,12 +1523,15 @@ def main() -> None:
     add_imap_parser(sub)
     add_xss_scan_parser(sub)
     add_xss_eval_parser(sub)
+    add_xss_gui_parser(sub)
 
     args = parser.parse_args()
-    if args.command == "xss-scan":
+    if args.command in ("xss-scan", "xss"):
         raise SystemExit(cmd_xss_scan(args))
     elif args.command == "xss-eval":
         raise SystemExit(cmd_xss_eval(args))
+    elif args.command == "xss-gui":
+        raise SystemExit(cmd_xss_gui(args))
     elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":

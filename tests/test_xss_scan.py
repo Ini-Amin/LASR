@@ -1099,6 +1099,352 @@ def test_api_lane_off_by_default(api_lab, tmp_path):
 
 
 # --------------------------------------------------------------------------
+# API stored render discovery: all routes, scoring, detail, interaction
+# --------------------------------------------------------------------------
+
+def _render_scanner(tmp_path, **overrides):
+    config = XssScanConfig(
+        seeds=["http://h.test/"], scope_hosts=["h.test"],
+        out_dir=tmp_path, browser=True, dom_lane=False,
+        api_stored=True, post_forms=False, stored=False,
+        rate=0, **overrides)
+    return XssScanner(config)
+
+
+def test_api_render_candidates_all_routes_scored_and_capped(tmp_path):
+    from lasr.xss_scan import ApiEndpoint
+
+    scanner = _render_scanner(tmp_path, max_api_render_routes=24)
+    scanner._spa_routes = [
+        "login", "about", "comments", "comments/:id", "settings",
+        "logout", "checkout", "unrelated-thing"]
+    scanner._crawled_urls = [
+        "http://h.test/", "http://h.test/guestbook",
+        "http://h.test/item/5", "http://h.test/reflect?q=hello",
+        "http://h.test/logout", "http://other.test/comments"]
+    endpoint = ApiEndpoint(
+        method="POST", path="/api/comments", source="openapi",
+        fields=["comment"], render_routes=["feedback/{id}"])
+    candidates = scanner._api_render_candidates(
+        endpoint, field="comment", plant_id=42)
+    urls = [c["url"] for c in candidates]
+    # Operator detail route with plant id substituted ranks first.
+    assert urls[0] == "http://h.test/#/feedback/42"
+    assert candidates[0]["detail_template"] == \
+        "http://h.test/#/feedback/{plant_id}"
+    # Content routes outrank login and unrelated routes, but every
+    # discovered route is still a candidate inside the cap.
+    assert urls.index("http://h.test/#/comments") < \
+        urls.index("http://h.test/#/login")
+    assert "http://h.test/#/unrelated-thing" in urls
+    assert "http://h.test/guestbook" in urls
+    # Detail templates from SPA and crawled shapes take the plant id.
+    assert "http://h.test/#/comments/42" in urls
+    assert "http://h.test/item/42" in urls
+    detail = [c for c in candidates
+              if c["url"] == "http://h.test/#/comments/42"][0]
+    assert detail["detail_template"] == \
+        "http://h.test/#/comments/{plant_id}"
+    # Guessed detail shapes are present but below proven list routes.
+    assert "http://h.test/comments/42" in urls
+    assert urls.index("http://h.test/#/comments") < \
+        urls.index("http://h.test/comments/42")
+    # Transactional and out-of-scope routes are never candidates.
+    assert not any("logout" in u or "checkout" in u for u in urls)
+    assert not any("other.test" in u for u in urls)
+    # Cap is honored and config clamps it.
+    scanner.config.max_api_render_routes = 3
+    assert len(scanner._api_render_candidates(
+        endpoint, field="comment", plant_id=42)) == 3
+    clamped = XssScanConfig(seeds=["http://h.test/"],
+                            max_api_render_routes=999,
+                            max_api_render_interactions=999)
+    assert clamped.max_api_render_routes == 64
+    assert clamped.max_api_render_interactions == 30
+
+
+class _FakeApiFetcher:
+    """In-memory API: plant, read back, delete, no render in HTML."""
+
+    def __init__(self):
+        self.items = []
+        self.next_id = 1
+        self.requests = 0
+        self.identities = None
+
+    def request_json(self, method, url, payload=None, identity=None):
+        import json as _json
+
+        from lasr.xss_scan import FetchResult
+        self.requests += 1
+        path = urlsplit(url).path
+        if method == "POST":
+            item = {"id": self.next_id, **(payload or {})}
+            self.next_id += 1
+            self.items.append(item)
+            return FetchResult(url, 201, _json.dumps(item),
+                               "application/json", url)
+        if method == "DELETE":
+            item_id = int(path.rsplit("/", 1)[1])
+            self.items = [i for i in self.items
+                          if i["id"] != item_id]
+            return FetchResult(url, 200, "{}", "application/json", url)
+        return FetchResult(url, 200, _json.dumps(self.items),
+                           "application/json", url)
+
+    def fetch(self, url, identity=None, **kwargs):
+        from lasr.xss_scan import FetchResult
+        self.requests += 1
+        return FetchResult(url, 200, "<html><body>plain</body></html>",
+                           "text/html", url)
+
+
+def test_api_find_render_detail_link_jumps_queue(tmp_path):
+    from lasr.xss_scan import ApiEndpoint
+
+    scanner = _render_scanner(tmp_path)
+    scanner.fetcher = _FakeApiFetcher()
+    scanner.fetcher.items = [{"id": 7, "comment": "lasrapimarker"}]
+    scanner._spa_routes = ["about", "comments"]
+    checked = []
+
+    class FakeBrowser:
+        def render_marker(self, url, marker, wait_ms=900,
+                          max_interactions=12, plant_id=None,
+                          known_api_paths=None):
+            checked.append(url)
+            if url.endswith("/#/comments"):
+                return {"landed": False, "context": None,
+                        "interaction": {
+                            "search": False, "clicks": 0,
+                            "network_correlated": True,
+                            "api_paths": ["/api/comments"]},
+                        "detail_links": ["http://h.test/comments/7"],
+                        "error": None}
+            if url == "http://h.test/comments/7":
+                return {"landed": True,
+                        "context": {"tag": "div"},
+                        "interaction": {
+                            "search": True, "clicks": 2,
+                            "network_correlated": False,
+                            "api_paths": []},
+                        "detail_links": [], "error": None}
+            return {"landed": False, "context": None,
+                    "interaction": {"search": False, "clicks": 0,
+                                    "network_correlated": False,
+                                    "api_paths": []},
+                    "detail_links": [], "error": None}
+
+    scanner._dom_browser = FakeBrowser()
+    endpoint = ApiEndpoint(method="POST", path="/api/comments",
+                           source="openapi", fields=["comment"])
+    render = scanner._api_find_render(
+        endpoint, "lasrapimarker", field="comment", plant_id=7)
+    assert render["url"] == "http://h.test/comments/7"
+    assert render["via"] == "search-ui"
+    assert render["detail_template"] == \
+        "http://h.test/comments/{plant_id}"
+    assert render["interaction"]["clicks"] == 2
+    # The detail link was checked right after the correlated list
+    # route, ahead of the remaining ranked candidates.
+    assert checked.index("http://h.test/comments/7") == \
+        checked.index("http://h.test/#/comments") + 1
+    assert scanner.stats["api_render_network_correlated"] == 1
+    assert scanner.stats["api_render_interactions"] == 3
+
+
+def test_api_point_replays_search_and_detail_per_plant(tmp_path):
+    from lasr.xss_scan import ApiEndpoint
+
+    scanner = _render_scanner(
+        tmp_path, identity_a="planter=1", identity_b="viewer=2",
+        max_payloads_per_point=2, bypass=False,
+        max_stored_plants=10)
+    fetcher = _FakeApiFetcher()
+    scanner.fetcher = fetcher
+    identities_seen = []
+    confirm_calls = []
+
+    class FakeBrowser:
+        def set_identity(self, cookies, origin_url=None,
+                         local_storage=None):
+            identities_seen.append(
+                sorted(c["name"] for c in cookies))
+            return {}
+
+        def render_marker(self, url, marker, wait_ms=900,
+                          max_interactions=12, plant_id=None,
+                          known_api_paths=None):
+            return {"landed": True, "context": {"tag": "div"},
+                    "interaction": {
+                        "search": True, "clicks": 2,
+                        "network_correlated": True,
+                        "api_paths": ["/api/comments"]},
+                    "detail_links": [], "error": None}
+
+        def render_confirm(self, url, nonce, wait_ms=750,
+                           interaction=None, search_term=None,
+                           api_urls=None):
+            confirm_calls.append({
+                "url": url, "nonce": nonce,
+                "interaction": interaction,
+                "search_term": search_term, "api_urls": api_urls})
+            executed = search_term == nonce and any(
+                nonce in str(item.get("comment", ""))
+                for item in fetcher.items)
+            return {"executed": executed,
+                    "signals": {"canary_window": executed},
+                    "screenshot": None, "evidence_sha256": None,
+                    "error": None}
+
+    browser = FakeBrowser()
+    scanner._confirmer = browser
+    scanner._dom_browser = browser
+    endpoint = ApiEndpoint(
+        method="POST", path="/api/comments", source="openapi",
+        fields=["comment"], render_routes=["comments/{id}"])
+    finding = scanner.test_api_point(endpoint, "comment")
+    assert finding["status"] == "confirmed"
+    assert finding["render_via"] == "network-correlated"
+    assert finding["planter_identity"] == "A"
+    assert finding["viewer_identity"] == "B"
+    assert finding["negative_control"]["executed"] is False
+    assert finding["cleanup_status"] == "cleaned"
+    assert fetcher.items == []
+    # Payload and control each view their own detail URL, search for
+    # their own token, and replay the recorded plan as viewer B.
+    payload_call, control_call = confirm_calls
+    assert payload_call["url"] != control_call["url"]
+    assert payload_call["search_term"] == payload_call["nonce"]
+    assert control_call["search_term"].startswith("lasrbenign")
+    # Recorded 2 clicks plus margin for the payload plant sitting
+    # after the marker plant in an append-ordered list.
+    assert payload_call["interaction"]["clicks"] == 5
+    assert payload_call["api_urls"][0].endswith("/api/comments")
+    assert ["viewer"] in identities_seen
+
+
+def test_render_js_helpers_are_scoped_and_safe():
+    from lasr.xss_scan import (_render_click_js, _render_marker_js,
+                               _render_network_js, _render_search_js)
+
+    click = _render_click_js()
+    assert "load more" in click and "next" in click
+    assert "delete" in click and "logout" in click
+    assert "payment" in click and "javascript:" in click
+    search = _render_search_js("lasrmarker")
+    assert "searchbox" in search and "lasrmarker" in search
+    assert "pass" in search  # credential fields excluded by hint
+    assert "method === 'get'" in search  # POST forms not submitted
+    network = _render_network_js("lasrmarker", ["/api/comments"])
+    assert "performance.getEntriesByType('resource')" in network
+    assert "cache: 'reload'" in network
+    assert "u.origin !== location.origin" in network
+    assert "contains_marker" in network
+    marker = _render_marker_js("lasrmarker", 42)
+    assert "detail_links" in marker and "innerText" in marker
+
+
+def test_browser_render_marker_search_then_pagination(tmp_path):
+    from lasr.xss_scan import BrowserConfirmer
+
+    confirmer = object.__new__(BrowserConfirmer)
+    confirmer.workspace = tmp_path
+    confirmer._fresh_tab = lambda url=None: "tab-1"
+    confirmer._close_tab = lambda tab_id: None
+    state = {"probes": 0, "clicks": 0}
+
+    class StubTool:
+        def execute(self, args, ctx):
+            js = args.get("js") or ""
+            if "detail_links" in js:
+                state["probes"] += 1
+                found = ({"tag": "div", "id": None, "snippet": "m"}
+                         if state["clicks"] >= 2 else None)
+                return {"result": {"found": found,
+                                   "detail_links": [],
+                                   "url": "http://h.test/#/comments"}}
+            if "performance.getEntriesByType" in js:
+                return {"result": [{
+                    "url": "http://h.test/api/comments",
+                    "path": "/api/comments", "status": 200,
+                    "contains_marker": False, "known": True}]}
+            if "searchbox" in js:
+                return {"result": {"searched": True,
+                                   "submitted": True, "name": "q"}}
+            if "load more" in js:
+                state["clicks"] += 1
+                return {"result": {"clicked": "label",
+                                   "label": "Load more"}}
+            return {"result": None}
+
+    confirmer._tool = StubTool()
+    result = confirmer.render_marker(
+        "http://h.test/#/comments", "lasrmarker", wait_ms=0,
+        max_interactions=5, plant_id=7,
+        known_api_paths=["/api/comments"])
+    assert result["landed"] is True
+    assert result["interaction"] == {
+        "search": True, "clicks": 2,
+        "network_correlated": False, "api_paths": []}
+
+
+def test_browser_render_confirm_replays_plan(tmp_path):
+    from lasr.xss_scan import BrowserConfirmer
+
+    confirmer = object.__new__(BrowserConfirmer)
+    confirmer.workspace = tmp_path
+    confirmer._fresh_tab = lambda url=None: "tab-1"
+    confirmer._close_tab = lambda tab_id: None
+    steps = []
+    state = {"canary_checks": 0}
+
+    class StubTool:
+        def execute(self, args, ctx):
+            action = args.get("action")
+            if action == "xss_probe":
+                steps.append("probe")
+                return {"executed": False, "signals": {},
+                        "screenshot": None, "evidence_sha256": None}
+            if action == "goto":
+                steps.append("goto")
+                return {"url": args["url"]}
+            if action == "screenshot":
+                steps.append("screenshot")
+                return {"path": "screenshots/x.png",
+                        "evidence_sha256": "abc"}
+            js = args.get("js") or ""
+            if "data-lasr-xss" in js:
+                state["canary_checks"] += 1
+                steps.append("canary")
+                return {"result": "lasrnonce123"
+                        if state["canary_checks"] >= 3 else None}
+            if "cache: 'reload'" in js:
+                steps.append("refresh")
+                return {"result": []}
+            if "searchbox" in js:
+                steps.append("search")
+                return {"result": {"searched": True}}
+            if "load more" in js:
+                steps.append("click")
+                return {"result": {"clicked": "label"}}
+            return {"result": None}
+
+    confirmer._tool = StubTool()
+    result = confirmer.render_confirm(
+        "http://h.test/#/comments/7", "lasrnonce123", wait_ms=0,
+        interaction={"search": True, "clicks": 1,
+                     "network_correlated": True,
+                     "api_paths": ["/api/comments"]},
+        search_term="lasrnonce123",
+        api_urls=["http://h.test/api/comments"])
+    assert result["executed"] is True
+    assert result["signals"]["canary_window"] is True
+    assert steps == ["probe", "refresh", "goto", "canary", "search",
+                     "canary", "click", "canary", "screenshot"]
+
+
+# --------------------------------------------------------------------------
 # Phase 5: filter profiling and tier-2 bypass variants
 # --------------------------------------------------------------------------
 

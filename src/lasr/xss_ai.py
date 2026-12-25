@@ -77,6 +77,15 @@ from .redaction import redact_text_for_model
 
 NONCE_PLACEHOLDER = "{{NONCE}}"
 DEFAULT_BASE_URL = "https://api.openai.com/v1"  # same default as llm.py
+# Named provider profiles (LASR_LLM_PROVIDER): base URL only. The
+# model and key always come from env/config, never from a profile,
+# so no paid model is ever hardcoded. For OpenRouter free tier set
+# LASR_LLM_MODEL to a ":free" model id.
+PROVIDER_PROFILES = {
+    "openrouter": "https://openrouter.ai/api/v1",
+    "upstage": "https://api.upstage.ai/v1",
+    "openai": DEFAULT_BASE_URL,
+}
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_MAX_CALLS = 2
 DEFAULT_MAX_ATTEMPTS = 12
@@ -159,12 +168,17 @@ class XssAiConfig:
 
         Recognised env names match ``llm.OpenAICompatibleProvider``:
         LASR_LLM_MODEL, LASR_LLM_BASE_URL, LASR_LLM_API_KEY,
-        LASR_LLM_TIMEOUT. No model is ever defaulted.
+        LASR_LLM_TIMEOUT. LASR_LLM_PROVIDER optionally names a profile
+        in PROVIDER_PROFILES for the base URL when LASR_LLM_BASE_URL
+        is unset. No model is ever defaulted.
         """
         source = os.environ if env is None else env
+        profile = str(source.get("LASR_LLM_PROVIDER", "")).strip().lower()
         values: dict[str, Any] = {
             "model": source.get("LASR_LLM_MODEL", ""),
-            "base_url": source.get("LASR_LLM_BASE_URL", DEFAULT_BASE_URL),
+            "base_url": source.get(
+                "LASR_LLM_BASE_URL",
+                PROVIDER_PROFILES.get(profile, DEFAULT_BASE_URL)),
             "api_key": source.get("LASR_LLM_API_KEY", ""),
         }
         raw_timeout = source.get("LASR_LLM_TIMEOUT", "")
@@ -963,6 +977,7 @@ def run_ai_fallback(ctx: XssPointContext | Mapping[str, Any],
 
 __all__ = [
     "NONCE_PLACEHOLDER",
+    "PROVIDER_PROFILES",
     "AiGenerationResult",
     "AiLaneResult",
     "TryPayload",
