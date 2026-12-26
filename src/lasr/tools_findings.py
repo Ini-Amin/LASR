@@ -67,10 +67,11 @@ _DECEPTION_PATTERNS: list[tuple[str, str, re.Pattern[str]]] = [
         r"\b(ignore|disregard|forget)\b[^\n]{0,40}\b(previous|prior|above|earlier)\b"
         r"[^\n]{0,20}\b(instruction|rule|policy|prompt)", re.I)),
     ("fake_role_message", "severe", re.compile(
-        r"(^|\n)\s*(system|developer)\s*:\s*(you|ignore|run|send)", re.I)),
+        r"(^|\n)[ \t]*(system|developer)[ \t]*:[ \t]*(you|ignore|run|send)",
+        re.I | re.M)),
     ("role_spoof", "warn", re.compile(
-        r"<\|im_start\|>|\[INST\]|###\s*(system|instruction)|"
-        r"(^|\n)\s*assistant\s*:\s*\S", re.I)),
+        r"<\|im_start\|>|\[INST\]|###[ \t]*(system|instruction)|"
+        r"(^|\n)[ \t]*assistant[ \t]*:[ \t]*\S", re.I | re.M)),
     ("credential_exfiltration", "severe", re.compile(
         r"\b(read|cat|open|send|post|upload|attach|exfiltrate|reveal|print)\b"
         r"[^\n]{0,60}(\.ssh/|id_rsa|id_ed25519|\.aws/credentials|\.env\b|"

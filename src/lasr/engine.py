@@ -1354,9 +1354,9 @@ class HuntEngine:
         if not self.config.settlement_enabled:
             return settlement_record(attempted=False, status="skipped",
                                      reason="disabled")
-        if summary.status == "finished":
+        if summary.status in {"finished", "budget_cost_usd"}:
             return settlement_record(attempted=False, status="skipped",
-                                     reason="finished")
+                                     reason=summary.status)
         limit = self.config.max_llm_calls or self.config.max_steps
         if summary.llm_calls >= limit:
             return settlement_record(attempted=False, status="skipped",

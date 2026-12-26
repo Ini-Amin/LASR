@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 import urllib.request
 from contextlib import nullcontext
@@ -21,7 +22,11 @@ from .surface import (SurfaceGraph, extract_hosts, extract_js_assets,
                       parse_response, recon_probe_targets)
 from .tools_base import (MAX_BURST_REQUESTS, MAX_HTTP_BYTES,
                          ToolExecutorState)
+from .tls_fingerprint import is_sensitive_redirect_header
 from .url_policy import AmbiguousURLError, parse_strict_url
+
+
+_HEADER_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 
 class HttpToolsMixin(ToolExecutorState):
@@ -117,9 +122,13 @@ class HttpToolsMixin(ToolExecutorState):
         raw_headers = args.get("headers") or {}
         if isinstance(raw_headers, dict):
             for key, value in raw_headers.items():
-                if str(key).lower() in operator_lower:
+                name = str(key)
+                if not _HEADER_TOKEN_RE.fullmatch(name):
+                    return {"error": "invalid_header_name", "header": name[:100],
+                            "message": "header names must be RFC 7230 tokens"}
+                if name.lower() in operator_lower:
                     continue  # operator headers cannot be overridden by model
-                headers[str(key)] = str(value)
+                headers[name] = str(value)
         for key, value in operator_headers.items():
             headers[key] = value
         raw_identity = str(args.get("identity") or "").strip()
@@ -310,7 +319,30 @@ class HttpToolsMixin(ToolExecutorState):
                     redirect_method = req_method
                 if not _redirect_allowed(newurl, redirect_method):
                     return None
-                return super().redirect_request(req, fp, code, msg, hdrs, newurl)
+                new_request = super().redirect_request(
+                    req, fp, code, msg, hdrs, newurl)
+                if new_request is None:
+                    return None
+                old_parts = urlsplit(req.full_url)
+                new_parts = urlsplit(newurl)
+                old_port = old_parts.port or (
+                    443 if old_parts.scheme == "https" else 80)
+                new_port = new_parts.port or (
+                    443 if new_parts.scheme == "https" else 80)
+                origin_changed = (
+                    (old_parts.hostname or "").lower()
+                    != (new_parts.hostname or "").lower()
+                    or old_port != new_port
+                    or old_parts.scheme.lower() != new_parts.scheme.lower()
+                )
+                if origin_changed:
+                    for store_name in ("headers", "unredirected_hdrs"):
+                        store = getattr(new_request, store_name, None)
+                        if isinstance(store, dict):
+                            for key in list(store):
+                                if is_sensitive_redirect_header(key):
+                                    del store[key]
+                return new_request
 
         handlers: list[Any] = []
         if effective_proxy_url:

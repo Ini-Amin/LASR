@@ -8,6 +8,7 @@ to the append-only event store.
 """
 from __future__ import annotations
 
+import ast
 import ipaddress
 import os
 import re
@@ -252,6 +253,23 @@ class ApprovalGate:
         return approved, reason, "allow" if approved else "deny"
 
 
+def _args_text_blob(value: Any) -> str:
+    """Collect every string value/key in tool arguments for secret checks."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        parts: list[str] = []
+        for key, item in value.items():
+            parts.append(str(key))
+            parts.append(_args_text_blob(item))
+        return " ".join(parts)
+    if isinstance(value, (list, tuple, set)):
+        return " ".join(_args_text_blob(item) for item in value)
+    if value is None:
+        return ""
+    return str(value)
+
+
 _SHELL_ALLOWED = {
     "echo", "printf", "pwd", "ls", "cat", "head", "tail", "wc", "grep",
     "sort", "uniq", "cut", "tr", "python", "python3", "curl", "wget",
@@ -267,9 +285,10 @@ _CURL_DANGEROUS = {"-K", "--config", "-x", "--proxy", "--proxy1.0",
                    "--unix-socket", "--abstract-unix-socket",
                    "--interface", "--socks4", "--socks5",
                    "--socks5-hostname", "--socks4a", "-L", "--location",
-                   "--location-trusted", "--next", "-:", "--netrc",
-                   "--netrc-file", "--url-query", "--doh-url", "--doh-insecure",
-                   "--preproxy", "--haproxy-protocol"}
+                   "--location-trusted", "--follow", "--next", "-:",
+                   "--netrc", "--netrc-file", "--url-query", "--doh-url",
+                   "--doh-insecure", "--preproxy", "--haproxy-protocol",
+                   "--request-target", "--proto", "--proto-redir"}
 _WGET_DANGEROUS = {"-e", "--execute", "--config", "-i", "--input-file",
                    "--no-proxy", "--max-redirect", "--load-cookies",
                    "--post-file", "--body-file", "-r", "--recursive",
@@ -279,7 +298,9 @@ _WGET_DANGEROUS = {"-e", "--execute", "--config", "-i", "--input-file",
                    "-l", "--level", "--no-parent", "-B", "--base",
                    "--follow-tags", "--save-cookies", "--user", "--password",
                    "--http-user", "--http-password", "--proxy-user",
-                   "--proxy-password"}
+                   "--proxy-password", "--http-proxy", "--https-proxy",
+                   "--ftp-proxy", "--netrc", "--netrc-file",
+                   "--dns-cache-preload"}
 _CURL_VALUE_SHORT = set("odAHbcueXmwTFrYy")
 _CURL_VALUE_LONG = {
     "--output", "--data", "--data-raw", "--data-binary", "--data-urlencode",
@@ -328,16 +349,16 @@ def _python_heredoc_has_network_indicator(command: str) -> bool:
     index = 0
     while index < len(lines):
         line = lines[index]
-        match = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
-        if not match:
+        found = _find_heredoc(line)
+        if found is None:
             index += 1
             continue
-        delimiter = match.group(2)
-        strip_tabs = "<<-" in match.group(0)
-        header = line[:match.start()]
+        end, delimiter, strip_tabs = found
+        header = line[:line.find("<<")]
         is_python = python_invoked or bool(re.search(
             r"(?:^|[;&|]\s*|\s)(?:[^\s]*/)?python3?\b", header))
         index += 1
+        body_lines: list[str] = []
         while index < len(lines):
             candidate = lines[index].rstrip("\r\n")
             if strip_tabs:
@@ -345,9 +366,161 @@ def _python_heredoc_has_network_indicator(command: str) -> bool:
             index += 1
             if candidate == delimiter:
                 break
-            if is_python and _SHELL_NETWORK_INDICATORS.search(candidate):
-                return True
+            body_lines.append(candidate)
+        if is_python and _python_source_has_network("\n".join(body_lines)):
+            return True
     return False
+
+
+_PY_NETWORK_MODULES = frozenset({
+    "socket", "ssl", "urllib", "urllib2", "urllib3", "http", "httplib",
+    "requests", "httpx", "aiohttp", "websockets", "ftplib", "smtplib",
+    "poplib", "imaplib", "telnetlib", "xmlrpc", "webbrowser", "paramiko",
+    "dns", "asyncio",
+})
+
+
+def _const_str(node: Any) -> str | None:
+    """Fold literal string expressions (concatenation/f-strings) for checks."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _const_str(node.left)
+        right = _const_str(node.right)
+        if left is not None and right is not None:
+            return left + right
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for value in node.values:
+            part = _const_str(value)
+            if part is None:
+                return None
+            parts.append(part)
+        return "".join(parts)
+    return None
+
+
+def _python_source_has_network(source: str, *, base_dir: Path | None = None,
+                               depth: int = 0) -> bool:
+    """Detect network use in Python source, including concatenated literals,
+    dynamic imports and local imported modules."""
+    if not source:
+        return False
+    if _SHELL_NETWORK_INDICATORS.search(source):
+        return True
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    local_modules: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0].lower() in _PY_NETWORK_MODULES:
+                    return True
+                local_modules.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if module.split(".")[0].lower() in _PY_NETWORK_MODULES:
+                return True
+            if module and not node.level:
+                local_modules.add(module)
+            for alias in node.names:
+                if alias.name.lower() in _PY_NETWORK_MODULES:
+                    return True
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "__import__":
+                if not node.args:
+                    continue
+                name = _const_str(node.args[0])
+                if name is None or name.split(".")[0].lower() in _PY_NETWORK_MODULES:
+                    return True
+            elif isinstance(func, ast.Attribute):
+                if func.attr.lower() in {
+                        "urlopen", "urlretrieve", "create_connection",
+                        "getaddrinfo", "socketpair"}:
+                    return True
+        elif isinstance(node, (ast.BinOp, ast.JoinedStr)):
+            folded = _const_str(node)
+            if folded and _SHELL_NETWORK_INDICATORS.search(folded):
+                return True
+    if base_dir is not None and depth < 3:
+        for module in sorted(local_modules):
+            parts = [part for part in module.split(".") if part]
+            if not parts:
+                continue
+            candidates = [
+                base_dir.joinpath(*parts).with_suffix(".py"),
+                base_dir.joinpath(*parts, "__init__.py"),
+            ]
+            for candidate in candidates:
+                try:
+                    if not candidate.is_file():
+                        continue
+                    text = candidate.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                if _python_source_has_network(text, base_dir=candidate.parent,
+                                              depth=depth + 1):
+                    return True
+    return False
+
+
+def _find_heredoc(line: str) -> tuple[int, str, bool] | None:
+    """Locate an unquoted heredoc operator on one shell line."""
+    quote = ""
+    escaped = False
+    index = 0
+    length = len(line)
+    while index < length:
+        ch = line[index]
+        if escaped:
+            escaped = False
+            index += 1
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            index += 1
+            continue
+        if quote == '"':
+            if ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quote = ""
+            index += 1
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            index += 1
+            continue
+        if ch == "\\":
+            escaped = True
+            index += 1
+            continue
+        if ch == "<" and line.startswith("<<", index) and not line.startswith("<<<", index):
+            cursor = index + 2
+            strip_tabs = False
+            if cursor < length and line[cursor] == "-":
+                strip_tabs = True
+                cursor += 1
+            while cursor < length and line[cursor] in " \t":
+                cursor += 1
+            if cursor < length and line[cursor] in {"'", '"'}:
+                quote_ch = line[cursor]
+                end = line.find(quote_ch, cursor + 1)
+                if end == -1:
+                    return None
+                delimiter = line[cursor + 1:end]
+                if delimiter and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", delimiter):
+                    return end + 1, delimiter, strip_tabs
+            else:
+                match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", line[cursor:])
+                if match:
+                    return cursor + match.end(), match.group(0), strip_tabs
+        index += 1
+    return None
 
 
 @dataclass
@@ -370,17 +543,43 @@ def _shell_python_script_has_network(command: str, workspace: Any) -> bool:
     except OSError:
         return False
     try:
-        segments = re.split(r"\s*(?:&&|\|\||[;|\n])\s*", command)
-    except re.error:
+        lexer = shlex.shlex(_strip_heredoc_bodies(command).strip(), posix=True,
+                            punctuation_chars=";&|\n\r")
+        lexer.whitespace = " \t"
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
         return False
+    segments: list[list[str]] = [[]]
+    for token in tokens:
+        if token and all(c in ";&|\n\r" for c in token):
+            if segments[-1]:
+                segments.append([])
+        else:
+            segments[-1].append(token)
     for segment in segments:
-        words = segment.strip().split()
+        words = list(segment)
         while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):
             words.pop(0)
-        if not words or os.path.basename(words[0]) not in {"python", "python3"}:
+        if not words or words[0] not in {"python", "python3"}:
             continue
-        for word in words[1:]:
+        args = words[1:]
+        position = 0
+        while position < len(args):
+            word = args[position]
+            if word == "-c" and position + 1 < len(args):
+                if _python_source_has_network(args[position + 1], base_dir=root):
+                    return True
+                position += 2
+                continue
+            if word.startswith("-c") and len(word) > 2:
+                if _python_source_has_network(word[2:], base_dir=root):
+                    return True
+                position += 1
+                continue
             if word.startswith("-") or word in {"-", ""}:
+                position += 1
                 continue
             candidate = Path(word)
             if not candidate.is_absolute():
@@ -389,14 +588,17 @@ def _shell_python_script_has_network(command: str, workspace: Any) -> bool:
                 resolved = candidate.resolve()
                 resolved.relative_to(root_resolved)
             except (OSError, ValueError):
+                position += 1
                 continue
             if resolved.is_file():
                 try:
                     text = resolved.read_text(encoding="utf-8", errors="replace")
                 except OSError:
+                    position += 1
                     continue
-                if _SHELL_NETWORK_INDICATORS.search(text):
+                if _python_source_has_network(text, base_dir=resolved.parent):
                     return True
+            position += 1
     return False
 
 
@@ -408,12 +610,11 @@ def _strip_heredoc_bodies(command: str) -> str:
     while index < len(lines):
         line = lines[index]
         kept.append(line)
-        match = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
-        if not match:
+        found = _find_heredoc(line)
+        if found is None:
             index += 1
             continue
-        delimiter = match.group(2)
-        strip_tabs = "<<-" in match.group(0)
+        _end, delimiter, strip_tabs = found
         index += 1
         while index < len(lines):
             candidate = lines[index].rstrip("\r\n")
@@ -458,6 +659,10 @@ class ShellPolicy:
             return ShellPolicyResult(
                 False, reason="shell_command_substitution_not_verifiable",
                 error="shell_command_substitution_not_verifiable")
+        if "<(" in command or ">(" in command:
+            return ShellPolicyResult(
+                False, reason="shell_process_substitution_not_verifiable",
+                error="shell_process_substitution_not_verifiable")
         if _python_heredoc_has_network_indicator(command):
             return ShellPolicyResult(
                 False, reason="shell_network_requires_http_request",
@@ -493,6 +698,13 @@ class ShellPolicy:
         if any(not segment for segment in segments):
             return ShellPolicyResult(False, reason="shell_empty_segment",
                                      error="shell_empty_segment")
+        for position, token in enumerate(tokens):
+            if "/dev/tcp/" in token or "/dev/udp/" in token:
+                context = " ".join(tokens[max(0, position - 2):position + 2])
+                if re.search(r"[<>]|\bexec\b", context):
+                    return ShellPolicyResult(
+                        False, reason="shell_dev_tcp_not_verifiable",
+                        error="shell_dev_tcp_not_verifiable")
         signals: list[dict[str, Any]] = [
             {"signal": "shell_policy_restricted", "weight": 0.4,
              "detail": "shell restricted to verifiable commands"}]
@@ -500,7 +712,13 @@ class ShellPolicy:
         rewritten_network = False
         extracted_urls: list[str] = []
         for segment in segments:
-            executable = os.path.basename(segment[0])
+            raw_executable = segment[0]
+            if "/" in raw_executable or "\\" in raw_executable:
+                return ShellPolicyResult(
+                    False, reason=f"shell_command_not_verifiable: {raw_executable}",
+                    error=f"shell_command_not_verifiable: {raw_executable}; "
+                          "use a bare allowlisted command name")
+            executable = raw_executable
             if executable not in _SHELL_ALLOWED:
                 return ShellPolicyResult(
                     False, reason=f"shell_command_not_verifiable: {executable}",
@@ -517,6 +735,28 @@ class ShellPolicy:
                         False, reason="shell_network_requires_http_request",
                         error="python network access in shell is not verifiable; "
                               "use http_request or curl")
+                for position, arg in enumerate(args):
+                    code = ""
+                    if arg == "-c" and position + 1 < len(args):
+                        code = args[position + 1]
+                    elif arg.startswith("-c") and len(arg) > 2:
+                        code = arg[2:]
+                    if code and _python_source_has_network(code):
+                        return ShellPolicyResult(
+                            False, reason="shell_network_requires_http_request",
+                            error="python network access in shell is not verifiable; "
+                                  "use http_request or curl")
+                    module = ""
+                    if arg == "-m" and position + 1 < len(args):
+                        module = args[position + 1]
+                    elif arg.startswith("-m") and len(arg) > 2:
+                        module = arg[2:]
+                    if module and (module.split(".")[0].lower()
+                                    in _PY_NETWORK_MODULES):
+                        return ShellPolicyResult(
+                            False, reason="shell_network_requires_http_request",
+                            error="python network access in shell is not verifiable; "
+                                  "use http_request or curl")
             if executable in {"curl", "wget"}:
                 checked, rewritten, reason, error, seg_urls = self._rewrite_network_command(
                     executable, args, scope, identify, extra_headers=extra_headers)
@@ -559,6 +799,13 @@ class ShellPolicy:
             lowered = val.lstrip().lower()
             return any(lowered.startswith(name + ":") for name in protected_lower)
 
+        def _header_value_safe(val: str) -> bool:
+            if any(ord(c) < 32 or ord(c) == 127 for c in val):
+                return False
+            if executable == "curl" and val.lstrip().startswith("@"):
+                return False
+            return True
+
         def bad_flag(flag: str) -> tuple[bool, list[str], str, str, list[str]]:
             return (False, args, f"{executable}_flag_not_verifiable: {flag}",
                     f"{executable} flag {flag} can bypass scope; remove it", [])
@@ -587,12 +834,16 @@ class ShellPolicy:
                         continue
                     if flag == "--header":
                         if has_eq:
+                            if not _header_value_safe(value):
+                                return bad_flag("--header")
                             if _is_protected_header_arg(value):
                                 index += 1
                                 continue
                             cleaned.append(token)
                             index += 1
                             continue
+                        if index + 1 < len(args) and not _header_value_safe(args[index + 1]):
+                            return bad_flag("--header")
                         if index + 1 < len(args) and _is_protected_header_arg(args[index + 1]):
                             index += 2
                             continue
@@ -631,9 +882,14 @@ class ShellPolicy:
                             rest = token[pos + 1:]
                             if ch == "H":
                                 if rest:
+                                    if not _header_value_safe(rest):
+                                        return bad_flag("-H")
                                     if not _is_protected_header_arg(rest):
                                         out.append("H")
                                         out.append(rest)
+                                elif index + 1 < len(args) and \
+                                        not _header_value_safe(args[index + 1]):
+                                    return bad_flag("-H")
                                 elif index + 1 < len(args) and \
                                         _is_protected_header_arg(args[index + 1]):
                                     drop_next = True
@@ -685,12 +941,16 @@ class ShellPolicy:
                     return bad_flag(flag)
                 if flag == "--header":
                     if has_eq:
+                        if not _header_value_safe(value):
+                            return bad_flag("--header")
                         if _is_protected_header_arg(value):
                             index += 1
                             continue
                         cleaned.append(token)
                         index += 1
                         continue
+                    if index + 1 < len(args) and not _header_value_safe(args[index + 1]):
+                        return bad_flag("--header")
                     if index + 1 < len(args) and _is_protected_header_arg(args[index + 1]):
                         index += 2
                         continue
@@ -752,13 +1012,14 @@ class ShellPolicy:
                 return False, args, "out_of_scope", \
                     f"shell URL host is outside the hunt scope allowlist: {url}", []
         if executable == "curl":
-            prefix: list[str] = []
+            prefix: list[str] = ["-q"]
             for h_name, h_val in protected_headers.items():
                 prefix.extend(["-H", f"{h_name}: {h_val}"])
             cleaned = [*prefix, *cleaned]
         else:
-            prefix = [f"--header={h_name}: {h_val}"
-                      for h_name, h_val in protected_headers.items()]
+            prefix = ["--no-config"]
+            prefix.extend(f"--header={h_name}: {h_val}"
+                          for h_name, h_val in protected_headers.items())
             prefix.append("--max-redirect=0")
             cleaned = [*prefix, *cleaned]
         return True, cleaned, "", "", urls
@@ -878,7 +1139,7 @@ class ExecutionGate:
         safe_heads = {"cat", "head", "tail", "less", "more", "grep", "rg",
                       "wc", "ls", "stat", "file", "find", "jq", "readlink",
                       "sha256sum", "md5sum", "echo", "printf", "pwd", "which",
-                      "command", "cut", "sort", "uniq", "tr", "xxd",
+                      "command", "cut", "tr", "xxd",
                       "hexdump", "base64", "nl", "column", "sed", "awk",
                       "true", "false"}
         try:
@@ -919,7 +1180,7 @@ class ExecutionGate:
         if tool == "shell":
             return not self._shell_read_only(str(args.get("command") or ""))
         if tool == "browser":
-            action = str(args.get("action") or "").lower()
+            action = str(args.get("action") or "").strip().lower()
             return action in {"click", "fill", "press", "select", "upload",
                               "type", "drag", "eval", "evaluate", "solve"}
         if tool in {"write_file", "save_script", "run_script", "execute_code",
@@ -943,8 +1204,10 @@ class ExecutionGate:
             # GET is not assumed read-only: real apps give it side effects.
             return "medium"
         if tool == "browser":
-            action = str(args.get("action") or "").lower()
-            return "medium" if action in {"click", "fill", "press", "solve"} else "low"
+            action = str(args.get("action") or "").strip().lower()
+            return "medium" if action in {
+                "click", "fill", "press", "solve", "select", "upload",
+                "type", "drag", "eval", "evaluate"} else "low"
         return "low"
 
     def check(self, tool: str, args: dict[str, Any], context: dict[str, Any] | None = None) -> GateDecision:
@@ -990,8 +1253,7 @@ class ExecutionGate:
                                 "detail": roe_decision.reason})
 
         if tool != "execute_code":
-            leaked = contains_operator_secret(
-                " ".join(str(v) for v in args.values() if isinstance(v, str)))
+            leaked = contains_operator_secret(_args_text_blob(args))
             if leaked:
                 signals.append({"signal": "operator_secret_in_arguments", "weight": 1.0,
                                 "detail": f"argument contains {leaked}",
@@ -1228,9 +1490,10 @@ class ExecutionGate:
                 cwd=self.workspace)
         elif tool in {"http_request", "browser", "fetch_source", "identity_diff",
                       "auth_diff", "http_burst", "oob_poll", "recon_surface",
-                      "run_playbook"}:
-            url = (source_entry.source_url if tool == "fetch_source"
-                   and source_entry is not None else str(args.get("url") or ""))
+                      "run_playbook", "knowledge_retrieve"}:
+            url = (source_entry.source_url if tool in {
+                "fetch_source", "knowledge_retrieve"}
+                and source_entry is not None else str(args.get("url") or ""))
             if url:
                 host = ""
                 try:
@@ -1278,9 +1541,12 @@ class ExecutionGate:
                             "detail": "method safety and replay safety are separate",
                             **semantics})
         elif tool == "browser":
-            action = str(args.get("action") or "").lower()
+            action = str(args.get("action") or "").strip().lower()
+            effective["action"] = action
             url = str(args.get("url") or "")
-            if action in {"goto", "new_tab", "solve"} and url:
+            if action in {"goto", "new_tab", "solve", "xss_probe",
+                          "xss_post_probe", "xss_header_probe",
+                          "xss_postmessage_probe"} and url:
                 ok, reason, parsed = strict_url_allowed(self.scope, url)
                 if not ok and parsed is not None and self.host_registry.is_approved(parsed.host):
                     ok, reason = True, ""
@@ -1431,7 +1697,20 @@ class ExecutionGate:
             disposition = "allow" if tool != "shell" else "restrict"
             reason = approval_reason
         if self.policy is not None:
-            self.policy.record(tool, effective)
+            # Re-check and record atomically: concurrent calls cannot all pass
+            # a stale pre-approval check and overrun the request caps.
+            allowed, policy_reason, policy_reasons = (
+                self.policy.check_and_record(tool, effective))
+            if not allowed:
+                signals.append({"signal": "policy_denied", "weight": 1.0,
+                                "detail": policy_reason,
+                                "reasons": policy_reasons})
+                return GateDecision(
+                    tool, risk, "deny", signals, 1.0, "policy_denied",
+                    ["adjust the request to satisfy the operator policy or "
+                     "update the policy file"],
+                    effective, error="policy_denied", message=policy_reason,
+                    taint_labels=active_taint)
         confidence = min(1.0, 0.5 + 0.1 * len(signals))
         return GateDecision(tool, risk, disposition, signals, confidence, reason,
                             [], effective, taint_labels=active_taint)

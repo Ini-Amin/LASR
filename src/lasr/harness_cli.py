@@ -67,6 +67,7 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     claim.add_argument("--worker-id", required=True)
     claim.add_argument("--idempotency-key", required=True)
     claim.add_argument("--lease-seconds", type=int)
+    claim.add_argument("--claim-token", default=None)
 
     heartbeat = hsub.add_parser(
         "heartbeat", help="renew lease, report usage/coverage")
@@ -212,6 +213,13 @@ def _dispatch(adapter: HarnessAdapter,
             timeout=args.timeout, max_bytes=args.max_bytes)
     if command == "status":
         return adapter.status(args.run_id)
+    if command == "claim":
+        return adapter.claim(
+            run_id=args.run_id, intent_id=args.intent_id,
+            worker_id=args.worker_id,
+            idempotency_key=args.idempotency_key,
+            lease_seconds=args.lease_seconds,
+            claim_token=args.claim_token)
     if command == "coverage":
         return adapter.coverage(args.run_id)
     raise HarnessError(f"unknown harness command: {command}")

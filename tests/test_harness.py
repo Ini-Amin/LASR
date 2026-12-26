@@ -70,10 +70,12 @@ def harness(tmp_path):
     store.close()
 
 
-def claim(adapter, intent_id="intent-1", worker="worker-1", key=None):
+def claim(adapter, intent_id="intent-1", worker="worker-1", key=None,
+          claim_token=None):
     return adapter.claim(run_id="run-1", intent_id=intent_id,
                          worker_id=worker,
-                         idempotency_key=key or f"claim-{intent_id}-{worker}")
+                         idempotency_key=key or f"claim-{intent_id}-{worker}",
+                         claim_token=claim_token)
 
 
 def test_scope_subset_and_widening_rejected(harness):
@@ -100,10 +102,13 @@ def test_claim_idempotent_replay_and_conflict(harness):
     adapter, _, _ = harness
     adapter.add_intent(packet())
     first = claim(adapter)
-    replay = claim(adapter)
+    replay = claim(adapter, claim_token=first["claim_token"])
     assert replay["idempotent_replay"] is True
     assert replay["claim_token"] == first["claim_token"]
     assert replay["attempt"] == 1
+    unauthenticated = claim(adapter)
+    assert unauthenticated["claim_token"] is None
+    assert unauthenticated["lease_active"] is False
     with pytest.raises(IdempotencyConflict):
         adapter.claim(run_id="run-1", intent_id="intent-1",
                       worker_id="worker-2",

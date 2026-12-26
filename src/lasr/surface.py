@@ -8,6 +8,7 @@ sorted, deduplicated map of hosts, endpoints, and parameters.
 from __future__ import annotations
 
 import json
+import bisect
 import re
 import xml.etree.ElementTree as ET
 from typing import Any, Iterable
@@ -29,11 +30,43 @@ _JS_PATH_RE = re.compile(
 _JS_TEMPLATE_EXPR_RE = re.compile(r"\$\{[^}]{1,80}\}")
 _HTML_LINK_RE = re.compile(
     r"""(?:href|src|action)\s*=\s*(?:"([^"]{1,400})"|'([^']{1,400})')""", re.I)
-_HTML_FORM_RE = re.compile(r"<form\b([^>]{0,600})>(.*?)</form>", re.I | re.S)
 _HTML_INPUT_RE = re.compile(r"<input\b[^>]{0,600}>", re.I)
 _HTML_ATTR_RE = re.compile(
     r"""([A-Za-z_:][-A-Za-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
 _LOC_RE = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
+
+
+def _iter_form_spans(body: str):
+    """Yield (attrs, inner) for <form ...>...</form> spans without regex
+    backtracking (a linear scan instead of <form...>(.*?)</form>)."""
+    lowered = body.lower()
+    length = len(body)
+    closes = [m.start() for m in re.finditer(r"</form>", lowered)]
+    if not closes:
+        return
+    pos = 0
+    while pos < length:
+        start = lowered.find("<form", pos)
+        if start == -1:
+            return
+        after = start + 5
+        if after < length and (lowered[after].isalnum() or lowered[after] == "_"):
+            pos = after
+            continue
+        tag_end = lowered.find(">", after)
+        if tag_end == -1:
+            return
+        attrs = body[after:tag_end]
+        if len(attrs) > 600:
+            pos = tag_end + 1
+            continue
+        close_index = bisect.bisect_right(closes, tag_end)
+        if close_index >= len(closes):
+            pos = tag_end + 1
+            continue
+        close = closes[close_index]
+        yield attrs, body[tag_end + 1:close]
+        pos = close + 7
 
 
 def _norm_host_from_url(url: str) -> str:
@@ -483,11 +516,11 @@ def _parse_html(base_url: str, text: str) -> dict[str, Any]:
             "GET", host, path, _query_params_from_url(resolved), "html"))
         hosts.add(host)
 
-    for form_match in _HTML_FORM_RE.finditer(body):
+    for form_attrs, form_inner in _iter_form_spans(body):
         if len(endpoints) >= MAX_ENDPOINTS:
             break
         attrs: dict[str, str] = {}
-        for attr in _HTML_ATTR_RE.finditer(form_match.group(1)):
+        for attr in _HTML_ATTR_RE.finditer(form_attrs):
             value = (attr.group(2) if attr.group(2) is not None else
                      attr.group(3) if attr.group(3) is not None else
                      attr.group(4) or "")
@@ -500,7 +533,7 @@ def _parse_html(base_url: str, text: str) -> dict[str, Any]:
         if not host:
             continue
         params = _query_params_from_url(action)
-        for tag in _HTML_INPUT_RE.finditer(form_match.group(2)):
+        for tag in _HTML_INPUT_RE.finditer(form_inner):
             input_attrs: dict[str, str] = {}
             for attr in _HTML_ATTR_RE.finditer(tag.group(0)):
                 value = (attr.group(2) if attr.group(2) is not None else

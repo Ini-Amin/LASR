@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .secret_hygiene import register_redaction_secrets
+
 SECRET_HEADERS = frozenset({
     "authorization", "proxy-authorization", "cookie", "set-cookie",
     "x-api-key", "x-auth-token", "x-access-token",
@@ -221,7 +223,13 @@ class IdentityJar:
             os.chmod(path, 0o600)
         except OSError:
             pass
-        return cls(identities, jar_path=jar_path)
+        jar = cls(identities, jar_path=jar_path)
+        # Register file-sourced identity secrets globally so echoed values are
+        # masked in results, events, evidence and reports even without a broker.
+        register_redaction_secrets({
+            f"identity:{name}:{index}": value
+            for index, value in enumerate(jar.secret_values())})
+        return jar
 
     def names(self) -> list[str]:
         return sorted(self._identities)
@@ -341,13 +349,23 @@ class IdentityJar:
 
     def secret_values(self) -> list[str]:
         values: set[str] = set()
+        markers = ("token", "secret", "password", "passwd", "auth",
+                   "api_key", "apikey", "cookie", "session", "credential", "key")
         for identity in self._identities.values():
             for key, value in identity.headers.items():
-                if key.lower() in SECRET_HEADERS and value:
+                lowered = key.lower()
+                if value and (lowered in SECRET_HEADERS
+                              or any(marker in lowered for marker in markers)):
                     values.add(value)
             for value in identity.cookies.values():
                 if value:
                     values.add(value)
+            try:
+                for cookie in self.jar_for(identity.name):
+                    if cookie.value:
+                        values.add(str(cookie.value))
+            except Exception:
+                pass
         return sorted(values, key=len, reverse=True)
 
     def redact_text(self, text: str) -> str:

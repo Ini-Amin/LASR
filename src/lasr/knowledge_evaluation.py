@@ -278,6 +278,7 @@ def citation_metrics(store: Any, run_id: str | None = None) -> dict[str, Any]:
     router_fetches: list[dict[str, Any]] = []
     findings: dict[str, dict[str, Any]] = {}
     finding_order: list[str] = []
+    expected_by_intent: dict[str, set[str]] = {}
 
     for event_index, (event_type, payload) in enumerate(_read_events(store)):
         if run_id is not None and str(payload.get("run_id") or "") != run_id:
@@ -369,7 +370,6 @@ def citation_metrics(store: Any, run_id: str | None = None) -> dict[str, Any]:
     # against the answer it produced). Use the source the router actually
     # fetched for the intent, plus any explicit expected_sources supplied by
     # the caller.
-    expected_by_intent: dict[str, set[str]] = {}
 
     for finding_id in finding_order:
         record = findings[finding_id]

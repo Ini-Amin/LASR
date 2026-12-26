@@ -215,6 +215,7 @@ class UsageTracker:
         self._lock = lock or threading.Lock()
         self.cost_usd = 0.0
         self.calls = 0
+        self.budget_exceeded = False
         self.priced_calls = 0
         self.unpriced_calls = 0
         self.input_tokens = 0
@@ -296,6 +297,11 @@ class UsageTracker:
                     output_tokens=response.output_tokens,
                     cached_input_tokens=response.cached_input_tokens,
                     cost_usd=cost, metadata=meta)
+            except BudgetExceeded:
+                # Actual usage was already committed by settle(); do not
+                # release the reservation or erase the overrun.
+                self.budget_exceeded = True
+                raise
             except Exception:
                 try:
                     self.ledger.release(reservation_id)

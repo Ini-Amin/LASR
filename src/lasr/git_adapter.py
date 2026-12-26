@@ -27,9 +27,22 @@ class GitRevisionAdapter:
 
     @staticmethod
     def _git(root: Path, *args: str) -> bytes:
+        # Treat repository-local config as untrusted: disable command-running
+        # config (fsmonitor/hooks) and isolate user/system git config.
+        env = dict(os.environ)
+        env.update({
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_COUNT": "0",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_OPTIONAL_LOCKS": "0",
+        })
         result = subprocess.run(
-            ["git", "-C", str(root), *args],
-            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=False,
+            ["git", "-c", "core.fsmonitor=false",
+             "-c", "core.hooksPath=/dev/null",
+             "-C", str(root), *args],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            shell=False, env=env,
         )
         return result.stdout
 

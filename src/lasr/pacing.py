@@ -20,6 +20,7 @@ import email.utils
 import hashlib
 import json
 import threading
+import math
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -58,6 +59,8 @@ def parse_retry_after(value: Any, *, now: float | None = None) -> float | None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         current = time.time() if now is None else float(now)
         return max(0.0, parsed.timestamp() - current)
+    if not math.isfinite(seconds):
+        return None
     if seconds < 0:
         return 0.0
     return seconds

@@ -66,15 +66,14 @@ def test_http_request_stores_raw_headers_and_cookies_in_exchange_evidence(tmp_pa
             "method": "GET", "url": lab.base + "/page", "identity": "alice"},
             {"role": "worker"})
         assert result.get("status") == 200, result
-        # Model-visible headers stay redacted; raw values live only in the
-        # local exchange evidence blob (and are redacted from reports).
+        # Model-visible headers and identity credentials in exchange evidence
+        # stay redacted; response cookies remain visible in local evidence.
         assert result["headers"]["Set-Cookie"] == "[REDACTED]"
         digest = result["exchange_evidence_sha256"]
         blob = store.get_evidence(digest)
         assert blob is not None
         exchange = json.loads(blob)
-        assert exchange["request_headers"]["Authorization"] == (
-            "Bearer alice-raw-token")
+        assert exchange["request_headers"]["Authorization"] == "[REDACTED]"
         assert exchange["response_headers"]["Set-Cookie"] == (
             "sid=raw-session-secret; Path=/; HttpOnly")
         assert exchange["raw_cookies"]["set-cookie"] == (

@@ -192,6 +192,64 @@ Finding JSON: `finding_id`, `title`, `severity`, `description`,
 `caller_privilege`, `upstream_verified`, `stubbed_components`,
 `negative_control_ref`.
 
+## Hosts
+
+The MCP server is plain stdio JSON-RPC 2.0 with no external
+dependencies, so any MCP host can drive it. The host agent's model is the
+brain: LASR does not call an LLM in harness mode and needs no
+`LASR_LLM_*` configuration. Pack templates live in the repository:
+
+| Host | Config file | Template | Install helper |
+|---|---|---|---|
+| OpenCode | `~/.config/opencode/opencode.json` (`mcp.lasr`) | `opencode/opencode.json` | `opencode/README.md` |
+| Claude Code | `.mcp.json` or `~/.claude.json` (`mcpServers.lasr`) | `claude_code/.mcp.json` | `claude_code/README.md` |
+| Antigravity | `~/.gemini/config/mcp_config.json` (`mcpServers.lasr`) | `antigravity/mcp_config.json` | `antigravity/README.md` |
+| Any other host | host's `mcpServers` entry with `command`/`args` | — | use `python3 -m lasr harness mcp --db <db>` |
+
+Example entries:
+
+```json
+// Claude Code (.mcp.json)
+{"mcpServers": {"lasr": {"type": "stdio", "command": "lasr",
+  "args": ["harness", "mcp", "--db", "lasr.db"]}}}
+```
+
+```json
+// Antigravity (~/.gemini/config/mcp_config.json)
+{"mcpServers": {"lasr": {"command": "lasr",
+  "args": ["harness", "mcp", "--db", "lasr.db"], "disabled": false}}}
+```
+
+```json
+// OpenCode (~/.config/opencode/opencode.json)
+{"mcp": {"lasr": {"type": "local",
+  "command": ["lasr", "harness", "mcp", "--db", "lasr.db"]}}}
+```
+
+### Coordinator token and allowed scopes
+
+On startup the MCP server writes a random coordinator token to
+`<db>.coordinator_token` (mode 600). Coordinator tools (`create_run`,
+`add_intent`, `reopen`, `record_finding`) require it as the
+`coordinator_token` argument; worker tools never take it. Setting
+`LASR_HARNESS_ALLOWED_SCOPES="example.com,*.example.com"` in the server
+environment restricts `create_run` scopes to the operator-allowed entries.
+
+### Protocol notes
+
+- `initialize` returns `capabilities: {"tools": {}}`, `serverInfo` and
+  `instructions`, and echoes the client's `protocolVersion` (default
+  `2024-11-05`), so hosts negotiating `2024-11-05`, `2025-03-26` or
+  `2025-06-18` all work.
+- `tools/list`, `tools/call`, `ping` are implemented; `resources/list`,
+  `resources/templates/list`, `prompts/list` return empty collections and
+  all notifications are ignored, so hosts that probe them stay happy.
+- Tool errors are returned as MCP `isError: true` results with a stable
+  `{ok: false, error, message}` payload; malformed JSON-RPC lines return
+  JSON-RPC errors and never kill the server.
+- `python3 -m lasr.harness_mcp --db <db>` works as an alternative to
+  `lasr harness mcp --db <db>`.
+
 ## Limits not yet proven
 
 - No real-time budget enforcement or stuck brake inside the host loop;

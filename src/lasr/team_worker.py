@@ -577,7 +577,15 @@ class WorkerMixin(TeamEngineState):
                 max_cost_usd=config.max_cost_usd_per_intent))
 
         def reserve_inner(tool: str) -> dict[str, Any] | None:
+            nonlocal probe_calls_since_write
             # Inner codemode calls spend the same budgets as normal calls.
+            if (config.max_rabbit_hole_calls > 0
+                    and tool not in {"add_note", "record_finding"}
+                    and probe_calls_since_write >= config.max_rabbit_hole_calls):
+                return {"error": "rabbit_hole_cap", "tool": tool,
+                        "message": "rabbit-hole cap reached: probing calls "
+                                   "without a write-back; record a fact "
+                                   "or finding before probing again"}
             if tool_calls_used_box[0] >= config.max_tool_calls_per_intent \
                     and tool not in {"add_note", "record_finding"}:
                 return {"error": "per_intent_tool_budget", "tool": tool,
@@ -589,6 +597,9 @@ class WorkerMixin(TeamEngineState):
                 return {"error": stop.reason, "tool": tool,
                         "message": "global budget reached; wrap up"}
             tool_calls_used_box[0] += 1
+            if (config.max_rabbit_hole_calls > 0
+                    and tool not in {"add_note", "record_finding"}):
+                probe_calls_since_write += 1
             return None
         try:
             for _step in range(config.max_steps):

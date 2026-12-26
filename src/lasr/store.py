@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import sqlite3
+import time
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -17,7 +18,8 @@ from .evidence_crypto import (EvidenceDecryptionError, SALT_BYTES,
                               encrypt_evidence, evidence_aad)
 from .migrations import Migration, MigrationRunner, MigrationError
 from .models import EventRecord
-from .secret_hygiene import redact_value, secret_values
+from .secret_hygiene import (redact_secrets, redact_value,
+                             redaction_values)
 
 GENESIS = "0" * 64
 SCHEMA_VERSION = 5
@@ -199,6 +201,9 @@ class EventStore:
             env_key = os.environ.get("LASR_EVIDENCE_KEY", "")
             evidence_key = env_key if env_key.strip() else None
         elif isinstance(evidence_key, str) and not evidence_key.strip():
+            if os.environ.get("LASR_EVIDENCE_KEY", "").strip():
+                raise ValueError(
+                    "whitespace evidence_key cannot override LASR_EVIDENCE_KEY")
             evidence_key = None
         self._evidence_key: bytes | None = (
             evidence_key.encode("utf-8")
@@ -209,11 +214,29 @@ class EventStore:
         self._lock = threading.RLock()
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
-        self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA busy_timeout=10000")
+        for attempt in range(20):
+            try:
+                self._db.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() or attempt == 19:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+        self._db.execute("PRAGMA foreign_keys=ON")
         self._init_schema()
         self._key_rejected = False
+        if self._evidence_key is None:
+            keyed = self._db.execute(
+                "SELECT 1 FROM store_crypto_meta "
+                "WHERE key IN ('key_canary','scrypt_salt') LIMIT 1"
+            ).fetchone() or self._db.execute(
+                "SELECT 1 FROM events WHERE payload_encrypted=1 LIMIT 1"
+            ).fetchone()
+            if keyed is not None:
+                # Reads of legacy rows remain possible; writes are refused so
+                # plaintext is never silently added to an encrypted store.
+                self._key_rejected = True
         if self._evidence_key is not None:
             self._master_key = self._load_or_create_master_key()
             self._verify_or_store_key_canary()
@@ -353,6 +376,15 @@ class EventStore:
         self._assert_key_usable()
         payload = redact_value(payload)
         payload_json = _canonical(payload)
+        try:
+            payload_bytes = payload_json.encode("utf-8")
+        except UnicodeEncodeError:
+            # Lone surrogates from untrusted JSON must not abort ingestion.
+            payload_json = payload_json.encode(
+                "utf-8", "replace").decode("utf-8")
+            payload_bytes = payload_json.encode("utf-8")
+        if len(payload_bytes) > 4 * 1024 * 1024:
+            raise ValueError("event payload exceeds 4 MiB limit")
         if idempotency_key is not None:
             existing = self._db.execute(
                 "SELECT * FROM events WHERE idempotency_key=?", (idempotency_key,)).fetchone()
@@ -487,13 +519,17 @@ class EventStore:
     def put_evidence(self, content: bytes, media_type: str = "application/octet-stream",
                      *, run_id: str = "", tool: str = "",
                      tool_call_id: str = "") -> str:
-        for value in sorted(secret_values().values(), key=len, reverse=True):
+        for value in redaction_values():
             raw = value.encode("utf-8")
             if raw and raw in content:
                 content = content.replace(raw, b"[REDACTED]")
         digest = hashlib.sha256(content).hexdigest()
-        provenance = {"run_id": str(run_id or ""), "tool": str(tool or ""),
-                      "tool_call_id": str(tool_call_id or "")}
+        media_type = redact_secrets(str(media_type or "application/octet-stream"))
+        provenance = {
+            "run_id": redact_secrets(str(run_id or "")),
+            "tool": redact_secrets(str(tool or "")),
+            "tool_call_id": redact_secrets(str(tool_call_id or "")),
+        }
         with self._lock:  # parallel workers share one connection
             self._assert_key_usable()
             encrypted = self._evidence_key is not None

@@ -65,6 +65,16 @@ class KnowledgeToolsMixin(ToolExecutorState):
                    "User-Agent": "LASR-hunt/0.6 (autonomous security research)"}
         source_parts = urlsplit(entry.source_url)
         source_host = (source_parts.hostname or "").lower().rstrip(".")
+        never = getattr(self.gate, "never_list", None) or getattr(
+            self, "never_list", None)
+        if never is not None:
+            violation = never.check_host(source_host)
+            if violation is not None:
+                return {"error": "never_list_violation",
+                        "tool": "fetch_source", "name": entry.name,
+                        "source_url": entry.source_url,
+                        "reason": "never_list_violation",
+                        "message": violation.message}
         pacer = self.pacer or getattr(self.gate, "pacer", None)
         started = time.monotonic()
         local_path = bundled_source_path(entry.source_url)
@@ -166,7 +176,7 @@ class KnowledgeToolsMixin(ToolExecutorState):
         actual_sha = hashlib.sha256(raw).hexdigest()
         if not verify_sha256(raw, entry.sha256):
             rejected_digest = self._put_evidence(
-                raw, content_type, "fetch_source", context)
+                raw, content_type, "fetch_source_rejected", context)
             self.store.append("knowledge.hash_mismatch", {
                 "run_id": self.run_id, "name": entry.name,
                 "source_url": entry.source_url,
@@ -496,7 +506,8 @@ class KnowledgeToolsMixin(ToolExecutorState):
                             "message": f"no evidence blob or workspace file {ref!r}"}
                 resolved = matches[0]
             try:
-                raw = resolved.read_bytes()[:2_000_000]
+                with resolved.open("rb") as handle:
+                    raw = handle.read(2_000_001)
             except OSError as exc:
                 return {"error": "evidence_unreadable",
                         "tool": "inspect_evidence", "message": str(exc)}

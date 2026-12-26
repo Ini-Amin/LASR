@@ -7,6 +7,7 @@ import select
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -20,6 +21,32 @@ from .secret_hygiene import contains_operator_secret, sanitized_shell_env
 from .tools_base import (ToolExecutorState, UNTRUSTED_TOOLS,
                          downgrade_trace_signals, is_local_trace_read)
 from .tools_findings import detect_deception_signals, detect_honeypot_signals
+
+
+def _write_with_deadline(stream: Any, text: str, deadline: float) -> bool:
+    """Write a protocol line without blocking past the codemode deadline."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return False
+    result: dict[str, Any] = {}
+
+    def _writer() -> None:
+        try:
+            stream.write(text)
+            stream.flush()
+        except Exception as exc:  # propagated to the caller thread
+            result["error"] = exc
+        else:
+            result["ok"] = True
+
+    thread = threading.Thread(target=_writer, daemon=True)
+    thread.start()
+    thread.join(remaining)
+    if thread.is_alive():
+        return False
+    if "error" in result:
+        raise result["error"]
+    return bool(result.get("ok"))
 
 
 class CodemodeToolsMixin(ToolExecutorState):
@@ -174,12 +201,16 @@ class CodemodeToolsMixin(ToolExecutorState):
         fresh_untrusted = False
         trace_read = False
 
+        max_output_chars = max(
+            1, int(getattr(self.sandbox_limits, "max_output_bytes", 1_000_000)))
+
         def finish(status: str, stdout: str, result: Any = None,
                    error: str = "", result_error: str = "") -> dict[str, Any]:
-            stored = stdout[:65_536]
+            stored = stdout[:min(65_536, max_output_chars)]
             digest = self._put_evidence(
-                stored.encode(), "text/plain", "execute_code", context)
-            truncated = len(stdout) > 4_000
+                stored.encode("utf-8", "replace"), "text/plain",
+                "execute_code", context)
+            truncated = len(stdout) > min(4_000, max_output_chars)
             with self._lock:
                 stats = self.codemode_stats
                 stats["scripts"] += 1
@@ -199,10 +230,11 @@ class CodemodeToolsMixin(ToolExecutorState):
                 "elapsed_seconds": round(time.monotonic() - started, 3),
                 "stdout_evidence_sha256": digest, "truncated": truncated,
                 "error": error[:500]})
+            return_chars = min(4_000, max_output_chars)
             out: dict[str, Any] = {
                 "status": status, "script_id": script_id,
                 "inner_calls": inner_calls,
-                "stdout": stdout[:4_000] + ("\n[truncated]" if truncated else ""),
+                "stdout": stdout[:return_chars] + ("\n[truncated]" if truncated else ""),
                 "stdout_truncated": truncated,
                 "evidence_sha256": digest,
                 "elapsed_seconds": round(time.monotonic() - started, 3)}
@@ -216,7 +248,14 @@ class CodemodeToolsMixin(ToolExecutorState):
             # Script stdout can relay target text: untrusted, scanned here.
             # Reading LASR's own trace/spill files replays old target text;
             # rescanning that as fresh injection is self-harm.
-            blob = stdout + " " + (json.dumps(result) if result is not None else "")
+            blob_parts = [stdout]
+            if result is not None:
+                blob_parts.append(json.dumps(result))
+            if result_error:
+                blob_parts.append(result_error)
+            if error:
+                blob_parts.append(error)
+            blob = " ".join(blob_parts)
             skip_scan = trace_read and not fresh_untrusted
             if skip_scan:
                 signals: list[dict[str, Any]] = []
@@ -409,8 +448,12 @@ class CodemodeToolsMixin(ToolExecutorState):
                     continue
                 line = pending.pop(0)
                 message = json.loads(line)
+                if not isinstance(message, dict):
+                    status = "error"
+                    error = "codemode protocol frame must be a JSON object"
+                    break
                 if message.get("notify") == "stdout":
-                    if sum(len(p) for p in stdout_parts) < 1_000_000:
+                    if sum(len(p) for p in stdout_parts) < max_output_chars:
                         stdout_parts.append(str(message.get("text") or ""))
                     continue
                 if message.get("done"):
@@ -436,6 +479,9 @@ class CodemodeToolsMixin(ToolExecutorState):
                                     "max_inner_calls": self.codemode_max_inner_calls,
                                     "message": "wrap up and return a summary"}
                 else:
+                    if time.monotonic() >= deadline:
+                        status = "timeout"
+                        break
                     reserve = context.get("_reserve_inner_tool")
                     budget_error = reserve(tool) if callable(reserve) else None
                     if budget_error is not None:
@@ -446,6 +492,9 @@ class CodemodeToolsMixin(ToolExecutorState):
                                          "script_id": script_id}
                         inner_result = self.execute(tool, inner_args,
                                                     inner_context)
+                        if time.monotonic() >= deadline:
+                            status = "timeout"
+                            break
                         if isinstance(inner_result, dict) and inner_result.get("_untrusted"):
                             if not is_local_trace_read(tool, inner_args):
                                 fresh_untrusted = True
@@ -455,9 +504,12 @@ class CodemodeToolsMixin(ToolExecutorState):
                 except (TypeError, ValueError) as exc:
                     payload = json.dumps({"id": message.get("id"), "result": {
                         "error": "rpc_serialization_failed", "message": str(exc)}})
-                proc.stdin.write(payload + "\n")
-                proc.stdin.flush()
-        except (BrokenPipeError, OSError, ValueError) as exc:
+                if not _write_with_deadline(proc.stdin, payload + "\n",
+                                            deadline):
+                    status = "timeout"
+                    break
+        except (BrokenPipeError, OSError, ValueError, AttributeError,
+                RecursionError) as exc:
             if status == "ok":
                 status, error = "error", f"codemode rpc failed: {exc}"
         finally:

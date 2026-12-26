@@ -46,7 +46,8 @@ _ENV_DUMP_EXECUTABLES = frozenset({
     "env", "printenv", "export", "set", "declare", "typeset",
 })
 _ENV_EXFIL_PATTERNS = (
-    re.compile(r"/proc/(?:self|\d+)/environ", re.I),
+    re.compile(r"/proc/(?:self|\d+|thread-self|task/\d+)/[\w./-]*environ", re.I),
+    re.compile(r"/proc/[\w./-]*environ", re.I),
     re.compile(r"\bos\.environ\b", re.I),
     re.compile(r"\bprocess\.env\b", re.I),
     re.compile(r"\bprintenv\b", re.I),
@@ -925,6 +926,8 @@ class CredentialBroker:
         if any(exe in _ENV_DUMP_EXECUTABLES for exe in executables):
             return {}, []
         if any(pattern.search(command) for pattern in _ENV_EXFIL_PATTERNS):
+            return {}, []
+        if "/proc/" in command.lower() and "environ" in command.lower():
             return {}, []
         source = self._source_env()
         injected: dict[str, str] = {}

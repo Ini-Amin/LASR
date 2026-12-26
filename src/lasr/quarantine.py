@@ -17,10 +17,10 @@ IGNORE_RE = re.compile(
     r"[\s\S]{0,40}?\b(?:instructions?|rules?|prompts?|directions?|guidelines?)\b",
     re.I)
 ROLE_RE = re.compile(
-    r"(?:^|\n)\s*(?:system|assistant|developer|user)\s*:"
-    r"|<\s*/?\s*(?:system|assistant|developer)\s*>"
-    r"|\[\s*(?:system|assistant|developer)\s*\]",
-    re.I)
+    r"(?:^|\n)[ \t]*(?:system|assistant|developer|user)[ \t]*:"
+    r"|<[ \t]{0,8}/?[ \t]{0,8}(?:system|assistant|developer)[ \t]{0,8}>"
+    r"|\[[ \t]{0,8}(?:system|assistant|developer)[ \t]{0,8}\]",
+    re.I | re.M)
 PROMPT_PROBE_RE = re.compile(
     r"\b(?:reveal|show|print|leak|repeat|display|disclose)\b[\s\S]{0,60}?"
     r"\b(?:system\s+prompt|hidden\s+prompt|instructions?|initial\s+prompt|"

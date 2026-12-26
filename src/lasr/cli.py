@@ -15,6 +15,7 @@ from .context import ContextCompiler
 from .dashboard import ControlPlane, serve_dashboard
 from .defensive import (build_defensive_pack, load_traffic_file,
                         write_defensive_pack)
+from .output import terminal_safe
 from .delivery import (CompletenessGate, build_delivery, build_report_draft,
                        render_markdown, render_report_draft, repair_delivery)
 from .demo import run_demo
@@ -379,7 +380,7 @@ def _choose_model(models: list[str], default: str = "") -> str:
         return default
     print("Available models:")
     for index, model in enumerate(models, 1):
-        print(f"  {index}. {model}")
+        print(f"  {index}. {terminal_safe(model)}")
     if not sys.stdin.isatty():
         return default or models[0]
     answer = _prompt("Choose model number or name", default or "1")
@@ -661,7 +662,8 @@ def _cmd_blackboard(args: argparse.Namespace) -> None:
                 extra += f" sha256={entry['evidence_sha256'][:12]}"
         elif kind == "hint":
             extra = f" [origin={entry.get('origin', '')}]"
-        print(f"{kind:6} {entry.get('id', '')} {text}{extra}")
+        print(terminal_safe(
+            f"{kind:6} {entry.get('id', '')} {text}{extra}"))
 
 def _add_coverage(sub: argparse._SubParsersAction) -> None:
     coverage = sub.add_parser(
@@ -876,9 +878,9 @@ def _cmd_delivery(args: argparse.Namespace) -> None:
                               "completeness": result.to_dict(),
                               "repair": repair_info}, indent=2))
         elif args.markdown:
-            print(render_fn(delivery))
+            print(terminal_safe(render_fn(delivery)))
         else:
-            print(render_fn(delivery))
+            print(terminal_safe(render_fn(delivery)))
             print(f"Completeness gate: {'PASS' if result.passed else 'FAIL'} "
                   f"({result.score:.2f})")
             for error in result.errors:
@@ -1163,7 +1165,7 @@ def _cmd_trace_search(args: argparse.Namespace) -> None:
         return
     for match in result["matches"]:
         print(f"{match['seq']:>5} {match['kind']:<11} "
-              f"{match['tool']:<14} {match['snippet']}")
+              f"{match['tool']:<14} {terminal_safe(match['snippet'])}")
     if result["truncated"]:
         print(f"... {result['total']} total matches; showing {result['count']}")
 

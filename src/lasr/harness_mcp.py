@@ -8,17 +8,31 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hmac
 import json
+import os
+import secrets
 import sys
+from pathlib import Path
 from typing import Any, TextIO
 
-from .harness import HarnessAdapter, HarnessConflict, HarnessError, \
-    HarnessScopeError
+from .harness import (HarnessAdapter, HarnessConflict, HarnessError,
+                      HarnessScopeError, scope_entry_allowed)
 from .leases import LeaseConflict
 from .store import EventStore, IdempotencyConflict
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "lasr-harness", "version": "0.1.0"}
+INSTRUCTIONS = (
+    "LASR harness MCP server (any MCP host: OpenCode, Claude Code, "
+    "Antigravity, ...). The host agent and its model are the brain; LASR "
+    "needs no LASR LLM key in harness mode. Freeze scope with create_run, "
+    "add_intent, claim, then record_evidence / observe_http and "
+    "submit_result; read status / coverage. Coordinator tools (create_run, "
+    "add_intent, reopen, record_finding) require the coordinator_token "
+    "argument: read the token from the file named <db>.coordinator_token "
+    "next to the --db database (mode 600)."
+)
 
 
 def _tool(name: str, description: str, properties: dict[str, Any],
@@ -40,13 +54,15 @@ _OBJ = {"type": "object"}
 TOOLS = [
     _tool("create_run", "Create a harness run and freeze its scope.",
           {"run_id": _STR, "target": _STR,
-           "scope": {"type": "array", "items": _STR}, "budget": _OBJ},
+           "scope": {"type": "array", "items": _STR}, "budget": _OBJ,
+           "coordinator_token": _STR},
           ["run_id", "target", "scope"]),
     _tool("add_intent", "Add an intent from a task packet object.",
-          {"packet": _OBJ}, ["packet"]),
+          {"packet": _OBJ, "coordinator_token": _STR}, ["packet"]),
     _tool("claim", "Claim an intent; returns the fencing token to caller.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
-           "idempotency_key": _STR, "lease_seconds": {"type": "integer"}},
+           "idempotency_key": _STR, "lease_seconds": {"type": "integer"},
+           "claim_token": _STR},
           ["run_id", "intent_id", "worker_id", "idempotency_key"]),
     _tool("heartbeat", "Renew a claim lease and report usage/coverage.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
@@ -79,12 +95,13 @@ TOOLS = [
           ["packet", "worker_id", "claim_token"]),
     _tool("reopen", "Reopen a held/blocked intent (coordinator).",
           {"run_id": _STR, "intent_id": _STR, "reason": _STR,
-           "idempotency_key": _STR, "coordinator": _STR},
+           "idempotency_key": _STR, "coordinator": _STR,
+           "coordinator_token": _STR},
           ["run_id", "intent_id", "reason", "idempotency_key"]),
     _tool("record_finding",
           "Coordinator finding gate for a confirmed intent outcome.",
           {"run_id": _STR, "intent_id": _STR, "finding": _OBJ,
-           "idempotency_key": _STR},
+           "idempotency_key": _STR, "coordinator_token": _STR},
           ["run_id", "intent_id", "finding", "idempotency_key"]),
     _tool("status", "Run status projection; never contains claim tokens.",
           {"run_id": _STR}, ["run_id"]),
@@ -93,9 +110,20 @@ TOOLS = [
 ]
 
 
+COORDINATOR_TOOLS = frozenset({
+    "create_run", "add_intent", "reopen", "record_finding",
+})
+
+
 class HarnessMCPServer:
-    def __init__(self, adapter: HarnessAdapter):
+    def __init__(self, adapter: HarnessAdapter, *,
+                 coordinator_token: str | None = None,
+                 allowed_scopes: list[str] | None = None,
+                 instructions: str | None = None):
         self.adapter = adapter
+        self.coordinator_token = coordinator_token
+        self.allowed_scopes = allowed_scopes
+        self.instructions = instructions or INSTRUCTIONS
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(message, dict):
@@ -108,16 +136,27 @@ class HarnessMCPServer:
         if method == "notifications/initialized":
             return None
         if method == "initialize":
+            requested = params.get("protocolVersion")
+            version = (requested if isinstance(requested, str)
+                       and requested.strip() else PROTOCOL_VERSION)
             return self._result(request_id, {
-                "protocolVersion": params.get("protocolVersion")
-                or PROTOCOL_VERSION,
+                "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": SERVER_INFO,
+                "instructions": self.instructions,
             })
         if method == "ping":
             return self._result(request_id, {})
         if method == "tools/list":
             return self._result(request_id, {"tools": TOOLS})
+        if method == "resources/list":
+            return self._result(request_id, {"resources": []})
+        if method == "resources/templates/list":
+            return self._result(request_id, {"resourceTemplates": []})
+        if method == "prompts/list":
+            return self._result(request_id, {"prompts": []})
+        if method == "logging/setLevel":
+            return self._result(request_id, {})
         if method == "tools/call":
             return self._call_tool(request_id, params)
         if request_id is None:
@@ -143,6 +182,21 @@ class HarnessMCPServer:
             return self._error(request_id, -32602,
                                "tools/call needs name and arguments object")
         try:
+            if name in COORDINATOR_TOOLS and self.coordinator_token is not None:
+                presented = str(arguments.get("coordinator_token") or "")
+                if not hmac.compare_digest(presented, self.coordinator_token):
+                    return self._tool_error(
+                        request_id, "coordinator_auth",
+                        "coordinator_token is required for coordinator tools")
+            if name == "create_run" and self.allowed_scopes:
+                scope = arguments.get("scope")
+                if not isinstance(scope, list) or any(
+                        not isinstance(entry, str)
+                        or not scope_entry_allowed(entry, self.allowed_scopes)
+                        for entry in scope):
+                    return self._tool_error(
+                        request_id, "scope",
+                        "run scope must stay within operator-allowed scopes")
             result = self._dispatch(name, arguments)
         except KeyError as exc:
             return self._tool_error(request_id, "validation",
@@ -153,12 +207,15 @@ class HarnessMCPServer:
             return self._tool_error(request_id, "scope", str(exc))
         except (HarnessConflict, IdempotencyConflict) as exc:
             return self._tool_error(request_id, "conflict", str(exc))
-        except (HarnessError, ValueError, TypeError) as exc:
+        except (HarnessError, ValueError, TypeError, OverflowError) as exc:
             return self._tool_error(request_id, "validation", str(exc))
+        except Exception as exc:
+            return self._tool_error(request_id, "internal",
+                                    f"{type(exc).__name__}: {exc}"[:400])
         payload = {"ok": True, **result}
         return self._result(request_id, {
             "content": [{"type": "text",
-                         "text": json.dumps(payload, sort_keys=True)}],
+                         "text": json.dumps(payload, sort_keys=True, allow_nan=False)}],
             "structuredContent": payload,
             "isError": False,
         })
@@ -168,7 +225,7 @@ class HarnessMCPServer:
         payload = {"ok": False, "error": error, "message": message}
         return self._result(request_id, {
             "content": [{"type": "text",
-                         "text": json.dumps(payload, sort_keys=True)}],
+                         "text": json.dumps(payload, sort_keys=True, allow_nan=False)}],
             "structuredContent": payload,
             "isError": True,
         })
@@ -187,7 +244,8 @@ class HarnessMCPServer:
                 run_id=args["run_id"], intent_id=args["intent_id"],
                 worker_id=args["worker_id"],
                 idempotency_key=args["idempotency_key"],
-                lease_seconds=args.get("lease_seconds"))
+                lease_seconds=args.get("lease_seconds"),
+                claim_token=args.get("claim_token"))
         if name == "heartbeat":
             return adapter.heartbeat(
                 run_id=args["run_id"], intent_id=args["intent_id"],
@@ -255,20 +313,62 @@ class HarnessMCPServer:
             if not line.strip():
                 continue
             try:
-                message = json.loads(line)
-            except json.JSONDecodeError as exc:
+                message = json.loads(
+                    line,
+                    parse_constant=lambda value: (_ for _ in ()).throw(
+                        ValueError(f"non-finite JSON constant: {value}")))
+            except (json.JSONDecodeError, ValueError, RecursionError) as exc:
                 response: dict[str, Any] | None = self._error(
                     None, -32700, f"parse error: {exc}")
             else:
-                response = self.handle(message)
+                try:
+                    response = self.handle(message)
+                except Exception as exc:
+                    response = self._error(
+                        None, -32603, f"internal error: {exc}"[:300])
             if response is not None:
-                stdout.write(json.dumps(response, sort_keys=True) + "\n")
+                stdout.write(json.dumps(response, sort_keys=True, allow_nan=False) + "\n")
                 stdout.flush()
+
+
+def _coordinator_token(db_path: str) -> str:
+    path = Path(str(db_path) + ".coordinator_token")
+    token = secrets.token_hex(24)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        existing = path.read_text(encoding="utf-8").strip()
+        if existing:
+            return existing
+        path.chmod(0o600)
+        path.write_text(token, encoding="utf-8")
+        return token
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(token)
+    return token
 
 
 def serve_stdio(db_path: str) -> None:
     store = EventStore(db_path)
+    scopes = [part.strip() for part in
+              os.environ.get("LASR_HARNESS_ALLOWED_SCOPES", "").split(",")
+              if part.strip()]
+    token_path = str(db_path) + ".coordinator_token"
+    instructions = (
+        INSTRUCTIONS.replace("<db>.coordinator_token", token_path))
     try:
-        HarnessMCPServer(HarnessAdapter(store)).serve(sys.stdin, sys.stdout)
+        server = HarnessMCPServer(
+            HarnessAdapter(store),
+            coordinator_token=_coordinator_token(db_path),
+            allowed_scopes=scopes or None,
+            instructions=instructions)
+        server.serve(sys.stdin, sys.stdout)
     finally:
         store.close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3 or sys.argv[1] != "--db":
+        print("usage: python3 -m lasr.harness_mcp --db <db>", file=sys.stderr)
+        raise SystemExit(2)
+    serve_stdio(sys.argv[2])

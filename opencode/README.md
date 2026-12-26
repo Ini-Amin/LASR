@@ -57,6 +57,26 @@ ln -s "$PWD/opencode/agent/lasr-hunter.md" ~/.config/opencode/agents/
 4. Run `/hunt <target>` with the program scope in the notes and watch it
    freeze scope before testing.
 
+## Coordinator token
+
+`lasr harness mcp` writes a random coordinator token to
+`<db>.coordinator_token` (mode 600, next to the `--db` database; for the
+template above: `lasr.db.coordinator_token`). Coordinator tools
+(`create_run`, `add_intent`, `reopen`, `record_finding`) require it as the
+`coordinator_token` argument; worker tools (`claim`, `heartbeat`,
+`record_evidence`, `observe_http`, `submit_result`) never take it. Optional
+`LASR_HARNESS_ALLOWED_SCOPES="example.com,*.example.com"` in the MCP server
+`environment` rejects `create_run` scopes outside the operator-allowed hosts.
+
+The OpenCode model is the only model needed: LASR does not call an LLM in
+harness mode.
+
+## Other harnesses
+
+- Claude Code: `claude_code/README.md`
+- Antigravity: `antigravity/README.md`
+- Generic MCP host: `docs/harness.md` ("Hosts" section)
+
 ## Honest limits
 
 - Budget accounting is self-reported by workers at heartbeat/result time.

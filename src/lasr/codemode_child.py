@@ -29,7 +29,8 @@ ALLOWED_IMPORTS = {
 BANNED_NAMES = {
     "open", "eval", "exec", "compile", "__import__", "input",
     "breakpoint", "help", "globals", "locals", "vars",
-    "getattr", "delattr",
+    "getattr", "delattr", "setattr", "__builtins__",
+    "copyright", "credits", "license", "exit", "quit",
 }
 BANNED_IMPORT_NAMES = frozenset({
     "sys", "os", "builtins", "subprocess", "socket", "importlib",
@@ -38,7 +39,9 @@ BANNED_IMPORT_NAMES = frozenset({
 })
 BANNED_ATTRIBUTE_NAMES = frozenset({
     "sys", "os", "builtins", "modules", "globals", "func_globals",
-    "subclasses", "mro",
+    "subclasses", "mro", "gi_frame", "cr_frame", "ag_frame", "tb_frame",
+    "f_builtins", "f_globals", "f_locals", "f_back", "f_code", "f_lasti",
+    "f_trace", "f_lineno",
 })
 EXPOSED_TOOL_NAMES = frozenset({
     "http_request", "identity_diff", "auth_diff", "http_burst",
@@ -82,6 +85,8 @@ def check_script(code: str) -> str | None:
                 return f"dunder_access_not_allowed: {node.attr}"
             if node.attr in BANNED_ATTRIBUTE_NAMES:
                 return f"attribute_not_allowed: {node.attr}"
+            if node.attr.startswith("_"):
+                return f"private_attribute_not_allowed: {node.attr}"
     return None
 
 
@@ -434,16 +439,26 @@ def main() -> None:
         return proxy
 
     def safe_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if type(name) is not str:
+            raise ImportError("import name must be a plain str")
         if level:
             raise ImportError("relative imports are not allowed")
+        if fromlist is None:
+            fromlist = ()
+        if not isinstance(fromlist, (tuple, list)) or any(
+                type(req) is not str for req in fromlist):
+            raise ImportError("import fromlist must contain plain str entries")
         if name not in ALLOWED_IMPORTS and not any(
                 module.startswith(name + ".") for module in ALLOWED_IMPORTS):
             raise ImportError(f"import_not_allowed: {name}")
-        for req in (fromlist or ()):
+        for req in fromlist:
             if req == "*" or (name == "urllib" and req != "parse") \
-                    or req in BANNED_IMPORT_NAMES or str(req).startswith("_"):
+                    or req in BANNED_IMPORT_NAMES or req.startswith("_"):
                 raise ImportError(f"import_name_not_allowed: {name}.{req}")
         raw_mod = builtins.__import__(name, globals, locals, fromlist, level)
+        actual = str(getattr(raw_mod, "__name__", ""))
+        if actual not in ALLOWED_IMPORTS and actual != "urllib":
+            raise ImportError(f"import_not_allowed: {actual or name}")
         if name == "urllib" and fromlist and "parse" in fromlist:
             return _wrap_safe_module(raw_mod, "urllib")
         if name == "urllib.parse" and not fromlist:

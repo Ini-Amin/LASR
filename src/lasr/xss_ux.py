@@ -3,6 +3,8 @@
 from __future__ import annotations
 from typing import Any
 
+from .output import terminal_safe
+
 PRESETS = ("quick", "deep", "bounty")
 
 
@@ -61,7 +63,8 @@ def summary_card(report: dict[str, Any], json_path: Any, md_path: Any) -> str:
     for f in confirmed:
         lines.append(
             f"  CONFIRMED {f.get('type', 'reflected')} "
-            f"{f.get('parameter')} {f.get('probe_url') or f.get('url')}"
+            f"{terminal_safe(f.get('parameter'))} "
+            f"{terminal_safe(f.get('probe_url') or f.get('url'))}"
         )
         if f.get("screenshot"):
             lines.append(f"    screenshot: {f['screenshot']}")

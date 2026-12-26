@@ -55,6 +55,7 @@ import argparse
 import http.server
 import json
 import os
+import bisect
 import re
 import secrets
 import ssl
@@ -88,6 +89,9 @@ from .xss_tui import TuiState, run_tui
 from .xss_oob import OobPollClient, OobPollConfig
 from .xss_upload import UploadLaneConfig, UploadXssLane
 from .identities import Identity, IdentityJar
+from .output import terminal_safe
+from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
+                            NetworkGuard)
 from .tools_base import HuntScope, parse_identify_header
 from .url_policy import AmbiguousURLError, parse_strict_url
 
@@ -385,6 +389,14 @@ class PostForm:
         return out
 
 
+def _safe_urljoin(base: str, ref: str) -> str:
+    """urljoin that tolerates malformed target-supplied references."""
+    try:
+        return urljoin(base, ref)
+    except (ValueError, TypeError):
+        return ""
+
+
 def normalize_url(url: str) -> str | None:
     """Canonical form for crawl dedup; None when unusable or static."""
     try:
@@ -447,8 +459,11 @@ class HttpFetcher:
                  identify: tuple[str, str] = ("X-Bug-Bounty", "Ini-Amin"),
                  rate: float = 5.0, max_requests: int = 500,
                  timeout: float = 10.0,
-                 identities: IdentityJar | None = None):
+                 identities: IdentityJar | None = None,
+                 network_guard: NetworkGuard | None = None):
         self.scope = scope
+        self.network_guard = (
+            network_guard if network_guard is not None else NetworkGuard())
         self.identify = identify
         self.rate = rate
         self.max_requests = max_requests
@@ -459,7 +474,10 @@ class HttpFetcher:
         self._cooldown_until: dict[str, float] = {}
         self._opener = urllib.request.build_opener(
             _NoRedirect(),
-            urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+            urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+            urllib.request.ProxyHandler({}),
+            GuardedHTTPHandler(self.network_guard, scope),
+            GuardedHTTPSHandler(self.network_guard, scope))
 
     def _pace(self, host: str) -> None:
         # Retry-After cooldown applies even when rate pacing is off:
@@ -538,6 +556,12 @@ class HttpFetcher:
                 raise FetchError(f"ambiguous_url: {exc}") from exc
             if not self.scope.allows(parsed.host):
                 raise FetchError(f"out_of_scope: {parsed.host}")
+            port = parsed.port or (
+                443 if parsed.scheme == "https" else 80)
+            allowed, reason = self.network_guard.check(
+                parsed.host, port, scope=self.scope)
+            if not allowed:
+                raise FetchError(f"{reason}: {parsed.host}")
             if self.requests >= self.max_requests:
                 raise BudgetExhausted(
                     f"request budget {self.max_requests} exhausted")
@@ -608,7 +632,10 @@ class HttpFetcher:
             self._note_retry_after(parsed.host, status, resp_headers)
             location = resp_headers.get("Location") if resp_headers else None
             if status in (301, 302, 303, 307, 308) and location:
-                current = urljoin(current, location)
+                joined_location = _safe_urljoin(current, location)
+                if not joined_location:
+                    raise FetchError("invalid_redirect_url")
+                current = joined_location
                 if status in (301, 302, 303):
                     current_method = "GET"
                     current_data = None
@@ -621,7 +648,7 @@ class HttpFetcher:
                        if resp_headers else None) or "utf-8"
             try:
                 body = raw.decode(charset, errors="replace")
-            except LookupError:
+            except (LookupError, UnicodeError):
                 body = raw.decode("utf-8", errors="replace")
             return FetchResult(
                 url=url, status=status, body=body,
@@ -764,7 +791,9 @@ def analyze_reflection(body: str, marker: str) -> dict[str, Any]:
     """
     occurrences = [m.start() for m in re.finditer(re.escape(marker), body)]
     contexts: list[str] = []
-    for at in occurrences:
+    # Bound context classification: each scan walks the body from the start,
+    # so a body repeating the marker thousands of times was quadratic.
+    for at in occurrences[:16]:
         context = classify_context(body, at)
         if context not in contexts:
             contexts.append(context)
@@ -900,6 +929,8 @@ def mine_routes_from_bundle(text: str) -> dict[str, Any]:
             continue
         routes.add(route)
         navigates.append((match.start(), route))
+    navigates.sort(key=lambda item: item[0])
+    navigate_positions = [position for position, _route in navigates]
     # Each queryParams object belongs to its nearest navigate call, so
     # neighbouring routes do not inherit each other's parameters. The
     # object may sit in a variable assignment just before the call.
@@ -908,10 +939,15 @@ def mine_routes_from_bundle(text: str) -> dict[str, Any]:
         global_params.update(keys)
         if not navigates:
             continue
-        distance, route = min(
-            (abs(pos - obj.start()), route) for pos, route in navigates)
-        if distance <= 400:
-            route_params.setdefault(route, set()).update(keys)
+        position = bisect.bisect_left(navigate_positions, obj.start())
+        best: tuple[int, str] | None = None
+        for candidate in (position - 1, position):
+            if 0 <= candidate < len(navigates):
+                pos, route = navigates[candidate]
+                if best is None or abs(pos - obj.start()) < best[0]:
+                    best = (abs(pos - obj.start()), route)
+        if best is not None and best[0] <= 400:
+            route_params.setdefault(best[1], set()).update(keys)
     for match in _API_PATH_RE.finditer(text):
         api_paths.add(match.group(1).split("?")[0][:120])
     return {"routes": routes, "route_params": route_params,
@@ -2562,7 +2598,7 @@ class XssScanner:
         for form in forms:
             if form["method"] != "get":
                 continue  # POST forms are out of MVP scope
-            action = urljoin(page_url, form["action"] or page_url)
+            action = _safe_urljoin(page_url, form["action"] or page_url)
             normalized = normalize_url(action)
             if not normalized or not self.scope.allows(
                     urlsplit(normalized).hostname):
@@ -2618,7 +2654,7 @@ class XssScanner:
             if depth >= config.depth:
                 continue
             for href in parser.links:
-                joined = urljoin(result.final_url, href)
+                joined = _safe_urljoin(result.final_url, href)
                 normalized = normalize_url(joined)
                 if not normalized:
                     continue
@@ -2927,7 +2963,7 @@ class XssScanner:
             except Exception:
                 continue
             for src in parser.scripts:
-                joined = urljoin(page_url, src)
+                joined = _safe_urljoin(page_url, src)
                 host = urlsplit(joined).hostname
                 if host and self.scope.allows(host) \
                         and joined not in script_urls:
@@ -3224,7 +3260,7 @@ class XssScanner:
                            source: str) -> None:
         if str(form.get("method") or "").lower() != "post":
             return
-        action = urljoin(page_url, form.get("action") or page_url)
+        action = _safe_urljoin(page_url, form.get("action") or page_url)
         parts = urlsplit(action)
         if not parts.hostname or not self.scope.allows(parts.hostname):
             self.stats["skipped_out_of_scope"] += 1
@@ -3758,7 +3794,7 @@ class XssScanner:
                                   match.end() + 200]
                     if not any(token in window for token in tokens):
                         continue
-                    target = urljoin(result.final_url, match.group(1))
+                    target = _safe_urljoin(result.final_url, match.group(1))
                     host = urlsplit(target).hostname
                     if not host or not self.scope.allows(host):
                         continue
@@ -3785,7 +3821,7 @@ class XssScanner:
                         if at >= 0 else ""
                     if not any(token in window for token in tokens):
                         continue
-                    target = urljoin(result.final_url, action)
+                    target = _safe_urljoin(result.final_url, action)
                     host = urlsplit(target).hostname
                     if not host or not self.scope.allows(host):
                         continue
@@ -4109,7 +4145,7 @@ class XssScanner:
             question = str(parsed.get("captcha") or
                            parsed.get("question") or "")
             expr = re.sub(r"[^0-9+\-*/(). ]", "", question).strip()
-            if captcha_id is None or not expr:
+            if captcha_id is None or not expr or len(expr) > 200:
                 continue
             try:
                 tree = ast.parse(expr, mode="eval")
@@ -4132,7 +4168,8 @@ class XssScanner:
                     raise ValueError("unsupported captcha expression")
 
                 answer = _eval(tree)
-            except (SyntaxError, ValueError, ZeroDivisionError):
+            except (SyntaxError, ValueError, ZeroDivisionError,
+                    RecursionError):
                 continue
             if answer == int(answer):
                 answer = int(answer)
@@ -5322,6 +5359,8 @@ class XssScanner:
                     extra_variables=self._api_config_data.get(
                         "graphql_extra_variables") or {},
                     max_plants=self.config.max_stored_plants,
+                    scope=self.scope,
+                    network_guard=getattr(self.fetcher, "network_guard", None),
                     planter=self.planter, viewer=self.viewer),
                 post_json=lambda u, payload, identity:
                     self.fetcher.request_json(
@@ -6116,13 +6155,13 @@ def cmd_blind_check(path: str, poll_url: str = "",
         status = "CONFIRMED" if callback else "pending"
         if callback:
             matched += 1
-        print(f"{status} nonce={nonce} kind={plant.get('kind')} "
-              f"endpoint={plant.get('endpoint')} "
-              f"field={plant.get('field')}"
-              + (f" callback_location={callback.get('location')} "
-                 f"source_ip={callback.get('source_ip')} "
-                 f"at={callback.get('timestamp')}"
-                 if callback else ""))
+        print(terminal_safe(f"{status} nonce={nonce} kind={plant.get('kind')} "
+                            f"endpoint={plant.get('endpoint')} "
+                            f"field={plant.get('field')}"
+                            + (f" callback_location={callback.get('location')} "
+                               f"source_ip={callback.get('source_ip')} "
+                               f"at={callback.get('timestamp')}"
+                               if callback else "")))
     print(f"blind-check: {matched}/{len(plants)} plants called back")
     return 0
 
@@ -6154,7 +6193,7 @@ def cmd_xss_scan(args: argparse.Namespace) -> int:
             print(f"lasr xss-scan: {exc}", file=sys.stderr)
             return 2
         seeds = feed.seeds
-        print(f"katana urls={len(feed.urls)} seeds={len(seeds)}")
+        print(f"katana urls={len(feed.discovered)} seeds={len(seeds)}")
     try:
         identify = parse_identify_header(args.identify)
         config = XssScanConfig(
@@ -6276,9 +6315,9 @@ def cmd_xss_scan(args: argparse.Namespace) -> int:
         print(f"header_points={stats.get('header_points', 0)} "
               f"header_confirmed={stats.get('header_confirmed', 0)}")
     for finding in report["confirmed"]:
-        print(f"CONFIRMED {finding.get('type', 'reflected')} "
-              f"{finding['parameter']} "
-              f"{finding.get('probe_url') or finding['url']}")
+        print(terminal_safe(f"CONFIRMED {finding.get('type', 'reflected')} "
+                            f"{finding['parameter']} "
+                            f"{finding.get('probe_url') or finding['url']}"))
         if finding.get("screenshot"):
             print(f"  screenshot: {finding['screenshot']}")
     print(summary_card(report, json_path, md_path))

@@ -174,6 +174,8 @@ class BudgetLedger:
             if reservation["status"] not in {"reserved", "expired"}:
                 raise ReservationError(f"reservation is {reservation['status']}, not settleable")
             self._project_usage_locked()
+            now = _utc_now()
+            exceeded: list[str] = []
             for scope_type, scope_id in (("objective", reservation["objective_id"]),
                                          ("provider", reservation["provider"])):
                 budget = self.store._db.execute(
@@ -182,16 +184,20 @@ class BudgetLedger:
                 if budget is None:
                     continue
                 cost, input_used, output_used = self._scope_totals(scope_type, scope_id)
-                if reservation["status"] == "reserved":
+                # Only subtract the estimate if it was included in _scope_totals.
+                if (reservation["status"] == "reserved"
+                        and reservation["expires_at"] > now):
                     cost = max(0.0, cost - float(reservation["estimated_cost_usd"]))
                     input_used = max(0, input_used - int(reservation["estimated_input_tokens"]))
                     output_used = max(0, output_used - int(reservation["estimated_output_tokens"]))
                 if budget["max_cost_usd"] is not None and cost + cost_usd > budget["max_cost_usd"] + 1e-12:
-                    raise BudgetExceeded(f"{scope_type} {scope_id} cost budget exceeded")
+                    exceeded.append(f"{scope_type} {scope_id} cost budget exceeded")
                 if budget["max_input_tokens"] is not None and input_used + input_tokens > budget["max_input_tokens"]:
-                    raise BudgetExceeded(f"{scope_type} {scope_id} input-token budget exceeded")
+                    exceeded.append(f"{scope_type} {scope_id} input-token budget exceeded")
                 if budget["max_output_tokens"] is not None and output_used + output_tokens > budget["max_output_tokens"]:
-                    raise BudgetExceeded(f"{scope_type} {scope_id} output-token budget exceeded")
+                    exceeded.append(f"{scope_type} {scope_id} output-token budget exceeded")
+            # The provider call already happened: always record its actual
+            # usage before reporting the overrun, so spend cannot disappear.
             payload = {
                 "objective_id": reservation["objective_id"],
                 "provider": reservation["provider"],
@@ -214,6 +220,8 @@ class BudgetLedger:
         except Exception:
             self.store._db.rollback()
             raise
+        if exceeded:
+            raise BudgetExceeded("; ".join(exceeded))
         row = self.store._db.execute(
             "SELECT * FROM usage_ledger WHERE event_id=?", (event.event_id,)).fetchone()
         return dict(row) if row else {}

@@ -129,20 +129,52 @@ class _ExplicitScope:
         return str(host or "").strip().lower().rstrip(".") in self.hosts
 
 
+_SENSITIVE_QUERY_MARKERS = (
+    "token", "secret", "password", "passwd", "api_key", "apikey",
+    "auth", "session", "key", "credential", "cookie", "signature",
+)
+_SENSITIVE_HEADER_MARKERS = (
+    "token", "secret", "password", "passwd", "api_key", "apikey",
+    "auth", "session", "key", "credential", "cookie", "signature",
+)
+
+
+def _is_sensitive_query_key(name: str) -> bool:
+    lowered = str(name or "").lower()
+    return lowered in SENSITIVE_QUERY_KEYS or any(
+        marker in lowered for marker in _SENSITIVE_QUERY_MARKERS)
+
+
+def _read_bounded(response: Any, max_bytes: int,
+                  deadline: float) -> tuple[bytes, bool]:
+    """Read response body under an absolute deadline and byte cap."""
+    chunks = bytearray()
+    limit = max_bytes + 1
+    while len(chunks) < limit:
+        if time.monotonic() >= deadline:
+            raise ObservationError("observation timed out")
+        chunk = response.read(min(4096, limit - len(chunks)))
+        if not chunk:
+            break
+        chunks.extend(chunk)
+    raw = bytes(chunks[:max_bytes + 1])
+    return raw, len(chunks) > max_bytes
+
+
 def _redact_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
     pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     query = urllib.parse.urlencode([
-        (key, "[REDACTED]" if key.lower() in SENSITIVE_QUERY_KEYS else value)
+        (key, "[REDACTED]" if _is_sensitive_query_key(key) else value)
         for key, value in pairs])
     return urllib.parse.urlunsplit(
         (parsed.scheme, parsed.netloc, parsed.path, query, ""))
 
 
 def _is_sensitive_header(name: str) -> bool:
-    lowered = name.lower()
-    return lowered in SENSITIVE_HEADERS or "token" in lowered \
-        or "secret" in lowered or "password" in lowered
+    lowered = str(name or "").lower()
+    return lowered in SENSITIVE_HEADERS or any(
+        marker in lowered for marker in _SENSITIVE_HEADER_MARKERS)
 
 
 def redact_headers(headers: dict[str, str]) -> dict[str, str]:
@@ -222,6 +254,7 @@ def perform_observation(*, method: str, url: str,
     current_headers = dict(headers)
     redirect_chain: list[dict[str, Any]] = []
     started = time.monotonic()
+    deadline = started + timeout
     for hop in range(MAX_REDIRECTS + 1):
         try:
             parsed = parse_strict_url(current_url)
@@ -258,11 +291,13 @@ def perform_observation(*, method: str, url: str,
             with opener.open(request, timeout=remaining) as response:
                 status = int(response.status)
                 response_headers = dict(response.headers.items())
-                raw = response.read(max_bytes + 1)
+                raw, truncated = _read_bounded(
+                    response, max_bytes, deadline)
         except urllib.error.HTTPError as exc:
             status = int(exc.code)
             response_headers = dict(exc.headers.items()) if exc.headers else {}
             raw = exc.read(max_bytes + 1) if exc.fp else b""
+            truncated = len(raw) > max_bytes
         except (urllib.error.URLError, TimeoutError, OSError,
                 http.client.HTTPException, ssl.SSLError) as exc:
             blocked = getattr(exc, "reason", None)

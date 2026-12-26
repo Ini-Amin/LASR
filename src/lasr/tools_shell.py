@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import signal
+import threading
 import subprocess
 import tempfile
 import time
@@ -14,6 +15,61 @@ from .runtime_security import DEFAULT_DOCKER_IMAGE
 from .secret_hygiene import redact_secrets, sanitized_shell_env
 from .tools_base import (MAX_FILE_BYTES, MAX_SHELL_CHARS,
                          ToolExecutorState)
+
+
+def _bounded_communicate(proc: subprocess.Popen[str], timeout: float,
+                         cap: int) -> tuple[str, str, bool, int | None]:
+    """Read child output into bounded buffers (capped at cap + 1 bytes)."""
+    streams = (proc.stdout, proc.stderr)
+    buffers = [bytearray(), bytearray()]
+
+    def _reader(index: int, stream: Any) -> None:
+        assert stream is not None
+        fd = stream.fileno()
+        target = buffers[index]
+        while True:
+            try:
+                chunk = os.read(fd, 65_536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            # Keep draining after the cap so the child never blocks on a full
+            # pipe, but retain at most cap + 1 bytes in memory.
+            if len(target) <= cap:
+                target.extend(chunk[:cap + 1 - len(target)])
+
+    readers = [threading.Thread(target=_reader, args=(i, stream), daemon=True)
+               for i, stream in enumerate(streams) if stream is not None]
+    for reader in readers:
+        reader.start()
+    timed_out = False
+    try:
+        exit_code = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        exit_code = None
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError, OSError):
+                break
+            try:
+                proc.wait(timeout=1.0)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    deadline = time.monotonic() + 2.0
+    for reader in readers:
+        reader.join(max(0.0, deadline - time.monotonic()))
+    for stream in streams:
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+    return (buffers[0].decode("utf-8", "replace"),
+            buffers[1].decode("utf-8", "replace"), timed_out, exit_code)
 
 
 class ShellToolsMixin(ToolExecutorState):
@@ -85,36 +141,15 @@ class ShellToolsMixin(ToolExecutorState):
                 command, shell=True, cwd=self.workspace, env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, start_new_session=True)
-        try:
-            stdout, stderr = proc.communicate(timeout=timeout)
-            exit_code, timed_out = proc.returncode, False
-        except subprocess.TimeoutExpired:
-            timed_out, exit_code = True, None
-            for sig, grace in ((signal.SIGTERM, 2.0), (signal.SIGKILL, 2.0)):
-                try:
-                    os.killpg(proc.pid, sig)
-                except (ProcessLookupError, PermissionError):
-                    break
-                try:
-                    stdout, stderr = proc.communicate(timeout=grace)
-                    break
-                except subprocess.TimeoutExpired:
-                    stdout, stderr = "", ""
-            else:
-                stdout, stderr = "", ""
-            if proc.poll() is None:
-                try:
-                    stdout, stderr = proc.communicate(timeout=2.0)
-                except subprocess.TimeoutExpired:
-                    stdout = stdout or ""
-                    stderr = stderr or ""
+        max_chars = min(MAX_SHELL_CHARS, int(limits.max_output_bytes))
+        stdout, stderr, timed_out, exit_code = _bounded_communicate(
+            proc, timeout, max_chars)
         if broker is not None:
             stdout = broker.mask_text(stdout)
             stderr = broker.mask_text(stderr)
         else:
             stdout = redact_secrets(stdout)
             stderr = redact_secrets(stderr)
-        max_chars = min(MAX_SHELL_CHARS, int(limits.max_output_bytes))
         result: dict[str, Any] = {
             "exit_code": exit_code, "timed_out": timed_out,
             "status": "timeout" if timed_out else "ok",
@@ -139,11 +174,25 @@ class ShellToolsMixin(ToolExecutorState):
             raise ValueError(f"path escapes the run workspace: {raw_path}")
         return candidate
 
+    def _never_list_resolved(self, path: Path) -> str | None:
+        gate = getattr(self, "gate", None)
+        never = (getattr(gate, "never_list", None)
+                 if gate is not None else None) or getattr(
+                     self, "never_list", None)
+        if never is None:
+            return None
+        violation = never.check_path(str(path), cwd=self.workspace)
+        return violation.message if violation is not None else None
+
     def _read_file(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         path = self._confined(str(args.get("path") or ""))
+        blocked = self._never_list_resolved(path)
+        if blocked:
+            return {"error": "never_list_violation", "message": blocked}
         if not path.is_file():
             return {"error": "not_found", "path": str(args.get("path"))}
-        raw = path.read_bytes()[:MAX_FILE_BYTES + 1]
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_FILE_BYTES + 1)
         return {"path": str(path.relative_to(self.workspace.resolve())),
                 "content": raw[:MAX_FILE_BYTES].decode("utf-8", "replace"),
                 "truncated": len(raw) > MAX_FILE_BYTES,
@@ -155,6 +204,9 @@ class ShellToolsMixin(ToolExecutorState):
         if len(content.encode()) > MAX_FILE_BYTES:
             return {"error": "too_large", "max_bytes": MAX_FILE_BYTES}
         path = self._confined(str(args.get("path") or ""))
+        blocked = self._never_list_resolved(path)
+        if blocked:
+            return {"error": "never_list_violation", "message": blocked}
         relative = path.relative_to(self.workspace.resolve()).as_posix()
         lease: dict[str, Any] | None = None
         if self.lease_manager is not None:

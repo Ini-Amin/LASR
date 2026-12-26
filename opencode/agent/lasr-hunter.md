@@ -22,6 +22,14 @@ Drive LASR through the `lasr` MCP tools (`create_run`, `add_intent`,
 `reopen`, `record_finding`, `status`, `coverage`) and the `lasr` CLI lanes
 (`lasr xss <url> --preset bounty`, `lasr dashboard`, `lasr status`).
 
+Coordinator tools (`create_run`, `add_intent`, `reopen`, `record_finding`)
+require the `coordinator_token` argument: read the token from the file
+`<db>.coordinator_token` next to the harness database (for example
+`lasr.db.coordinator_token`, mode 600) and pass it on every coordinator
+call. Worker tools (`claim`, `heartbeat`, `record_evidence`, `observe_http`,
+`submit_result`) never take it. The OpenCode model is the only model: LASR
+needs no LASR LLM key in harness mode.
+
 ## Workflow
 
 1. Scope and plan first. Before touching a target, write down the program

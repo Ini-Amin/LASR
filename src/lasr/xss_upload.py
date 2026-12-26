@@ -90,6 +90,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import bisect
 import re
 import secrets
 from dataclasses import dataclass
@@ -543,6 +544,36 @@ def extract_uploaded_urls(response: Any, *, filename: str = "",
         seen.items(), key=lambda item: -item[1])]
 
 
+def _iter_form_spans(body: str):
+    """Yield (start, end, attrs, inner) for <form ...>...</form> spans.
+    Linear scan instead of the quadratic <form...>(.*?)</form> regex."""
+    lowered = body.lower()
+    length = len(body)
+    closes = [m.start() for m in re.finditer(r"</form>", lowered)]
+    if not closes:
+        return
+    pos = 0
+    while pos < length:
+        start = lowered.find("<form", pos)
+        if start == -1:
+            return
+        after = start + 5
+        if after < length and (lowered[after].isalnum() or lowered[after] == "_"):
+            pos = after
+            continue
+        tag_end = lowered.find(">", after)
+        if tag_end == -1:
+            return
+        close_index = bisect.bisect_right(closes, tag_end)
+        if close_index >= len(closes):
+            pos = tag_end + 1
+            continue
+        close = closes[close_index]
+        end = close + len("</form>")
+        yield start, end, body[after:tag_end], body[tag_end + 1:close]
+        pos = end
+
+
 def find_delete_actions(body: str, base_url: str,
                         tokens: list[str]) -> list[dict[str, Any]]:
     """Discoverable delete link/form whose HTML names one of our files.
@@ -558,19 +589,28 @@ def find_delete_actions(body: str, base_url: str,
         window = body[max(0, start - 800):end + 300]
         return any(token and token in window for token in tokens)
 
+    token_positions: list[int] = []
+    for token in tokens:
+        if not token:
+            continue
+        at = body.find(token)
+        while at != -1:
+            token_positions.append(at)
+            at = body.find(token, at + 1)
+    token_positions.sort()
+
     def rank(start: int, exact_text: str) -> tuple[int, int]:
         # A neighbouring item's delete link can sit inside the token
         # window on a gallery page. Prefer actions naming our file
         # in the URL or fields, then the nearest token occurrence.
         exact = any(token and token in exact_text for token in tokens)
         distance = 10**9
-        for token in tokens:
-            if not token:
-                continue
-            at = body.find(token)
-            while at != -1:
-                distance = min(distance, abs(at - start))
-                at = body.find(token, at + 1)
+        if token_positions:
+            position = bisect.bisect_left(token_positions, start)
+            for candidate in (position - 1, position):
+                if 0 <= candidate < len(token_positions):
+                    distance = min(distance,
+                                   abs(token_positions[candidate] - start))
         return (0 if exact else 1, distance)
 
     for match in re.finditer(
@@ -584,16 +624,13 @@ def find_delete_actions(body: str, base_url: str,
             actions.append({"method": "GET", "url": url, "fields": [],
                             "_rank": rank(match.start(),
                                           unescape(match.group(1)))})
-    for match in re.finditer(
-            r"<form\b([^>]*)>(.*?)</form>", body,
-            re.IGNORECASE | re.DOTALL):
-        attrs, inner = match.group(1), match.group(2)
+    for form_start, form_end, attrs, inner in _iter_form_spans(body):
         action_match = re.search(r'action=["\']([^"\']*)["\']', attrs,
                                  re.IGNORECASE)
         action = action_match.group(1) if action_match else ""
         if not _DELETE_HINT_RE.search(action + " " + inner[:200]):
             continue
-        if not token_near(match.start(), match.end()):
+        if not token_near(form_start, form_end):
             continue
         method_match = re.search(r'method=["\']([^"\']*)["\']', attrs,
                                  re.IGNORECASE)
@@ -617,7 +654,7 @@ def find_delete_actions(body: str, base_url: str,
             seen.add((method, url))
             actions.append({
                 "method": method, "url": url, "fields": fields,
-                "_rank": rank(match.start(), action + " " + " ".join(
+                "_rank": rank(form_start, action + " " + " ".join(
                     value for _name, value in fields))})
     actions.sort(key=lambda action: action.pop("_rank"))
     return actions

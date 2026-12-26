@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "lasr": {
+      "type": "stdio",
+      "command": "lasr",
+      "args": ["harness", "mcp", "--db", "lasr.db"]
+    }
+  }
+}

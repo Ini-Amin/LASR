@@ -60,6 +60,7 @@ error never fails the scan: the lane returns it in ``result.error``.
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -540,9 +541,15 @@ _GENERIC_URL_RE = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s\"'<>`]+")
 _PROTOCOL_RELATIVE_RE = re.compile(
     r"(?:^|[\s\"'=(])//(?:[A-Za-z0-9\-]+\.)+[A-Za-z]{2,}")
 _ATTR_URL_RE = re.compile(
-    r"(?i)\b(?:src|href|action|formaction|data|background|poster|"
-    r"xlink:href)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))")
+    r"(?i)\b(?:src|href|action|formaction|data|background|poster|srcset|"
+    r"ping|manifest|xlink:href)\s*=\s*"
+    r"(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_DYNAMIC_CODE_RE = re.compile(
+    r"(?i)\b(?:eval|atob|btoa|setTimeout|setInterval|execScript)\s*\("
+    r"|\bnew\s+Function\b|\bFunction\s*\("
+    r"|\bdocument\s*\.\s*(?:write|writeln|cookie)\b"
+    r"|\b(?:window|self|globalThis|top|parent)\s*\[")
 
 
 def _url_allowed(url: str, oob_base: str) -> bool:
@@ -575,6 +582,18 @@ def validate_template(template: Any, *,
         return "placeholder_wrapped_in_alert"
     if f"'{NONCE_PLACEHOLDER}'" in text:
         return "placeholder_as_js_string"
+    decoded = html.unescape(text)
+    base = str(oob_base or "").strip().rstrip("/")
+    for scanned in (text, decoded):
+        reason = _scan_template_text(scanned, base)
+        if reason is not None:
+            return reason
+    if _DYNAMIC_CODE_RE.search(decoded):
+        return "dynamic_code"
+    return None
+
+
+def _scan_template_text(text: str, base: str) -> str | None:
     compact = re.sub(r"[\s'\"`+\\/*]", "", text.lower())
     # Rebuild the dotted forms the compact pass erased, then check both.
     dotted = re.sub(r"\s+", "", text.lower())
@@ -585,7 +604,6 @@ def validate_template(template: Any, *,
     if re.search(r"(?i)\bfetch\s*\(", text) or re.search(
             r"(?i)\bimport\s*\(", text):
         return "network_call"
-    base = str(oob_base or "").strip().rstrip("/")
     # Remove allowed OOB URLs first, so an obfuscated second URL
     # cannot hide behind a legitimate one.
     remainder = text

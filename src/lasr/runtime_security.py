@@ -19,6 +19,7 @@ with networking disabled.
 from __future__ import annotations
 
 import fnmatch
+import glob
 import json
 import os
 import re
@@ -238,20 +239,46 @@ class NeverList:
     def check_shell(self, command: str, cwd: str | Path | None = None) -> NeverListViolation | None:
         if not isinstance(command, str) or not command.strip():
             return None
+        normalized = "\n".join(line.strip() for line in command.strip().splitlines())
+        probe = re.sub(r"[\"']", "", normalized)
         for pattern in self.commands:
-            if re.search(pattern, command, re.I):
+            if re.search(pattern, probe, re.I | re.M):
                 return NeverListViolation(
                     "command", pattern, command,
                     f"command matches never-list pattern {pattern!r}")
-        base = str(cwd or os.getcwd())
-        for token in _candidate_tokens(command):
-            expanded = _expand_token(token, base)
-            for pattern in self.paths:
-                if _match_path(expanded, pattern):
+        # Normalized shell-token check for destructive rm -rf / or ~ variants
+        # (leading whitespace, newlines, -fr, separated flags, quoted operand).
+        for line in re.split(r"[;&|\n]", probe):
+            words = line.strip().split()
+            while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+                words.pop(0)
+            if words and os.path.basename(words[0]) == "rm":
+                flags = [word for word in words[1:] if word.startswith("-")]
+                has_r = any("r" in flag.lower() or "recursive" in flag.lower()
+                            for flag in flags)
+                has_f = any("f" in flag.lower() or "force" in flag.lower()
+                            for flag in flags)
+                operands = [word for word in words[1:] if not word.startswith("-")]
+                if has_r and has_f and any(op in {"/", "~"} for op in operands):
                     return NeverListViolation(
-                        "path", pattern, token,
-                        f"command references never-list path {token!r} "
-                        f"(pattern {pattern!r})")
+                        "command", "rm -rf /", command,
+                        "command matches never-list pattern 'rm -rf /'")
+        base = str(cwd or os.getcwd())
+        for token in _candidate_tokens(probe):
+            expanded = _expand_token(token, base)
+            candidates = [expanded]
+            if any(ch in expanded for ch in "*?["):
+                try:
+                    candidates.extend(glob.glob(expanded))
+                except (OSError, ValueError):
+                    pass
+            for candidate in candidates:
+                for pattern in self.paths:
+                    if _match_path(candidate, pattern):
+                        return NeverListViolation(
+                            "path", pattern, token,
+                            f"command references never-list path {token!r} "
+                            f"(pattern {pattern!r})")
         for pattern in self.paths:
             expanded = os.path.expanduser(pattern)
             if any(ch in pattern for ch in "*?["):

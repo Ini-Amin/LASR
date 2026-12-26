@@ -48,7 +48,8 @@ _OTP_CONTEXT_PATTERNS = (
     re.compile(
         r"(?:verification\s+code|security\s+code|one[- ]time\s+(?:code|pass(?:word|code))|"
         r"otp|passcode|pin\s+code|login\s+code|confirm(?:ation)?\s+code|"
-        r"kode\s+(?:otp|verifikasi|keamanan)|verifikasi)\s*(?:is|adalah|:|-|#)?\s*"
+        r"kode\s+(?:otp|verifikasi|keamanan)|verifikasi)"
+        r"\s*(?:(?:is|adalah)\s*|[:#-]\s*)?"
         r"([0-9]{4,8}|[A-Z0-9]{6,8})\b",
         re.I,
     ),
@@ -347,7 +348,7 @@ def _plain_body(parsed: ParsedEmail) -> str:
 
 def extract_otp_codes(subject: str, body: str) -> list[str]:
     """Extract plausible OTP / account verification codes from email text."""
-    combined = f"{subject}\n{body}"
+    combined = re.sub(r"[ \t]{2,}", " ", f"{subject}\n{body}")
     codes: list[str] = []
     for pattern in _OTP_CONTEXT_PATTERNS:
         for match in pattern.finditer(combined):

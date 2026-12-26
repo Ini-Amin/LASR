@@ -164,11 +164,25 @@ def parse_chat_response(payload: Mapping[str, Any], messages: Sequence[Mapping[s
 Transport = Callable[[str, Mapping[str, str], bytes, float], tuple[int, Mapping[str, str], bytes]]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so provider API keys are never forwarded elsewhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _safe_error_text(text: str, api_key: str) -> str:
+    if api_key and api_key in text:
+        return text.replace(api_key, "[REDACTED]")
+    return text
+
+
 def _urllib_transport(url: str, headers: Mapping[str, str], body: bytes,
                       timeout: float) -> tuple[int, Mapping[str, str], bytes]:
     request = urllib.request.Request(url, data=body, headers=dict(headers), method="POST")
+    opener = urllib.request.build_opener(_NoRedirect())
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.status, dict(response.headers.items()), response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers.items()) if exc.headers else {}, exc.read()
@@ -254,7 +268,9 @@ class OpenAICompatibleProvider:
                 raise last_error from exc
             if status == 429 or status >= 500:
                 last_error = LLMError(
-                    f"LLM provider returned HTTP {status}: {raw[:300].decode('utf-8', 'replace')}",
+                    f"LLM provider returned HTTP {status}: "
+                    + _safe_error_text(
+                        raw[:300].decode('utf-8', 'replace'), self.api_key),
                     status=status)
                 if attempt < self.max_retries:
                     self._sleep(self._retry_delay(response_headers, attempt))
@@ -262,12 +278,16 @@ class OpenAICompatibleProvider:
                 raise last_error
             if status >= 400:
                 raise LLMError(
-                    f"LLM provider returned HTTP {status}: {raw[:300].decode('utf-8', 'replace')}",
+                    f"LLM provider returned HTTP {status}: "
+                    + _safe_error_text(
+                        raw[:300].decode('utf-8', 'replace'), self.api_key),
                     status=status)
             try:
                 parsed = json.loads(raw.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise LLMError(f"LLM provider returned non-JSON body: {raw[:200]!r}") from exc
+                raise LLMError("LLM provider returned non-JSON body: "
+                               + _safe_error_text(repr(raw[:200]),
+                                                  self.api_key)) from exc
             if not isinstance(parsed, Mapping):
                 raise LLMError("LLM provider returned a non-object JSON body")
             return parse_chat_response(parsed, messages, self.model,

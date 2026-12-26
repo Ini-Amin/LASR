@@ -737,7 +737,8 @@ UNTRUSTED_TOOLS = {"http_request", "shell", "read_file", "browser", "fetch_sourc
                    "search_trace", "trace_search", "inspect_evidence",
                    "research_search", "research_scrape",
                    "recon_surface", "auth_diff", "identity_diff",
-                   "http_burst", "run_playbook"}
+                   "http_burst", "run_playbook", "knowledge_retrieve",
+                   "attack_chain"}
 """Tools whose results carry target-controlled content: data, not instructions."""
 
 # LASR's own spill/trace artifacts replay prior target text; scanning them as
@@ -803,13 +804,36 @@ def downgrade_trace_signals(signals: list[dict[str, Any]]) -> list[dict[str, Any
 
 MAX_UNTRUSTED_SCAN = 64 * 1024
 
-def _bounded_for_store(result: dict[str, Any], limit: int = 200_000) -> dict[str, Any]:
+def _bounded_for_store(result: dict[str, Any], limit: int = 200_000,
+                       *, total_limit: int = 1_000_000) -> dict[str, Any]:
     """Keep event payloads sane and secret-free; full bodies live in evidence blobs."""
     result = redact_value(result)
-    bounded: dict[str, Any] = {}
-    for key, value in result.items():
-        if isinstance(value, str) and len(value) > limit:
-            bounded[key] = value[:limit] + f"\n[truncated in event log, {len(value)} chars total]"
-        else:
-            bounded[key] = value
-    return bounded
+    budget = {"left": total_limit}
+
+    def _bound(value: Any, depth: int = 0) -> Any:
+        if depth > 8 or budget["left"] <= 0:
+            return None
+        if isinstance(value, str):
+            cap = min(limit, budget["left"])
+            if len(value) > cap:
+                budget["left"] = 0
+                return (value[:cap]
+                        + f"\n[truncated in event log, {len(value)} chars total]")
+            budget["left"] -= len(value)
+            return value
+        if isinstance(value, dict):
+            out: dict[str, Any] = {}
+            for key, item in list(value.items())[:200]:
+                if budget["left"] <= 0:
+                    break
+                out[str(key)[:256]] = _bound(item, depth + 1)
+            return out
+        if isinstance(value, (list, tuple)):
+            items = [_bound(item, depth + 1)
+                     for item in list(value)[:200]
+                     if budget["left"] > 0]
+            return items
+        return value
+
+    bounded = _bound(result)
+    return bounded if isinstance(bounded, dict) else {"result": bounded}

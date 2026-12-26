@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
+from .output import terminal_safe
 from .identity import banner, compact_header
 
 # Prompt spec: (field, label, required, default). Empty input uses default;
@@ -158,8 +159,8 @@ def provider_configured(env=None) -> bool:
 
 
 def status_line(cwd=None) -> str:
-    return (f"v{__version__}  {provider_status()}  "
-            f"cwd={cwd or Path.cwd()}")
+    return terminal_safe(f"v{__version__}  {provider_status()}  "
+                         f"cwd={cwd or Path.cwd()}")
 
 
 def render_home(state: MenuState, width=100,

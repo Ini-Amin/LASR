@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from .coverage import analyze_hunt
 from .finding_policy import normalize_stubbed
+from .output import terminal_safe
 from .redaction import finalize_report_draft
 
 DELIVERY_SCHEMA_VERSION = 1
@@ -244,7 +245,18 @@ def build_delivery(store: Any, run_id: str | None = None, *,
         elif etype == "finding.verified":
             finding_id = str(payload.get("finding_id") or "")
             if finding_id:
-                verified_ids.add(finding_id)
+                if payload.get("verified") is False:
+                    verified_ids.discard(finding_id)
+                    record = findings.get(finding_id)
+                    if record is not None:
+                        record["status"] = "held"
+                        record["proof_event_id"] = ""
+                        record["held_reason"] = (
+                            "; ".join(str(reason)
+                                       for reason in (payload.get("reasons") or []))
+                            or "verification failed")
+                else:
+                    verified_ids.add(finding_id)
         elif etype == "finding.reviewed":
             finding_id = str(payload.get("finding_id") or "")
             verdict = str(payload.get("verdict") or "")
@@ -444,7 +456,10 @@ class CompletenessGate:
             try:
                 for event in self.store.list_events(limit=1_000_000):
                     if event.event_type == "finding.verified":
-                        fid = str((event.payload or {}).get("finding_id") or "")
+                        payload = event.payload or {}
+                        if payload.get("verified") is False:
+                            continue
+                        fid = str(payload.get("finding_id") or "")
                         if fid:
                             verified_ids.add(fid)
             except Exception:
@@ -530,6 +545,27 @@ class CompletenessGate:
                 require(sum(int(value or 0) for value in levels.values())
                         == len(findings) + len(held),
                         "proof_summary level counts do not sum to findings")
+            confirmed_levels = [
+                int(item.get("proof_level") or 0) for item in findings
+                if isinstance(item, dict)]
+            held_levels = [
+                int(item.get("proof_level") or 0) for item in held
+                if isinstance(item, dict)]
+            if "verified_confirmed" in proof:
+                require(
+                    proof.get("verified_confirmed")
+                    == sum(1 for level in confirmed_levels if level >= 3),
+                    "proof_summary.verified_confirmed does not match findings")
+            if "reviewed_upheld" in proof:
+                require(
+                    proof.get("reviewed_upheld")
+                    == sum(1 for level in confirmed_levels if level >= 4),
+                    "proof_summary.reviewed_upheld does not match findings")
+            if "highest_level" in proof:
+                require(
+                    proof.get("highest_level")
+                    == max(confirmed_levels + held_levels, default=0),
+                    "proof_summary.highest_level does not match findings")
         reviewer = delivery.get("reviewer")
         require(isinstance(reviewer, dict), "reviewer must be an object")
         if isinstance(reviewer, dict):
@@ -613,7 +649,15 @@ def repair_delivery(provider: Any, delivery: dict[str, Any],
     if parsed is None:
         info["errors_after"] = ["repair response was not a JSON object"]
         return delivery, info
-    candidate = {**delivery, **parsed}
+    editable = {"goal", "summary", "limitations", "next_steps"}
+    disallowed = sorted(set(parsed) - editable)
+    if disallowed:
+        info["errors_after"] = [
+            "repair may only change presentation fields: "
+            + ", ".join(disallowed[:6])]
+        return delivery, info
+    candidate = {**delivery,
+                 **{key: parsed[key] for key in editable if key in parsed}}
     if gate is not None:
         result = gate.check(candidate)
         if not result.passed:
@@ -755,7 +799,7 @@ def render_markdown(delivery: dict[str, Any], *, max_rows: int = 40) -> str:
         lines.append(f"- {entry.get('sha256', '')} "
                      f"({entry.get('size', 0)} bytes, exists={entry.get('exists')}) "
                      f"used by {', '.join(entry.get('used_by') or [])}")
-    return "\n".join(lines) + "\n"
+    return terminal_safe("\n".join(lines) + "\n")
 
 def build_report_draft(delivery: dict[str, Any]) -> dict[str, Any]:
     """Build an unredacted report draft from verified findings only.
@@ -821,4 +865,4 @@ def render_report_draft(draft: dict[str, Any]) -> str:
         if finding.get("evidence"):
             lines.append(f"- Evidence: {finding.get('evidence', '')}")
         lines.append("")
-    return "\n".join(lines) + "\n"
+    return terminal_safe("\n".join(lines) + "\n")

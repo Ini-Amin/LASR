@@ -79,7 +79,7 @@ class TrafficRecorder:
                         duration_ms: float) -> dict[str, Any]:
         request_digest = (self.store.put_evidence(
             request_body, "application/octet-stream", run_id=self.run_id,
-            tool="proxy", tool_call_id=request_id)
+            tool="proxy_request", tool_call_id=request_id)
             if request_body else "")
         response_dict = _headers_dict(response_headers)
         content_type = next((value for key, value in response_dict.items()
@@ -263,6 +263,19 @@ class RecordingProxy:
             host, port, scope=self.scope)
         return ("" if allowed else reason), (addresses if allowed else [])
 
+    def _is_self_target(self, host: str, port: Any) -> bool:
+        """True when a request targets this proxy's own listening socket."""
+        try:
+            port_int = int(port)
+        except (TypeError, ValueError):
+            return False
+        if port_int != int(self.port):
+            return False
+        normalized = str(host or "").strip().lower().strip("[]")
+        if normalized in {"127.0.0.1", "localhost", "::1", "0.0.0.0", "::"}:
+            return True
+        return normalized == str(self.host).strip("[]").lower()
+
     def _allowed(self, url: str) -> tuple[bool, str, Any]:
         ok, reason, parsed = strict_url_allowed(self.scope, url)
         if not ok and parsed is not None and self.host_registry is not None \
@@ -302,6 +315,11 @@ class RecordingProxy:
                     if trailer in (b"\r\n", b"\n", b""):
                         break
                 break
+            if size < 0:
+                raise _ProxyError(400, "bad_chunked_body", "negative chunk size")
+            if size > self.max_body_bytes - total:
+                raise _ProxyError(413, "request_too_large",
+                                  f"request body exceeds {self.max_body_bytes} bytes")
             total += size
             if total > self.max_body_bytes:
                 raise _ProxyError(413, "request_too_large",
@@ -361,6 +379,14 @@ class RecordingProxy:
                 443 if parsed.scheme == "https" else 80)
         except ValueError:
             guard_port = None
+        if self._is_self_target(parsed.host, guard_port):
+            self.recorder.record_denied(
+                request_id=request_id, method=handler.command, url=raw_url,
+                host=parsed.host, reason="proxy_loop", error="proxy_loop")
+            self._send_json(handler, 403, {
+                "error": "proxy_loop", "reason": "proxy_loop",
+                "url": raw_url})
+            return
         blocked_reason, pinned_addresses = self._resolve_guard(
             parsed.host, guard_port)
         if blocked_reason:
@@ -489,6 +515,13 @@ class RecordingProxy:
             return
         host_for_url = f"[{host}]" if ":" in host else host
         url = f"https://{host_for_url}:{port}/"
+        if self._is_self_target(host, port):
+            self.recorder.record_denied(
+                request_id=request_id, method="CONNECT", url=url, host=host,
+                reason="proxy_loop", error="proxy_loop")
+            self._send_json(handler, 403, {
+                "error": "proxy_loop", "reason": "proxy_loop", "url": url})
+            return
         ok, reason, parsed_url = self._allowed(url)
         if not ok:
             error = "ambiguous_url" if reason.startswith("ambiguous_url") else "out_of_scope"

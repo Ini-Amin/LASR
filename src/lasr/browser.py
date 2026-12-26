@@ -140,9 +140,10 @@ class _PinningProxy:
 
     MAX_HEAD = 64 * 1024
 
-    def __init__(self, guard: Any, scope: Any):
+    def __init__(self, guard: Any, scope: Any, never_list: Any = None):
         self.guard = guard
         self.scope = scope
+        self.never_list = never_list
         proxy = self
 
         class _Handler(socketserver.BaseRequestHandler):
@@ -257,6 +258,16 @@ class _PinningProxy:
         if not host:
             self._deny(client, 400, "Bad Request")
             return
+        # Enforce the scope and never-list at the network layer: Playwright's
+        # route callback is not invoked for redirects, service-worker fetches
+        # or WebSocket handshakes.
+        if self.scope is not None and not self.scope.allows(host):
+            self._deny(client, 403, "Forbidden")
+            return
+        if self.never_list is not None \
+                and self.never_list.check_host(host) is not None:
+            self._deny(client, 403, "Forbidden")
+            return
         allowed, _reason, addresses = self.guard.resolve_checked(
             host, port, scope=self.scope)
         if not allowed:
@@ -359,7 +370,11 @@ class CamoufoxBackend:
             raise BrowserUnavailable(INSTALL_HINT) from exc
         profile = Path(workspace) / "browser-profile" if workspace else None
         if profile is not None:
-            profile.mkdir(parents=True, exist_ok=True)
+            profile.mkdir(parents=True, exist_ok=True, mode=0o700)
+            try:
+                os.chmod(profile, 0o700)
+            except OSError:
+                pass
         try:
             launch: dict[str, Any] = {
                 "headless": self.headless, "humanize": self.humanize,
@@ -367,8 +382,16 @@ class CamoufoxBackend:
                 "user_data_dir": str(profile) if profile else None}
             if self.proxy_url:
                 launch["proxy"] = {"server": self.proxy_url}
+                # Firefox skips the configured proxy for loopback by default;
+                # route loopback through the recording proxy so scope is checked.
+                launch["firefox_user_prefs"] = {
+                    "network.proxy.type": 1,
+                    "network.proxy.no_proxies_on": "",
+                    "network.proxy.allow_hijacking_localhost": True,
+                }
             elif self.network_guard is not None:
-                pin_proxy = _PinningProxy(self.network_guard, scope).start()
+                pin_proxy = _PinningProxy(
+                    self.network_guard, scope, self.never_list).start()
                 self._pinning_proxy = pin_proxy
                 launch["firefox_user_prefs"] = {
                     "network.proxy.type": 1,
@@ -403,7 +426,14 @@ class CamoufoxBackend:
             # Context-wide guard: every tab. Scope & RoE apply to main-frame
             # navigations; never-list and network guard apply to every http(s) request.
             in_scope = bool(host and scope.allows(host))
-            if request.is_navigation_request() and request.frame.parent_frame is None:
+            try:
+                main_frame_nav = (request.is_navigation_request()
+                                  and request.frame.parent_frame is None)
+            except Exception:
+                # Frame metadata is unavailable for some redirects; fail closed.
+                route.abort()
+                return
+            if main_frame_nav:
                 if not in_scope:
                     route.abort()
                     return
@@ -1617,7 +1647,11 @@ class BrowserTool:
             self._shots += 1
             number = self._shots
         shots_dir = self.workspace / "screenshots"
-        shots_dir.mkdir(parents=True, exist_ok=True)
+        shots_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(shots_dir, 0o700)
+        except OSError:
+            pass
         path = shots_dir / f"{prefix}-{int(time.time())}-{number}.png"
         path.write_bytes(bytes(raw))
         digest = self.store.put_evidence(

@@ -34,8 +34,21 @@ _WAF_CANDIDATES: dict[str, tuple[str, ...]] = {
 MAX_REDIRECTS = 5
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 SENSITIVE_REDIRECT_HEADERS = frozenset({
-    "authorization", "proxy-authorization", "cookie",
+    "authorization", "proxy-authorization", "cookie", "set-cookie",
+    "x-api-key", "api-key", "x-auth-token", "x-access-token",
+    "x-session-token", "x-csrf-token", "x-xsrf-token",
 })
+_REDIRECT_SENSITIVE_MARKERS = (
+    "token", "secret", "password", "passwd", "credential", "api-key",
+    "apikey", "session", "cookie", "auth",
+)
+
+
+def is_sensitive_redirect_header(name: str) -> bool:
+    lowered = str(name or "").lower()
+    if lowered in SENSITIVE_REDIRECT_HEADERS:
+        return True
+    return any(marker in lowered for marker in _REDIRECT_SENSITIVE_MARKERS)
 
 
 class TransportError(RuntimeError):
@@ -250,11 +263,19 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                     if next_method != current_method:
                         current_method = next_method
                         payload = None
-                    # Drop operator credentials when leaving the original host.
-                    if next_host != (urlsplit(url).hostname or "").lower():
+                    # Drop credentials whenever the redirect changes origin
+                    # (host, port, or scheme), not only the hostname.
+                    original_parts = urlsplit(url)
+                    next_parts = urlsplit(next_url)
+                    origin_changed = (
+                        next_host != (original_parts.hostname or "").lower()
+                        or next_parts.port != original_parts.port
+                        or next_scheme != original_parts.scheme.lower()
+                    )
+                    if origin_changed:
                         current_headers = {
                             key: value for key, value in current_headers.items()
-                            if key.lower() not in SENSITIVE_REDIRECT_HEADERS}
+                            if not is_sensitive_redirect_header(key)}
                     current_url = next_url
                     redirected += 1
                     continue

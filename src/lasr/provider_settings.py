@@ -198,7 +198,8 @@ def _connection_from_payload(name: str, payload: Mapping[str, Any],
         api_key = existing.api_key
     else:
         api_key = ""
-    if host_changed and "api_key_env" not in payload:
+    if host_changed:
+        # Never carry a saved credential or env reference to another host.
         api_key_env = ""
     last_check = existing.last_check if existing is not None else None
     connection = Connection(
@@ -620,6 +621,9 @@ def probe_connection(store: ProviderStore, payload: Mapping[str, Any], *,
     api_key_env = pick("api_key_env")
     raw_key = _text(payload.get("api_key")) if "api_key" in payload else ""
     key_override = bool(raw_key) or payload.get("clear_key") is True
+    if key_override:
+        # An explicit key override must not silently resolve an env secret.
+        api_key_env = ""
     inherited_saved_key = False
     if payload.get("clear_key") is True:
         stored_key = ""

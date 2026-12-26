@@ -89,6 +89,20 @@ def compact_framed(content: str, cap: int) -> str:
     return open_line + "\n" + inner + "\n" + close_line
 
 
+def terminal_safe(text: Any) -> str:
+    """Escape C0/C1 control characters so untrusted text cannot drive a terminal."""
+    out: list[str] = []
+    for ch in str(text):
+        code = ord(ch)
+        if ch in "\n\t" or 32 <= code < 127 or code >= 160:
+            out.append(ch)
+        elif code < 256:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(f"\\u{code:04x}")
+    return "".join(out)
+
+
 class OutputChokePoint:
     """Redacts secrets, spills large results owner-only, and frames untrusted data."""
 
@@ -100,7 +114,11 @@ class OutputChokePoint:
 
     def spill_dir(self) -> Path:
         path = self.workspace / "spill"
+        if path.is_symlink():
+            raise ValueError("spill directory must not be a symlink")
         path.mkdir(parents=True, exist_ok=True)
+        if not path.is_dir() or path.is_symlink():
+            raise ValueError("spill path must be a directory")
         try:
             path.chmod(0o700)
         except OSError:
@@ -108,9 +126,23 @@ class OutputChokePoint:
         return path
 
     def spill(self, data: bytes, *, name: str) -> dict[str, Any]:
-        directory = self.spill_dir()
+        try:
+            directory = self.spill_dir()
+        except (OSError, ValueError) as exc:
+            digest = hashlib.sha256(data).hexdigest()
+            return {"path": "", "sha256": digest, "bytes": len(data),
+                    "skipped": True, "reason": "invalid_spill_dir",
+                    "error": str(exc)[:200]}
         digest = hashlib.sha256(data).hexdigest()
+        if (not isinstance(name, str) or not name or name in {".", ".."}
+                or "/" in name or "\\" in name
+                or Path(name).name != name):
+            return {"path": "", "sha256": digest, "bytes": len(data),
+                    "skipped": True, "reason": "invalid_spill_name"}
         target = directory / name
+        if target.is_symlink():
+            return {"path": "", "sha256": digest, "bytes": len(data),
+                    "skipped": True, "reason": "invalid_spill_name"}
         if self.disk_budget is not None and not self.disk_budget.allow_spill(len(data)):
             return {"path": "", "sha256": digest, "bytes": len(data),
                     "skipped": True, "reason": "disk_budget"}
@@ -150,6 +182,8 @@ class OutputChokePoint:
         if len(serialized) > self.spill_threshold and "_spill" not in cleaned:
             data = serialized.encode("utf-8")
             digest = hashlib.sha256(data).hexdigest()
-            info = self.spill(data, name=f"{tool}-{digest[:12]}.json")
+            safe_tool = re.sub(r"[^A-Za-z0-9_-]", "_",
+                               str(tool or "tool"))[:64] or "tool"
+            info = self.spill(data, name=f"{safe_tool}-{digest[:12]}.json")
             cleaned = {**cleaned, "_spill": info}
         return cleaned

@@ -21,7 +21,7 @@ _TEXT_PATTERNS = (
     (re.compile(r"""(?i)(["'](?:password|passwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token|authorization|cookie|set[_-]?cookie)["']\s*:\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""),
      r'\1"[REDACTED]"'),
     # URI user information is never needed in a shareable report.
-    (re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@"),
+    (re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}://)[^/@\s]{0,256}@"),
      r"\1[REDACTED]@"),
     # Other authentication header schemes may contain several parameters.
     (re.compile(r"(?im)\b((?:proxy-)?authorization[ \t]*:)(?![ \t]*(?:Bearer|Basic)[ \t])([ \t]*)[^\r\n]+"),
@@ -71,6 +71,14 @@ def _normalise_key(key: Any) -> str:
 
 def is_sensitive_field_name(key: Any) -> bool:
     normalised = _normalise_key(key)
+    raw = str(key).lower()
+    tokens = re.findall(r"[a-z0-9]+", raw)
+    unambiguous = {"password", "passwd", "passphrase", "secret", "apikey",
+                   "credential", "credentials", "privatekey", "signingkey"}
+    if (any(token in unambiguous for token in tokens)
+            or "password=" in raw or "secret=" in raw
+            or "token=" in raw or "apikey=" in raw):
+        return True
     return normalised in SENSITIVE_FIELD_NAMES or normalised.endswith((
         "password", "passwd", "secret", "apikey", "accesstoken", "refreshtoken",
         "token", "authorization", "cookie", "credential", "privatekey",

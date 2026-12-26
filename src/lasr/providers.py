@@ -291,6 +291,10 @@ class ProviderStore:
         if not self.path.exists():
             return {"version": 1, "default": "", "profiles": {}}
         try:
+            os.chmod(self.path, 0o600)
+        except OSError:
+            pass
+        try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"provider config {self.path} is unreadable: {exc}") from exc
@@ -707,7 +711,10 @@ def fetch_models(base_url: str, api_key: str = "", *, timeout: float = 10.0,
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ValueError(f"{url} returned non-JSON: {raw[:120]!r}") from exc
+        detail = repr(raw[:120])
+        if api_key and api_key in detail:
+            detail = detail.replace(api_key, "[REDACTED]")
+        raise ValueError(f"{url} returned non-JSON: {detail}") from exc
     items: Any = payload.get("data") if isinstance(payload, Mapping) else payload
     if isinstance(payload, Mapping) and items is None:
         items = payload.get("models")

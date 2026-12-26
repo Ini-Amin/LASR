@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 from dataclasses import dataclass
 
 from .store import EventStore
@@ -9,12 +11,31 @@ from .evidence_crypto import EvidenceDecryptionError
 
 AGENT_CONTROLLED_TOOLS = frozenset({
     "execute_code", "read_file", "shell", "write_file", "save_script",
-    "run_script", "harness_worker_evidence", "",
+    "run_script", "harness_worker_evidence", "http.exchange",
+    "proxy_request", "fetch_source_rejected", "",
 })
 
 
 class VerificationError(ValueError):
     pass
+
+
+def _observation_body_text(body: bytes) -> str:
+    try:
+        data = json.loads(body.decode("utf-8", errors="replace"))
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    if isinstance(data.get("body"), str):
+        return data["body"]
+    encoded = data.get("body_base64")
+    if isinstance(encoded, str) and encoded:
+        try:
+            return base64.b64decode(encoded).decode("utf-8", errors="replace")
+        except Exception:
+            return ""
+    return ""
 
 
 @dataclass(frozen=True)
@@ -54,16 +75,21 @@ class IndependentEvidenceVerifier:
         actual_hash = hashlib.sha256(body).hexdigest()
         if actual_hash != evidence_sha256:
             raise VerificationError("evidence content hash does not match its reference")
-        text = body.decode("utf-8", errors="replace")
+        provenance = self.store.evidence_provenance(evidence_sha256)
+        provenance_tools = {str(row.get("tool") or "") for row in provenance}
+        if provenance_tools == {"harness_http_observation"}:
+            # Observation blobs include worker-chosen request URL/headers;
+            # proof quotes must come from the target response body only.
+            text = _observation_body_text(body)
+        else:
+            text = body.decode("utf-8", errors="replace")
         missing = [quote for quote in quotes if quote not in text]
         if missing:
             raise VerificationError("one or more proof quotes do not occur verbatim in the evidence")
-        provenance = self.store.evidence_provenance(evidence_sha256)
         if not provenance or all(
                 str(row.get("tool") or "") in AGENT_CONTROLLED_TOOLS
                 for row in provenance):
-            tools = ", ".join(sorted({
-                str(row.get("tool") or "") for row in provenance}))
+            tools = ", ".join(sorted(provenance_tools))
             raise VerificationError(
                 "evidence is only an agent-controlled artifact from "
                 f"{tools}; needs a valid external observation")
@@ -73,6 +99,7 @@ class IndependentEvidenceVerifier:
             "proof_level": proof_level,
             "quotes": list(quotes),
             "source_revision": source_revision,
+            "verified": True,
         }
         event = self.store.append("finding.verified", payload,
                                   idempotency_key=f"finding-verified:{finding_id}:{evidence_sha256}")

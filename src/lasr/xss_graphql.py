@@ -414,15 +414,15 @@ class TypeRef:
         return self.name or "String"
 
 
-def parse_type_ref(node: Any) -> TypeRef:
-    if not isinstance(node, dict):
+def parse_type_ref(node: Any, depth: int = 0) -> TypeRef:
+    if not isinstance(node, dict) or depth > 16:
         return TypeRef(kind="SCALAR", name="String")
     of_type = node.get("ofType")
     return TypeRef(
         kind=str(node.get("kind") or "SCALAR"),
         name=node.get("name"),
-        of_type=parse_type_ref(of_type) if isinstance(of_type, dict)
-        else None)
+        of_type=parse_type_ref(of_type, depth + 1)
+        if isinstance(of_type, dict) else None)
 
 
 @dataclass

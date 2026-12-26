@@ -67,6 +67,8 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
 
+from .network_guard import NetworkGuard, connect_pinned_addresses
+from .url_policy import AmbiguousURLError, parse_strict_url
 from .xss_graphql import (
     GraphQLFieldPath,
     assisted_field_path,
@@ -130,22 +132,47 @@ class WebSocketError(RuntimeError):
     pass
 
 
+MAX_WS_FRAME_BYTES = 8 * 1024 * 1024
+MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024
+
+
 class WebSocketClient:
     """Blocking text-frame WebSocket client, enough for GraphQL WS."""
 
     def __init__(self, url: str, *, headers: dict[str, str] | None = None,
                  subprotocols: tuple[str, ...] = (
                      "graphql-transport-ws", "graphql-ws"),
-                 timeout: float = 10.0):
+                 timeout: float = 10.0,
+                 scope: Any = None, network_guard: Any = None):
         self.url = url
         self.timeout = timeout
         self.subprotocol = ""
         self._buffer = b""
         self._fragments: list[bytes] = []
         parts = urlsplit(url)
-        host = parts.hostname or ""
-        port = parts.port or (443 if parts.scheme == "wss" else 80)
-        raw = socket.create_connection((host, port), timeout=timeout)
+        if parts.scheme not in {"ws", "wss"} or not parts.hostname:
+            raise WebSocketError("only absolute ws(s) URLs are accepted")
+        http_url = urlunsplit((
+            "http" if parts.scheme == "ws" else "https",
+            parts.netloc, parts.path or "/", parts.query, ""))
+        try:
+            strict = parse_strict_url(http_url)
+        except AmbiguousURLError as exc:
+            raise WebSocketError(f"ambiguous websocket URL: {exc}") from exc
+        host = strict.host
+        port = strict.port or (443 if parts.scheme == "wss" else 80)
+        if scope is not None:
+            if not scope.allows(host):
+                raise WebSocketError(f"out_of_scope: {host}")
+            guard = (network_guard if network_guard is not None
+                     else NetworkGuard())
+            allowed, reason, addresses = guard.resolve_checked(
+                host, port, scope=scope)
+            if not allowed:
+                raise WebSocketError(f"{reason}: {host}")
+        else:
+            addresses = [host]
+        raw = connect_pinned_addresses(addresses, port, timeout=timeout)
         if parts.scheme == "wss":
             raw = ssl.create_default_context().wrap_socket(
                 raw, server_hostname=host)
@@ -253,6 +280,8 @@ class WebSocketClient:
                 length = struct.unpack("!H", self._recv_exact(2))[0]
             elif length == 127:
                 length = struct.unpack("!Q", self._recv_exact(8))[0]
+            if length > MAX_WS_FRAME_BYTES:
+                raise WebSocketError("websocket frame exceeds size limit")
             mask = self._recv_exact(4) if masked else b""
             payload = self._recv_exact(length) if length else b""
             if masked:
@@ -293,9 +322,14 @@ class GraphQLSubscriptionClient:
 
     def __init__(self, url: str, *, headers: dict[str, str] | None = None,
                  timeout: float = 10.0,
-                 ws_factory: Callable[..., Any] | None = None):
-        factory = ws_factory or WebSocketClient
-        self.ws = factory(url, headers=headers or {}, timeout=timeout)
+                 ws_factory: Callable[..., Any] | None = None,
+                 scope: Any = None, network_guard: Any = None):
+        if ws_factory is not None:
+            self.ws = ws_factory(url, headers=headers or {}, timeout=timeout)
+        else:
+            self.ws = WebSocketClient(
+                url, headers=headers or {}, timeout=timeout,
+                scope=scope, network_guard=network_guard)
         negotiated = getattr(self.ws, "subprotocol", "") or ""
         self.legacy = negotiated == "graphql-ws"
         self._next_id = 0
@@ -304,16 +338,24 @@ class GraphQLSubscriptionClient:
         self.ws.send_text(json.dumps(message))
 
     def connect(self, timeout: float = 10.0) -> bool:
-        self._send({"type": "connection_init", "payload": {}})
+        try:
+            self._send({"type": "connection_init", "payload": {}})
+        except (OSError, WebSocketError, TimeoutError):
+            return False
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            raw = self.ws.recv_text(
-                timeout=max(0.1, deadline - time.monotonic()))
+            try:
+                raw = self.ws.recv_text(
+                    timeout=max(0.1, deadline - time.monotonic()))
+            except (OSError, WebSocketError, TimeoutError):
+                return False
             if raw is None:
                 return False
             try:
                 message = json.loads(raw)
             except ValueError:
+                continue
+            if not isinstance(message, dict):
                 continue
             if message.get("type") == "connection_ack":
                 return True
@@ -544,6 +586,8 @@ class GraphQLExtConfig:
     max_payloads_per_point: int = 4
     max_plants: int = 20
     event_timeout: float = 8.0
+    scope: Any = None
+    network_guard: Any = None
     planter: str | None = "A"
     viewer: str | None = "B"
 
@@ -775,13 +819,15 @@ class GraphQLExtLane:
                 ws_url_for(self.config.endpoint,
                            self.config.ws_endpoint),
                 headers=headers, timeout=self.config.event_timeout,
-                ws_factory=self.ws_factory)
+                ws_factory=self.ws_factory, scope=self.config.scope,
+                network_guard=self.config.network_guard)
         except Exception:
             self.stats["graphql_ext_fetch_errors"] += 1
             return None
         plants: list[dict[str, Any]] = []
         try:
             if not client.connect(timeout=self.config.event_timeout):
+                self.stats["graphql_ext_fetch_errors"] += 1
                 return None
             client.subscribe(
                 build_subscription_document(name, selection))
@@ -849,6 +895,9 @@ class GraphQLExtLane:
                 finding["cleanup_status"] = self._cleanup(
                     schema, plant_spec, plants)
                 return finding
+            return None
+        except (OSError, WebSocketError, TimeoutError, ValueError):
+            self.stats["graphql_ext_fetch_errors"] += 1
             return None
         finally:
             client.close()

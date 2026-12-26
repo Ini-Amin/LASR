@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import posixpath
+import heapq
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -222,16 +223,20 @@ def _owner_map(lines: list[str], symbols: tuple[ParsedSymbol, ...],
     if not symbols:
         return _infer_owners(lines, language)
     owners: dict[int, str | None] = {}
+    by_start = sorted(symbols, key=lambda symbol: symbol.start_line)
+    heap: list[tuple[int, int, str, int]] = []
+    index = 0
+    total = len(by_start)
     for number in range(1, len(lines) + 1):
-        candidates = [symbol for symbol in symbols
-                      if symbol.start_line <= number <= symbol.end_line]
-        if candidates:
-            best = min(candidates,
-                       key=lambda symbol: (symbol.end_line - symbol.start_line,
-                                           -symbol.start_line))
-            owners[number] = best.qualified_name
-        else:
-            owners[number] = None
+        while index < total and by_start[index].start_line <= number:
+            symbol = by_start[index]
+            heapq.heappush(heap, (symbol.end_line - symbol.start_line,
+                                   -symbol.start_line,
+                                   symbol.qualified_name, symbol.end_line))
+            index += 1
+        while heap and heap[0][3] < number:
+            heapq.heappop(heap)
+        owners[number] = heap[0][2] if heap else None
     return owners
 
 def _hint_name(match: re.Match[str]) -> str:

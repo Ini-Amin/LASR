@@ -73,10 +73,11 @@ def test_budget_settle_enforces_budget_and_is_atomic(tmp_path):
     with pytest.raises(BudgetExceeded):
         ledger.settle(reservation, model="m", input_tokens=10,
                       output_tokens=10, cost_usd=0.9)
-    assert ledger.summary(objective_id="obj")["calls"] == 0
+    # Completed calls are charged even when they exceed the budget.
+    assert ledger.summary(objective_id="obj")["calls"] == 1
     row = ledger.settle(reservation, model="m", input_tokens=10,
                         output_tokens=10, cost_usd=0.2)
-    assert row["cost_usd"] == pytest.approx(0.2)
+    assert row["cost_usd"] == pytest.approx(0.9)
     assert ledger.summary(objective_id="obj")["calls"] == 1
     store.close()
 

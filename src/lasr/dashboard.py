@@ -1231,26 +1231,32 @@ class _Handler(BaseHTTPRequestHandler):
             hostname = None
             host_port = None
         if not _is_loopback_hostname(hostname):
-            self._send_json(403, {"error": "loopback Host header required"})
+            self._reject(403, {"error": "loopback Host header required"})
             return False
         if host_port is not None and host_port != self.dashboard.port:
-            self._send_json(403, {"error": "dashboard Host port mismatch"})
+            self._reject(403, {"error": "dashboard Host port mismatch"})
             return False
         origin = self.headers.get("Origin")
         if origin:
             if not self._same_dashboard_origin(origin):
-                self._send_json(403, {"error": "loopback Origin required"})
+                self._reject(403, {"error": "loopback Origin required"})
                 return False
         if mutating:
             fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
             if fetch_site in {"cross-site", "same-site"}:
-                self._send_json(403, {"error": "cross-site request blocked"})
+                self._reject(403, {"error": "cross-site request blocked"})
                 return False
             referer = self.headers.get("Referer")
             if not origin and referer and not self._same_dashboard_origin(referer):
-                self._send_json(403, {"error": "same-origin loopback Referer required"})
+                self._reject(403, {"error": "same-origin loopback Referer required"})
                 return False
         return True
+
+    def _reject(self, status: int, payload: dict[str, Any]) -> None:
+        """Send an error and close the connection so an unread body cannot be
+        parsed as a smuggled follow-up request on this keep-alive socket."""
+        self.close_connection = True
+        self._send_json(status, payload)
 
     def _send_bytes(self, status: int, body: bytes, content_type: str,
                     extra: dict[str, str] | None = None) -> None:
@@ -1260,6 +1266,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        if self.close_connection and not (extra and any(
+                key.lower() == "connection" for key in extra)):
+            self.send_header("Connection", "close")
         if extra:
             for key, value in extra.items():
                 self.send_header(key, value)
@@ -1273,33 +1282,35 @@ class _Handler(BaseHTTPRequestHandler):
     def _send_html(self) -> None:
         csp = ("default-src 'self'; style-src 'unsafe-inline'; "
                "script-src 'unsafe-inline'; connect-src 'self'; "
-               "img-src 'self' data:; base-uri 'none'; form-action 'self'")
+               "img-src 'self' data:; base-uri 'none'; form-action 'self'; "
+               "frame-ancestors 'none'")
         self._send_bytes(200, DASHBOARD_HTML.encode("utf-8"),
                          "text/html; charset=utf-8",
-                         {"Content-Security-Policy": csp})
+                         {"Content-Security-Policy": csp,
+                          "X-Frame-Options": "DENY"})
 
     def _read_json(self) -> dict[str, Any] | None:
         raw_content_type = (self.headers.get("Content-Type") or "").strip()
         if raw_content_type:
             media_type = raw_content_type.split(";", 1)[0].strip().lower()
             if media_type != "application/json":
-                self._send_json(415, {"error": "Content-Type must be application/json"})
+                self._reject(415, {"error": "Content-Type must be application/json"})
                 return None
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
         if length < 0 or length > 1_000_000:
-            self._send_json(413, {"error": "request body too large"})
+            self._reject(413, {"error": "request body too large"})
             return None
         raw = self.rfile.read(length) if length else b"{}"
         try:
             payload = json.loads(raw.decode("utf-8") or "{}")
         except (ValueError, UnicodeDecodeError):
-            self._send_json(400, {"error": "invalid JSON body"})
+            self._reject(400, {"error": "invalid JSON body"})
             return None
         if not isinstance(payload, dict):
-            self._send_json(400, {"error": "JSON object required"})
+            self._reject(400, {"error": "JSON object required"})
             return None
         return payload
 
@@ -1437,9 +1448,12 @@ class _Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self) -> None:  # noqa: N802
-        if not self._check_origin():
-            return
         path = urlsplit(self.path).path
+        prefix = "/api/connections/"
+        mutating = (path.startswith(prefix) and path.endswith("/models")
+                    and "/" not in path[len(prefix):-len("/models")])
+        if not self._check_origin(mutating=mutating):
+            return
         if path == "/":
             csp = (
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -1589,6 +1603,11 @@ class _Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:  # noqa: N802
         if not self._check_origin(mutating=True):
             return
+        try:
+            if int(self.headers.get("Content-Length") or 0) > 0:
+                self.close_connection = True
+        except ValueError:
+            self.close_connection = True
         path = urlsplit(self.path).path
         if self._handle_settings_delete(path):
             return

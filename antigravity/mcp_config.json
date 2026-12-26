@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "lasr": {
+      "command": "lasr",
+      "args": ["harness", "mcp", "--db", "lasr.db"],
+      "disabled": false
+    }
+  }
+}
