@@ -1,6 +1,6 @@
 # LASR — Release inventory
 
-> **Historical record.** The [current Rust handoff](rust-handoff.md) documents the seven-command CLI and the migration tests. The inventory below refers to an earlier revision.
+> **Historical record.** The Rust review utility mentioned below was removed on 2026-12-26; this inventory is historical. The inventory below refers to an earlier revision.
 
 Snapshot: 4558be820107a86e59d4580b7a805a097f64824c
 
@@ -61,4 +61,4 @@ P5–P8 remain PLANNED. No new phase release record, Rust port, or independent a
 
 ## Subsequent Rust review increment
 
-A separate Rust review utility was added at implementation commit [25f79b5](https://github.com/Ini-Amin/LASR/commit/25f79b55a1895ecc82db720e3269537c9ecd00a1). It is not a rewrite of the LASR engine. The initial [CI run](https://github.com/Ini-Amin/LASR/actions/runs/49601545532) passed 13 Rust unit tests, release compilation, and a local CLI smoke test. The Python core and historical phase statuses remain unchanged. See [scope and compatibility limits](../tools/lasr-review/README.md).
+A separate Rust review utility was added at implementation commit [25f79b5](https://github.com/Ini-Amin/LASR/commit/25f79b55a1895ecc82db720e3269537c9ecd00a1). It is not a rewrite of the LASR engine. The initial [CI run](https://github.com/Ini-Amin/LASR/actions/runs/49601545532) passed 13 Rust unit tests, release compilation, and a local CLI smoke test. The Python core and historical phase statuses remain unchanged.

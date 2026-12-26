@@ -86,7 +86,6 @@ def test_zero_token_measurements_are_counted_not_imputed():
 
 ROOT = Path(__file__).resolve().parents[1]
 READER_HTML = ROOT / "ui" / "report-reader.html"
-REVIEW_UI_HTML = ROOT / "tools" / "lasr-review" / "ui" / "index.html"
 
 
 def _validation_block(path):
@@ -97,10 +96,8 @@ def _validation_block(path):
     return text.split(start, 1)[1].split(end, 1)[0].strip()
 
 
-def test_standalone_reader_and_review_ui_share_finalized_report_rules():
+def test_standalone_reader_finalized_report_rules():
     reader = _validation_block(READER_HTML)
-    review_ui = _validation_block(REVIEW_UI_HTML)
-    assert reader == review_ui
     assert "MAX_JSON_DEPTH=66" in reader
     assert "MAX_FINALIZED_AT=80" in reader
     assert 'v.finalized_at.length>0&&v.finalized_at.length<MAX_FINALIZED_AT' in reader
