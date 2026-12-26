@@ -209,10 +209,76 @@ def compact_messages(messages: list[dict[str, Any]], budget: int, *,
     return messages
 
 
-# ~80k tokens at ~4 chars/token: late enough that history stays frozen
-# (cacheable) for long stretches, with headroom under common 128k-context
-# models for tool schemas and output. Override with LASR_CONTEXT_CHAR_CAP.
+# Fallback cap when the model context window is unknown: ~80k tokens at
+# ~4 chars/token, late enough that history stays frozen (cacheable) for
+# long stretches. When the window is known the cap follows it instead:
+# cap_tokens = clamp(70% of window, floor, 400k ceiling), converted at
+# 4 chars/token. Override everything with LASR_CONTEXT_CHAR_CAP.
 PROACTIVE_CONTEXT_CAP = 320_000
+CONTEXT_CHARS_PER_TOKEN = 4
+CONTEXT_CAP_WINDOW_RATIO = 0.70
+CONTEXT_CAP_MIN_TOKENS = 16_000
+CONTEXT_CAP_MAX_TOKENS = 400_000
+
+# Known context windows (tokens) for models LASR references in README /
+# benchmark docs, plus a few family patterns. Window sizes are vendor
+# figures assumed at write time, not read from provider metadata (LASR
+# provider profiles store no window); LASR_CONTEXT_CHAR_CAP and
+# HuntConfig.model_context_window override them.
+_KNOWN_MODEL_WINDOWS: tuple[tuple[str, int], ...] = (
+    ("gpt-4o", 128_000),        # README planner/worker examples
+    ("claude-", 200_000),        # benchmark docs use claude-haiku-4.5
+    ("gpt-4.1", 1_000_000),     # family pattern, assumed
+    ("gemini-", 1_000_000),      # family pattern, assumed
+    ("llama3", 8_192),           # README ollama example, original Llama 3
+)
+
+
+def model_context_window(model: str) -> int | None:
+    """Known context window in tokens for a model id, or None."""
+    name = str(model or "").strip().lower().rsplit("/", 1)[-1]
+    name = name.split(":", 1)[0]
+    if not name:
+        return None
+    for prefix, window in _KNOWN_MODEL_WINDOWS:
+        if name == prefix or name.startswith(prefix):
+            # llama3.1+ has a much larger window than original llama3;
+            # only the exact bare id maps to 8k.
+            if prefix == "llama3" and name != "llama3":
+                continue
+            return window
+    return None
+
+
+def context_cap_chars(window_tokens: int | None) -> int:
+    """Char cap for a context window: 70% of window, floored/ceilinged.
+
+    The floor never exceeds 85% of a tiny window, so the cap itself
+    cannot push history past what the model accepts.
+    """
+    if not window_tokens or window_tokens <= 0:
+        return PROACTIVE_CONTEXT_CAP
+    floor = min(CONTEXT_CAP_MIN_TOKENS, int(window_tokens * 0.85))
+    cap_tokens = int(window_tokens * CONTEXT_CAP_WINDOW_RATIO)
+    cap_tokens = max(floor, min(CONTEXT_CAP_MAX_TOKENS, cap_tokens))
+    return cap_tokens * CONTEXT_CHARS_PER_TOKEN
+
+
+def resolve_context_cap_chars(models: Any = (),
+                              window_tokens: int | None = None) -> int:
+    """Cap from explicit window, else smallest known model window.
+
+    Planner/worker histories share one config cap, so the smallest known
+    window wins; unknown models are ignored when a known one is present
+    and fall back to PROACTIVE_CONTEXT_CAP when none are known.
+    """
+    if window_tokens:
+        return context_cap_chars(window_tokens)
+    windows = [w for w in (model_context_window(m) for m in models or ())
+               if w]
+    if not windows:
+        return PROACTIVE_CONTEXT_CAP
+    return context_cap_chars(min(windows))
 
 
 @dataclass
@@ -226,8 +292,11 @@ class HuntConfig:
     max_tool_calls: int = 200
     timeout_seconds: float = 1800.0
     workspace: str | Path | None = None
-    context_char_budget: int = PROACTIVE_CONTEXT_CAP
-    proactive_context_cap: int = PROACTIVE_CONTEXT_CAP
+    context_char_budget: int | None = None  # None: derive from model
+    proactive_context_cap: int | None = None  # None: derive from model
+    context_models: tuple[str, ...] = ()  # model ids sizing the cap
+    model_context_window: int | None = None  # explicit window, tokens
+    context_cap_source: str = ""  # env|explicit|model|fallback
     tool_result_char_cap: int = 4_000
     snapshot_char_cap: int = 12_000
     tokenizer: str | None = None
@@ -323,6 +392,29 @@ class HuntConfig:
     credential_broker: Any = None
     imap_client: Any = None
 
+    @property
+    def effective_context_char_cap(self) -> int:
+        return int(self.proactive_context_cap or PROACTIVE_CONTEXT_CAP)
+
+    def apply_model_context_cap(self, models: Any) -> int:
+        """Re-derive the cap from active provider models.
+
+        Env and explicit caps always win; otherwise the smallest known
+        window among the given models sizes the shared cap.
+        """
+        if self.context_cap_source in {"env", "explicit"}:
+            return self.effective_context_char_cap
+        names = tuple(str(m or "") for m in models or () if str(m or ""))
+        if names:
+            self.context_models = names
+        cap = resolve_context_cap_chars(names, self.model_context_window)
+        self.context_char_budget = cap
+        self.proactive_context_cap = cap
+        self.context_cap_source = (
+            "model" if cap != PROACTIVE_CONTEXT_CAP
+            or self.model_context_window else "fallback")
+        return cap
+
     def __post_init__(self) -> None:
         if not self.goal.strip():
             raise ValueError("hunt goal is required")
@@ -354,14 +446,30 @@ class HuntConfig:
             if not isinstance(limits, dict):
                 raise ValueError(
                     f"provider budget for {provider_name!r} must be a mapping")
+        explicit = [c for c in (self.context_char_budget,
+                                self.proactive_context_cap) if c is not None]
         env_cap = os.environ.get("LASR_CONTEXT_CHAR_CAP", "").strip()
         if env_cap:
             try:
                 cap = int(env_cap)
             except ValueError:
                 raise ValueError("LASR_CONTEXT_CHAR_CAP must be an integer")
-            self.context_char_budget = cap
-            self.proactive_context_cap = cap
+            self.context_cap_source = "env"
+        elif explicit:
+            cap = min(explicit)
+            self.context_cap_source = "explicit"
+        else:
+            models = self.context_models or tuple(
+                os.environ.get(name, "") for name in (
+                    "LASR_LLM_MODEL", "LASR_PLANNER_MODEL",
+                    "LASR_WORKER_MODEL", "LASR_REVIEWER_MODEL"))
+            cap = resolve_context_cap_chars(models,
+                                            self.model_context_window)
+            self.context_cap_source = (
+                "model" if cap != PROACTIVE_CONTEXT_CAP
+                or self.model_context_window else "fallback")
+        self.context_char_budget = cap
+        self.proactive_context_cap = cap
         if self.context_char_budget < 2000 or self.tool_result_char_cap < 500 \
                 or self.snapshot_char_cap < 1000 or self.proactive_context_cap < 2000:
             raise ValueError("context caps are below usable minimums")
@@ -723,6 +831,10 @@ class HuntEngine:
                  fallback_provider: Any = None):
         self.store = store
         self.config = config
+        config.apply_model_context_cap(
+            getattr(p, "model", "") for p in
+            (provider, reviewer_provider, repair_provider, fallback_provider)
+            if p is not None)
         self.scope = HuntScope.build(config.target, config.scope)
         self.identify = parse_identify_header(config.identify)
         self.run_id = uuid.uuid4().hex[:12]
@@ -1080,8 +1192,7 @@ class HuntEngine:
     def _compact(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return compact_messages(
             messages,
-            min(self.config.context_char_budget,
-                self.config.proactive_context_cap),
+            self.config.effective_context_char_cap,
             on_compaction=self._on_context_compacted)
 
     def _compiled_state(self) -> tuple[str, dict[str, Any]]:

@@ -55,7 +55,11 @@ def test_bounded_context_cuts_input_chars_vs_old_caps(tmp_path):
         tmp_path / "old", context_char_budget=120_000,
         proactive_context_cap=120_000,
         tool_result_char_cap=12_000, snapshot_char_cap=60_000)
-    new_summary, new_chars, new_calls = _scripted_hunt(tmp_path / "new")
+    # Default cap is now late-compaction (320k chars) for prompt-cache
+    # discipline; bounded-context behavior is exercised via explicit cap.
+    new_summary, new_chars, new_calls = _scripted_hunt(
+        tmp_path / "new", context_char_budget=24_000,
+        proactive_context_cap=24_000)
     assert old_summary.status == new_summary.status == "finished"
     assert old_calls == new_calls == 21  # same turns, fairness unchanged
     # Report numbers in failure message for the record. The fixed program

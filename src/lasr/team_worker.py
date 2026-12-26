@@ -623,8 +623,7 @@ class WorkerMixin(TeamEngineState):
                         "probing. Record your fact or finding with add_note / "
                         "record_finding now, then finish with a summary.]"})
                 messages = compact_messages(
-                    messages, min(config.context_char_budget,
-                                  config.proactive_context_cap),
+                    messages, config.effective_context_char_cap,
                     on_compaction=self._on_context_compacted)
                 try:
                     intent_budget.reserve(requests=1)

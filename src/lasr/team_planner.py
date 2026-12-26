@@ -541,7 +541,7 @@ class PlannerMixin(TeamEngineState):
         for turn in range(1, max_planner_turns + 1):
             messages = compact_messages(
                 messages,
-                min(config.context_char_budget, config.proactive_context_cap),
+                config.effective_context_char_cap,
                 on_compaction=self._on_context_compacted)
             turn_tools = PLANNER_TOOLS + self.extra_planner_tools
             if retry_only:

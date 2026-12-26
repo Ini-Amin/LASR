@@ -219,6 +219,13 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
         # Defaults preserve the standalone hunt behavior exactly.
         self.store = store
         self.config = config
+        config.apply_model_context_cap(
+            getattr(p, "model", "") for p in
+            (planner_provider, worker_provider, reviewer_provider,
+             repair_provider, fallback_provider,
+             *(worker_providers or []),
+             *(specialist_providers or {}).values())
+            if p is not None)
         self.scope = HuntScope.build(config.target, config.scope)
         self.identify = parse_identify_header(config.identify)
         self._allowed_specialists = allowed_specialists
