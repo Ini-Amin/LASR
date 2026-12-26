@@ -284,7 +284,8 @@ def _select_run_id(events: list[Any], run_id: str | None) -> str:
     if run_id:
         return run_id
     for event in reversed(events):
-        if event.event_type == "hunt.started" and event.payload.get("run_id"):
+        if event.event_type in {"hunt.started", "harness.run_created"} \
+                and event.payload.get("run_id"):
             return str(event.payload["run_id"])
     return ""
 
@@ -442,6 +443,80 @@ def analyze_hunt(store: Any, run_id: str | None = None,
                     ensure_host(host, in_scope=True)
                     row = ensure_endpoint(host, "GET", path, params, seed=True)
                     endpoint_seeded.add(row)
+        elif etype == "harness.run_created":
+            target = str(payload.get("target") or "")
+            for host in payload.get("scope") or []:
+                ensure_host(str(host).split("/")[0], in_scope=True)
+        elif etype == "harness.intent_created":
+            packet = payload.get("packet") or {}
+            harness_intent_id = str(payload.get("intent_id") or "")
+            if harness_intent_id:
+                ensure_intent(
+                    harness_intent_id,
+                    title=str(packet.get("objective") or ""),
+                    instruction=str(packet.get("objective") or ""),
+                    status="pending")
+        elif etype in {"harness.intent_claimed", "harness.intent_heartbeat",
+                       "harness.intent_result", "harness.intent_reopened"}:
+            harness_intent_id = str(payload.get("intent_id") or "")
+            if not harness_intent_id:
+                continue
+            node_id = ensure_intent(harness_intent_id)
+            record = intents[harness_intent_id]
+            coverage_entries: list[Any] = []
+            if etype == "harness.intent_claimed":
+                record["status"] = "running"
+                record["attempts"] = int(payload.get("attempt") or 0)
+            elif etype == "harness.intent_heartbeat":
+                record["status"] = "running"
+                coverage_entries = payload.get("coverage_delta") or []
+            elif etype == "harness.intent_reopened":
+                record["status"] = "pending"
+                record["blocked_reason"] = ""
+            else:
+                result = payload.get("result") or {}
+                outcome = str(result.get("status") or "")
+                record["status"] = (
+                    "blocked" if outcome in {"held", "blocked"} else "done")
+                record["result_summary"] = str(result.get("summary") or "")
+                record["blocked_reason"] = "; ".join(
+                    str(item) for item in result.get("blockers") or [])
+                coverage_entries = result.get("coverage_delta") or []
+            exploration.nodes[node_id]["attributes"].update({
+                "status": record["status"],
+                "attempts": record.get("attempts", 0),
+                "blocked_reason": record.get("blocked_reason", ""),
+                "result_summary": record.get("result_summary", ""),
+            })
+            for entry in coverage_entries:
+                if not isinstance(entry, dict):
+                    continue
+                host = str(entry.get("host") or "").lower()
+                if not host:
+                    continue
+                row = ensure_endpoint(
+                    host, str(entry.get("method") or "GET").upper(),
+                    normalize_path(str(entry.get("path") or "/")))
+                intent_assets[harness_intent_id].add(row)
+                add_link(node_id, f"endpoint:{row}", "touched",
+                         tool="harness")
+                test_class = str(entry.get("test_class") or "other")
+                if test_class not in matrix.columns:
+                    test_class = "other"
+                matrix.mark(row, test_class,
+                            str(entry.get("status") or "tested"),
+                            intent_id=harness_intent_id)
+                endpoint_attempts.setdefault(
+                    row, {"ok": 0, "denied": 0})["ok"] += 1
+        elif etype == "harness.evidence_recorded":
+            sha = str(payload.get("sha256") or "")
+            if sha:
+                evidence_node = ensure_evidence(
+                    sha, media_type=str(payload.get("media_type") or ""))
+                harness_intent_id = str(payload.get("intent_id") or "")
+                if harness_intent_id:
+                    ensure_intent(harness_intent_id)
+                    add_link(f"intent:{harness_intent_id}", evidence_node, "observed")
         elif etype == "hunt.intent_created":
             intent_id: Any = str(payload.get("id") or "")
             if not intent_id:

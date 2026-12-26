@@ -9,7 +9,7 @@ from .evidence_crypto import EvidenceDecryptionError
 
 AGENT_CONTROLLED_TOOLS = frozenset({
     "execute_code", "read_file", "shell", "write_file", "save_script",
-    "run_script", "",
+    "run_script", "harness_worker_evidence", "",
 })
 
 

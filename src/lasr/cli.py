@@ -37,6 +37,7 @@ from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
 from .store import EventStore
 from .team import TeamEngine
 from .xss_gui import add_xss_gui_parser, cmd_xss_gui
+from .harness_cli import add_harness_parser, cmd_harness
 from .xss_scan import (add_xss_eval_parser, add_xss_scan_parser,
                        cmd_xss_eval, cmd_xss_scan)
 from .vault_cli import (add_imap_parser, add_vault_parser,
@@ -1530,6 +1531,7 @@ def main() -> None:
     add_xss_scan_parser(sub)
     add_xss_eval_parser(sub)
     add_xss_gui_parser(sub)
+    add_harness_parser(sub)
 
     args = parser.parse_args()
     if args.command in (None, "tui"):
@@ -1540,6 +1542,8 @@ def main() -> None:
         raise SystemExit(cmd_xss_eval(args))
     elif args.command == "xss-gui":
         raise SystemExit(cmd_xss_gui(args))
+    elif args.command == "harness":
+        cmd_harness(args)
     elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":

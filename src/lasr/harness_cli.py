@@ -1,0 +1,251 @@
+"""CLI adapter for the Harness service.
+
+All harness commands print exactly one JSON object to stdout, on success
+and on handled errors. Exit codes: 0 success, 2 validation, 3 conflict
+(including idempotency conflict), 4 lease lost/conflict, 5 scope,
+1 internal.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+from .harness import HarnessAdapter, HarnessConflict, HarnessError, \
+    HarnessScopeError
+from .leases import LeaseConflict
+from .store import EventStore, IdempotencyConflict
+
+
+def _read_json(path: str) -> dict[str, Any]:
+    text = sys.stdin.read() if path == "-" else Path(path).read_text(
+        encoding="utf-8")
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise HarnessError("JSON input must be an object")
+    return data
+
+
+def _scope_values(values: list[str]) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        result.extend(part.strip() for part in value.split(",")
+                      if part.strip())
+    return result
+
+
+def add_harness_parser(sub: argparse._SubParsersAction) -> None:
+    harness = sub.add_parser(
+        "harness",
+        help="External-agent harness (run/intent/lease/evidence/"
+             "result/status as JSON)")
+    hsub = harness.add_subparsers(dest="harness_command", required=True)
+
+    def common(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--db", default="lasr.db",
+                            help="SQLite event/evidence database path")
+
+    create = hsub.add_parser("create-run", help="create a run, freezing scope")
+    common(create)
+    create.add_argument("--run-id", required=True)
+    create.add_argument("--target", required=True)
+    create.add_argument("--scope", action="append", required=True,
+                        help="scope entry, repeatable, comma lists ok")
+    create.add_argument("--budget-json", help="run budget JSON object")
+
+    add = hsub.add_parser("add-intent", help="add an intent from a task packet")
+    common(add)
+    add.add_argument("--packet", required=True,
+                     help="task packet JSON file, or - for stdin")
+
+    claim = hsub.add_parser("claim", help="claim an intent for a subagent")
+    common(claim)
+    claim.add_argument("--run-id", required=True)
+    claim.add_argument("--intent-id", required=True)
+    claim.add_argument("--worker-id", required=True)
+    claim.add_argument("--idempotency-key", required=True)
+    claim.add_argument("--lease-seconds", type=int)
+
+    heartbeat = hsub.add_parser(
+        "heartbeat", help="renew lease, report usage/coverage")
+    common(heartbeat)
+    heartbeat.add_argument("--run-id", required=True)
+    heartbeat.add_argument("--intent-id", required=True)
+    heartbeat.add_argument("--worker-id", required=True)
+    heartbeat.add_argument("--claim-token", required=True)
+    heartbeat.add_argument("--idempotency-key", required=True)
+    heartbeat.add_argument("--usage-json", help="usage JSON object")
+    heartbeat.add_argument("--coverage-json",
+                           help="structured coverage_delta JSON list")
+    heartbeat.add_argument("--lease-seconds", type=int)
+
+    evidence = hsub.add_parser(
+        "record-evidence", help="store evidence bytes for a claimed intent")
+    common(evidence)
+    evidence.add_argument("--run-id", required=True)
+    evidence.add_argument("--intent-id", required=True)
+    evidence.add_argument("--worker-id", required=True)
+    evidence.add_argument("--claim-token", required=True)
+    evidence.add_argument("--file", required=True)
+    evidence.add_argument("--kind", required=True)
+    evidence.add_argument("--media-type",
+                          default="application/octet-stream")
+    evidence.add_argument("--idempotency-key", required=True)
+
+    submit = hsub.add_parser("submit-result",
+                             help="submit a result packet for a claimed intent")
+    common(submit)
+    submit.add_argument("--result", required=True,
+                        help="result packet JSON file, or - for stdin")
+    submit.add_argument("--worker-id", required=True)
+    submit.add_argument("--claim-token", required=True)
+
+    reopen = hsub.add_parser(
+        "reopen", help="reopen a held/blocked intent (coordinator)")
+    common(reopen)
+    reopen.add_argument("--run-id", required=True)
+    reopen.add_argument("--intent-id", required=True)
+    reopen.add_argument("--reason", required=True)
+    reopen.add_argument("--idempotency-key", required=True)
+    reopen.add_argument("--coordinator", default="coordinator")
+
+    finding = hsub.add_parser(
+        "record-finding",
+        help="coordinator finding gate for a confirmed intent outcome")
+    common(finding)
+    finding.add_argument("--run-id", required=True)
+    finding.add_argument("--intent-id", required=True)
+    finding.add_argument("--finding", required=True,
+                         help="finding JSON file, or - for stdin")
+    finding.add_argument("--idempotency-key", required=True)
+
+    observe = hsub.add_parser(
+        "observe-http",
+        help="LASR performs a bounded GET/HEAD in frozen scope and "
+             "stores external-observation evidence")
+    common(observe)
+    observe.add_argument("--run-id", required=True)
+    observe.add_argument("--intent-id", required=True)
+    observe.add_argument("--worker-id", required=True)
+    observe.add_argument("--claim-token", required=True)
+    observe.add_argument("--url", required=True)
+    observe.add_argument("--method", default="GET", choices=["GET", "HEAD"])
+    observe.add_argument("--kind", default="response")
+    observe.add_argument("--headers-json", help="request headers JSON object")
+    observe.add_argument("--timeout", type=float, default=10.0)
+    observe.add_argument("--max-bytes", type=int, default=65536)
+    observe.add_argument("--idempotency-key", required=True)
+
+    status = hsub.add_parser("status", help="print run status JSON")
+    common(status)
+    status.add_argument("--run-id", required=True)
+
+    coverage = hsub.add_parser("coverage", help="print coverage JSON")
+    common(coverage)
+    coverage.add_argument("--run-id", required=True)
+
+    mcp = hsub.add_parser(
+        "mcp", help="serve the harness MCP server over stdio JSON-RPC")
+    common(mcp)
+
+
+def _dispatch(adapter: HarnessAdapter,
+              args: argparse.Namespace) -> dict[str, Any]:
+    command = args.harness_command
+    if command == "create-run":
+        budget = json.loads(args.budget_json) if args.budget_json else None
+        if budget is not None and not isinstance(budget, dict):
+            raise HarnessError("--budget-json must be a JSON object")
+        return adapter.create_run(
+            run_id=args.run_id, target=args.target,
+            scope=_scope_values(args.scope), budget=budget)
+    if command == "add-intent":
+        return adapter.add_intent(_read_json(args.packet))
+    if command == "claim":
+        return adapter.claim(
+            run_id=args.run_id, intent_id=args.intent_id,
+            worker_id=args.worker_id,
+            idempotency_key=args.idempotency_key,
+            lease_seconds=args.lease_seconds)
+    if command == "heartbeat":
+        usage = json.loads(args.usage_json) if args.usage_json else None
+        coverage = json.loads(args.coverage_json) \
+            if args.coverage_json else None
+        return adapter.heartbeat(
+            run_id=args.run_id, intent_id=args.intent_id,
+            worker_id=args.worker_id, claim_token=args.claim_token,
+            idempotency_key=args.idempotency_key, usage=usage,
+            coverage_delta=coverage, lease_seconds=args.lease_seconds)
+    if command == "record-evidence":
+        return adapter.record_evidence(
+            run_id=args.run_id, intent_id=args.intent_id,
+            worker_id=args.worker_id, claim_token=args.claim_token,
+            content=Path(args.file).read_bytes(), kind=args.kind,
+            media_type=args.media_type,
+            idempotency_key=args.idempotency_key)
+    if command == "submit-result":
+        return adapter.submit_result(
+            _read_json(args.result), worker_id=args.worker_id,
+            claim_token=args.claim_token)
+    if command == "reopen":
+        return adapter.reopen(
+            run_id=args.run_id, intent_id=args.intent_id,
+            reason=args.reason, idempotency_key=args.idempotency_key,
+            coordinator=args.coordinator)
+    if command == "record-finding":
+        return adapter.record_finding(
+            run_id=args.run_id, intent_id=args.intent_id,
+            finding=_read_json(args.finding),
+            idempotency_key=args.idempotency_key)
+    if command == "observe-http":
+        headers = json.loads(args.headers_json) \
+            if args.headers_json else None
+        if headers is not None and not isinstance(headers, dict):
+            raise HarnessError("--headers-json must be a JSON object")
+        return adapter.observe_http(
+            run_id=args.run_id, intent_id=args.intent_id,
+            worker_id=args.worker_id, claim_token=args.claim_token,
+            url=args.url, idempotency_key=args.idempotency_key,
+            method=args.method, kind=args.kind, headers=headers,
+            timeout=args.timeout, max_bytes=args.max_bytes)
+    if command == "status":
+        return adapter.status(args.run_id)
+    if command == "coverage":
+        return adapter.coverage(args.run_id)
+    raise HarnessError(f"unknown harness command: {command}")
+
+
+def cmd_harness(args: argparse.Namespace) -> None:
+    if args.harness_command == "mcp":
+        from .harness_mcp import serve_stdio
+        serve_stdio(args.db)
+        return
+    store = EventStore(args.db)
+    try:
+        result = _dispatch(HarnessAdapter(store), args)
+    except LeaseConflict as exc:
+        print(json.dumps({"ok": False, "error": "lease_lost",
+                          "message": str(exc)}, sort_keys=True))
+        raise SystemExit(4) from exc
+    except HarnessScopeError as exc:
+        print(json.dumps({"ok": False, "error": "scope",
+                          "message": str(exc)}, sort_keys=True))
+        raise SystemExit(5) from exc
+    except (HarnessConflict, IdempotencyConflict) as exc:
+        print(json.dumps({"ok": False, "error": "conflict",
+                          "message": str(exc)}, sort_keys=True))
+        raise SystemExit(3) from exc
+    except (HarnessError, ValueError, OSError, json.JSONDecodeError) as exc:
+        print(json.dumps({"ok": False, "error": "validation",
+                          "message": str(exc)}, sort_keys=True))
+        raise SystemExit(2) from exc
+    except Exception as exc:  # one JSON object even for internal errors
+        print(json.dumps({"ok": False, "error": "internal",
+                          "message": f"{type(exc).__name__}: {exc}"},
+                         sort_keys=True))
+        raise SystemExit(1) from exc
+    finally:
+        store.close()
+    print(json.dumps({"ok": True, **result}, indent=2, sort_keys=True))
