@@ -48,6 +48,7 @@ from .tools_base import (BROWSER_SCHEMA, CODEMODE_DIRECT_TOOL_NAMES,
                          worker_tool_schemas)
 from .tools_codemode import CodemodeToolsMixin
 from .tools_external import ExternalToolsMixin
+from .tools_mcp import MCPToolsMixin
 from .tools_findings import (FindingsToolsMixin, _HONEYPOT_BACKUP_RE,
                              _HONEYPOT_COMMAND_RULES, _HONEYPOT_CREDENTIAL_RE,
                              _HONEYPOT_HIDDEN_FIELDS, _HONEYPOT_PACKAGE_RE,
@@ -170,7 +171,7 @@ def _untrusted_text_blob(value: Any) -> str:
 @dataclass
 class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                    FindingsToolsMixin, KnowledgeToolsMixin,
-                   ResearchToolsMixin, ExternalToolsMixin):
+                   ResearchToolsMixin, ExternalToolsMixin, MCPToolsMixin):
     store: EventStore
     run_id: str
     workspace: Path
@@ -226,6 +227,7 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
     duplicate_actions: DuplicateActionCache = field(default_factory=DuplicateActionCache, repr=False)
     escalation: Any = None
     research_keys: dict[str, str] = field(default_factory=dict)
+    mcp_servers: dict[str, Any] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def __post_init__(self) -> None:
@@ -563,6 +565,8 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
             "waf_evasion_probe": self._waf_evasion_probe,
             "ffuf": self._ffuf,
             "sqlmap": self._sqlmap,
+            "mcp_list_tools": self._mcp_list_tools,
+            "mcp_call": self._mcp_call,
             "oob_issue": self._oob_issue,
             "oob_poll": self._oob_poll,
             "credential_status": self._credential_status,

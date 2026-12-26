@@ -819,6 +819,10 @@ def _add_delivery(sub: argparse._SubParsersAction) -> None:
     delivery.add_argument("--model", help="model for repair")
     delivery.add_argument("--base-url", help="OpenAI-compatible base URL for repair")
     delivery.add_argument("--llm-timeout", type=float)
+    delivery.add_argument(
+        "--sarif", metavar="PATH", default=None,
+        help="also write SARIF 2.1.0 findings to PATH (or - for stdout); "
+             "uses the finalized (redacted) delivery, never --draft")
 
 def _cmd_delivery(args: argparse.Namespace) -> None:
     store = EventStore(args.db)
@@ -871,6 +875,17 @@ def _cmd_delivery(args: argparse.Namespace) -> None:
                     except OSError:
                         pass
                     raise
+        sarif_path = getattr(args, "sarif", None)
+        if sarif_path is not None:
+            if draft_mode:
+                print("lasr delivery: --sarif cannot be combined with --draft "
+                      "(draft is unredacted)", file=sys.stderr)
+                raise SystemExit(2)
+            from .sarif_export import build_sarif, write_sarif
+            if sarif_path == "-":
+                sarif_document = build_sarif(delivery)
+            else:
+                write_sarif(delivery, sarif_path)
         render_fn = render_report_draft if draft_mode else render_markdown
         if args.json:
             print(json.dumps({"delivery": delivery,
@@ -885,6 +900,10 @@ def _cmd_delivery(args: argparse.Namespace) -> None:
                   f"({result.score:.2f})")
             for error in result.errors:
                 print(f"  - {error}")
+        if sarif_path == "-":
+            print(json.dumps(sarif_document, indent=2, sort_keys=True))
+        elif sarif_path is not None:
+            print(f"SARIF written: {sarif_path}", file=sys.stderr)
     finally:
         store.close()
 
@@ -1377,6 +1396,21 @@ def main() -> None:
     from .waf_evasion import add_waf_evasion_parser
     add_waf_evasion_parser(sub)
 
+    mcp_client_parser = sub.add_parser(
+        "mcp-client",
+        help="list or call tools on an external MCP server configured via "
+             "LASR_MCP_SERVERS")
+    mcp_client_parser.add_argument("--server", required=True,
+                                    help="configured MCP server name")
+    mcp_client_parser.add_argument("--tool", default=None,
+                                    help="tool to call (omit to list tools)")
+    mcp_client_parser.add_argument("--args", default="{}",
+                                    help="JSON object of tool arguments")
+    mcp_client_parser.add_argument("--timeout", type=float, default=60.0)
+    mcp_client_parser.add_argument("--servers-json", default=None,
+                                    help="inline server config JSON "
+                                         "(overrides LASR_MCP_SERVERS)")
+
     evaluate = sub.add_parser(
         "evaluate",
         help="deterministic knowledge utilization, retrieval, and model "
@@ -1592,6 +1626,9 @@ def main() -> None:
     elif args.command == "waf-evasion":
         from .waf_evasion import cmd_waf_evasion
         raise SystemExit(cmd_waf_evasion(args))
+    elif args.command == "mcp-client":
+        from .mcp_client import cmd_mcp_client
+        raise SystemExit(cmd_mcp_client(args))
     elif args.command == "evaluate":
         from .knowledge import SourceIndex
         from .knowledge_evaluation import (citation_metrics, knowledge_ablation,

@@ -1031,6 +1031,34 @@ full clean-room rebuild of the target, and the reviewer is not yet A/B
 benchmarked on Sec-ACE, so its precision gain versus token cost is
 unmeasured.
 
+### SARIF 2.1.0 export and external MCP client
+
+`lasr delivery --db <db> --run-id <run> --sarif findings.sarif` writes a
+SARIF 2.1.0 document (OASIS schema) built from the finalized, redacted
+delivery contract; `--sarif -` prints it on stdout instead. Rules are keyed
+by CWE (from the finding's `cwe` list, falling back to `LASR-<finding id>`),
+levels collapse severity (`critical`/`high` -> `error`, `medium` ->
+`warning`, `low`/`info` -> `note`), `security-severity` carries a CVSS-like
+score, and each result has a `logicalLocations` URL entry plus
+`partialFingerprints.lasrFindingId`. Raw severity, proof level, evidence
+SHA-256 and taxonomy ids stay in `result.properties.lasr`. `--sarif` refuses
+`--draft` (drafts are unredacted) and writes the file mode 600 atomically.
+
+External MCP servers can be consumed as tools. Configure operator-only
+servers with `LASR_MCP_SERVERS` (JSON) or the `mcp_servers` argument:
+
+```json
+{"docs": {"command": ["npx", "-y", "some-mcp"], "env": {"X": "1"},
+           "cwd": "/path"}}
+```
+
+The model can then call `mcp_list_tools({server})` and `mcp_call({server,
+tool, arguments})`; it can never define a server or its command. Responses
+are marked untrusted, stored as evidence, and the CLI equivalent is
+`lasr mcp-client --server <name> [--tool <name> --args '{...}']`. Each call
+performs a fresh stdio handshake (initialize -> notifications/initialized),
+rejects JSON-RPC errors, and closes the child process group.
+
 ### Layer-2 defensive pack (`lasr defensive-pack`)
 
 Confirmed findings with a `replay_request` become candidate detection

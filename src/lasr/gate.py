@@ -1196,7 +1196,7 @@ class ExecutionGate:
             return "high"
         if tool in {"execute_code", "run_script"}:
             return "medium"
-        if tool in {"ffuf", "sqlmap"}:
+        if tool in {"ffuf", "sqlmap", "mcp_call"}:
             return "high"
         if tool in {"write_file", "save_script"}:
             return "medium"

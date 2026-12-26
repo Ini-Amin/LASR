@@ -50,7 +50,7 @@ EXPOSED_TOOL_NAMES = frozenset({
     "abstain", "add_note", "search_trace", "inspect_evidence",
     "fetch_source", "knowledge_retrieve", "search_packs", "read_pack",
     "payload_lookup", "compose_payload", "research_search",
-    "research_scrape", "waf_evasion_probe",
+    "research_scrape", "waf_evasion_probe", "mcp_list_tools", "mcp_call",
     "browser", "credential_status", "inbox_alias",
     "inbox_find_verification", "inbox_triager_updates",
 })
@@ -231,6 +231,16 @@ def main() -> None:
 
     def attack_chain():
         return rpc.call("attack_chain", {})
+
+    def mcp_list_tools(server, timeout=30):
+        return rpc.call("mcp_list_tools", {"server": server,
+                                             "timeout": timeout})
+
+    def mcp_call(server, tool, arguments=None, timeout=60):
+        payload = {"server": server, "tool": tool, "timeout": timeout}
+        if arguments is not None:
+            payload["arguments"] = arguments
+        return rpc.call("mcp_call", payload)
 
     def waf_evasion_probe(url, paths=None, max_variants=24, timeout=30):
         payload = {"url": url, "max_variants": max_variants,
@@ -506,6 +516,8 @@ def main() -> None:
         "research_search": research_search,
         "research_scrape": research_scrape,
         "waf_evasion_probe": waf_evasion_probe,
+        "mcp_list_tools": mcp_list_tools,
+        "mcp_call": mcp_call,
         "fetch_source": fetch_source,
         "knowledge_retrieve": knowledge_retrieve,
         "browser": browser,

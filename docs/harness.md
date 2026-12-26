@@ -250,6 +250,15 @@ environment restricts `create_run` scopes to the operator-allowed entries.
 - `python3 -m lasr.harness_mcp --db <db>` works as an alternative to
   `lasr harness mcp --db <db>`.
 
+## Consuming other MCP servers
+
+The reverse direction is also supported: an operator can register external
+MCP servers in `LASR_MCP_SERVERS` (JSON) and the hunt agent can list and call
+their tools with `mcp_list_tools` / `mcp_call` (see
+`src/lasr/mcp_client.py` and `src/lasr/tools_mcp.py`). Model output can never
+define a server or its command. The CLI equivalent is
+`lasr mcp-client --server <name> [--tool <name> --args '{...}']`.
+
 ## Limits not yet proven
 
 - No real-time budget enforcement or stuck brake inside the host loop;
