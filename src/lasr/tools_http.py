@@ -18,6 +18,8 @@ from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
 from .pacing import parse_retry_after, request_fingerprint
 from .proxy import ForcedProxyHandler, redact_headers as _redact_response_headers
 from .proxy_pool import redact_proxy_url
+from .socks_proxy import (Socks5HTTPHandler, Socks5HTTPSHandler,
+                           is_socks_proxy_url)
 from .surface import (SurfaceGraph, extract_hosts, extract_js_assets,
                       parse_response, recon_probe_targets)
 from .tools_base import (MAX_BURST_REQUESTS, MAX_HTTP_BYTES,
@@ -346,7 +348,12 @@ class HttpToolsMixin(ToolExecutorState):
 
         handlers: list[Any] = []
         if effective_proxy_url:
-            handlers.append(ForcedProxyHandler(effective_proxy_url))
+            if is_socks_proxy_url(effective_proxy_url):
+                handlers.append(urllib.request.ProxyHandler({}))
+                handlers.append(Socks5HTTPHandler(effective_proxy_url))
+                handlers.append(Socks5HTTPSHandler(effective_proxy_url))
+            else:
+                handlers.append(ForcedProxyHandler(effective_proxy_url))
         elif self.network_guard is not None:
             handlers.append(urllib.request.ProxyHandler({}))
             handlers.append(GuardedHTTPHandler(self.network_guard, scope))
@@ -1034,6 +1041,28 @@ class HttpToolsMixin(ToolExecutorState):
             identity=str(args.get("identity") or ""),
             params=params, dry_run=bool(args.get("dry_run")),
             caller_context=context)
+
+    def _waf_evasion_probe(self, args: dict[str, Any],
+                            context: dict[str, Any] | None = None
+                            ) -> dict[str, Any]:
+        from .waf_evasion import probe_evasion
+        url = str(args.get("url") or "")
+        paths = args.get("paths")
+        if isinstance(paths, str):
+            paths = [paths]
+        if paths is not None and (
+                not isinstance(paths, list)
+                or any(not isinstance(item, str) for item in paths)):
+            return {"error": "invalid_paths",
+                    "message": "paths must be a list of strings"}
+        try:
+            max_variants = int(args.get("max_variants") or 24)
+            timeout = float(args.get("timeout") or 30)
+        except (TypeError, ValueError):
+            return {"error": "invalid_arguments",
+                    "message": "max_variants and timeout must be numbers"}
+        return probe_evasion(self, url, paths=paths,
+                             max_variants=max_variants, timeout=timeout)
 
     def _attack_chain(self, args: dict[str, Any],
                       context: dict[str, Any] | None = None) -> dict[str, Any]:

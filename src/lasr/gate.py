@@ -1196,11 +1196,14 @@ class ExecutionGate:
             return "high"
         if tool in {"execute_code", "run_script"}:
             return "medium"
+        if tool in {"ffuf", "sqlmap"}:
+            return "high"
         if tool in {"write_file", "save_script"}:
             return "medium"
         if tool in {"http_request", "fetch_source", "identity_diff",
                     "auth_diff", "http_burst",
-                    "oob_poll", "recon_surface", "run_playbook"}:
+                    "oob_poll", "recon_surface", "run_playbook",
+                    "waf_evasion_probe"}:
             # GET is not assumed read-only: real apps give it side effects.
             return "medium"
         if tool == "browser":
@@ -1490,7 +1493,8 @@ class ExecutionGate:
                 cwd=self.workspace)
         elif tool in {"http_request", "browser", "fetch_source", "identity_diff",
                       "auth_diff", "http_burst", "oob_poll", "recon_surface",
-                      "run_playbook", "knowledge_retrieve"}:
+                      "run_playbook", "knowledge_retrieve",
+                      "waf_evasion_probe", "ffuf", "sqlmap"}:
             url = (source_entry.source_url if tool in {
                 "fetch_source", "knowledge_retrieve"}
                 and source_entry is not None else str(args.get("url") or ""))
@@ -1514,7 +1518,8 @@ class ExecutionGate:
                 message=violation.message, taint_labels=active_taint)
 
         if tool in {"http_request", "identity_diff", "auth_diff", "http_burst",
-                    "oob_poll", "recon_surface", "run_playbook"}:
+                    "oob_poll", "recon_surface", "run_playbook",
+                    "waf_evasion_probe", "ffuf", "sqlmap"}:
             url = str(args.get("url") or "")
             ok, reason, parsed = strict_url_allowed(self.scope, url)
             if not ok and parsed is not None and self.host_registry.is_approved(parsed.host):
@@ -1699,8 +1704,14 @@ class ExecutionGate:
         if self.policy is not None:
             # Re-check and record atomically: concurrent calls cannot all pass
             # a stale pre-approval check and overrun the request caps.
-            allowed, policy_reason, policy_reasons = (
-                self.policy.check_and_record(tool, effective))
+            if hasattr(self.policy, "check_and_record"):
+                allowed, policy_reason, policy_reasons = (
+                    self.policy.check_and_record(tool, effective))
+            else:
+                allowed, policy_reason, policy_reasons = (
+                    self.policy.check(tool, effective))
+                if allowed:
+                    self.policy.record(tool, effective)
             if not allowed:
                 signals.append({"signal": "policy_denied", "weight": 1.0,
                                 "detail": policy_reason,

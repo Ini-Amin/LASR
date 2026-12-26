@@ -587,6 +587,38 @@ is reached, further non-write-back calls are blocked with
 `error: "rabbit_hole_cap"` and a `hunt.rabbit_hole` event until the
 worker records a fact or finding with `add_note` or `record_finding`.
 
+### WAF evasion probing, ffuf/sqlmap adapters, and SOCKS/Tor proxies
+
+`lasr waf-evasion --url <url>` (also the `waf_evasion_probe` tool) generates
+path/dotfile obfuscation variants for one or more paths (default `/.env`):
+dot segments, duplicate and trailing slashes, semicolon path parameters
+(`.;`, `..;`), single and double percent encoding (`%2eenv`, `%252eenv`),
+null-byte suffixes (`%00.txt`), added extensions (`.json`, `.bak`, `~`),
+case changes, and query padding (`?debug=true`). Every request is a normal
+`http_request` through the execution gate (strict URL, host scope,
+identification header, never-list, RoE, policy, pacing, budgets, evidence).
+Responses are compared to the plain baseline by signature (status, body
+SHA-256, length, content type, server, WAF signals): `bypass_candidate`
+means the baseline was blocked and the variant was not; `waf_signature_changed`
+means both were blocked but status/body/signals differ. `--json` prints the
+full probe list; the exit code is 1 when candidates exist.
+
+Two external fuzzer adapters are exposed as gated tools: `ffuf` (in-scope URL
+must contain `FUZZ`; wordlist stays inside the run workspace; built-in
+default list when omitted; JSON records parsed into results) and `sqlmap`
+(bounded options: `level` 1-5, `risk` 1-3, `tamper`, `technique`, `data`);
+both run a fixed argv without a shell, have risk `high` (approval in
+ask/risk modes), are recorded as untrusted results, and store stdout/stderr
+as hash-bound evidence. Dangerous sqlmap flags (`--os-shell`, `--file-read`,
+`--file-write`, `--sql-file`) are not exposed.
+
+The proxy pool accepts SOCKS5 and Tor endpoints:
+`LASR_PROXY_POOL="socks5h://127.0.0.1:9050"`, `socks5://user:pass@host:1080`,
+or the `tor://` shorthand (canonicalized to `socks5h://127.0.0.1:9050`).
+`socks5h` sends the destination hostname to the proxy (remote DNS, required
+for Tor). urllib requests use a stdlib SOCKS5 client and curl_cffi receives
+the same `socks5h://` proxy URL.
+
 ### Program-aware pacing, retry/backoff, and block pause
 
 Every HTTP request passes through one per-host pacer inside the single

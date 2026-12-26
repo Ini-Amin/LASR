@@ -47,6 +47,7 @@ from .tools_base import (BROWSER_SCHEMA, CODEMODE_DIRECT_TOOL_NAMES,
                          parse_identify_header, single_tool_schemas,
                          worker_tool_schemas)
 from .tools_codemode import CodemodeToolsMixin
+from .tools_external import ExternalToolsMixin
 from .tools_findings import (FindingsToolsMixin, _HONEYPOT_BACKUP_RE,
                              _HONEYPOT_COMMAND_RULES, _HONEYPOT_CREDENTIAL_RE,
                              _HONEYPOT_HIDDEN_FIELDS, _HONEYPOT_PACKAGE_RE,
@@ -169,7 +170,7 @@ def _untrusted_text_blob(value: Any) -> str:
 @dataclass
 class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                    FindingsToolsMixin, KnowledgeToolsMixin,
-                   ResearchToolsMixin):
+                   ResearchToolsMixin, ExternalToolsMixin):
     store: EventStore
     run_id: str
     workspace: Path
@@ -559,6 +560,9 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
             "list_playbooks": self._list_playbooks,
             "run_playbook": self._run_playbook,
             "attack_chain": self._attack_chain,
+            "waf_evasion_probe": self._waf_evasion_probe,
+            "ffuf": self._ffuf,
+            "sqlmap": self._sqlmap,
             "oob_issue": self._oob_issue,
             "oob_poll": self._oob_poll,
             "credential_status": self._credential_status,

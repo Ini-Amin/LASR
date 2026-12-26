@@ -50,7 +50,7 @@ EXPOSED_TOOL_NAMES = frozenset({
     "abstain", "add_note", "search_trace", "inspect_evidence",
     "fetch_source", "knowledge_retrieve", "search_packs", "read_pack",
     "payload_lookup", "compose_payload", "research_search",
-    "research_scrape",
+    "research_scrape", "waf_evasion_probe",
     "browser", "credential_status", "inbox_alias",
     "inbox_find_verification", "inbox_triager_updates",
 })
@@ -231,6 +231,13 @@ def main() -> None:
 
     def attack_chain():
         return rpc.call("attack_chain", {})
+
+    def waf_evasion_probe(url, paths=None, max_variants=24, timeout=30):
+        payload = {"url": url, "max_variants": max_variants,
+                   "timeout": timeout}
+        if paths is not None:
+            payload["paths"] = list(paths)
+        return rpc.call("waf_evasion_probe", payload)
 
     def oob_issue(label=""):
         return rpc.call("oob_issue", {"label": label})
@@ -498,6 +505,7 @@ def main() -> None:
         "compose_payload": compose_payload,
         "research_search": research_search,
         "research_scrape": research_scrape,
+        "waf_evasion_probe": waf_evasion_probe,
         "fetch_source": fetch_source,
         "knowledge_retrieve": knowledge_retrieve,
         "browser": browser,

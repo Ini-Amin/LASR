@@ -1374,6 +1374,9 @@ def main() -> None:
     waf_live.add_argument("--json", action="store_true",
                           help="print the probe result as JSON")
 
+    from .waf_evasion import add_waf_evasion_parser
+    add_waf_evasion_parser(sub)
+
     evaluate = sub.add_parser(
         "evaluate",
         help="deterministic knowledge utilization, retrieval, and model "
@@ -1586,6 +1589,9 @@ def main() -> None:
         result = probe_live_waf(
             args.url, timeout=args.timeout, use_browser=not args.no_browser)
         print(json.dumps(result, indent=2, sort_keys=True))
+    elif args.command == "waf-evasion":
+        from .waf_evasion import cmd_waf_evasion
+        raise SystemExit(cmd_waf_evasion(args))
     elif args.command == "evaluate":
         from .knowledge import SourceIndex
         from .knowledge_evaluation import (citation_metrics, knowledge_ablation,

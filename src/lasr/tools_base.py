@@ -621,6 +621,70 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                            "description": "Max markdown chars to return"},
              "only_main_content": {"type": "boolean", "default": True}},
             ["url"]),
+    _schema("waf_evasion_probe",
+            "Probe path/dotfile obfuscation variants against one in-scope URL and "
+            "classify response signature diffs vs the plain baseline: dot segments, "
+            "duplicate slashes, semicolon path params, single/double percent "
+            "encoding, null-byte and extension suffixes, case changes, query "
+            "padding. Every probe passes the execution gate (scope, "
+            "identification header, never-list, RoE, policy, budgets) and is "
+            "recorded as evidence. Reports bypass candidates (baseline blocked, "
+            "variant not blocked) and WAF signature changes.",
+            {"url": {"type": "string",
+                      "description": "Absolute http(s) URL on an in-scope host"},
+             "paths": {"type": "array", "items": {"type": "string"},
+                        "description": "Paths to obfuscate (default [\"/.env\"])"},
+             "max_variants": {"type": "integer", "default": 24,
+                               "description": "Max variants per path (1-64)"},
+             "timeout": {"type": "number", "default": 30,
+                          "description": "Per-request timeout seconds"}},
+            ["url"]),
+    _schema("ffuf",
+            "Run ffuf web fuzzing against an in-scope URL containing the FUZZ "
+            "keyword. The wordlist must be inside the run workspace (a small "
+            "built-in sensitive-path list is used when omitted). ffuf's JSON "
+            "records are parsed into results and the raw output is stored as "
+            "hash-bound evidence. The URL passes the execution gate (scope, "
+            "identification header, never-list, RoE, policy, budgets); the ffuf "
+            "binary must be on PATH.",
+            {"url": {"type": "string",
+                      "description": "Absolute http(s) URL containing FUZZ"},
+             "wordlist": {"type": "string",
+                           "description": "Wordlist path inside the run workspace"},
+             "method": {"type": "string", "default": "GET"},
+             "headers": {"type": "object",
+                          "additionalProperties": {"type": "string"}},
+             "match_codes": {"type": "string",
+                              "description": "ffuf -mc value, e.g. 200,204,301-302"},
+             "threads": {"type": "integer", "default": 10,
+                          "description": "Concurrent ffuf threads (1-50)"},
+             "timeout": {"type": "number", "default": 10,
+                          "description": "Per-request ffuf timeout seconds"},
+             "max_time": {"type": "integer", "default": 60,
+                           "description": "ffuf -maxtime seconds (1-300)"}},
+            ["url"]),
+    _schema("sqlmap",
+            "Run sqlmap detection against one in-scope URL with bounded options "
+            "(level 1-5, risk 1-3, optional tamper scripts and technique set, "
+            "optional POST data). Output is parsed into parameter/type/title/"
+            "payload findings and stored as hash-bound evidence. Arbitrary "
+            "sqlmap flags (os-shell, file-read/write) are not exposed. The URL "
+            "passes the execution gate; the sqlmap binary must be on PATH.",
+            {"url": {"type": "string",
+                      "description": "Absolute http(s) URL on an in-scope host"},
+             "tamper": {"type": "string",
+                        "description": "Comma-separated sqlmap tamper script names"},
+             "level": {"type": "integer", "default": 1},
+             "risk": {"type": "integer", "default": 1},
+             "technique": {"type": "string",
+                           "description": "Subset of B,E,U,S,T,Q"},
+             "data": {"type": "string",
+                      "description": "POST data string for injectable parameters"},
+             "timeout": {"type": "number", "default": 15,
+                          "description": "sqlmap per-request timeout seconds"},
+             "proc_timeout": {"type": "number", "default": 300,
+                               "description": "Wall-clock process timeout seconds"}},
+            ["url"]),
 ]
 
 
@@ -711,7 +775,7 @@ WORKER_TOOL_SCHEMAS: list[dict[str, Any]] = TOOL_SCHEMAS + [BROWSER_SCHEMA]
 CODEMODE_DIRECT_TOOL_NAMES = frozenset({
     "http_request", "shell", "record_finding", "abstain", "add_note",
     "search_trace", "inspect_evidence", "knowledge_retrieve", "save_script",
-    "run_script", "list_scripts"})
+    "run_script", "list_scripts", "waf_evasion_probe", "ffuf", "sqlmap"})
 
 
 def _compact_schemas(schemas: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -738,7 +802,7 @@ UNTRUSTED_TOOLS = {"http_request", "shell", "read_file", "browser", "fetch_sourc
                    "research_search", "research_scrape",
                    "recon_surface", "auth_diff", "identity_diff",
                    "http_burst", "run_playbook", "knowledge_retrieve",
-                   "attack_chain"}
+                   "attack_chain", "waf_evasion_probe", "ffuf", "sqlmap"}
 """Tools whose results carry target-controlled content: data, not instructions."""
 
 # LASR's own spill/trace artifacts replay prior target text; scanning them as

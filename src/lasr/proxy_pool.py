@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from urllib.parse import urlsplit, urlunsplit
 
+from .socks_proxy import is_socks_proxy_url, normalize_socks_url
+
 DEFAULT_COOLDOWN_SECONDS = 60.0
 
 
@@ -45,13 +47,22 @@ class ProxyEndpoint:
     label: str = ""
     cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS
 
+    @property
+    def kind(self) -> str:
+        """``socks5`` for socks5://, socks5h:// and tor://; ``http`` otherwise."""
+        return "socks5" if is_socks_proxy_url(self.url) else "http"
+
 
 def _normalize_url(value: Any) -> str:
     text = str(value or "").strip()
     if not text:
         return ""
+    if text.lower() == "tor":
+        return normalize_socks_url("tor")
     if "://" not in text:
         text = "http://" + text
+    if is_socks_proxy_url(text):
+        return normalize_socks_url(text)
     return text.rstrip("/")
 
 
@@ -380,6 +391,7 @@ class ProxyPool:
                 endpoint = state.endpoint
                 endpoints.append({
                     "url": redact_proxy_url(endpoint.url),
+                    "kind": endpoint.kind,
                     "region": endpoint.region,
                     "label": endpoint.label,
                     "healthy": is_healthy,

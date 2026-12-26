@@ -17,7 +17,8 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 HTTP_TOOLS = {"http_request", "identity_diff", "auth_diff", "http_burst",
-              "oob_poll", "recon_surface", "run_playbook"}
+              "oob_poll", "recon_surface", "run_playbook",
+              "waf_evasion_probe", "ffuf", "sqlmap"}
 _SHELL_URL_RE = re.compile(r"https?://[^\s'\"<>]+")
 
 

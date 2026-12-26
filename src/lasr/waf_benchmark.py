@@ -1363,6 +1363,9 @@ def probe_live_waf(url: str, *, timeout: float = 30.0,
             tools = ToolExecutor(
                 store=store, run_id="waf-live", workspace=workspace,
                 scope=scope, browser=browser, network_guard=guard,
+                approval_mode="ask",
+                # The operator explicitly ran `lasr waf-live --url <url>`.
+                approver=lambda _request: True,
                 pacing_guidelines=_FAST_GUIDELINES)
             result = tools.execute("http_request", {
                 "method": "GET", "url": url, "timeout": timeout},
