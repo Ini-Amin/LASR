@@ -141,10 +141,21 @@ def prompt_composition(messages: list[dict[str, Any]],
             "total_chars": message_chars + schema_chars}
 
 
+COMPACT_LOW_WATER_RATIO = 0.45
+
+
 def compact_messages(messages: list[dict[str, Any]], budget: int, *,
-                     on_compaction: Callable[[dict[str, Any]], None] | None = None
+                     on_compaction: Callable[[dict[str, Any]], None] | None = None,
+                     low_water_ratio: float = COMPACT_LOW_WATER_RATIO
                      ) -> list[dict[str, Any]]:
-    """Bound history size: shrink old tool results, then drop oldest turns.
+    """Late compaction with hysteresis, for prompt-cache discipline.
+
+    Below ``budget`` history is append-only and never mutated, so the
+    serialized prefix stays byte-stable and provider prompt cache keeps
+    hitting. Rolling early trim would mutate the prefix and bust the
+    cache every turn. When size crosses ``budget`` (near the cap),
+    compact once down to a low-water mark (``low_water_ratio`` of the
+    budget) so the next compaction is a long stretch away, not next turn.
 
     System prompt and the initial goal message are always kept. Dropped
     messages become a provenance-preserving derived digest through
@@ -155,6 +166,7 @@ def compact_messages(messages: list[dict[str, Any]], budget: int, *,
 
     if size() <= budget:
         return messages
+    target = max(2000, int(budget * low_water_ratio))
     for message in messages[2:-4]:
         content = str(message.get("content", ""))
         if message.get("role") == "tool" and len(content) > 800:
@@ -162,7 +174,7 @@ def compact_messages(messages: list[dict[str, Any]], budget: int, *,
         elif message.get("role") == "assistant" and len(content) > 1000:
             message["content"] = truncate_for_context(content, 1000)
     dropped_messages: list[dict[str, Any]] = []
-    while size() > budget and len(messages) > 4:
+    while size() > target and len(messages) > 4:
         removed = messages.pop(2)
         dropped_messages.append(removed)
         if removed.get("role") == "assistant" and removed.get("tool_calls"):
@@ -174,14 +186,14 @@ def compact_messages(messages: list[dict[str, Any]], budget: int, *,
                   "facts, findings, and full tool results are in the event store. "
                   "Continue from the latest state.]")
         retained_text = "\n".join(str(m.get("content") or "") for m in messages)
-        available = max(160, min(1200, budget - size() - len(prefix) - 40))
+        available = max(160, min(1200, target - size() - len(prefix) - 40))
         digest_text, info = history_digest(
             dropped_messages, max_chars=available,
             digest_id=f"history-{dropped}", retained_text=retained_text)
         notice = prefix + (("\n" + digest_text) if digest_text else "")
         messages.insert(2, {"role": "user", "content": notice})
-        while size() > budget and available > 160:
-            available = max(160, available - max(20, size() - budget))
+        while size() > target and available > 160:
+            available = max(160, available - max(20, size() - target))
             digest_text, info = history_digest(
                 dropped_messages, max_chars=available,
                 digest_id=f"history-{dropped}", retained_text=retained_text)
@@ -197,7 +209,10 @@ def compact_messages(messages: list[dict[str, Any]], budget: int, *,
     return messages
 
 
-PROACTIVE_CONTEXT_CAP = 24_000
+# ~80k tokens at ~4 chars/token: late enough that history stays frozen
+# (cacheable) for long stretches, with headroom under common 128k-context
+# models for tool schemas and output. Override with LASR_CONTEXT_CHAR_CAP.
+PROACTIVE_CONTEXT_CAP = 320_000
 
 
 @dataclass
@@ -211,7 +226,7 @@ class HuntConfig:
     max_tool_calls: int = 200
     timeout_seconds: float = 1800.0
     workspace: str | Path | None = None
-    context_char_budget: int = 48_000
+    context_char_budget: int = PROACTIVE_CONTEXT_CAP
     proactive_context_cap: int = PROACTIVE_CONTEXT_CAP
     tool_result_char_cap: int = 4_000
     snapshot_char_cap: int = 12_000
@@ -339,6 +354,14 @@ class HuntConfig:
             if not isinstance(limits, dict):
                 raise ValueError(
                     f"provider budget for {provider_name!r} must be a mapping")
+        env_cap = os.environ.get("LASR_CONTEXT_CHAR_CAP", "").strip()
+        if env_cap:
+            try:
+                cap = int(env_cap)
+            except ValueError:
+                raise ValueError("LASR_CONTEXT_CHAR_CAP must be an integer")
+            self.context_char_budget = cap
+            self.proactive_context_cap = cap
         if self.context_char_budget < 2000 or self.tool_result_char_cap < 500 \
                 or self.snapshot_char_cap < 1000 or self.proactive_context_cap < 2000:
             raise ValueError("context caps are below usable minimums")

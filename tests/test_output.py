@@ -89,7 +89,10 @@ def test_frame_survives_compaction_with_same_nonce():
     parsed = parse_frame(compacted)
     assert parsed is not None and parsed["nonce"] == nonce
     assert "truncated for context" in parsed["inner"]
-    # Message-level compaction also preserves the frame.
+    # Message-level compaction also preserves the frame when the tool
+    # message is retained (low_water_ratio=1.0 exercises shrink-only;
+    # default hysteresis may drop oldest turns into the digest instead,
+    # with full results preserved in the event store).
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "goal"},
@@ -102,7 +105,7 @@ def test_frame_survives_compaction_with_same_nonce():
         {"role": "assistant", "content": "e" * 5000},
         {"role": "user", "content": "f" * 5000},
     ]
-    out = compact_messages(messages, budget=28_000)
+    out = compact_messages(messages, budget=28_000, low_water_ratio=1.0)
     tool_messages = [m for m in out if m.get("role") == "tool"]
     assert tool_messages
     for message in tool_messages:

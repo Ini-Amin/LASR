@@ -905,6 +905,8 @@ def _cmd_usage(args: argparse.Namespace) -> None:
         print(f"input_tokens: {summary['input_tokens']}")
         print(f"output_tokens: {summary['output_tokens']}")
         print(f"cached_input_tokens: {summary['cached_input_tokens']}")
+        _pct = summary.get("cached_input_pct")
+        print(f"cached_input_pct: {_pct if _pct is not None else 'n/a'}")
         print(f"cost_usd: {summary['cost_usd']:.6f}")
         if "confirmed_findings" in summary:
             per_finding = summary.get("cost_per_confirmed_finding_usd")

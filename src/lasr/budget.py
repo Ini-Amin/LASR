@@ -258,6 +258,10 @@ class BudgetLedger:
             "COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens, "
             f"COALESCE(SUM(cost_usd),0) AS cost_usd FROM usage_ledger{where}", params).fetchone()
         summary = dict(row)
+        _inp = int(summary.get("input_tokens") or 0)
+        _cached = int(summary.get("cached_input_tokens") or 0)
+        summary["cached_input_pct"] = (
+            round(100.0 * _cached / _inp, 2) if _inp else None)
         if objective_id is not None:
             confirmed_findings = held_findings = 0
             for event in self.store.events_by_type("hunt.finding"):
