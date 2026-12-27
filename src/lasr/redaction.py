@@ -18,7 +18,7 @@ SENSITIVE_FIELD_NAMES = frozenset({
 
 _TEXT_PATTERNS = (
     # Quoted field names in serialized JSON-like text.
-    (re.compile(r"""(?i)(["'](?:password|passwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token|authorization|cookie|set[_-]?cookie)["']\s*:\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""),
+    (re.compile(r"""(?i)(["'](?:password|passwd|passphrase|secret|secret[_-]?key|aws[_-]?secret[_-]?key|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|token|authorization|cookie|set[_-]?cookie)["']\s*:\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""),
      r'\1"[REDACTED]"'),
     # URI user information is never needed in a shareable report.
     (re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}://)[^/@\s]{0,256}@"),
@@ -46,12 +46,12 @@ _TEXT_PATTERNS = (
     (re.compile(r"(?i)\b(Basic\s+)[A-Za-z0-9+/=]{8,}"), r"\1[REDACTED]"),
     (
         re.compile(
-            r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|authorization|cookie)\s*([=:])\s*(?!(?:Bearer|Basic)\s)(?:"[^"]*"|'[^']*'|[^\s,;&]+)"""
+            r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|passphrase|aws[_-]?secret[_-]?key|secret[_-]?key|secret|authorization|cookie)\s*([=:])\s*(?!(?:Bearer|Basic)\s)(?:"[^"]*"|'[^']*'|[^\s,;&]+)"""
         ),
         r"\1\2[REDACTED]",
     ),
     (
-        re.compile(r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|secret|auth|authorization)=)[^&#\s]*"),
+        re.compile(r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|passphrase|aws[_-]?secret[_-]?key|secret[_-]?key|secret|auth|authorization)=)[^&#\s]*"),
         r"\1[REDACTED]",
     ),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),

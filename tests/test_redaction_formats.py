@@ -10,6 +10,11 @@ from lasr.redaction import finalize_report_draft
     ("Authorization: Basic YQ==", ["YQ=="]),
     ("-----BEGIN PRIVATE KEY-----\nsynthetic-pem\n-----END PRIVATE KEY-----", ["synthetic-pem"]),
     ("-----BEGIN RSA PRIVATE KEY-----\ntruncated-key", ["truncated-key"]),
+    ("secret_key=abcdef123456", ["abcdef123456"]),
+    ("aws_secret_key=abcdef123456", ["abcdef123456"]),
+    ("passphrase=abcdef123456", ["abcdef123456"]),
+    ('{"secret_key": "abcdef123456"}', ["abcdef123456"]),
+    ("https://example.test/?secret_key=abcdef123456", ["abcdef123456"]),
 ])
 def test_finalization_redacts_additional_credential_formats(raw, forbidden):
     original = {"summary": raw}
