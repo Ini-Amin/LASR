@@ -20,8 +20,10 @@ from the 12-repository survey that were still unimplemented.
   late compaction at 320k. The test now sets an explicit 24k cap, matching
   the change already made in `tests/test_blocker_fixes.py`.
 - `tests/test_dashboard.py::test_dashboard_ipv6_loopback_and_close_without_start`
-  is environment-flaky (passes standalone, can fail in batch) and was left
-  unchanged; it is unrelated to the patch.
+  failed whenever `HTTP_PROXY` was set in the environment: Python's urllib
+  proxy bypass list did not match the IPv6 literal `[::1]`, so the loopback
+  request was sent to the operator proxy (HTTP 405). The test helpers now use
+  a `ProxyHandler({})` opener for loopback dashboard requests.
 
 ## 2. Residual limitations fixed
 

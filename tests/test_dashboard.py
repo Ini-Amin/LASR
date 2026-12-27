@@ -33,8 +33,13 @@ def _wait_until(predicate, timeout=5.0, interval=0.02):
         time.sleep(interval)
     raise AssertionError("condition not met before timeout")
 
+# The dashboard is loopback-only; never let an operator HTTP proxy intercept
+# these requests (IPv6 loopback bypass lists are not portable).
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def _get_json(url):
-    with urllib.request.urlopen(url, timeout=5) as response:
+    with _LOOPBACK_OPENER.open(url, timeout=5) as response:
         return response.status, json.loads(response.read().decode("utf-8"))
 
 def _post_json(url, payload):
@@ -43,7 +48,7 @@ def _post_json(url, payload):
         url, data=data, method="POST",
         headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with _LOOPBACK_OPENER.open(request, timeout=5) as response:
             return response.status, json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         return exc.code, json.loads(exc.read().decode("utf-8"))
