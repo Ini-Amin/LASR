@@ -188,9 +188,9 @@ def test_observation_scope_redirect_size_and_timeout(tmp_path, lab):
         with pytest.raises(HarnessError, match="timed out|request failed"):
             observe(adapter, claim, f"{lab}/objects/slow",
                     "observe-slow-1", timeout=0.2)
-        with pytest.raises(HarnessError, match="GET or HEAD"):
+        with pytest.raises(HarnessError, match="method must be one of"):
             observe(adapter, claim, f"{lab}/objects/2",
-                    "observe-post-1", method="POST")
+                    "observe-trace-1", method="TRACE")
     finally:
         store.close()
 

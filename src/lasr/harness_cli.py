@@ -124,7 +124,7 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
 
     observe = hsub.add_parser(
         "observe-http",
-        help="LASR performs a bounded GET/HEAD in frozen scope and "
+        help="LASR performs a bounded HTTP request in frozen scope and "
              "stores external-observation evidence")
     common(observe)
     observe.add_argument("--run-id", required=True)
@@ -132,12 +132,30 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     observe.add_argument("--worker-id", required=True)
     observe.add_argument("--claim-token", required=True)
     observe.add_argument("--url", required=True)
-    observe.add_argument("--method", default="GET", choices=["GET", "HEAD"])
+    observe.add_argument(
+        "--method", default="GET",
+        choices=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     observe.add_argument("--kind", default="response")
     observe.add_argument("--headers-json", help="request headers JSON object")
+    observe.add_argument("--body", default=None, help="UTF-8 request body")
+    observe.add_argument("--json-body", default=None,
+                         help="JSON request body string (parsed & sent as JSON)")
+    observe.add_argument("--body-base64", default=None,
+                         help="base64-encoded request body")
+    observe.add_argument("--session-id", default=None,
+                         help="stateful cookie-jar session id")
+    observe.add_argument("--clear-session", action="store_true")
+    observe.add_argument("--identity-label", default=None,
+                         help="non-secret actor label for cross-identity proofs")
+    observe.add_argument("--no-follow-redirects", action="store_true")
+    observe.add_argument("--no-lasr-headers", action="store_true",
+                         help="omit default X-LASR-Observation header")
+    observe.add_argument("--retries", type=int, default=None)
+    observe.add_argument("--proxy", default=None,
+                         help="operator proxy URL (http/https/socks5)")
     observe.add_argument("--timeout", type=float, default=10.0)
     observe.add_argument("--max-bytes", type=int, default=65536)
-    observe.add_argument("--idempotency-key", required=True)
+    observe.add_argument("--idempotency-key", default=None)
 
     status = hsub.add_parser("status", help="print run status JSON")
     common(status)
@@ -212,11 +230,20 @@ def _dispatch(adapter: HarnessAdapter,
             if args.headers_json else None
         if headers is not None and not isinstance(headers, dict):
             raise HarnessError("--headers-json must be a JSON object")
+        json_body = json.loads(args.json_body) if args.json_body else None
         return adapter.observe_http(
             run_id=args.run_id, intent_id=args.intent_id,
             worker_id=args.worker_id, claim_token=args.claim_token,
             url=args.url, idempotency_key=args.idempotency_key,
             method=args.method, kind=args.kind, headers=headers,
+            body=args.body, json_body=json_body,
+            body_base64=args.body_base64,
+            session_id=args.session_id,
+            clear_session=bool(args.clear_session),
+            identity_label=args.identity_label,
+            follow_redirects=not args.no_follow_redirects,
+            include_lasr_headers=not args.no_lasr_headers,
+            retries=args.retries, proxy_url=args.proxy,
             timeout=args.timeout, max_bytes=args.max_bytes)
     if command == "status":
         return adapter.status(args.run_id)

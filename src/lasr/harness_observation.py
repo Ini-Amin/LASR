@@ -1,18 +1,38 @@
 """LASR-performed HTTP observation for the external-agent harness.
 
-The worker asks LASR to observe a URL; LASR itself performs the bounded
-GET/HEAD request after checking the frozen run scope, the narrower intent
+The worker asks LASR to observe an HTTP exchange (GET, HEAD, POST, PUT,
+PATCH, DELETE, OPTIONS) inside the frozen run scope, the narrower intent
 scope, and the network guard. Worker-uploaded bytes never gain this
-provenance. Sensitive request/response header values and sensitive query
-values are not stored in evidence or events.
+provenance.
+
+Key properties:
+- Supports request bodies (``body``, ``json_body``, ``body_base64``) and
+  stateful per-session cookie jars (``session_id``) for authenticated
+  multi-step flows (login -> CSRF/MFA -> mutating action) without ever
+  storing raw secrets in evidence or events.
+- Sensitive request/response headers and query values remain ``[REDACTED]``,
+  while deterministic run-salted ``auth_fingerprints`` and optional
+  ``identity_label`` prove cryptographically when two observations used
+  distinct credentials (e.g. User A vs User B).
+- Caller ``User-Agent`` is honored instead of silently dropped; optional
+  program identification headers can be configured via
+  ``LASR_HARNESS_IDENTIFY_HEADERS``.
+- Strict port pinning: scheme-pinned entries (``https://host``) pin their
+  default port (443/80), bare non-loopback hosts default to standard web
+  ports (80/443), and explicit ``:port`` or ``:*`` widens ports explicitly.
+- Supports opt-in operator proxy (``proxy_url`` or ``LASR_HARNESS_PROXY``,
+  including HTTP/HTTPS/SOCKS5) and bounded retry/backoff on 429/503.
 """
 from __future__ import annotations
 
 import base64
+import binascii
 import hashlib
 import hmac
 import http.client
+import http.cookiejar
 import json
+import os
 import re
 import ssl
 import time
@@ -23,12 +43,20 @@ from typing import Any
 
 from .network_guard import GuardedHTTPHandler, GuardedHTTPSHandler, \
     NetworkBlockedError, NetworkGuard
+from .proxy import ForcedProxyHandler
 from .roe import _host_matches
+from .secret_hygiene import redact_value
+from .socks_proxy import Socks5HTTPHandler, Socks5HTTPSHandler
 from .url_policy import AmbiguousURLError, StrictURL, parse_strict_url
 
 OBSERVATION_TOOL = "harness_http_observation"
+ALLOWED_METHODS = frozenset({
+    "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS",
+})
+IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+DEFAULT_USER_AGENT = "LASR-harness/0.1 (authorized security research)"
 IDENTIFICATION_HEADERS = {
-    "User-Agent": "LASR-harness/0.1 (authorized security research)",
+    "User-Agent": DEFAULT_USER_AGENT,
     "X-LASR-Observation": "harness-http-observation",
 }
 SENSITIVE_HEADERS = {
@@ -45,9 +73,14 @@ _FORBIDDEN_REQUEST_HEADERS = {
     "proxy-connection",
 }
 _HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 MAX_TIMEOUT_SECONDS = 30.0
 MAX_RESPONSE_BYTES = 1_048_576
+MAX_REQUEST_BODY_BYTES = 262_144
 MAX_REDIRECTS = 5
+MAX_RETRIES = 5
+RETRYABLE_STATUSES = frozenset({429, 503})
+_SESSION_JAR_LIMIT = 64
 
 
 class ObservationError(ValueError):
@@ -58,15 +91,45 @@ class ObservationScopeError(ObservationError):
     """URL or redirect is outside frozen run/intent scope."""
 
 
-def _host_port(entry_host: str) -> tuple[str, int | None]:
+class SessionJarStore:
+    """In-memory per-(run_id, session_id) cookie jars for harness flows."""
+
+    def __init__(self, *, max_sessions: int = _SESSION_JAR_LIMIT):
+        self._max_sessions = max(1, int(max_sessions))
+        self._jars: dict[tuple[str, str], http.cookiejar.CookieJar] = {}
+
+    def get(self, run_id: str, session_id: str,
+            *, clear: bool = False) -> http.cookiejar.CookieJar:
+        key = (str(run_id), str(session_id))
+        if clear or key not in self._jars:
+            if len(self._jars) >= self._max_sessions and key not in self._jars:
+                oldest = next(iter(self._jars))
+                del self._jars[oldest]
+            self._jars[key] = http.cookiejar.CookieJar()
+        return self._jars[key]
+
+    def clear(self, run_id: str, session_id: str | None = None) -> None:
+        if session_id is None:
+            for key in [k for k in self._jars if k[0] == str(run_id)]:
+                del self._jars[key]
+        else:
+            self._jars.pop((str(run_id), str(session_id)), None)
+
+
+def _host_port(entry_host: str) -> tuple[str, int | str | None]:
+    """Parse ``host``, ``host:port``, ``host:*``, or ``[ipv6]:port``."""
     host = entry_host.strip().lower().rstrip(".")
     if host.startswith("[") and "]" in host:
         name, _, tail = host[1:].partition("]")
+        if tail == ":*":
+            return name, "*"
         if tail.startswith(":") and tail[1:].isdigit():
             return name, int(tail[1:])
         return name, None
     if host.count(":") == 1:
         name, _, tail = host.rpartition(":")
+        if tail == "*":
+            return name, "*"
         if tail.isdigit():
             return name, int(tail)
     return host, None
@@ -77,15 +140,34 @@ def _path_within(path: str, prefix: str) -> bool:
     return base == "/" or path == base or path.startswith(base + "/")
 
 
+def _port_allowed(effective_port: int, *, entry_scheme: str,
+                  scope_host: str, scope_port: int | str | None) -> bool:
+    """Enforce strict port pinning on scope entries.
+
+    - ``host:port`` / ``scheme://host:port`` pins that exact port.
+    - ``host:*`` / ``scheme://host:*`` explicitly authorizes any port.
+    - ``https://host`` pins 443; ``http://host`` pins 80.
+    - Bare non-loopback ``host`` / ``*.host`` pins standard web ports (80, 443).
+    - Bare loopback ``127.0.0.1`` / ``localhost`` / ``::1`` permits ephemeral
+      local test ports.
+    """
+    if scope_port == "*":
+        return True
+    if isinstance(scope_port, int):
+        return scope_port == effective_port
+    if entry_scheme == "https":
+        return effective_port == 443
+    if entry_scheme == "http":
+        return effective_port == 80
+    if scope_host in _LOOPBACK_HOSTS:
+        return True
+    return effective_port in (80, 443)
+
+
 def url_within_scope(parsed: StrictURL, scope: list[str],
                      parse_scope_entry: Any,
                      normalize_scope_path: Any) -> bool:
-    """Check scheme/host/port/path against scope entries.
-
-    A scope entry without a port authorizes that host on any port (the
-    existing harness scope semantics). An entry with a port pins it. A
-    scheme-pinned entry only authorizes that scheme.
-    """
+    """Check scheme/host/port/path against frozen scope entries."""
     effective_port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
         normalized_paths = {
@@ -99,7 +181,8 @@ def url_within_scope(parsed: StrictURL, scope: list[str],
         if entry["scheme"] and entry["scheme"] != parsed.scheme:
             continue
         scope_host, scope_port = _host_port(entry["host"])
-        if scope_port is not None and scope_port != effective_port:
+        if not _port_allowed(effective_port, entry_scheme=entry["scheme"],
+                             scope_host=scope_host, scope_port=scope_port):
             continue
         if not _host_matches(parsed.host, scope_host):
             continue
@@ -163,12 +246,20 @@ def _read_bounded(response: Any, max_bytes: int,
 
 def _redact_url(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port else host
     pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
     query = urllib.parse.urlencode([
         (key, "[REDACTED]" if _is_sensitive_query_key(key) else value)
         for key, value in pairs])
     return urllib.parse.urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path, query, ""))
+        (parsed.scheme, netloc, parsed.path, query, ""))
 
 
 def _is_sensitive_header(name: str) -> bool:
@@ -184,7 +275,46 @@ def redact_headers(headers: dict[str, str]) -> dict[str, str]:
     }
 
 
+def _resolve_operator_identify_headers(
+    env: dict[str, str] | Any | None = None,
+) -> dict[str, str] | None:
+    """Parse optional ``LASR_HARNESS_IDENTIFY_HEADERS`` env override.
+
+    Accepts a JSON object (e.g. ``{"X-Bug-Bounty":"handle"}`` or ``{}``) or
+    semicolon-separated ``Name: Value`` pairs. Returns ``None`` when unset.
+    """
+    source = os.environ if env is None else env
+    raw = source.get("LASR_HARNESS_IDENTIFY_HEADERS")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ObservationError(
+                f"invalid LASR_HARNESS_IDENTIFY_HEADERS JSON: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ObservationError(
+                "LASR_HARNESS_IDENTIFY_HEADERS JSON must be an object")
+        return {str(k): str(v) for k, v in parsed.items()}
+    result: dict[str, str] = {}
+    for item in text.split(";"):
+        part = item.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            raise ObservationError(
+                "LASR_HARNESS_IDENTIFY_HEADERS entries must be 'Name: Value'")
+        name, _, value = part.partition(":")
+        result[name.strip()] = value.strip()
+    return result
+
+
 def validate_headers(headers: dict[str, Any] | None) -> dict[str, str]:
+    """Validate caller headers without silently discarding User-Agent."""
     if headers is None:
         return {}
     if not isinstance(headers, dict):
@@ -202,8 +332,6 @@ def validate_headers(headers: dict[str, Any] | None) -> dict[str, str]:
         seen.add(lowered)
         if lowered in _FORBIDDEN_REQUEST_HEADERS:
             raise ObservationError(f"header is not allowed: {raw_name}")
-        if lowered in {name.lower() for name in IDENTIFICATION_HEADERS}:
-            continue  # identification headers are forced by LASR below
         if not isinstance(raw_value, str) or len(raw_value) > 8192 \
                 or any(ord(c) < 32 or ord(c) == 127 for c in raw_value):
             raise ObservationError(f"invalid header value for {raw_name}")
@@ -211,13 +339,177 @@ def validate_headers(headers: dict[str, Any] | None) -> dict[str, str]:
     return result
 
 
+def _redact_body_obj(value: Any) -> Any:
+    """Redact sensitive JSON keys (password, token, secret, etc.) recursively."""
+    if isinstance(value, dict):
+        return {
+            str(k): (
+                "[REDACTED]" if _is_sensitive_query_key(str(k))
+                else _redact_body_obj(v)
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_body_obj(item) for item in value]
+    return value
+
+
+def _prepare_request_body(
+    *, body: str | None = None, json_body: Any = None,
+    body_base64: str | None = None, headers: dict[str, str],
+) -> tuple[bytes | None, dict[str, str], dict[str, Any] | None]:
+    """Encode optional request body and return safe redacted summary metadata."""
+    provided = sum(1 for item in (body, json_body, body_base64)
+                   if item is not None)
+    if provided > 1:
+        raise ObservationError(
+            "provide at most one of body, json_body, or body_base64")
+    out_headers = dict(headers)
+    raw_bytes: bytes | None = None
+    redacted_preview: Any = None
+    if json_body is not None:
+        raw_text = json.dumps(json_body, separators=(",", ":"),
+                              ensure_ascii=False)
+        raw_bytes = raw_text.encode("utf-8")
+        if not any(k.lower() == "content-type" for k in out_headers):
+            out_headers["Content-Type"] = "application/json"
+        redacted_preview = redact_value(_redact_body_obj(json_body))
+    elif body is not None:
+        if not isinstance(body, str):
+            raise ObservationError("body must be a string")
+        raw_bytes = body.encode("utf-8")
+        try:
+            parsed_json = json.loads(body)
+            redacted_preview = redact_value(_redact_body_obj(parsed_json))
+        except Exception:
+            redacted_preview = str(redact_value(body[:512]))
+    elif body_base64 is not None:
+        if not isinstance(body_base64, str):
+            raise ObservationError("body_base64 must be a base64 string")
+        try:
+            raw_bytes = base64.b64decode(body_base64, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ObservationError(
+                "body_base64 is not valid base64") from exc
+        redacted_preview = f"<binary {len(raw_bytes)} bytes>"
+    if raw_bytes is None:
+        return None, out_headers, None
+    if len(raw_bytes) > MAX_REQUEST_BODY_BYTES:
+        raise ObservationError(
+            f"request body exceeds {MAX_REQUEST_BODY_BYTES} bytes")
+    preview_text = (
+        json.dumps(redacted_preview, sort_keys=True, ensure_ascii=False)[:512]
+        if not isinstance(redacted_preview, str)
+        else redacted_preview[:512]
+    )
+    meta = {
+        "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        "byte_length": len(raw_bytes),
+        "preview": preview_text,
+    }
+    return raw_bytes, out_headers, meta
+
+
+def _compute_auth_fingerprints(
+    headers: dict[str, str], *, salt: str,
+    cookie_jar: http.cookiejar.CookieJar | None = None,
+) -> dict[str, str]:
+    """Compute non-secret run-salted HMAC fingerprints for auth headers/cookies.
+
+    Allows proving cryptographically that two observations used distinct
+    credentials while keeping all raw header/cookie values redacted.
+    """
+    fps: dict[str, str] = {}
+    key = str(salt or "lasr-observation-fp").encode("utf-8")
+    for name, value in sorted(headers.items()):
+        lowered = name.lower()
+        if _is_sensitive_header(lowered) and value:
+            digest = hmac.new(
+                key, f"hdr:{lowered}:{value}".encode("utf-8"),
+                hashlib.sha256).hexdigest()[:16]
+            fps[lowered] = f"fp:{digest}"
+    if cookie_jar is not None:
+        jar_pairs = sorted(
+            (c.domain, c.path, c.name, c.value or "")
+            for c in cookie_jar
+        )
+        if jar_pairs:
+            canonical = json.dumps(jar_pairs, separators=(",", ":")).encode()
+            digest = hmac.new(key, b"jar:" + canonical,
+                              hashlib.sha256).hexdigest()[:16]
+            fps["session_cookies"] = f"fp:{digest}"
+    return fps
+
+
+def _resolve_proxy_url(proxy_url: str | None) -> str | None:
+    raw = proxy_url if proxy_url is not None else os.environ.get(
+        "LASR_HARNESS_PROXY", "")
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    parsed = urllib.parse.urlsplit(text)
+    if parsed.scheme.lower() not in (
+            "http", "https", "socks5", "socks5h", "socks4", "socks4a"):
+        raise ObservationError(
+            f"unsupported harness proxy scheme: {parsed.scheme!r}")
+    if not parsed.hostname:
+        raise ObservationError("harness proxy URL requires a host")
+    return text
+
+
+def _build_opener(
+    *, guard: NetworkGuard, guard_scope: Any, proxy_url: str | None,
+    cookie_jar: http.cookiejar.CookieJar | None,
+) -> urllib.request.OpenerDirector:
+    handlers: list[Any] = []
+    if proxy_url:
+        if urllib.parse.urlsplit(proxy_url).scheme.lower().startswith("socks"):
+            handlers.extend([
+                urllib.request.ProxyHandler({}),
+                Socks5HTTPHandler(proxy_url),
+                Socks5HTTPSHandler(proxy_url),
+            ])
+        else:
+            handlers.append(ForcedProxyHandler(proxy_url))
+    else:
+        handlers.extend([
+            urllib.request.ProxyHandler({}),
+            GuardedHTTPHandler(guard, guard_scope),
+            GuardedHTTPSHandler(guard, guard_scope),
+        ])
+    if cookie_jar is not None:
+        handlers.append(urllib.request.HTTPCookieProcessor(cookie_jar))
+    handlers.append(_NoRedirect())
+    return urllib.request.build_opener(*handlers)
+
+
+def _close_opener(opener: urllib.request.OpenerDirector) -> None:
+    handlers = getattr(opener, "handlers", None)
+    if isinstance(handlers, list):
+        for handler in handlers:
+            if hasattr(handler, "parent"):
+                handler.parent = None
+        handlers.clear()
+
+
 def request_fingerprint(*, method: str, url: str, kind: str,
                         headers: dict[str, str], timeout: float,
-                        max_bytes: int, claim_token: str) -> str:
-    """HMAC identity so sensitive header values are never stored raw."""
+                        max_bytes: int, claim_token: str,
+                        body_sha256: str = "",
+                        session_id: str = "",
+                        identity_label: str = "",
+                        follow_redirects: bool = True,
+                        include_lasr_headers: bool = True,
+                        proxy_url: str = "") -> str:
+    """HMAC identity so sensitive header/body values are never stored raw."""
     identity = {
         "method": method, "url": url, "kind": kind, "headers": headers,
         "timeout": timeout, "max_bytes": max_bytes,
+        "body_sha256": body_sha256, "session_id": session_id,
+        "identity_label": identity_label,
+        "follow_redirects": follow_redirects,
+        "include_lasr_headers": include_lasr_headers,
+        "proxy_url": proxy_url,
     }
     canonical = json.dumps(identity, sort_keys=True,
                            separators=(",", ":")).encode()
@@ -230,31 +522,112 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def perform_observation(*, method: str, url: str,
-                        headers: dict[str, str], timeout: float,
-                        max_bytes: int, run_scope: list[str],
-                        intent_scope: list[str], parse_scope_entry: Any,
-                        normalize_scope_path: Any,
-                        network_guard: NetworkGuard | None = None
-                        ) -> dict[str, Any]:
-    """Perform one bounded observation, validating every redirect hop."""
-    if method not in ("GET", "HEAD"):
-        raise ObservationError("observe_http method must be GET or HEAD")
+def _compose_send_headers(
+    current_headers: dict[str, str], *, include_lasr_headers: bool,
+) -> dict[str, str]:
+    """Build outbound headers without silently overwriting caller User-Agent."""
+    send: dict[str, str] = {}
+    op_headers = _resolve_operator_identify_headers()
+    if op_headers is not None:
+        send.update(op_headers)
+    elif include_lasr_headers:
+        send["X-LASR-Observation"] = IDENTIFICATION_HEADERS["X-LASR-Observation"]
+    has_ua = any(k.lower() == "user-agent" for k in current_headers) or any(
+        k.lower() == "user-agent" for k in send)
+    if not has_ua:
+        default_ua = str(
+            os.environ.get("LASR_HARNESS_USER_AGENT") or DEFAULT_USER_AGENT
+        ).strip()
+        if default_ua:
+            send["User-Agent"] = default_ua
+    # Caller headers apply cleanly; explicit empty X-LASR-Observation omits it.
+    op_lower = {k.lower() for k in (op_headers or {})}
+    for name, value in current_headers.items():
+        lowered = name.lower()
+        if lowered in op_lower:
+            raise ObservationError(
+                f"cannot override operator-pinned header: {name}")
+        if lowered == "x-lasr-observation" and value == "":
+            send.pop("X-LASR-Observation", None)
+            continue
+        # Remove any case-variant default before applying caller's header.
+        for existing_key in [k for k in send if k.lower() == lowered]:
+            del send[existing_key]
+        send[name] = value
+    return send
+
+
+def _retry_delay(attempt: int, retry_after: str | None,
+                 remaining: float) -> float:
+    if retry_after:
+        try:
+            parsed = float(retry_after.strip())
+            if parsed >= 0:
+                return min(parsed, max(0.0, remaining - 0.05), 5.0)
+        except ValueError:
+            pass
+    base = min(0.25 * (2 ** attempt), 2.0)
+    return min(base, max(0.0, remaining - 0.05))
+
+
+def perform_observation(
+    *, method: str, url: str,
+    headers: dict[str, str], timeout: float,
+    max_bytes: int, run_scope: list[str],
+    intent_scope: list[str], parse_scope_entry: Any,
+    normalize_scope_path: Any,
+    network_guard: NetworkGuard | None = None,
+    body: str | None = None,
+    json_body: Any = None,
+    body_base64: str | None = None,
+    cookie_jar: http.cookiejar.CookieJar | None = None,
+    session_id: str | None = None,
+    identity_label: str | None = None,
+    follow_redirects: bool = True,
+    include_lasr_headers: bool = True,
+    retries: int | None = None,
+    proxy_url: str | None = None,
+    fingerprint_salt: str = "",
+) -> dict[str, Any]:
+    """Perform one bounded HTTP observation, validating every redirect hop."""
+    method = str(method or "GET").upper()
+    if method not in ALLOWED_METHODS:
+        raise ObservationError(
+            "observe_http method must be one of "
+            + ", ".join(sorted(ALLOWED_METHODS)))
     if not (0 < timeout <= MAX_TIMEOUT_SECONDS):
         raise ObservationError(
             f"timeout must be > 0 and <= {MAX_TIMEOUT_SECONDS:g} seconds")
     if not (1 <= max_bytes <= MAX_RESPONSE_BYTES):
         raise ObservationError(
             f"max_bytes must be between 1 and {MAX_RESPONSE_BYTES}")
+    if retries is None:
+        max_retries = 2 if method in IDEMPOTENT_METHODS else 0
+    else:
+        if isinstance(retries, bool) or not isinstance(retries, int) \
+                or not (0 <= retries <= MAX_RETRIES):
+            raise ObservationError(
+                f"retries must be an integer between 0 and {MAX_RETRIES}")
+        max_retries = retries
+
+    resolved_proxy = _resolve_proxy_url(proxy_url)
+    payload_bytes, current_headers, body_meta = _prepare_request_body(
+        body=body, json_body=json_body, body_base64=body_base64,
+        headers=dict(headers))
+
     explicit_hosts = explicit_scope_hosts(run_scope, parse_scope_entry) \
         & explicit_scope_hosts(intent_scope, parse_scope_entry)
     guard_scope = _ExplicitScope(explicit_hosts)
     guard = network_guard or NetworkGuard()
+
+    current_method = method
     current_url = url
-    current_headers = dict(headers)
+    current_payload = payload_bytes
     redirect_chain: list[dict[str, Any]] = []
+    retries_used = 0
     started = time.monotonic()
     deadline = started + timeout
+
     for hop in range(MAX_REDIRECTS + 1):
         try:
             parsed = parse_strict_url(current_url)
@@ -276,44 +649,81 @@ def perform_observation(*, method: str, url: str,
         if not allowed:
             raise ObservationScopeError(
                 f"network guard blocked observation destination: {reason}")
-        send_headers = {**current_headers, **IDENTIFICATION_HEADERS}
-        request = urllib.request.Request(
-            current_url, headers=send_headers, method=method)
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            GuardedHTTPHandler(guard, guard_scope),
-            GuardedHTTPSHandler(guard, guard_scope),
-            _NoRedirect())
-        remaining = timeout - (time.monotonic() - started)
-        if remaining <= 0:
-            raise ObservationError("observation timed out")
-        try:
-            with opener.open(request, timeout=remaining) as response:
-                status = int(response.status)
-                response_headers = dict(response.headers.items())
-                raw, truncated = _read_bounded(
-                    response, max_bytes, deadline)
-        except urllib.error.HTTPError as exc:
-            status = int(exc.code)
-            response_headers = dict(exc.headers.items()) if exc.headers else {}
-            if exc.fp is not None:
-                raw, truncated = _read_bounded(exc.fp, max_bytes, deadline)
-            else:
-                raw, truncated = b"", False
-        except (urllib.error.URLError, TimeoutError, OSError,
-                http.client.HTTPException, ssl.SSLError) as exc:
-            blocked = getattr(exc, "reason", None)
-            if isinstance(blocked, NetworkBlockedError):
-                raise ObservationScopeError(
-                    "network guard blocked observation destination: "
-                    f"{blocked.reason}") from exc
-            raise ObservationError(
-                f"observation request failed: {type(exc).__name__}: {exc}") \
-                from exc
+        send_headers = _compose_send_headers(
+            current_headers, include_lasr_headers=include_lasr_headers)
+        auth_fps = _compute_auth_fingerprints(
+            send_headers, salt=fingerprint_salt or parsed.host,
+            cookie_jar=cookie_jar)
+
+        status = 0
+        response_headers: dict[str, str] = {}
+        raw = b""
+        truncated = False
+
+        for attempt in range(max_retries + 1):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ObservationError("observation timed out")
+            request = urllib.request.Request(
+                current_url, data=current_payload,
+                headers=send_headers, method=current_method)
+            opener = _build_opener(
+                guard=guard, guard_scope=guard_scope,
+                proxy_url=resolved_proxy, cookie_jar=cookie_jar)
+            try:
+                try:
+                    with opener.open(request, timeout=remaining) as response:
+                        status = int(response.status)
+                        response_headers = dict(response.headers.items())
+                        raw, truncated = _read_bounded(
+                            response, max_bytes, deadline)
+                except urllib.error.HTTPError as exc:
+                    status = int(exc.code)
+                    response_headers = (
+                        dict(exc.headers.items()) if exc.headers else {})
+                    if exc.fp is not None:
+                        raw, truncated = _read_bounded(
+                            exc.fp, max_bytes, deadline)
+                    else:
+                        raw, truncated = b"", False
+                except (urllib.error.URLError, TimeoutError, OSError,
+                        http.client.HTTPException, ssl.SSLError) as exc:
+                    blocked = getattr(exc, "reason", None)
+                    if isinstance(blocked, NetworkBlockedError):
+                        raise ObservationScopeError(
+                            "network guard blocked observation destination: "
+                            f"{blocked.reason}") from exc
+                    if attempt < max_retries and (deadline - time.monotonic()) > 0.1:
+                        retries_used += 1
+                        delay = _retry_delay(
+                            attempt, None, deadline - time.monotonic())
+                        if delay > 0:
+                            time.sleep(delay)
+                        continue
+                    raise ObservationError(
+                        f"observation request failed: "
+                        f"{type(exc).__name__}: {exc}") from exc
+            finally:
+                _close_opener(opener)
+
+            if status in RETRYABLE_STATUSES and attempt < max_retries:
+                rem = deadline - time.monotonic()
+                if rem > 0.1:
+                    retry_after = next(
+                        (v for k, v in response_headers.items()
+                         if k.lower() == "retry-after"), None)
+                    delay = _retry_delay(attempt, retry_after, rem)
+                    if delay > 0:
+                        time.sleep(delay)
+                    retries_used += 1
+                    continue
+            break
+
         location = next(
             (value for name, value in response_headers.items()
              if name.lower() == "location"), None)
-        if status in (301, 302, 303, 307, 308) and location:
+        if follow_redirects and status in (301, 302, 303, 307, 308) \
+                and location:
             if hop >= MAX_REDIRECTS:
                 raise ObservationError("observation redirect limit exceeded")
             next_url = urllib.parse.urljoin(current_url, location)
@@ -324,9 +734,6 @@ def perform_observation(*, method: str, url: str,
                     f"redirect URL is invalid: {exc}") from exc
             next_port = next_parsed.port or (
                 443 if next_parsed.scheme == "https" else 80)
-            # A scope entry without a port must not let a redirect hop to
-            # another service on the same host, and https must not
-            # downgrade to http mid-chain.
             port_changed = next_port != port
             downgraded = parsed.scheme == "https" \
                 and next_parsed.scheme == "http"
@@ -345,12 +752,19 @@ def perform_observation(*, method: str, url: str,
                 "from_url": _redact_url(current_url),
                 "to_url": _redact_url(next_url),
             })
+            if status in (301, 302, 303) and current_method not in ("GET", "HEAD"):
+                current_method = "GET"
+                current_payload = None
+                current_headers = {
+                    k: v for k, v in current_headers.items()
+                    if k.lower() != "content-type"}
             if next_parsed.host != parsed.host:
                 current_headers = {
                     name: value for name, value in current_headers.items()
                     if not _is_sensitive_header(name)}
             current_url = next_url
             continue
+
         truncated = len(raw) > max_bytes
         raw = raw[:max_bytes]
         content_type = next(
@@ -359,12 +773,15 @@ def perform_observation(*, method: str, url: str,
             "application/octet-stream")
         try:
             body_text: str | None = raw.decode("utf-8")
-            body_base64 = None
+            body_base64_out = None
         except UnicodeDecodeError:
             body_text = None
-            body_base64 = base64.b64encode(raw).decode()
-        return {
+            body_base64_out = base64.b64encode(raw).decode()
+        cookie_names = sorted({c.name for c in cookie_jar}) \
+            if cookie_jar is not None else []
+        result: dict[str, Any] = {
             "method": method,
+            "final_method": current_method,
             "request_url": _redact_url(url),
             "final_url": _redact_url(current_url),
             "request_headers": redact_headers(send_headers),
@@ -372,11 +789,22 @@ def perform_observation(*, method: str, url: str,
             "response_headers": redact_headers(response_headers),
             "content_type": content_type,
             "body": body_text,
-            "body_base64": body_base64,
+            "body_base64": body_base64_out,
             "body_sha256": hashlib.sha256(raw).hexdigest(),
             "body_byte_length": len(raw),
             "truncated": truncated,
             "redirect_chain": redirect_chain,
+            "retries_used": retries_used,
+            "proxy_used": bool(resolved_proxy),
+            "auth_fingerprints": auth_fps,
             "elapsed_ms": round((time.monotonic() - started) * 1000),
         }
+        if body_meta is not None:
+            result["request_body"] = body_meta
+        if session_id:
+            result["session_id"] = str(session_id)
+            result["session_cookie_names"] = cookie_names
+        if identity_label:
+            result["identity_label"] = str(identity_label)
+        return result
     raise ObservationError("observation redirect limit exceeded")

@@ -16,14 +16,25 @@ import sys
 from pathlib import Path
 from typing import Any, TextIO
 
-from .harness import (HarnessAdapter, HarnessConflict, HarnessError,
-                      HarnessScopeError, scope_entry_allowed)
+from .coverage import TEST_CLASSES
+from .harness import (COVERAGE_STATUSES, EVIDENCE_KINDS, HarnessAdapter,
+                      HarnessConflict, HarnessError, HarnessScopeError,
+                      runtime_build_info, scope_entry_allowed)
+from .harness_observation import ALLOWED_METHODS
 from .leases import LeaseConflict
 from .output import frame_untrusted
 from .store import EventStore, IdempotencyConflict
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "lasr-harness", "version": "0.1.0"}
+_BUILD = runtime_build_info()
+SERVER_INFO = {
+    "name": "lasr-harness",
+    "version": _BUILD["version"],
+    "lasr_version": _BUILD["lasr_version"],
+    "git_commit": _BUILD["git_commit"],
+    "started_at": _BUILD["started_at"],
+    "pid": _BUILD["pid"],
+}
 INSTRUCTIONS = (
     "LASR harness MCP server (any MCP host: OpenCode, Claude Code, "
     "Antigravity, ...). The host agent and its model are the brain; LASR "
@@ -52,6 +63,49 @@ def _tool(name: str, description: str, properties: dict[str, Any],
 
 _STR = {"type": "string"}
 _OBJ = {"type": "object"}
+_BOOL = {"type": "boolean"}
+_COVERAGE_ITEM = {
+    "type": "object",
+    "description": "Structured coverage entry verified against intent scope.",
+    "properties": {
+        "host": {"type": "string", "description": "In-scope host (e.g. api.example.com)"},
+        "method": {"type": "string", "enum": sorted(ALLOWED_METHODS), "default": "GET"},
+        "path": {"type": "string", "description": "Normalized URL path (e.g. /v1/orders)", "default": "/"},
+        "test_class": {"type": "string", "enum": sorted(TEST_CLASSES)},
+        "status": {"type": "string", "enum": list(COVERAGE_STATUSES), "default": "tested"},
+        "note": {"type": "string"},
+    },
+    "required": ["host", "test_class"],
+}
+_USAGE_OBJ = {
+    "type": "object",
+    "description": "Self-reported worker usage (LASR separately tracks measured_usage).",
+    "properties": {
+        "tool_calls": {"type": "integer", "minimum": 0},
+        "minutes": {"type": "number", "minimum": 0},
+        "tokens": {"type": ["integer", "null"], "minimum": 0},
+    },
+}
+_FINDING_OBJ = {
+    "type": "object",
+    "description": "Finding candidate validated against EventStore provenance.",
+    "properties": {
+        "finding_id": _STR,
+        "title": _STR,
+        "severity": {"type": "string", "enum": ["info", "low", "medium", "high", "critical"]},
+        "description": _STR,
+        "verification_method": _STR,
+        "evidence_ref": {"type": "string", "description": "sha256:<hex> from observe_http"},
+        "evidence_quote": {"type": "string", "description": "Verbatim substring from target response body"},
+        "negative_control_ref": {"type": "string", "description": "Distinct sha256:<hex> negative control from observe_http"},
+        "proof_level": {"type": "integer", "default": 3},
+        "caller_privilege": _STR,
+        "upstream_verified": _BOOL,
+        "stubbed_components": {"type": "array", "items": _STR},
+    },
+    "required": ["finding_id", "title", "verification_method", "evidence_ref",
+                 "evidence_quote", "negative_control_ref"],
+}
 TOOLS = [
     _tool("create_run", "Create a harness run and freeze its scope.",
           {"run_id": _STR, "target": _STR,
@@ -65,34 +119,72 @@ TOOLS = [
            "idempotency_key": _STR, "lease_seconds": {"type": "integer"},
            "claim_token": _STR},
           ["run_id", "intent_id", "worker_id", "idempotency_key"]),
-    _tool("heartbeat", "Renew a claim lease and report usage/coverage.",
+    _tool("heartbeat",
+          "Renew a claim lease and report usage/coverage_delta "
+          "(each coverage item requires host and test_class).",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
-           "claim_token": _STR, "idempotency_key": _STR, "usage": _OBJ,
-           "coverage_delta": {"type": "array", "items": _OBJ},
+           "claim_token": _STR, "idempotency_key": _STR, "usage": _USAGE_OBJ,
+           "coverage_delta": {"type": "array", "items": _COVERAGE_ITEM},
            "lease_seconds": {"type": "integer"}},
           ["run_id", "intent_id", "worker_id", "claim_token",
            "idempotency_key"]),
     _tool("record_evidence",
           "Store worker-supplied evidence bytes (base64 or UTF-8 text). "
-          "Provenance stays agent-controlled.",
+          "Provenance stays agent-controlled (use observe_http for external "
+          "HTTP observation evidence).",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
-           "claim_token": _STR, "kind": _STR, "idempotency_key": _STR,
+           "claim_token": _STR,
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS)},
+           "idempotency_key": _STR,
            "content_base64": _STR, "content_text": _STR,
            "media_type": _STR},
           ["run_id", "intent_id", "worker_id", "claim_token", "kind",
            "idempotency_key"]),
     _tool("observe_http",
-          "LASR performs a bounded GET/HEAD inside frozen run and intent "
-          "scope and stores external-observation evidence.",
+          "LASR performs a bounded HTTP request (GET/HEAD/POST/PUT/PATCH/"
+          "DELETE/OPTIONS) inside frozen run & intent scope with optional "
+          "body, stateful session_id cookie jar, caller User-Agent, "
+          "non-secret auth_fingerprints, operator proxy, and bounded retries.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
-           "claim_token": _STR, "url": _STR, "idempotency_key": _STR,
-           "method": _STR, "kind": _STR, "headers": _OBJ,
+           "claim_token": _STR, "url": _STR,
+           "idempotency_key": {
+               "type": "string",
+               "description": "Optional replay key (auto-generated if omitted)"},
+           "method": {"type": "string", "enum": sorted(ALLOWED_METHODS), "default": "GET"},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "headers": _OBJ,
+           "body": {"type": "string", "description": "UTF-8 request body"},
+           "json_body": {"description": "JSON-serializable request body (sets Content-Type if unset)"},
+           "body_base64": {"type": "string", "description": "Base64-encoded binary request body"},
+           "session_id": {"type": "string", "description": "Stateful cookie-jar session id (e.g. alice, bob)"},
+           "clear_session": _BOOL,
+           "identity_label": {"type": "string", "description": "Non-secret actor label recorded alongside auth_fingerprints"},
+           "follow_redirects": {"type": "boolean", "default": True},
+           "include_lasr_headers": {"type": "boolean", "default": True},
+           "retries": {"type": "integer", "minimum": 0, "maximum": 5},
+           "proxy_url": {"type": "string", "description": "Optional operator proxy URL (http/https/socks5)"},
            "timeout": {"type": "number"},
            "max_bytes": {"type": "integer"}},
-          ["run_id", "intent_id", "worker_id", "claim_token", "url",
-           "idempotency_key"]),
-    _tool("submit_result", "Submit a result packet for a claimed intent.",
-          {"packet": _OBJ, "worker_id": _STR, "claim_token": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+    _tool("submit_result",
+          "Submit a result packet for a claimed intent. packet.coverage_delta "
+          "items require host and test_class.",
+          {"packet": {
+               "type": "object",
+               "properties": {
+                   "schema_version": _STR, "run_id": _STR, "intent_id": _STR,
+                   "idempotency_key": _STR,
+                   "status": {"type": "string", "enum": ["confirmed", "held", "rejected", "blocked"]},
+                   "summary": _STR,
+                   "evidence_refs": {"type": "array", "items": _STR},
+                   "negative_control_ref": {"type": ["string", "null"]},
+                   "coverage_delta": {"type": "array", "items": _COVERAGE_ITEM},
+                   "blockers": {"type": "array", "items": _STR},
+                   "next_intent": {"type": ["string", "null"]},
+                   "usage": _USAGE_OBJ,
+               },
+           },
+           "worker_id": _STR, "claim_token": _STR},
           ["packet", "worker_id", "claim_token"]),
     _tool("reopen", "Reopen a held/blocked intent (coordinator).",
           {"run_id": _STR, "intent_id": _STR, "reason": _STR,
@@ -100,13 +192,14 @@ TOOLS = [
            "coordinator_token": _STR},
           ["run_id", "intent_id", "reason", "idempotency_key"]),
     _tool("record_finding",
-          "Coordinator finding gate for a confirmed intent outcome.",
-          {"run_id": _STR, "intent_id": _STR, "finding": _OBJ,
+          "Coordinator finding gate for a confirmed intent outcome. "
+          "Computes proof_level deterministically from EventStore provenance.",
+          {"run_id": _STR, "intent_id": _STR, "finding": _FINDING_OBJ,
            "idempotency_key": _STR, "coordinator_token": _STR},
           ["run_id", "intent_id", "finding", "idempotency_key"]),
-    _tool("status", "Run status projection; never contains claim tokens.",
+    _tool("status", "Run status projection (measured + self-reported); never contains claim tokens.",
           {"run_id": _STR}, ["run_id"]),
-    _tool("coverage", "Coverage matrix projection for a run.",
+    _tool("coverage", "Coverage matrix projection for a run (measured + self-reported).",
           {"run_id": _STR}, ["run_id"]),
 ]
 
@@ -324,10 +417,21 @@ class HarnessMCPServer:
                 run_id=args["run_id"], intent_id=args["intent_id"],
                 worker_id=args["worker_id"],
                 claim_token=args["claim_token"], url=args["url"],
-                idempotency_key=args["idempotency_key"],
+                idempotency_key=args.get("idempotency_key"),
                 method=args.get("method") or "GET",
                 kind=args.get("kind") or "response",
                 headers=args.get("headers"),
+                body=args.get("body"),
+                json_body=args.get("json_body"),
+                body_base64=args.get("body_base64"),
+                session_id=args.get("session_id"),
+                clear_session=bool(args.get("clear_session", False)),
+                identity_label=args.get("identity_label"),
+                follow_redirects=bool(args.get("follow_redirects", True)),
+                include_lasr_headers=bool(
+                    args.get("include_lasr_headers", True)),
+                retries=args.get("retries"),
+                proxy_url=args.get("proxy_url"),
                 timeout=args.get("timeout") or 10.0,
                 max_bytes=args.get("max_bytes") or 65536)
         if name == "submit_result":

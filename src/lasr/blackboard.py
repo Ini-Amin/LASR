@@ -265,12 +265,25 @@ class Blackboard:
             text_blob = blob.decode("utf-8", "replace")
             quote_variants = self._quote_variants(quote)
             blob_variants = [text_blob, *self._quote_variants(text_blob)[1:]]
+            # Unwrap JSON-encoded observation envelopes (e.g.
+            # harness_http_observation) so raw JSON quotes like
+            # '{"name":"x","enabled":true}' match the actual body text
+            # instead of failing against JSON-escaped '\"name\"'.
+            try:
+                from .verifier import _observation_body_text
+                inner_body = _observation_body_text(blob)
+            except Exception:
+                inner_body = ""
+            if inner_body:
+                blob_variants.append(inner_body)
+                blob_variants.extend(self._quote_variants(inner_body)[1:])
             matched = any(
                 q.encode("utf-8") in blob or q in text_blob
                 or any(q in bv for bv in blob_variants)
                 for q in quote_variants)
             if not matched:
-                snippet = " ".join(text_blob[:120].split())
+                preview_src = inner_body or text_blob
+                snippet = " ".join(preview_src[:120].split())
                 raise BlackboardError(
                     "quote_not_in_evidence",
                     "quote does not occur verbatim in the evidence blob; "

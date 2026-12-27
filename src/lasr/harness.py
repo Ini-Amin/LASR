@@ -49,17 +49,22 @@ import hashlib
 import hmac
 import math
 import json
+import os
 import posixpath
 import re
+import secrets
 import time
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urlsplit
 
+from . import __version__
 from .coverage import TEST_CLASSES, analyze_hunt
 from .finding_policy import normalize_stubbed, validate_finding_controls
-from .harness_observation import OBSERVATION_TOOL, ObservationError, \
-    ObservationScopeError, perform_observation, request_fingerprint, \
-    validate_headers
+from .harness_observation import ALLOWED_METHODS, OBSERVATION_TOOL, \
+    ObservationError, ObservationScopeError, SessionJarStore, \
+    perform_observation, request_fingerprint, validate_headers
 from .leases import LeaseConflict, MutationLeaseManager
 from .roe import _host_matches
 from .store import EventStore, IdempotencyConflict
@@ -67,6 +72,62 @@ from .verifier import IndependentEvidenceVerifier, VerificationError
 
 SCHEMA_VERSION = "0.1.0"
 MAX_EVIDENCE_BYTES = 1_048_576
+_SERVER_STARTED_AT = datetime.now(timezone.utc).isoformat()
+
+
+def _detect_git_commit() -> str:
+    """Read short git commit SHA from local .git without spawning subprocesses."""
+    try:
+        here = Path(__file__).resolve()
+        for parent in here.parents:
+            git_dir = parent / ".git"
+            if not git_dir.exists():
+                continue
+            if git_dir.is_file():
+                raw = git_dir.read_text(encoding="utf-8", errors="ignore").strip()
+                if raw.startswith("gitdir:"):
+                    git_dir = (parent / raw.split(":", 1)[1].strip()).resolve()
+            head_file = git_dir / "HEAD"
+            if not head_file.is_file():
+                continue
+            head = head_file.read_text(encoding="utf-8", errors="ignore").strip()
+            if head.startswith("ref:"):
+                ref = head.split(":", 1)[1].strip()
+                ref_file = git_dir / ref
+                if ref_file.is_file():
+                    sha = ref_file.read_text(
+                        encoding="utf-8", errors="ignore").strip()
+                    if sha:
+                        return sha[:12]
+                packed = git_dir / "packed-refs"
+                if packed.is_file():
+                    for line in packed.read_text(
+                            encoding="utf-8", errors="ignore").splitlines():
+                        if line.startswith("#") or " " not in line:
+                            continue
+                        sha, rname = line.split(" ", 1)
+                        if rname.strip() == ref:
+                            return sha.strip()[:12]
+            elif len(head) >= 7:
+                return head[:12]
+    except OSError:
+        pass
+    return "unknown"
+
+
+_GIT_COMMIT = _detect_git_commit()
+
+
+def runtime_build_info() -> dict[str, Any]:
+    """Identify the exact running LASR code version & process instance."""
+    ver = f"{__version__}+{_GIT_COMMIT}" if _GIT_COMMIT != "unknown" else __version__
+    return {
+        "version": ver,
+        "lasr_version": __version__,
+        "git_commit": _GIT_COMMIT,
+        "started_at": _SERVER_STARTED_AT,
+        "pid": os.getpid(),
+    }
 
 
 def _coverage_key(entry: Any) -> str:
@@ -150,7 +211,7 @@ def normalize_evidence_ref(value: Any, field: str = "evidence_ref") -> str:
 # -- scope semantics (RoE host matching + path prefixes) -------------------
 
 def _parse_scope_entry(entry: str) -> dict[str, str]:
-    """Parse host, *.host, host/path, scheme://host/path, or repo:owner/name."""
+    """Parse host, *.host, host/path, scheme://host[:port|*]/path, or repo:owner/name."""
     text = entry.strip()
     if text.lower().startswith("repo:"):
         return {"kind": "repo", "repo": text[5:].strip().lower(),
@@ -158,13 +219,26 @@ def _parse_scope_entry(entry: str) -> dict[str, str]:
     scheme = ""
     rest = text
     if "://" in text:
-        parsed = urlsplit(text)
-        scheme = parsed.scheme.lower()
-        host = (parsed.hostname or "").lower().rstrip(".")
-        if parsed.port:
-            host = (f"[{host}]:{parsed.port}" if ":" in host
-                    else f"{host}:{parsed.port}")
-        path = parsed.path or "/"
+        scheme_raw, _, after_scheme = text.partition("://")
+        scheme = scheme_raw.lower()
+        netloc, sep, tail = after_scheme.partition("/")
+        path = ("/" + tail) if sep else "/"
+        netloc_clean = netloc.strip().lower()
+        if netloc_clean.endswith(":*"):
+            base_host = netloc_clean[:-2].rstrip(".")
+            host = f"{base_host}:*"
+        else:
+            parsed = urlsplit(text)
+            host_only = (parsed.hostname or "").lower().rstrip(".")
+            try:
+                port = parsed.port
+            except ValueError as exc:
+                raise HarnessScopeError(f"invalid port in scope entry: {entry}") from exc
+            if port:
+                host = (f"[{host_only}]:{port}" if ":" in host_only
+                        else f"{host_only}:{port}")
+            else:
+                host = host_only
         return {"kind": "host", "repo": "", "scheme": scheme,
                 "host": host, "path": _normalize_scope_path(path)}
     if "/" in rest:
@@ -228,15 +302,36 @@ def scope_entry_allowed(entry: str, run_scope: list[str]) -> bool:
         if allowed["scheme"] and not candidate["scheme"]:
             # A scheme-less intent entry would widen a scheme-pinned run.
             continue
+        from .harness_observation import _host_port, _port_allowed
+        cand_host, cand_port = _host_port(candidate["host"])
+        allow_host, allow_port = _host_port(allowed["host"])
+        # Prevent port widening from run scope into intent scope.
+        if allow_port != "*":
+            if cand_port == "*":
+                continue
+            if isinstance(cand_port, int):
+                if not _port_allowed(
+                    cand_port, entry_scheme=allowed["scheme"],
+                    scope_host=allow_host, scope_port=allow_port,
+                ):
+                    continue
+            elif isinstance(allow_port, int):
+                default_ports = (
+                    (443,) if candidate["scheme"] == "https"
+                    else (80,) if candidate["scheme"] == "http"
+                    else (80, 443)
+                )
+                if any(p != allow_port for p in default_ports):
+                    continue
         host_ok = False
-        if candidate["host"].startswith("*."):
+        if cand_host.startswith("*."):
             # Narrower wildcard: *.sub.example.com under *.example.com,
             # or exactly the run wildcard.
-            host_ok = candidate["host"] == allowed["host"] or (
-                allowed["host"].startswith("*.")
-                and _host_matches(candidate["host"][2:], allowed["host"]))
+            host_ok = cand_host == allow_host or (
+                allow_host.startswith("*.")
+                and _host_matches(cand_host[2:], allow_host))
         else:
-            host_ok = _host_matches(candidate["host"], allowed["host"])
+            host_ok = _host_matches(cand_host, allow_host)
         if host_ok and _path_within(candidate["path"], allowed["path"]):
             return True
     return False
@@ -253,7 +348,8 @@ class HarnessAdapter:
 
     def __init__(self, store: EventStore, *,
                  lease_manager: MutationLeaseManager | None = None,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time,
+                 session_store: SessionJarStore | None = None):
         if str(store.path) == ":memory:" and lease_manager is None:
             raise HarnessError(
                 "harness adapter needs a file-backed EventStore or an "
@@ -261,6 +357,7 @@ class HarnessAdapter:
         self.store = store
         self.clock = clock
         self.leases = lease_manager or MutationLeaseManager(store.path)
+        self.sessions = session_store or SessionJarStore()
 
     @staticmethod
     def _resource(run_id: str, intent_id: str) -> str:
@@ -316,7 +413,10 @@ class HarnessAdapter:
                         "attempt": payload["attempt"],
                     }
                     for field in ("source", "tool", "url", "final_url",
-                                  "method", "http_status", "truncated"):
+                                  "method", "http_status", "truncated",
+                                  "identity_label", "session_id",
+                                  "auth_fingerprints", "proxy_used",
+                                  "retries_used"):
                         if payload.get(field) is not None:
                             entry[field] = payload[field]
                     if entry not in intent["evidence"]:
@@ -866,26 +966,46 @@ class HarnessAdapter:
 
     def observe_http(self, *, run_id: str, intent_id: str,
                      worker_id: str, claim_token: str, url: str,
-                     idempotency_key: str, method: str = "GET",
+                     idempotency_key: str | None = None,
+                     method: str = "GET",
                      kind: str = "response",
                      headers: dict[str, Any] | None = None,
+                     body: str | None = None,
+                     json_body: Any = None,
+                     body_base64: str | None = None,
+                     session_id: str | None = None,
+                     clear_session: bool = False,
+                     identity_label: str | None = None,
+                     follow_redirects: bool = True,
+                     include_lasr_headers: bool = True,
+                     retries: int | None = None,
+                     proxy_url: str | None = None,
                      timeout: float = 10.0,
                      max_bytes: int = 65536) -> dict[str, Any]:
-        """LASR performs a bounded GET/HEAD and stores observation evidence.
+        """LASR performs a bounded HTTP request and stores observation evidence.
 
-        The URL must be inside both the frozen run scope and the narrower
-        intent scope on every redirect hop. Only the lease holder may call
-        it. Provenance is ``harness_http_observation`` because LASR, not
-        the worker, produced the bytes.
+        Supports GET, HEAD, POST, PUT, PATCH, DELETE, and OPTIONS directly
+        within frozen run/intent scope and NetworkGuard without requiring a
+        separate allowance gate. Supports optional request bodies, per-session
+        cookie jars (``session_id``), non-secret cryptographic
+        ``auth_fingerprints``, caller ``User-Agent``, opt-in operator proxy,
+        and bounded retry/backoff on 429/503.
         """
         run_id = _require_id(run_id, "run_id")
         intent_id = _require_id(intent_id, "intent_id")
         worker_id = _require_text(worker_id, "worker_id")
         claim_token = _require_text(claim_token, "claim_token")
         url = _require_text(url, "url")
-        key = _require_key(idempotency_key)
+        if idempotency_key is None or not str(idempotency_key).strip():
+            key = f"obs-{secrets.token_hex(8)}"
+        else:
+            key = _require_key(idempotency_key)
         derived = f"harness:observation:{key}"
         method = str(method or "GET").upper()
+        if method not in ALLOWED_METHODS:
+            raise HarnessError(
+                "observe_http method must be one of "
+                + ", ".join(sorted(ALLOWED_METHODS)))
         if kind not in EVIDENCE_KINDS:
             raise HarnessError(f"unknown evidence kind: {kind}")
         if not isinstance(timeout, (int, float)) \
@@ -893,14 +1013,44 @@ class HarnessAdapter:
             raise HarnessError("timeout must be a number")
         if not isinstance(max_bytes, int) or isinstance(max_bytes, bool):
             raise HarnessError("max_bytes must be an integer")
+        if not isinstance(follow_redirects, bool):
+            raise HarnessError("follow_redirects must be a boolean")
+        if not isinstance(include_lasr_headers, bool):
+            raise HarnessError("include_lasr_headers must be a boolean")
+        if not isinstance(clear_session, bool):
+            raise HarnessError("clear_session must be a boolean")
+        clean_session = (
+            _require_id(session_id, "session_id")
+            if session_id is not None and str(session_id).strip() else None
+        )
+        clean_identity = (
+            str(identity_label).strip()[:64]
+            if identity_label is not None and str(identity_label).strip()
+            else None
+        )
         try:
             clean_headers = validate_headers(headers)
         except ObservationError as exc:
             raise HarnessError(str(exc)) from exc
+        body_digest = ""
+        if json_body is not None:
+            body_digest = hashlib.sha256(
+                json.dumps(json_body, separators=(",", ":"),
+                           ensure_ascii=False).encode("utf-8")).hexdigest()
+        elif body is not None:
+            body_digest = hashlib.sha256(str(body).encode("utf-8")).hexdigest()
+        elif body_base64 is not None:
+            body_digest = hashlib.sha256(
+                str(body_base64).encode("utf-8")).hexdigest()
         fingerprint = request_fingerprint(
             method=method, url=url, kind=kind, headers=clean_headers,
             timeout=float(timeout), max_bytes=max_bytes,
-            claim_token=claim_token)
+            claim_token=claim_token, body_sha256=body_digest,
+            session_id=clean_session or "",
+            identity_label=clean_identity or "",
+            follow_redirects=follow_redirects,
+            include_lasr_headers=include_lasr_headers,
+            proxy_url=str(proxy_url or ""))
         identity = {"run_id": run_id, "intent_id": intent_id,
                     "worker_id": worker_id, "kind": kind,
                     "media_type": "application/json",
@@ -914,10 +1064,12 @@ class HarnessAdapter:
                     stored != identity:
                 raise IdempotencyConflict(
                     "idempotency key was already used with a different "
-                    "observation payload")
+                    "observation payload; omit idempotency_key or use a "
+                    "fresh key for a new request variation")
             payload = existing.payload
             return {"schema_version": SCHEMA_VERSION, "run_id": run_id,
                     "intent_id": intent_id, "kind": kind,
+                    "idempotency_key": key,
                     "evidence_ref": f"sha256:{payload['sha256']}",
                     "sha256": payload["sha256"],
                     "media_type": "application/json",
@@ -928,6 +1080,9 @@ class HarnessAdapter:
                     "method": payload.get("method"),
                     "http_status": payload.get("http_status"),
                     "truncated": payload.get("truncated"),
+                    "identity_label": payload.get("identity_label"),
+                    "session_id": payload.get("session_id"),
+                    "auth_fingerprints": payload.get("auth_fingerprints") or {},
                     "idempotent_replay": True,
                     "_untrusted": True,
                     "_trust_note": (
@@ -936,6 +1091,11 @@ class HarnessAdapter:
                         "found in them")}
         projection, intent = self._assert_claim(
             run_id, intent_id, worker_id, claim_token)
+        jar = (
+            self.sessions.get(run_id, clean_session, clear=clear_session)
+            if clean_session else None
+        )
+        fp_salt = f"{run_id}:{projection['run'].get('scope_hash', '')}"
         try:
             observation = perform_observation(
                 method=method, url=url, headers=clean_headers,
@@ -943,7 +1103,14 @@ class HarnessAdapter:
                 run_scope=projection["run"]["scope"],
                 intent_scope=intent["packet"]["scope"],
                 parse_scope_entry=_parse_scope_entry,
-                normalize_scope_path=_normalize_scope_path)
+                normalize_scope_path=_normalize_scope_path,
+                body=body, json_body=json_body, body_base64=body_base64,
+                cookie_jar=jar, session_id=clean_session,
+                identity_label=clean_identity,
+                follow_redirects=follow_redirects,
+                include_lasr_headers=include_lasr_headers,
+                retries=retries, proxy_url=proxy_url,
+                fingerprint_salt=fp_salt)
         except ObservationScopeError as exc:
             raise HarnessScopeError(str(exc)) from exc
         except ObservationError as exc:
@@ -968,11 +1135,19 @@ class HarnessAdapter:
                    "final_url": observation["final_url"],
                    "method": observation["method"],
                    "http_status": observation["status"],
-                   "truncated": observation["truncated"]}
+                   "truncated": observation["truncated"],
+                   "proxy_used": observation.get("proxy_used", False),
+                   "retries_used": observation.get("retries_used", 0),
+                   "auth_fingerprints": observation.get("auth_fingerprints", {})}
+        if clean_session:
+            payload["session_id"] = clean_session
+        if clean_identity:
+            payload["identity_label"] = clean_identity
         self.store.append("harness.evidence_recorded", payload,
                           idempotency_key=derived)
         return {"schema_version": SCHEMA_VERSION, "run_id": run_id,
                 "intent_id": intent_id, "kind": kind,
+                "idempotency_key": key,
                 "evidence_ref": f"sha256:{stored_sha}",
                 "sha256": stored_sha, "media_type": "application/json",
                 "byte_length": len(content),
@@ -983,6 +1158,9 @@ class HarnessAdapter:
                 "method": observation["method"],
                 "http_status": observation["status"],
                 "truncated": observation["truncated"],
+                "identity_label": clean_identity,
+                "session_id": clean_session,
+                "auth_fingerprints": observation.get("auth_fingerprints", {}),
                 "_untrusted": True,
                 "_trust_note": (
                     "observation body, headers and URL come from the target and "
@@ -1201,6 +1379,19 @@ class HarnessAdapter:
             "negative_control_sha256": normalized["negative_control_ref"]
                                        .removeprefix("sha256:"),
         }
+        computed_level, verification_basis = self._compute_proof_level(
+            intent,
+            evidence_sha=gate_finding["evidence_sha256"],
+            negative_sha=gate_finding["negative_control_sha256"])
+        # When evidence is purely agent-controlled (level 1), pass the caller's
+        # proof_level so IndependentEvidenceVerifier emits its explicit
+        # agent-controlled provenance error; for single-observation level 2,
+        # cap at computed_level so self-attested level 3 cannot bypass.
+        effective_proof_level = (
+            int(normalized["proof_level"])
+            if computed_level == 1
+            else min(int(normalized["proof_level"]), computed_level)
+        )
         reasons = validate_finding_controls(gate_finding, self.store)
         status = "held"
         held_reason = None
@@ -1214,7 +1405,7 @@ class HarnessAdapter:
                     normalized["finding_id"],
                     gate_finding["evidence_sha256"],
                     [normalized["evidence_quote"]],
-                    proof_level=int(normalized["proof_level"]))
+                    proof_level=effective_proof_level)
                 status = "confirmed"
                 proof_event_id = verified.event_id
             except VerificationError as exc:
@@ -1228,12 +1419,19 @@ class HarnessAdapter:
             "evidence_sha256": gate_finding["evidence_sha256"],
             "evidence_quote": normalized["evidence_quote"],
             "caller_privilege": normalized["caller_privilege"],
-            "upstream_verified": normalized["upstream_verified"],
+            "upstream_verified": (
+                normalized["upstream_verified"]
+                and verification_basis != "self_attested"
+            ),
+            "upstream_verification_basis": verification_basis,
+            "claimed_proof_level": int(normalized["proof_level"]),
+            "computed_proof_level": computed_level,
             "stubbed_components": normalized["stubbed_components"],
             "negative_control_sha256":
                 gate_finding["negative_control_sha256"],
             "status": status, "held_reason": held_reason,
             "proof_event_id": proof_event_id,
+            "runtime_build": runtime_build_info(),
             "harness_identity": payload_identity,
         }
         self.store.append("hunt.finding", event_payload,
@@ -1242,7 +1440,47 @@ class HarnessAdapter:
                 "intent_id": intent_id,
                 "finding_id": normalized["finding_id"], "status": status,
                 "held_reason": held_reason,
-                "proof_event_id": proof_event_id}
+                "proof_event_id": proof_event_id,
+                "claimed_proof_level": int(normalized["proof_level"]),
+                "computed_proof_level": computed_level,
+                "upstream_verification_basis": verification_basis}
+
+    def _compute_proof_level(self, intent: dict[str, Any], *,
+                             evidence_sha: str,
+                             negative_sha: str) -> tuple[int, str]:
+        """Compute proof level deterministically from EventStore provenance.
+
+        Prevents self-attested ``proof_level: 3`` or ``upstream_verified: true``
+        when the store only contains worker-uploaded bytes or lacks a
+        LASR-observed negative control.
+        """
+        ev_tools = {
+            str(row.get("tool") or "")
+            for row in self.store.evidence_provenance(evidence_sha)
+        }
+        neg_tools = {
+            str(row.get("tool") or "")
+            for row in self.store.evidence_provenance(negative_sha)
+        }
+        ev_is_obs = OBSERVATION_TOOL in ev_tools
+        neg_is_obs = OBSERVATION_TOOL in neg_tools
+        if not ev_is_obs:
+            return 1, "self_attested"
+        if not neg_is_obs or evidence_sha == negative_sha:
+            return 2, "lasr_single_observation"
+        ev_entry: dict[str, Any] = next(
+            (e for e in intent.get("evidence", [])
+             if e.get("sha256") == evidence_sha), {})
+        neg_entry: dict[str, Any] = next(
+            (e for e in intent.get("evidence", [])
+             if e.get("sha256") == negative_sha), {})
+        ev_fp = ev_entry.get("auth_fingerprints") or {}
+        neg_fp = neg_entry.get("auth_fingerprints") or {}
+        ev_id = ev_entry.get("identity_label")
+        neg_id = neg_entry.get("identity_label")
+        if (ev_fp and ev_fp != neg_fp) or (ev_id and neg_id and ev_id != neg_id):
+            return 3, "lasr_cross_identity_diff"
+        return 3, "lasr_dual_observation"
 
     @staticmethod
     def _validate_finding(finding: dict[str, Any]) -> dict[str, Any]:
@@ -1279,10 +1517,67 @@ class HarnessAdapter:
         }
 
     def coverage(self, run_id: str) -> dict[str, Any]:
-        """Coverage projection for a harness run (same matrix as CLI)."""
+        """Coverage projection for a harness run (measured + self-reported)."""
         run_id = _require_id(run_id, "run_id")
-        self._require_run(run_id)
-        return analyze_hunt(self.store, run_id=run_id).to_dict()
+        projection = self._require_run(run_id)
+        base = analyze_hunt(self.store, run_id=run_id).to_dict()
+        measured_usage, measured_cov = self._measured_metrics(projection)
+        base["measured_usage"] = measured_usage
+        base["measured_coverage"] = measured_cov
+        return base
+
+    @staticmethod
+    def _measured_metrics(
+        projection: dict[str, Any],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Compute LASR-measured observations separate from worker self-reports."""
+        observations = 0
+        mutating_observations = 0
+        worker_uploads = 0
+        observed_hosts: set[str] = set()
+        observed_endpoints: set[str] = set()
+        measured_cov: list[dict[str, Any]] = []
+        seen_cov: set[str] = set()
+        for intent_id in sorted(projection["intents"]):
+            intent = projection["intents"][intent_id]
+            for ev in intent.get("evidence", []):
+                if ev.get("source") == "http_observation":
+                    observations += 1
+                    method = str(ev.get("method") or "GET").upper()
+                    if method not in ("GET", "HEAD", "OPTIONS"):
+                        mutating_observations += 1
+                    raw_url = str(ev.get("url") or "")
+                    parsed = urlsplit(raw_url)
+                    host = (parsed.netloc or parsed.hostname or "").lower()
+                    path = parsed.path or "/"
+                    if host:
+                        observed_hosts.add(host)
+                        observed_endpoints.add(f"{method} {host}{path}")
+                    cov_item: dict[str, Any] = {
+                        "intent_id": intent_id,
+                        "method": method,
+                        "host": host,
+                        "path": path,
+                        "http_status": ev.get("http_status"),
+                    }
+                    if ev.get("identity_label"):
+                        cov_item["identity_label"] = ev["identity_label"]
+                    if ev.get("auth_fingerprints"):
+                        cov_item["auth_fingerprints"] = ev["auth_fingerprints"]
+                    ckey = json.dumps(cov_item, sort_keys=True)
+                    if ckey not in seen_cov:
+                        seen_cov.add(ckey)
+                        measured_cov.append(cov_item)
+                else:
+                    worker_uploads += 1
+        measured_usage = {
+            "observations": observations,
+            "mutating_observations": mutating_observations,
+            "worker_evidence_uploads": worker_uploads,
+            "observed_hosts": sorted(observed_hosts),
+            "observed_endpoints_count": len(observed_endpoints),
+        }
+        return measured_usage, measured_cov
 
     # -- status -------------------------------------------------------------------
     def status(self, run_id: str) -> dict[str, Any]:
@@ -1292,6 +1587,7 @@ class HarnessAdapter:
         counts: dict[str, int] = {}
         intent_views = []
         coverage: list[dict[str, Any]] = []
+        measured_usage, measured_cov = self._measured_metrics(projection)
         for intent_id in sorted(projection["intents"]):
             intent = projection["intents"][intent_id]
             effective = self._effective_status(run_id, intent_id, intent)
@@ -1306,6 +1602,10 @@ class HarnessAdapter:
                 "blocked": intent["outcome"] or "blocked",
                 "done": intent["outcome"] or "done",
             }[effective]
+            usage_tot = self._usage_total(intent)
+            intent_obs = sum(
+                1 for ev in intent["evidence"]
+                if ev.get("source") == "http_observation")
             intent_views.append({
                 "intent_id": intent_id, "status": effective,
                 "harness_status": harness_status,
@@ -1314,7 +1614,9 @@ class HarnessAdapter:
                 "objective": intent["packet"]["objective"],
                 "scope": intent["packet"]["scope"],
                 "budget": intent["packet"]["budget"],
-                "usage_total": self._usage_total(intent),
+                "usage_total": usage_tot,
+                "self_reported_usage": usage_tot,
+                "measured_observations": intent_obs,
                 "usage_by_attempt": intent["usage_by_attempt"],
                 "evidence_required": intent["packet"]["evidence_required"],
                 "lease_owner": lease["owner"] if lease else None,
@@ -1326,10 +1628,15 @@ class HarnessAdapter:
                 "result": intent["result"],
             })
         return {
-            "schema_version": SCHEMA_VERSION, "run_id": run_id,
+            "schema_version": SCHEMA_VERSION,
+            "runtime_build": runtime_build_info(),
+            "run_id": run_id,
             "target": run["target"], "scope": run["scope"],
             "scope_hash": run["scope_hash"], "budget": run["budget"],
             "counts": counts, "coverage_delta": coverage,
+            "self_reported_coverage": coverage,
+            "measured_usage": measured_usage,
+            "measured_coverage": measured_cov,
             "intents": intent_views,
             "findings": [{
                 "finding_id": finding.get("id"),
@@ -1337,5 +1644,8 @@ class HarnessAdapter:
                 "title": finding.get("title"),
                 "status": finding.get("status"),
                 "held_reason": finding.get("held_reason"),
+                "computed_proof_level": finding.get("computed_proof_level"),
+                "upstream_verification_basis":
+                    finding.get("upstream_verification_basis"),
             } for finding in projection["findings"]],
         }
