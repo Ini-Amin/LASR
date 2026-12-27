@@ -28,8 +28,8 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "completion",
     )),
     ("Hunt & Scan", (
-        "hunt", "xss", "xss-scan", "dashboard", "steer", "status", "harness",
-        "launch-groups",
+        "hunt", "campaign", "xss", "xss-scan", "dashboard", "steer",
+        "status", "harness", "launch-groups",
     )),
     ("Inspect & Deliver", (
         "sessions", "report", "delivery", "triage", "access-graph",
@@ -37,7 +37,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "state-graph", "chains", "memory", "trace-search", "usage",
     )),
     ("Knowledge & Rules", (
-        "packs", "skills", "vulnintel", "defensive-pack",
+        "research", "packs", "skills", "vulnintel", "defensive-pack",
     )),
     ("Safety, Scope & Network", (
         "scope", "bundle", "opplan", "honeyguard", "egress-proxy",
@@ -1965,3 +1965,50 @@ def format_hunt_explain(
             lines.append(f"  - {terminal_safe(warning)}")
 
     return "\n".join(lines)
+
+
+class InteractiveTerminalApprover:
+    """Thread-safe inline terminal approval prompt on stderr/stdin.
+
+    Redacts tool arguments before displaying, never pollutes stdout JSON,
+    and fails closed (returns False) on non-TTY, EOF, or invalid input.
+    """
+
+    def __init__(self, *, input_stream: Any = None,
+                 output_stream: Any = None) -> None:
+        import threading
+        self._lock = threading.Lock()
+        self._in = input_stream
+        self._out = output_stream
+
+    def __call__(self, payload: dict[str, Any]) -> bool:
+        from .secret_hygiene import redact_value
+
+        in_stream = sys.stdin if self._in is None else self._in
+        out_stream = sys.stderr if self._out is None else self._out
+        if self._in is None and not getattr(in_stream, "isatty", lambda: False)():
+            return False
+        tool = terminal_safe(str(payload.get("tool") or "unknown"))
+        risk = terminal_safe(str(payload.get("risk_level") or "unknown"))
+        role = terminal_safe(str(payload.get("role") or "-"))
+        intent_id = terminal_safe(str(payload.get("intent_id") or "-"))
+        safe_args = redact_value(payload.get("arguments") or {})
+        args_json = terminal_safe(
+            json.dumps(safe_args, sort_keys=True, ensure_ascii=False)[:400]
+        )
+        with self._lock:
+            try:
+                out_stream.write(
+                    f"\n[LASR approval] tool={tool} risk={risk} "
+                    f"role={role} intent={intent_id}\n"
+                    f"  args: {args_json}\n"
+                    "  Approve? [y]es / [n]o (default: no): "
+                )
+                out_stream.flush()
+                line = in_stream.readline()
+            except Exception:
+                return False
+            if not line:
+                return False
+            answer = str(line).strip().lower()
+            return answer in ("y", "yes", "a", "approve")

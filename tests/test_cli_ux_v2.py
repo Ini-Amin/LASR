@@ -910,3 +910,44 @@ def test_hunt_explain_production_target_signed_bundle_and_validation_errors(
     after_store = EventStore(resume_db)
     assert len(after_store.list_events(limit=1000)) == before_count
     after_store.close()
+
+
+def test_interactive_terminal_approver_and_flag(monkeypatch):
+    import io
+    from types import SimpleNamespace
+    from lasr.cli_ux import InteractiveTerminalApprover
+    from lasr.llm_judge import resolve_approval_approver
+
+    monkeypatch.setenv("LASR_LLM_API_KEY", "secret-inline-token-xyz")
+    out = io.StringIO()
+    yes_approver = InteractiveTerminalApprover(
+        input_stream=io.StringIO("y\n"), output_stream=out)
+    assert yes_approver({
+        "tool": "http_request", "risk_level": "medium", "role": "worker",
+        "intent_id": "i1",
+        "arguments": {"url": "https://app.test", "token": "secret-inline-token-xyz"},
+    }) is True
+    assert "secret-inline-token-xyz" not in out.getvalue()
+    assert "[LASR approval]" in out.getvalue()
+
+    # Empty/EOF or "n" fails closed.
+    assert InteractiveTerminalApprover(
+        input_stream=io.StringIO("n\n"), output_stream=io.StringIO())(
+        {"tool": "shell", "risk_level": "high", "arguments": {}}) is False
+    assert InteractiveTerminalApprover(
+        input_stream=io.StringIO(""), output_stream=io.StringIO())(
+        {"tool": "shell", "risk_level": "high", "arguments": {}}) is False
+
+    # resolve_approval_approver selects InteractiveTerminalApprover when enabled.
+    fake_control = SimpleNamespace(
+        approvals=SimpleNamespace(approver=lambda _p: False))
+    cfg = SimpleNamespace(approval_judge=False, interactive_approval=True)
+    chosen = resolve_approval_approver(cfg, fake_control, None)
+    assert isinstance(chosen, InteractiveTerminalApprover)
+
+    parser = cli.build_parser()
+    parsed = parser.parse_args([
+        "hunt", "--target", "http://127.0.0.1:8766", "--goal", "g",
+        "--interactive-approval",
+    ])
+    assert parsed.interactive_approval is True

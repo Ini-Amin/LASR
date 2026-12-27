@@ -116,11 +116,14 @@ class LLMJudgeApprover:
 def resolve_approval_approver(config: Any, control: Any,
                               judge_provider: Any, store: Any = None,
                               run_id: str = "") -> Any:
-    """Return the LLM judge approver when enabled, else the operator queue."""
+    """Return LLM judge, inline terminal approver, or operator control queue."""
     fallback = control.approvals.approver
-    if not getattr(config, "approval_judge", False):
-        return fallback
-    if judge_provider is None:
-        return lambda _payload: False  # fail closed when no judge model
-    return LLMJudgeApprover(judge_provider, store=store,
-                            run_id=str(run_id or ""))
+    if getattr(config, "approval_judge", False):
+        if judge_provider is None:
+            return lambda _payload: False  # fail closed when no judge model
+        return LLMJudgeApprover(judge_provider, store=store,
+                                run_id=str(run_id or ""))
+    if getattr(config, "interactive_approval", False):
+        from .cli_ux import InteractiveTerminalApprover
+        return InteractiveTerminalApprover()
+    return fallback

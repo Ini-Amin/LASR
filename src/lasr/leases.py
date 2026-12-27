@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import hmac
 import os
 import sqlite3
 import threading
@@ -24,6 +25,23 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Iterator
+
+_TOKEN_HASH_PREFIX = "sha256:"
+
+
+def _hash_token(token: str) -> str:
+    return _TOKEN_HASH_PREFIX + hashlib.sha256(
+        token.encode("utf-8")).hexdigest()
+
+
+def _token_matches(stored: str, presented: str) -> bool:
+    if not isinstance(stored, str) or not isinstance(presented, str):
+        return False
+    if not stored or not presented:
+        return False
+    if stored.startswith(_TOKEN_HASH_PREFIX):
+        return hmac.compare_digest(stored, _hash_token(presented))
+    return hmac.compare_digest(stored, presented)
 
 try:  # POSIX advisory locks; Windows falls back to the in-process lock.
     import fcntl
@@ -169,15 +187,17 @@ class MutationLeaseManager:
             fence = conn.execute(
                 "SELECT value FROM lease_fence WHERE key='fence'").fetchone()[0]
             # Monotonic prefix plus a random suffix: ordered fencing token
-            # that is still unique across processes.
+            # that is still unique across processes. Stored hashed at rest;
+            # plaintext is returned once to the caller.
             token = f"{int(fence):012d}-{uuid.uuid4().hex}"
+            stored_token = _hash_token(token)
             expires = current + float(ttl_seconds)
             conn.execute(
                 "INSERT INTO mutation_leases(resource, owner, token, acquired_at, expires_at) "
                 "VALUES(?,?,?,?,?) ON CONFLICT(resource) DO UPDATE SET "
                 "owner=excluded.owner, token=excluded.token, "
                 "acquired_at=excluded.acquired_at, expires_at=excluded.expires_at",
-                (resource, owner, token, current, expires))
+                (resource, owner, stored_token, current, expires))
             return {"resource": resource, "owner": owner, "token": token,
                     "acquired_at": current, "expires_at": expires}
 
@@ -189,7 +209,7 @@ class MutationLeaseManager:
         with self._transaction(resource) as conn:
             row = conn.execute(
                 "SELECT * FROM mutation_leases WHERE resource=?", (resource,)).fetchone()
-            if row is None or row["token"] != token:
+            if row is None or not _token_matches(str(row["token"]), token):
                 raise LeaseConflict(resource, row["owner"] if row else "",
                                     row["expires_at"] if row else 0.0)
             if row["expires_at"] <= current:
@@ -197,7 +217,7 @@ class MutationLeaseManager:
             expires = current + float(ttl_seconds)
             conn.execute(
                 "UPDATE mutation_leases SET expires_at=? WHERE resource=? AND token=?",
-                (expires, resource, token))
+                (expires, resource, row["token"]))
             return {"resource": resource, "owner": row["owner"], "token": token,
                     "acquired_at": row["acquired_at"], "expires_at": expires}
 
@@ -216,7 +236,7 @@ class MutationLeaseManager:
                 (resource,)).fetchone()
         finally:
             conn.close()
-        if row is None or row["token"] != token:
+        if row is None or not _token_matches(str(row["token"]), token):
             raise LeaseConflict(resource, row["owner"] if row else "",
                                 row["expires_at"] if row else 0.0)
         if row["expires_at"] <= current:
@@ -225,9 +245,35 @@ class MutationLeaseManager:
 
     def release(self, resource: str, token: str) -> bool:
         with self._transaction(resource) as conn:
+            row = conn.execute(
+                "SELECT token FROM mutation_leases WHERE resource=?",
+                (resource,)).fetchone()
+            if row is None or not _token_matches(str(row["token"]), token):
+                return False
             cursor = conn.execute(
                 "DELETE FROM mutation_leases WHERE resource=? AND token=?",
-                (resource, token))
+                (resource, row["token"]))
+            return cursor.rowcount > 0
+
+    def matches_token(self, resource: str, token: str) -> bool:
+        """Constant-time check whether token matches the stored lease row."""
+        if not isinstance(token, str) or not token:
+            return False
+        row = self.get(resource)
+        if row is None:
+            return False
+        return _token_matches(str(row["token"]), token)
+
+    def force_release(self, resource: str) -> bool:
+        """Coordinator force-release: bump fence and delete any lease row."""
+        if not str(resource).strip():
+            raise ValueError("resource is required")
+        with self._transaction(resource) as conn:
+            conn.execute(
+                "INSERT INTO lease_fence(key, value) VALUES('fence', 1) "
+                "ON CONFLICT(key) DO UPDATE SET value=value+1")
+            cursor = conn.execute(
+                "DELETE FROM mutation_leases WHERE resource=?", (resource,))
             return cursor.rowcount > 0
 
     def get(self, resource: str) -> dict[str, Any] | None:

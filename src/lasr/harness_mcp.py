@@ -86,6 +86,50 @@ _USAGE_OBJ = {
         "tokens": {"type": ["integer", "null"], "minimum": 0},
     },
 }
+_LEAD_OBJ = {
+    "type": "object",
+    "description": "Structured discovery/lead preserved across any result status (including blocked/held).",
+    "properties": {
+        "title": _STR,
+        "summary": _STR,
+        "category": _STR,
+        "severity_hint": {
+            "type": "string",
+            "enum": ["info", "low", "medium", "high", "critical"],
+        },
+        "evidence_ref": {"type": "string", "description": "Optional sha256:<hex> evidence ref"},
+        "next_step": _STR,
+    },
+    "required": ["title", "summary"],
+}
+_EVIDENCE_ITEM_OBJ = {
+    "type": "object",
+    "description": "Inline evidence item stored atomically by complete_intent.",
+    "properties": {
+        "kind": {"type": "string", "enum": list(EVIDENCE_KINDS)},
+        "content_text": _STR,
+        "content_base64": _STR,
+        "media_type": _STR,
+        "idempotency_key": _STR,
+    },
+    "required": ["kind"],
+}
+_RESULT_PACKET_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "schema_version": _STR, "run_id": _STR, "intent_id": _STR,
+        "idempotency_key": _STR,
+        "status": {"type": "string", "enum": ["confirmed", "held", "rejected", "blocked"]},
+        "summary": _STR,
+        "evidence_refs": {"type": "array", "items": _STR},
+        "negative_control_ref": {"type": ["string", "null"]},
+        "coverage_delta": {"type": "array", "items": _COVERAGE_ITEM},
+        "blockers": {"type": "array", "items": _STR},
+        "leads": {"type": "array", "items": _LEAD_OBJ},
+        "next_intent": {"type": ["string", "null"]},
+        "usage": _USAGE_OBJ,
+    },
+}
 _FINDING_OBJ = {
     "type": "object",
     "description": "Finding candidate validated against EventStore provenance.",
@@ -169,26 +213,25 @@ TOOLS = [
     _tool("submit_result",
           "Submit a result packet for a claimed intent. packet.coverage_delta "
           "items require host and test_class.",
-          {"packet": {
-               "type": "object",
-               "properties": {
-                   "schema_version": _STR, "run_id": _STR, "intent_id": _STR,
-                   "idempotency_key": _STR,
-                   "status": {"type": "string", "enum": ["confirmed", "held", "rejected", "blocked"]},
-                   "summary": _STR,
-                   "evidence_refs": {"type": "array", "items": _STR},
-                   "negative_control_ref": {"type": ["string", "null"]},
-                   "coverage_delta": {"type": "array", "items": _COVERAGE_ITEM},
-                   "blockers": {"type": "array", "items": _STR},
-                   "next_intent": {"type": ["string", "null"]},
-                   "usage": _USAGE_OBJ,
-               },
-           },
+          {"packet": _RESULT_PACKET_SCHEMA,
            "worker_id": _STR, "claim_token": _STR},
           ["packet", "worker_id", "claim_token"]),
-    _tool("reopen", "Reopen a held/blocked intent (coordinator).",
+    _tool("release_claim",
+          "Cleanly release an active lease back to pending so another worker can claim it immediately.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR, "reason": _STR, "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token"]),
+    _tool("complete_intent",
+          "Atomically pre-validate claim/budget/evidence_required, record inline evidence_items, "
+          "submit the result packet, and release the lease.",
+          {"packet": _RESULT_PACKET_SCHEMA,
+           "worker_id": _STR, "claim_token": _STR,
+           "evidence_items": {"type": "array", "items": _EVIDENCE_ITEM_OBJ}},
+          ["packet", "worker_id", "claim_token"]),
+    _tool("reopen", "Reopen a held/blocked intent, or a stuck running intent with force=True (coordinator).",
           {"run_id": _STR, "intent_id": _STR, "reason": _STR,
            "idempotency_key": _STR, "coordinator": _STR,
+           "force": {**_BOOL, "default": False},
            "coordinator_token": _STR},
           ["run_id", "intent_id", "reason", "idempotency_key"]),
     _tool("record_finding",
@@ -201,11 +244,61 @@ TOOLS = [
           {"run_id": _STR}, ["run_id"]),
     _tool("coverage", "Coverage matrix projection for a run (measured + self-reported).",
           {"run_id": _STR}, ["run_id"]),
+    _tool("list_runs",
+          "List all harness runs in EventStore with counts, confirmed findings, leads, and observations.",
+          {}, []),
+    _tool("get_evidence",
+          "Read back an evidence blob for a run (SHA-256 verified, provenance + bounded slice, "
+          "unwraps HTTP observation body when unwrap_body=True). Tagged _untrusted for nonce framing.",
+          {"run_id": _STR, "evidence_ref": _STR,
+           "offset": {"type": "integer", "minimum": 0, "default": 0},
+           "max_bytes": {"type": "integer", "minimum": 1, "default": 16384},
+           "unwrap_body": {**_BOOL, "default": True}},
+          ["run_id", "evidence_ref"]),
+    _tool("export_report",
+          "Export a redacted report over a harness run (markdown, json, or sarif).",
+          {"run_id": _STR,
+           "format": {"type": "string", "enum": ["markdown", "json", "sarif"], "default": "markdown"}},
+          ["run_id"]),
+    _tool("export_bundle",
+          "Export a portable self-verifying JSON audit bundle for a run (zero claim tokens, "
+          "zero raw secrets, full evidence SHA-256 + provenance manifest).",
+          {"run_id": _STR}, ["run_id"]),
+    _tool("create_campaign",
+          "Create a multi-host swarm campaign (coordinator): ranks targets by ROI, "
+          "groups hosts, freezes Harness runs, and seeds worker intents from templates.",
+          {"campaign_id": _STR,
+           "targets": {"type": "array", "description": "Host strings or {host, scope?, signals?} objects"},
+           "templates": {"type": "array", "items": _STR,
+                         "description": "Optional worker templates (recon_surface, authz_idor, business_logic, identity_sso, mobile_apk, whitebox_re)"},
+           "budget_per_intent": _OBJ,
+           "group_size": {"type": "integer", "minimum": 1, "maximum": 10},
+           "one_run_per_host": _BOOL,
+           "lease_seconds": {"type": "integer", "minimum": 30, "maximum": 86400},
+           "coordinator_token": _STR},
+          ["campaign_id", "targets"]),
+    _tool("campaign_status",
+          "Aggregate multi-run campaign status, completion %, confirmed findings, "
+          "cross-slice promoted leads, and starved hosts.",
+          {"campaign_id": _STR}, ["campaign_id"]),
+    _tool("research_knowledge",
+          "Local-first security research over bundled 287-item packs and local scraped "
+          "writeup cache, with optional SSRF-safe live writeup/advisory fallback "
+          "(GHSA/NVD/URL). Output is nonce-framed untrusted reference data.",
+          {"query": _STR,
+           "allow_online": {**_BOOL, "default": False},
+           "force_online": {**_BOOL, "default": False},
+           "urls": {"type": "array", "items": _STR},
+           "save_scraped": {**_BOOL, "default": False},
+           "pack": _STR,
+           "domain": _STR,
+           "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8}},
+          ["query"]),
 ]
 
 
 COORDINATOR_TOOLS = frozenset({
-    "create_run", "add_intent", "reopen", "record_finding",
+    "create_run", "add_intent", "reopen", "record_finding", "create_campaign",
 })
 
 
@@ -231,10 +324,18 @@ class HarnessMCPServer:
                         arguments: dict[str, Any]) -> str | None:
         if not (self.bound_run or self.bound_intent or self.bound_worker):
             return None
+        if name == "list_runs":
+            if self.bound_run:
+                return None
+            return "list_runs is disabled on bound worker sessions without bound_run"
+        if name == "research_knowledge":
+            return None
+        if name in {"create_campaign", "campaign_status"}:
+            return f"{name} is disabled on bound worker sessions"
         run_id = arguments.get("run_id")
         intent_id = arguments.get("intent_id")
         worker_id = arguments.get("worker_id")
-        if name in {"add_intent", "submit_result"}:
+        if name in {"add_intent", "submit_result", "complete_intent"}:
             packet = arguments.get("packet")
             if isinstance(packet, dict):
                 run_id = packet.get("run_id", run_id)
@@ -242,11 +343,12 @@ class HarnessMCPServer:
         if self.bound_run and str(run_id or "") != self.bound_run:
             return f"this server is bound to run {self.bound_run!r}"
         intent_tools = {
-            "add_intent", "claim", "heartbeat", "record_evidence",
-            "observe_http", "submit_result", "reopen", "record_finding"}
+            "add_intent", "claim", "release_claim", "heartbeat",
+            "record_evidence", "observe_http", "submit_result",
+            "complete_intent", "reopen", "record_finding"}
         worker_tools = {
-            "claim", "heartbeat", "record_evidence", "observe_http",
-            "submit_result"}
+            "claim", "release_claim", "heartbeat", "record_evidence",
+            "observe_http", "submit_result", "complete_intent"}
         if self.bound_intent and name in intent_tools \
                 and str(intent_id or "") != self.bound_intent:
             return f"this server is bound to intent {self.bound_intent!r}"
@@ -337,11 +439,17 @@ class HarnessMCPServer:
         except LeaseConflict as exc:
             return self._tool_error(request_id, "lease_lost", str(exc))
         except HarnessScopeError as exc:
-            return self._tool_error(request_id, "scope", str(exc))
+            return self._tool_error(
+                request_id, "scope", str(exc),
+                details=getattr(exc, "details", None))
         except (HarnessConflict, IdempotencyConflict) as exc:
-            return self._tool_error(request_id, "conflict", str(exc))
+            return self._tool_error(
+                request_id, "conflict", str(exc),
+                details=getattr(exc, "details", None))
         except (HarnessError, ValueError, TypeError, OverflowError) as exc:
-            return self._tool_error(request_id, "validation", str(exc))
+            return self._tool_error(
+                request_id, "validation", str(exc),
+                details=getattr(exc, "details", None))
         except Exception as exc:
             return self._tool_error(request_id, "internal",
                                     f"{type(exc).__name__}: {exc}"[:400])
@@ -357,8 +465,14 @@ class HarnessMCPServer:
         })
 
     def _tool_error(self, request_id: Any, error: str,
-                    message: str) -> dict[str, Any]:
-        payload = {"ok": False, "error": error, "message": message}
+                    message: str, *,
+                    details: dict[str, Any] | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "ok": False, "error": error, "message": message}
+        if details:
+            payload["details"] = details
+            if "remaining_budget" in details:
+                payload["remaining_budget"] = details["remaining_budget"]
         return self._result(request_id, {
             "content": [{"type": "text",
                          "text": json.dumps(payload, sort_keys=True, allow_nan=False)}],
@@ -438,12 +552,25 @@ class HarnessMCPServer:
             return adapter.submit_result(
                 args["packet"], worker_id=args["worker_id"],
                 claim_token=args["claim_token"])
+        if name == "release_claim":
+            return adapter.release_claim(
+                run_id=args["run_id"], intent_id=args["intent_id"],
+                worker_id=args["worker_id"],
+                claim_token=args["claim_token"],
+                reason=args.get("reason") or "",
+                idempotency_key=args.get("idempotency_key"))
+        if name == "complete_intent":
+            return adapter.complete_intent(
+                packet=args["packet"], worker_id=args["worker_id"],
+                claim_token=args["claim_token"],
+                evidence_items=args.get("evidence_items"))
         if name == "reopen":
             return adapter.reopen(
                 run_id=args["run_id"], intent_id=args["intent_id"],
                 reason=args["reason"],
                 idempotency_key=args["idempotency_key"],
-                coordinator=args.get("coordinator") or "coordinator")
+                coordinator=args.get("coordinator") or "coordinator",
+                force=bool(args.get("force", False)))
         if name == "record_finding":
             return adapter.record_finding(
                 run_id=args["run_id"], intent_id=args["intent_id"],
@@ -453,6 +580,69 @@ class HarnessMCPServer:
             return adapter.status(args["run_id"])
         if name == "coverage":
             return adapter.coverage(args["run_id"])
+        if name == "list_runs":
+            res = adapter.list_runs()
+            if self.bound_run:
+                filtered = [
+                    r for r in res["runs"] if r["run_id"] == self.bound_run]
+                return {**res, "runs": filtered, "count": len(filtered)}
+            return res
+        if name == "get_evidence":
+            return adapter.get_evidence(
+                run_id=args["run_id"],
+                evidence_ref=args["evidence_ref"],
+                offset=args["offset"] if args.get("offset") is not None else 0,
+                max_bytes=(args["max_bytes"]
+                           if args.get("max_bytes") is not None else 16384),
+                unwrap_body=(args["unwrap_body"]
+                             if "unwrap_body" in args else True))
+        if name == "export_report":
+            return adapter.export_report(
+                run_id=args["run_id"],
+                format=args.get("format") or "markdown")
+        if name == "export_bundle":
+            return adapter.export_bundle(run_id=args["run_id"])
+        if name == "create_campaign":
+            from .campaign import CampaignManager
+            mgr = CampaignManager(adapter.store)
+            if self.allowed_scopes:
+                for t in args["targets"]:
+                    entries = (
+                        list(t.get("scope") or [t.get("host", "")])
+                        if isinstance(t, dict) else [str(t)]
+                    )
+                    if any(
+                        not isinstance(e, str)
+                        or not scope_entry_allowed(e, self.allowed_scopes)
+                        for e in entries
+                    ):
+                        raise HarnessScopeError(
+                            "campaign targets must stay within operator-allowed scopes")
+            return mgr.create_campaign(
+                campaign_id=args["campaign_id"],
+                targets=args["targets"],
+                templates=args.get("templates"),
+                budget_per_intent=args.get("budget_per_intent"),
+                group_size=int(args.get("group_size") or 4),
+                one_run_per_host=bool(args.get("one_run_per_host", False)),
+                lease_seconds=args.get("lease_seconds"),
+            )
+        if name == "campaign_status":
+            from .campaign import CampaignManager
+            return CampaignManager(adapter.store).campaign_status(
+                args["campaign_id"])
+        if name == "research_knowledge":
+            from .research_scraper import research_knowledge
+            return research_knowledge(
+                args["query"],
+                allow_online=bool(args.get("allow_online", False)),
+                force_online=bool(args.get("force_online", False)),
+                urls=args.get("urls"),
+                save_scraped=bool(args.get("save_scraped", False)),
+                pack=str(args.get("pack") or ""),
+                domain=str(args.get("domain") or ""),
+                limit=int(args.get("limit") or 8),
+            )
         raise HarnessError(f"unknown tool: {name}")
 
     def serve(self, stdin: TextIO, stdout: TextIO) -> None:

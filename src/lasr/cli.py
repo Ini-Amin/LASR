@@ -52,6 +52,8 @@ from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
 from .store import EventStore
 from .team import TeamEngine
 from .access_graph import add_access_graph_parser, cmd_access_graph
+from .campaign import add_campaign_parser, cmd_campaign
+from .research_scraper import add_research_parser, cmd_research
 from .xss_gui import add_xss_gui_parser, cmd_xss_gui
 from .harness_cli import add_harness_parser, cmd_harness
 from .triage_gate import add_triage_parser, cmd_triage
@@ -165,6 +167,9 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                           action=argparse.BooleanOptionalAction, default=None,
                           help="opt-in LLM judge approver inside the existing "
                                "approval gate (default off, or LASR_APPROVAL_JUDGE)")
+    g_safety.add_argument("--interactive-approval", action="store_true",
+                          help="prompt [y/n] inline on stderr/stdin in a TTY "
+                               "instead of waiting on the out-of-band control queue")
     g_safety.add_argument("--approval-timeout", type=float, default=30.0,
                           help="seconds to wait for approval; timeout always blocks")
     g_safety.add_argument("--kill-switch", help="path to a kill switch file; while it "
@@ -1863,6 +1868,7 @@ def _prepare_hunt_config(
         approval_mode=args.approval_mode,
         approval_timeout=args.approval_timeout,
         approval_judge=args.approval_judge,
+        interactive_approval=bool(getattr(args, "interactive_approval", False)),
         host_attention=(True if args.host_attention is None
                         else args.host_attention),
         attention_max_share=args.attention_max_share,
@@ -2240,6 +2246,8 @@ def build_parser() -> LasrArgumentParser:
     add_harness_parser(sub)
     add_access_graph_parser(sub)
     add_triage_parser(sub)
+    add_campaign_parser(sub)
+    add_research_parser(sub)
     return parser
 
 
@@ -2265,6 +2273,10 @@ def main() -> None:
         cmd_access_graph(args)
     elif args.command == "triage":
         cmd_triage(args)
+    elif args.command == "campaign":
+        cmd_campaign(args)
+    elif args.command == "research":
+        cmd_research(args)
     elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":

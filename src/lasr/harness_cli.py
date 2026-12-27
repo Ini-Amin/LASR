@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +28,46 @@ def _read_json(path: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise HarnessError("JSON input must be an object")
     return data
+
+
+def _read_json_list(path: str) -> list[dict[str, Any]]:
+    text = sys.stdin.read() if path == "-" else Path(path).read_text(
+        encoding="utf-8")
+    data = json.loads(text)
+    if not isinstance(data, list):
+        raise HarnessError("JSON input must be a list")
+    return data
+
+
+def _write_mode_600(path: str, text: str) -> None:
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".harness-", dir=str(destination.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+        os.replace(tmp_name, destination)
+        os.chmod(destination, 0o600)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _error_payload(error: str, exc: BaseException) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "ok": False, "error": error, "message": str(exc)}
+    details = getattr(exc, "details", None)
+    if details:
+        payload["details"] = details
+        if "remaining_budget" in details:
+            payload["remaining_budget"] = details["remaining_budget"]
+    return payload
 
 
 def _scope_values(values: list[str]) -> list[str]:
@@ -103,14 +145,42 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     submit.add_argument("--worker-id", required=True)
     submit.add_argument("--claim-token", required=True)
 
+    release = hsub.add_parser(
+        "release-claim",
+        help="cleanly release an active claim lease back to pending")
+    common(release)
+    release.add_argument("--run-id", required=True)
+    release.add_argument("--intent-id", required=True)
+    release.add_argument("--worker-id", required=True)
+    release.add_argument("--claim-token", required=True)
+    release.add_argument("--reason", default="")
+    release.add_argument("--idempotency-key", default=None)
+
+    complete = hsub.add_parser(
+        "complete-intent",
+        help="atomically pre-validate, store evidence items, submit result, "
+             "and release lease")
+    common(complete)
+    complete.add_argument("--result", required=True,
+                          help="result packet JSON file, or - for stdin")
+    complete.add_argument("--worker-id", required=True)
+    complete.add_argument("--claim-token", required=True)
+    complete.add_argument("--evidence-items", default=None,
+                          help="JSON file containing evidence_items array")
+    complete.add_argument("--evidence-items-json", default=None,
+                          help="inline JSON array of evidence_items")
+
     reopen = hsub.add_parser(
-        "reopen", help="reopen a held/blocked intent (coordinator)")
+        "reopen",
+        help="reopen a held/blocked intent, or stuck running intent with --force")
     common(reopen)
     reopen.add_argument("--run-id", required=True)
     reopen.add_argument("--intent-id", required=True)
     reopen.add_argument("--reason", required=True)
     reopen.add_argument("--idempotency-key", required=True)
     reopen.add_argument("--coordinator", default="coordinator")
+    reopen.add_argument("--force", action="store_true",
+                        help="force-release active lease on a stuck running intent")
 
     finding = hsub.add_parser(
         "record-finding",
@@ -165,6 +235,38 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     common(coverage)
     coverage.add_argument("--run-id", required=True)
 
+    list_runs = hsub.add_parser("list-runs", help="list all runs in EventStore")
+    common(list_runs)
+
+    get_ev = hsub.add_parser(
+        "get-evidence",
+        help="read back verified evidence slice and provenance for a run")
+    common(get_ev)
+    get_ev.add_argument("--run-id", required=True)
+    get_ev.add_argument("--evidence-ref", required=True)
+    get_ev.add_argument("--offset", type=int, default=0)
+    get_ev.add_argument("--max-bytes", type=int, default=16384)
+    get_ev.add_argument("--no-unwrap-body", action="store_true",
+                        help="return raw JSON observation envelope instead of body")
+
+    exp_rep = hsub.add_parser(
+        "export-report",
+        help="export a redacted report (markdown, json, or sarif) for a run")
+    common(exp_rep)
+    exp_rep.add_argument("--run-id", required=True)
+    exp_rep.add_argument("--format", choices=["markdown", "json", "sarif"],
+                         default="markdown")
+    exp_rep.add_argument("--out", default=None,
+                         help="optional output path (mode 0600)")
+
+    exp_bnd = hsub.add_parser(
+        "export-bundle",
+        help="export a portable self-verifying JSON audit bundle for a run")
+    common(exp_bnd)
+    exp_bnd.add_argument("--run-id", required=True)
+    exp_bnd.add_argument("--out", default=None,
+                         help="optional output path (mode 0600)")
+
     mcp = hsub.add_parser(
         "mcp", help="serve the harness MCP server over stdio JSON-RPC")
     common(mcp)
@@ -215,11 +317,31 @@ def _dispatch(adapter: HarnessAdapter,
         return adapter.submit_result(
             _read_json(args.result), worker_id=args.worker_id,
             claim_token=args.claim_token)
+    if command == "release-claim":
+        return adapter.release_claim(
+            run_id=args.run_id, intent_id=args.intent_id,
+            worker_id=args.worker_id, claim_token=args.claim_token,
+            reason=args.reason, idempotency_key=args.idempotency_key)
+    if command == "complete-intent":
+        if args.evidence_items and args.evidence_items_json:
+            raise HarnessError(
+                "provide at most one of --evidence-items or --evidence-items-json")
+        evidence_items = None
+        if args.evidence_items:
+            evidence_items = _read_json_list(args.evidence_items)
+        elif args.evidence_items_json:
+            parsed = json.loads(args.evidence_items_json)
+            if not isinstance(parsed, list):
+                raise HarnessError("--evidence-items-json must be a JSON list")
+            evidence_items = parsed
+        return adapter.complete_intent(
+            packet=_read_json(args.result), worker_id=args.worker_id,
+            claim_token=args.claim_token, evidence_items=evidence_items)
     if command == "reopen":
         return adapter.reopen(
             run_id=args.run_id, intent_id=args.intent_id,
             reason=args.reason, idempotency_key=args.idempotency_key,
-            coordinator=args.coordinator)
+            coordinator=args.coordinator, force=bool(args.force))
     if command == "record-finding":
         return adapter.record_finding(
             run_id=args.run_id, intent_id=args.intent_id,
@@ -249,6 +371,33 @@ def _dispatch(adapter: HarnessAdapter,
         return adapter.status(args.run_id)
     if command == "coverage":
         return adapter.coverage(args.run_id)
+    if command == "list-runs":
+        return adapter.list_runs()
+    if command == "get-evidence":
+        return adapter.get_evidence(
+            run_id=args.run_id, evidence_ref=args.evidence_ref,
+            offset=args.offset, max_bytes=args.max_bytes,
+            unwrap_body=not args.no_unwrap_body)
+    if command == "export-report":
+        res = adapter.export_report(run_id=args.run_id, format=args.format)
+        if args.out:
+            if args.format == "markdown":
+                _write_mode_600(args.out, str(res["markdown"]))
+            elif args.format == "sarif":
+                _write_mode_600(
+                    args.out,
+                    json.dumps(res["sarif"], indent=2, sort_keys=True) + "\n")
+            else:
+                _write_mode_600(
+                    args.out,
+                    json.dumps(res["report"], indent=2, sort_keys=True) + "\n")
+        return res
+    if command == "export-bundle":
+        bundle = adapter.export_bundle(run_id=args.run_id)
+        if args.out:
+            _write_mode_600(
+                args.out, json.dumps(bundle, indent=2, sort_keys=True) + "\n")
+        return bundle
     raise HarnessError(f"unknown harness command: {command}")
 
 
@@ -263,20 +412,16 @@ def cmd_harness(args: argparse.Namespace) -> None:
     try:
         result = _dispatch(HarnessAdapter(store), args)
     except LeaseConflict as exc:
-        print(json.dumps({"ok": False, "error": "lease_lost",
-                          "message": str(exc)}, sort_keys=True))
+        print(json.dumps(_error_payload("lease_lost", exc), sort_keys=True))
         raise SystemExit(4) from exc
     except HarnessScopeError as exc:
-        print(json.dumps({"ok": False, "error": "scope",
-                          "message": str(exc)}, sort_keys=True))
+        print(json.dumps(_error_payload("scope", exc), sort_keys=True))
         raise SystemExit(5) from exc
     except (HarnessConflict, IdempotencyConflict) as exc:
-        print(json.dumps({"ok": False, "error": "conflict",
-                          "message": str(exc)}, sort_keys=True))
+        print(json.dumps(_error_payload("conflict", exc), sort_keys=True))
         raise SystemExit(3) from exc
     except (HarnessError, ValueError, OSError, json.JSONDecodeError) as exc:
-        print(json.dumps({"ok": False, "error": "validation",
-                          "message": str(exc)}, sort_keys=True))
+        print(json.dumps(_error_payload("validation", exc), sort_keys=True))
         raise SystemExit(2) from exc
     except Exception as exc:  # one JSON object even for internal errors
         print(json.dumps({"ok": False, "error": "internal",

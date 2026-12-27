@@ -332,6 +332,7 @@ class HuntConfig:
     approval_mode: str = "auto"  # auto | ask | block | allow | risk
     approval_timeout: float = 30.0
     approval_judge: bool | None = None  # None: LASR_APPROVAL_JUDGE env, default off
+    interactive_approval: bool = False  # inline TTY stderr/stdin approval prompt
     host_attention: bool = True
     attention_max_intents_per_host: int = 6
     attention_max_tool_calls_per_host: int = 40
