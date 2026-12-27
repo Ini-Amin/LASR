@@ -105,8 +105,7 @@ def test_menu_is_curated_subset_of_help():
     from lasr.home_tui import ITEMS, SECTIONS
     out = subprocess.run([sys.executable, "-m", "lasr.cli", "--help"],
                          capture_output=True, text=True).stdout
-    m = re.search(r"\{([a-z0-9,\-]+)\}", out)
-    help_cmds = set(m.group(1).split(",")) | {"xss"}
+    help_cmds = set(re.findall(r"(?m)^\s{2}([a-z][a-z0-9\-]*)\s+", out)) | {"xss"}
     menu_cmds = {it.command for it in ITEMS if it.command}
     # curated core only; every menu command is a real CLI subcommand,
     # the rest stay shell-only and are not in the TUI menu

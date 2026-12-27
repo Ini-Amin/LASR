@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "rule_id": "WP-1",
+      "name": "Access-mode precondition for authorization testing",
+      "applies_to": ["hunt.intent_created", "auth_diff"],
+      "condition": "horizontal or multi-tenant IDOR/BOLA intent planned without verified access_mode=RICH (two live identities and owned fixtures)",
+      "action": "verify_access_mode_or_defer_authz_intent",
+      "evidence_required": "live self-profile receipts for >= 2 distinct identities and recorded resource ownership matrix",
+      "negative_control": "unauthenticated probe returns 401/403 on the owned test resource"
+    },
+    {
+      "rule_id": "WP-2",
+      "name": "Browser XHR harvest before blind wordlist fuzzing on SPAs",
+      "applies_to": ["hunt.intent_created", "frontier"],
+      "condition": "target renders a client-side SPA shell with minimal HTML links while functional UI flows have not been walked",
+      "action": "schedule_functional_browser_walk_first",
+      "evidence_required": "observed XHR/fetch/GraphQL/chunk routes added to frontier from live capture",
+      "negative_control": "static non-SPA endpoint already enumerated directly via HTML/OpenAPI"
+    },
+    {
+      "rule_id": "WP-3",
+      "name": "Pivot budget and chaining check before closing low-severity leads",
+      "applies_to": ["hunt.finding", "hunt.intent_completed"],
+      "condition": "low-severity primitive (open redirect, self-XSS, permissive CORS, partial leak) recorded without testing 1-2 targeted crown-jewel chain hypotheses",
+      "action": "evaluate_bounded_chain_budget_before_close",
+      "evidence_required": "explicit chain-check note or confirmed chained proof",
+      "negative_control": "chain attempt cleanly blocked by strict origin/state/CSRF validation"
+    },
+    {
+      "rule_id": "WP-4",
+      "name": "Close-out coverage and cleanup hygiene gate",
+      "applies_to": ["hunt.summary", "delivery"],
+      "condition": "hunt concluding while researcher-created test fixtures have unrecorded cleanup status or concrete hosts remain starved",
+      "action": "run_closeout_audit_and_log_cleanup_state",
+      "evidence_required": "coverage/attention check and cleanup status (deleted, no_delete_endpoint, or manual_needed)",
+      "negative_control": "read-only run with zero planted fixtures passes cleanup gate automatically"
+    }
+  ]
+}

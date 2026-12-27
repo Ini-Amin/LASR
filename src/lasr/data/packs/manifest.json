@@ -227,7 +227,7 @@
     {
       "id": "lasr-specialists",
       "title": "LASR Specialist Extension Pack",
-      "description": "8 original specialist playbooks and starter skill with versioned metadata, prerequisites, and verification contracts.",
+      "description": "21 original cross-domain specialist playbooks and 5 workflow/guided skills with versioned metadata, prerequisites, and verification contracts.",
       "license": "LASR-Original",
       "attribution": "LASR contributors",
       "source_repo": "https://github.com/Ini-Amin/LASR",
@@ -254,17 +254,23 @@
         "auth",
         "business-logic",
         "ssrf",
-        "web"
+        "web",
+        "workflow",
+        "source-audit",
+        "reporting",
+        "mobile",
+        "cloud",
+        "binary"
       ],
       "license_files": [],
       "notice_files": [],
-      "item_count": 15,
-      "version": "1.0.0"
+      "item_count": 27,
+      "version": "1.2.0"
     },
     {
       "id": "lasr-rules",
       "title": "LASR Deterministic Rules Pack",
-      "description": "4 machine-readable rule items documenting scope, evidence confirmation, pacing, and false-positive gates enforced by LASR code.",
+      "description": "6 deterministic machine-readable authorization, evidence, false-positive, pacing, triage, and workflow phase-gate rulesets.",
       "license": "LASR-Original",
       "attribution": "LASR contributors",
       "source_repo": "https://github.com/Ini-Amin/LASR",
@@ -285,8 +291,8 @@
       ],
       "license_files": [],
       "notice_files": [],
-      "item_count": 6,
-      "version": "1.0.0"
+      "item_count": 7,
+      "version": "1.2.0"
     }
   ],
   "items": [
@@ -8293,6 +8299,433 @@
         "evidence ledger"
       ],
       "verification_contract": "deterministic gate and delivery verification rules"
+    },
+    {
+      "id": "lasr-specialists/skills/access-mode-and-resource-graph/SKILL.md",
+      "pack": "lasr-specialists",
+      "kind": "skill",
+      "title": "Access-mode and resource-graph pre-hunt skill",
+      "description": "Verify multi-identity sessions, map actor-role-resource ownership, and establish RICH/PARTIAL/UNAUTH access mode before authz testing.",
+      "domain": "workflow",
+      "tags": [
+        "access-mode",
+        "resource-graph",
+        "authz",
+        "identities",
+        "workflow",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/skills/access-mode-and-resource-graph/SKILL.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/skills/access-mode-and-resource-graph/SKILL.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/skills/access-mode-and-resource-graph/SKILL.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "3f0f05e30cd670d045120ca179078d96616d3abc4e07d9fad5a65f44a15b3081",
+      "bytes": 2590,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "guided",
+      "prerequisites": [
+        "written authorization",
+        "researcher test accounts"
+      ],
+      "verification_contract": "verified identity receipts and resource ownership matrix before horizontal/vertical authz intents"
+    },
+    {
+      "id": "lasr-specialists/skills/functional-browser-xhr-harvest/SKILL.md",
+      "pack": "lasr-specialists",
+      "kind": "skill",
+      "title": "Functional browser walk and XHR harvest skill",
+      "description": "Drive real authenticated SPA journeys to harvest XHR/GraphQL/WebSocket/Server-Action routes and JS chunk endpoints into the frontier.",
+      "domain": "workflow",
+      "tags": [
+        "browser-walk",
+        "xhr",
+        "spa",
+        "graphql",
+        "frontier",
+        "workflow",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/skills/functional-browser-xhr-harvest/SKILL.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/skills/functional-browser-xhr-harvest/SKILL.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/skills/functional-browser-xhr-harvest/SKILL.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "cd88599848813c35312fcacc19c18758e76b47e4eecab1011bd002ffc6795114",
+      "bytes": 2139,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "guided",
+      "prerequisites": [
+        "written authorization",
+        "browser lane enabled"
+      ],
+      "verification_contract": "observed network traces or in-scope bundle digests backing every harvested frontier route"
+    },
+    {
+      "id": "lasr-specialists/skills/crown-jewel-chain-hunt/SKILL.md",
+      "pack": "lasr-specialists",
+      "kind": "skill",
+      "title": "Crown-jewel and vulnerability chaining skill",
+      "description": "Threat-model-first high-impact hunting and bounded A-to-B vulnerability chaining across auth, tenant, billing, and parser boundaries.",
+      "domain": "workflow",
+      "tags": [
+        "chaining",
+        "crown-jewels",
+        "impact",
+        "ato",
+        "workflow",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/skills/crown-jewel-chain-hunt/SKILL.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/skills/crown-jewel-chain-hunt/SKILL.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/skills/crown-jewel-chain-hunt/SKILL.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "11018a2dabb3aabce37b982fa2b0dece0531d26979f635833e35aba72d3ed3e1",
+      "bytes": 2664,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "verified surface map"
+      ],
+      "verification_contract": "end-to-end receipts for every link in a proven chain plus clean negative control"
+    },
+    {
+      "id": "lasr-specialists/skills/hunt-closeout-and-cleanup/SKILL.md",
+      "pack": "lasr-specialists",
+      "kind": "skill",
+      "title": "Hunt close-out, coverage audit, and cleanup skill",
+      "description": "Audit host coverage and starvation, review near-miss leads for chaining, clean up researcher fixtures, and gate report redaction before delivery.",
+      "domain": "workflow",
+      "tags": [
+        "closeout",
+        "coverage",
+        "cleanup",
+        "hygiene",
+        "delivery",
+        "workflow",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/skills/hunt-closeout-and-cleanup/SKILL.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/skills/hunt-closeout-and-cleanup/SKILL.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/skills/hunt-closeout-and-cleanup/SKILL.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "504d3d40d90bb7aeab25198066113127f1e68a99cf693b1fa3fa4d527955563c",
+      "bytes": 1901,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "guided",
+      "prerequisites": [
+        "written authorization",
+        "event ledger"
+      ],
+      "verification_contract": "recorded coverage audit, fixture cleanup ledger, and zero unverified confirmed findings"
+    },
+    {
+      "id": "lasr-specialists/playbooks/frontend-spa-and-rsc-verifier.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Frontend SPA, Next.js, and RSC boundary verifier",
+      "description": "Verification playbook for Next.js App Router, RSC flight payloads, Server Actions, edge middleware auth desync, ISR cache confusion, and postMessage.",
+      "domain": "web",
+      "tags": [
+        "nextjs",
+        "rsc",
+        "spa",
+        "server-actions",
+        "postmessage",
+        "cache",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/frontend-spa-and-rsc-verifier.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/frontend-spa-and-rsc-verifier.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/frontend-spa-and-rsc-verifier.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "54251a1f90db76cdca3a240c9927e20cb2e5d1073d995d294a02c87e073aeaec",
+      "bytes": 2558,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "in-scope SPA target"
+      ],
+      "verification_contract": "reproducible HTTP/browser boundary crossing with isolated cache-buster and negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/multi-tenant-saas-isolation.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Multi-tenant SaaS isolation verifier",
+      "description": "Verification playbook for B2B tenant context mismatches, cross-org async exports/webhooks, bulk/GraphQL batch pivots, and invite/role demotion.",
+      "domain": "access-control",
+      "tags": [
+        "multi-tenant",
+        "saas",
+        "bola",
+        "idor",
+        "org-isolation",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/multi-tenant-saas-isolation.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/multi-tenant-saas-isolation.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/multi-tenant-saas-isolation.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "6a7dcfe76680587f874293e3e46a31e0ad1c016386215a188f825db44531407b",
+      "bytes": 2451,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "two researcher-owned test tenants"
+      ],
+      "verification_contract": "paired cross-tenant read/write proof on researcher fixtures plus clean 403/404 negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/payment-billing-and-quota-logic.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Payment, billing, and quota logic verifier",
+      "description": "Verification playbook for checkout state machines, numeric/rounding invariants, coupon/referral stacking, quota enforcement, and billing webhooks.",
+      "domain": "business-logic",
+      "tags": [
+        "billing",
+        "payment",
+        "quota",
+        "coupons",
+        "state-machine",
+        "business-logic",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/payment-billing-and-quota-logic.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/payment-billing-and-quota-logic.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/payment-billing-and-quota-logic.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "d573f7f803382f6a20c13ff6658241e861c7152de9819d598f4ed7cb2f885181",
+      "bytes": 2339,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "approved billing test scope"
+      ],
+      "verification_contract": "before/after entitlement or quota divergence proof on a test account with negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/source-assisted-whitebox-audit.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Source-assisted whitebox and patch-diff audit playbook",
+      "description": "Hybrid whitebox methodology using codegraph for middleware differential audits, source-to-sink tracing, parser differentials, and patch-diff regressions.",
+      "domain": "source-audit",
+      "tags": [
+        "whitebox",
+        "sast",
+        "codegraph",
+        "patch-diff",
+        "parser-differential",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/source-assisted-whitebox-audit.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/source-assisted-whitebox-audit.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/source-assisted-whitebox-audit.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "42b4e270fe7843d980efd02c3dfe0a9fca09fa119a2f78992b7870815bcfd6e3",
+      "bytes": 2331,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "honeyguard-checked source repo"
+      ],
+      "verification_contract": "exact file:line root cause paired with live or hermetic reachability proof and negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/duplicate-avoidance-and-report-craft.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Duplicate avoidance and triage-ready report craft",
+      "description": "Target prioritization for low-duplicate surfaces and impact-first report structure with verified CVSS 3.1 justification and minimal repro steps.",
+      "domain": "reporting",
+      "tags": [
+        "reporting",
+        "triage",
+        "deduplication",
+        "cvss",
+        "bounty",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/duplicate-avoidance-and-report-craft.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/duplicate-avoidance-and-report-craft.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/duplicate-avoidance-and-report-craft.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "7e8c640884a6d7c8cecbaf29cb21e5c2be1b29f7f61371a175b14f384c73b66a",
+      "bytes": 2255,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "guided",
+      "prerequisites": [
+        "written authorization",
+        "verified evidence receipts"
+      ],
+      "verification_contract": "impact-first draft backed by reproducible receipts, accurate CVSS vector, and scrubbed secrets"
+    },
+    {
+      "id": "lasr-specialists/playbooks/mobile-client-and-api-boundary.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Mobile client (Android/iOS) and API boundary verifier",
+      "description": "Verification playbook for APK/IPA manifests, exported components, deep-link/WebView bridges, mobile-exclusive backend APIs, and local session boundaries.",
+      "domain": "mobile",
+      "tags": [
+        "mobile",
+        "android",
+        "ios",
+        "apk",
+        "webview",
+        "deeplink",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/mobile-client-and-api-boundary.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/mobile-client-and-api-boundary.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/mobile-client-and-api-boundary.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "381ed0c91bf85fe3b9973a00329147f38cc9a844f3022d7f9c19a65695f63d6a",
+      "bytes": 2570,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "authorized mobile build",
+        "researcher test accounts"
+      ],
+      "verification_contract": "reproducible static+runtime intent/WebView or paired mobile API proof with negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/cloud-k8s-and-cicd-boundary.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Cloud, Kubernetes, and CI/CD trust-boundary verifier",
+      "description": "Verification playbook for GitHub Actions/CI triggers, OIDC/IAM trust policies, IMDS/storage isolation, Kubernetes RBAC/webhooks, and artifact integrity.",
+      "domain": "cloud",
+      "tags": [
+        "cloud",
+        "kubernetes",
+        "k8s",
+        "cicd",
+        "github-actions",
+        "iam",
+        "oidc",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/cloud-k8s-and-cicd-boundary.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/cloud-k8s-and-cicd-boundary.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/cloud-k8s-and-cicd-boundary.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "1e23a6cf83f77da9d5a8612cae5a0abe260c5655e761fd712d66ebb653280027",
+      "bytes": 2674,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "approved cloud/CI scope"
+      ],
+      "verification_contract": "concrete policy/manifest root cause with non-destructive canary or dry-run proof and negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/binary-and-native-re-verifier.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Binary, native, and protocol reverse-engineering verifier",
+      "description": "Verification playbook for ELF/PE/Mach-O binaries, memory/parser boundaries, Electron/FFI IPC bridges, and byte-level provenance with RE backends.",
+      "domain": "binary",
+      "tags": [
+        "binary",
+        "reverse-engineering",
+        "re",
+        "elf",
+        "pe",
+        "macho",
+        "electron",
+        "ipc",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/binary-and-native-re-verifier.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/binary-and-native-re-verifier.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/binary-and-native-re-verifier.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "2b7d29ea34c6106f8e3a2f74c4055fe10eaac926f9a2fa0af6d1640cc70e3b13",
+      "bytes": 2566,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "isolated analysis sandbox"
+      ],
+      "verification_contract": "binary SHA-256, exact address/offset root cause, deterministic minimal reproducer, and negative control"
+    },
+    {
+      "id": "lasr-rules/rules/workflow-phase-gates.json",
+      "pack": "lasr-rules",
+      "kind": "rules",
+      "title": "Workflow phase gates and cleanup hygiene rules",
+      "description": "Deterministic phase rules governing RICH access preconditions, SPA browser walks, bounded chaining pivots, and close-out cleanup hygiene.",
+      "domain": "rules",
+      "tags": [
+        "rules",
+        "workflow",
+        "access-mode",
+        "chaining",
+        "cleanup",
+        "lasr-rules"
+      ],
+      "path": "lasr-rules/rules/workflow-phase-gates.json",
+      "source_path": "src/lasr/data/packs/lasr-rules/rules/workflow-phase-gates.json",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-rules/rules/workflow-phase-gates.json",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "b958dabe5da4dc1395c67ffb0ef05d4f62c9ef76469ba822be68f0d987b17bbc",
+      "bytes": 2367,
+      "media_type": "application/json",
+      "version": "1.0.0",
+      "stage": "guided",
+      "prerequisites": [
+        "written authorization",
+        "event ledger"
+      ],
+      "verification_contract": "deterministic planner/worker phase-gate and cleanup checks"
     }
   ]
 }

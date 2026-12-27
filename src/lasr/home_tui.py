@@ -235,19 +235,27 @@ def build_argv(action: str, *, target="", goal="", scope="", preset="bounty",
     return argv
 
 
+def _safe_curs_set(visibility: int) -> None:
+    import curses
+    try:
+        curses.curs_set(visibility)
+    except curses.error:
+        pass
+
+
 def _prompt(stdscr, label: str) -> str:
     import curses
     h, w = stdscr.getmaxyx()
     stdscr.addstr(h - 2, 0, " " * (w - 1))
     stdscr.addstr(h - 2, 0, label[: w - 1])
     curses.echo()
-    curses.curs_set(1)
+    _safe_curs_set(1)
     try:
         raw = stdscr.getstr(h - 2, min(len(label), w - 2), 200)
     except curses.error:
         raw = b""
     curses.noecho()
-    curses.curs_set(0)
+    _safe_curs_set(0)
     return raw.decode("utf-8", "replace").strip()
 
 
@@ -318,14 +326,25 @@ def _collect(stdscr, state: MenuState, item: Item) -> list[str] | None:
     return build_argv(item.key, values=values)
 
 
+def _print_non_interactive_home() -> None:
+    print(banner())
+    print(status_line())
+    print("")
+    print("Quick commands:")
+    print("  lasr doctor                       check environment, providers & packs")
+    print("  lasr init                         configure an LLM provider profile")
+    print("  lasr hunt --target URL --goal G   start an evidence-verified hunt")
+    print("  lasr xss <url> --preset bounty    run deterministic XSS verification")
+    print("  lasr dashboard --db lasr.db       open live ledger & approval UI")
+    print("  lasr --help                       show all grouped commands")
+
+
 def run_home_tui() -> int:
     """Home screen. Returns process exit code of the handed-off command."""
-    if not sys.stdout.isatty():
-        print(banner())
-        print(status_line())
-        print("lasr tui needs an interactive terminal; "
-              "try: lasr hunt | lasr xss <url> --preset bounty --tui | "
-              "lasr dashboard")
+    term = os.environ.get("TERM", "")
+    if (not sys.stdout.isatty() or not sys.stdin.isatty()
+            or term in ("", "dumb")):
+        _print_non_interactive_home()
         return 0
     import curses
 
@@ -333,7 +352,7 @@ def run_home_tui() -> int:
     chosen: list[str] = []
 
     def ui(stdscr):
-        curses.curs_set(0)
+        _safe_curs_set(0)
         filtering = False
         while True:
             stdscr.erase()
@@ -393,7 +412,11 @@ def run_home_tui() -> int:
                 chosen.extend(argv)
                 return
 
-    curses.wrapper(ui)
+    try:
+        curses.wrapper(ui)
+    except curses.error:
+        _print_non_interactive_home()
+        return 0
     if not chosen:
         return 0
     print(banner())

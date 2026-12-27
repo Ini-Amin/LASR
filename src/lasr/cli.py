@@ -11,6 +11,7 @@ from typing import Any
 
 from . import __version__
 from .budget import BudgetLedger
+from .cli_ux import LasrArgumentParser, run_doctor
 from .context import ContextCompiler
 from .dashboard import ControlPlane, serve_dashboard
 from .defensive import (build_defensive_pack, load_traffic_file,
@@ -53,295 +54,318 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
         description="Autonomous security research loop. Scope is an explicit host "
                     "allowlist; every HTTP request carries the identification header. "
                     "LLM config comes from flags, legacy LASR_LLM_* env vars, or a "
-                    "saved provider profile (run `lasr init`).")
-    hunt.add_argument("--target", help="target URL; its host enters the scope allowlist")
-    hunt.add_argument("--scope", action="append", default=[],
-                      help="extra in-scope host or *.wildcard (repeatable, comma lists ok)")
-    hunt.add_argument("--goal", help="hunt goal for the agent (required unless --resume)")
-    hunt.add_argument("--db", default="lasr.db", help="SQLite event/evidence database path")
-    hunt.add_argument("--workspace", help="per-run workspace dir (default lasr-runs/<run_id>)")
-    hunt.add_argument("--identify", default="X-Bug-Bounty: Ini-Amin",
-                      help="identification header always sent, 'Name: value'")
-    hunt.add_argument("--mode", choices=["team", "single"], default=None,
-                      help="team = planner/worker split (default); single = v1 loop")
-    hunt.add_argument("--resume", metavar="RUN_ID",
-                      help="resume a prior run from the event store; goal/target/scope/"
-                           "workspace/mode default to the prior run, budgets come from flags")
-    hunt.add_argument("--workers", type=int, default=2, help="parallel workers in team mode")
-    hunt.add_argument("--max-rounds", type=int, default=10, help="planner rounds in team mode")
-    hunt.add_argument("--provider", help="saved provider profile for both roles")
-    hunt.add_argument("--planner-provider", help="saved provider profile for the planner")
-    hunt.add_argument("--worker-provider", help="saved provider profile for workers")
-    hunt.add_argument("--model", help="LLM model (default LASR_LLM_MODEL or profile model)")
-    hunt.add_argument("--planner-model",
-                      help="planner model (default LASR_PLANNER_MODEL, then --model/LASR_LLM_MODEL)")
-    hunt.add_argument("--worker-model",
-                      help="worker model (default LASR_WORKER_MODEL, then --model/LASR_LLM_MODEL)")
-    hunt.add_argument("--reviewer-provider",
-                      help="saved provider profile for the reviewer (default: worker provider)")
-    hunt.add_argument("--reviewer-model",
-                      help="reviewer model (default LASR_REVIEWER_MODEL, then worker model)")
-    hunt.add_argument("--no-reviewer", action="store_true",
-                      help="skip the adversarial reviewer/falsification pass")
-    hunt.add_argument("--reviewer-max-calls", type=int, default=4,
-                      help="cap reviewer LLM calls per run")
-    hunt.add_argument("--reviewer-batch-size", type=int, default=10,
-                      help="findings per reviewer call")
-    hunt.add_argument("--base-url", help="OpenAI-compatible base URL (default LASR_LLM_BASE_URL)")
-    hunt.add_argument("--local-agent", choices=list(LOCAL_AGENT_NAMES), default=None,
-                      help="use an already-authenticated local agent CLI as the LLM "
-                           "backend (or LASR_LOCAL_AGENT); needs no LASR API key")
-    hunt.add_argument("--local-agent-model", default=None,
-                      help="optional model id passed to the local agent CLI "
-                           "(or LASR_LOCAL_AGENT_MODEL)")
-    hunt.add_argument("--llm-timeout", type=float, help="per-call LLM timeout seconds (default 120)")
-    hunt.add_argument("--max-steps", type=int, default=50,
-                      help="single mode: total steps; team mode: steps per intent")
-    hunt.add_argument("--max-llm-calls", type=int)
-    hunt.add_argument("--max-tool-calls", type=int, default=200)
-    hunt.add_argument("--max-tool-calls-per-intent", type=int, default=25,
-                      help="team mode: tool calls one worker may spend on one intent "
-                           "before it must wrap up and report back")
-    hunt.add_argument("--max-llm-calls-per-intent", type=int, default=None,
-                      help="team mode: LLM calls one worker may spend on one intent")
-    hunt.add_argument("--max-tokens-per-intent", type=int, default=None,
-                      help="team mode: input+output token cap for one intent")
-    hunt.add_argument("--max-seconds-per-intent", type=float, default=None,
-                      help="per-intent wall-clock budget seconds")
-    hunt.add_argument("--max-tokens", type=int, default=None,
-                      help="engagement-wide token budget")
-    hunt.add_argument("--max-cost-usd-per-intent", type=float, default=None,
-                      help="team mode: estimated USD cap for one intent")
-    hunt.add_argument("--provider-budgets", default="",
-                      help="JSON mapping of model/provider name to scoped limits "
-                           "(max_requests, max_tokens, max_seconds, max_cost_usd)")
-    hunt.add_argument("--max-browser-tabs", type=int, default=8,
-                      help="cap on open tabs in the one shared Camoufox browser")
-    hunt.add_argument("--timeout", type=float, default=1800.0, help="wall-clock budget seconds")
-    hunt.add_argument("--status-file", help="live status JSON path (team mode; "
-                      "default <workspace>/lasr-status.json)")
-    hunt.add_argument("--codemode", choices=["on", "off"], default=None,
-                      help="execute_code tool for workers (default on, "
-                           "or LASR_CODEMODE env; off is the baseline)")
-    hunt.add_argument("--codemode-max-inner-calls", type=int, default=50,
-                      help="cap on inner tool calls per execute_code script")
-    hunt.add_argument("--tool-rag", action=argparse.BooleanOptionalAction,
-                      default=None,
-                      help="opt-in BM25 re-ranking of worker tool schemas per "
-                           "intent (default off, or LASR_TOOL_RAG env)")
-    hunt.add_argument("--tool-rag-limit", type=int, default=16,
-                      help="maximum ranked worker tool schemas before mandatory "
-                           "tools are added (default 16)")
-    hunt.add_argument("--approval-mode", choices=["auto", "ask", "block", "allow", "risk"],
-                      default="auto",
-                      help="medium/high-risk tool approval: auto (ask on production "
-                           "when an approver exists), ask, block, allow "
-                           "(loopback only; rejected for production targets), "
-                           "or risk (auto-approve read-only in-scope tools; ask "
-                           "only for state-changing/shell-write/credential actions)")
-    hunt.add_argument("--host-attention",
-                      action=argparse.BooleanOptionalAction, default=None,
-                      help="per-host attention budget and starvation guard "
-                           "(default on; --no-host-attention disables)")
-    hunt.add_argument("--attention-max-share", type=float, default=0.75,
-                      help="maximum share of run attention one host may use "
-                           "while other hosts are starving (default 0.75)")
-    hunt.add_argument("--attention-min-checks", type=int, default=2,
-                      help="minimum checks per concrete host before conclude "
-                           "(default 2)")
-    hunt.add_argument("--launch-group-size", type=int, default=4,
-                      help="recommended launch group size 3-5 hosts "
-                           "(default 4)")
-    hunt.add_argument("--approval-judge",
-                      action=argparse.BooleanOptionalAction, default=None,
-                      help="opt-in LLM judge approver inside the existing "
-                           "approval gate (default off, or LASR_APPROVAL_JUDGE)")
-    hunt.add_argument("--approval-timeout", type=float, default=30.0,
-                      help="seconds to wait for approval; timeout always blocks")
-    hunt.add_argument("--kill-switch", help="path to a kill switch file; while it "
-                      "exists every tool call is denied")
-    hunt.add_argument("--max-intents", type=int, default=64,
-                      help="team mode: total admitted intents cap")
-    hunt.add_argument("--max-intents-per-round", type=int, default=8,
-                      help="team mode: admitted intents cap per planner round")
-    hunt.add_argument("--require-intent-reason", action=argparse.BooleanOptionalAction,
-                      default=True,
-                      help="team mode: require a reason on every add_intent (default on)")
-    hunt.add_argument("--loop-guard-repeats", type=int, default=3,
-                      help="team mode: identical tool call/error repeats before a loop guard fires")
-    hunt.add_argument("--max-no-progress-rounds", type=int, default=2,
-                      help="team mode: consecutive rounds with no new facts/findings before stopping")
-    hunt.add_argument("--frontier-limit", type=int, default=10,
-                      help="team mode: top blind-spot frontier cells shown in snapshots")
-    hunt.add_argument("--frontier-gate-conclude", action=argparse.BooleanOptionalAction,
-                      default=True,
-                      help="team mode: veto first planner conclude while frontier open (default on)")
-    hunt.add_argument("--max-rabbit-hole-calls", type=int, default=0,
-                      help="team mode: probing tool calls without a write-back "
-                           "(add_note/record_finding) before further probing is "
-                           "blocked (0 disables)")
-    hunt.add_argument("--policy",
-                      help="operator JSON policy file (mode 600) for HTTP/tool "
-                           "rules, request caps, canary overrides, and program "
-                           "pacing guidelines (default LASR_POLICY)")
-    hunt.add_argument("--roe",
-                      help="rules of engagement JSON contract (fail-closed scope, "
-                           "method, path, tool, and approval constraints)")
-    hunt.add_argument("--policy-bundle",
-                      help="signed policy/RoE bundle JSON; verified with "
-                           "LASR_BUNDLE_ED25519_PUBKEY or LASR_BUNDLE_HMAC_KEY "
-                           "before any tool call")
-    hunt.add_argument("--opplan",
-                      help="OPPLAN JSON DAG file executed through the runtime "
-                           "gate before planner rounds (team mode)")
-    hunt.add_argument("--program-name", default="",
-                      help="program name shown in role prompts and runtime summary")
-    hunt.add_argument("--scanner-allowed", action=argparse.BooleanOptionalAction,
-                      default=None,
-                      help="program allows scanners; false forces low-and-slow pacing")
-    hunt.add_argument("--automation-allowed", action=argparse.BooleanOptionalAction,
-                      default=None,
-                      help="program allows automation; false forces low-and-slow pacing")
-    hunt.add_argument("--max-rps", type=float, default=None,
-                      help="per-host request rate cap (0 disables the fixed cap; "
-                           "default dynamic 10 req/s)")
-    hunt.add_argument("--burst", type=int, default=None,
-                      help="per-host token bucket burst size (default 5)")
-    hunt.add_argument("--max-concurrency", type=int, default=None,
-                      help="max concurrent requests per host (default 1)")
-    hunt.add_argument("--min-delay-ms", type=float, default=None,
-                      help="minimum delay between request starts per host in ms")
-    hunt.add_argument("--max-retries", type=int, default=None,
-                      help="retries on HTTP 429/503 (default 3)")
-    hunt.add_argument("--backoff-base", type=float, default=None,
-                      help="exponential backoff base seconds for 429/503 (default 1)")
-    hunt.add_argument("--backoff-max", type=float, default=None,
-                      help="exponential backoff cap seconds (default 30)")
-    hunt.add_argument("--block-threshold", type=int, default=None,
-                      help="consecutive 403/429/503/WAF responses before pausing "
-                           "a host (default 3; 0 disables)")
-    hunt.add_argument("--pause-on-block", action=argparse.BooleanOptionalAction,
-                      default=None,
-                      help="pause a host after block_threshold blocks and notify "
-                           "the operator (default on)")
-    hunt.add_argument("--pause-seconds", type=float, default=None,
-                      help="seconds to pause a blocked host (default 30)")
-    hunt.add_argument("--dedupe-window", type=float, default=None,
-                      help="dedupe identical GET/HEAD requests within this many "
-                           "seconds (default 0 = off)")
-    hunt.add_argument("--program-guidelines", default="",
-                      help="free-text program rules included in every role prompt")
-    hunt.add_argument("--program-notes", default="",
-                      help="free-text operator notes included in every role prompt")
-    hunt.add_argument("--oob-base",
-                      help="operator-controlled out-of-band callback base URL "
-                           "for oob_issue/oob_poll (default LASR_OOB_BASE)")
-    hunt.add_argument("--max-cost-usd", type=float,
-                      help="objective USD budget for LLM usage, reserved before each call")
-    hunt.add_argument("--prices-file",
-                      help="JSON model price table (default LASR_PRICES_FILE or builtin)")
-    hunt.add_argument("--max-workspace-bytes", type=int, default=256 * 1024 * 1024,
-                      help="workspace disk budget in bytes (0 disables)")
-    hunt.add_argument("--max-db-bytes", type=int, default=512 * 1024 * 1024,
-                      help="SQLite database disk budget in bytes (0 disables)")
-    hunt.add_argument("--max-spill-files", type=int, default=200,
-                      help="keep at most this many spill files per workspace (0 disables the cap)")
-    hunt.add_argument("--min-free-disk-bytes", type=int, default=0,
-                      help="degrade when free disk space falls below this")
-    hunt.add_argument("--settlement", action=argparse.BooleanOptionalAction,
-                      default=True,
-                      help="one bounded final summary turn after an unclean stop")
-    hunt.add_argument("--provider-max-concurrency", type=int, default=4,
-                      help="max concurrent provider calls per role (0 disables the cap)")
-    hunt.add_argument("--provider-max-rpm", type=float, default=0.0,
-                      help="max provider calls per minute (0 disables the client-side limiter)")
-    hunt.add_argument("--circuit-failure-threshold", type=int, default=3,
-                      help="consecutive provider failures before the circuit opens")
-    hunt.add_argument("--circuit-cooldown", type=float, default=30.0,
-                      help="seconds before a half-open provider probe")
-    hunt.add_argument("--fallback-provider",
-                      help="saved provider profile used when the primary circuit opens")
-    hunt.add_argument("--fallback-model", help="fallback model override")
-    hunt.add_argument("--fallback-base-url",
-                      help="fallback OpenAI-compatible base URL (or LASR_FALLBACK_BASE_URL)")
-    hunt.add_argument("--skills-dir",
-                      help="custom skill playbooks and specialists directory "
-                           "(default LASR_SKILLS_DIR or ~/.config/lasr/skills)")
-    hunt.add_argument("--source-index",
-                      help="JSON manifest or SQLite pack of pinned reference "
-                           "sources for fetch_source (default bundled curated "
-                           "index, or LASR_SOURCE_INDEX)")
-    hunt.add_argument("--no-source-index", action="store_true",
-                      help="disable the bundled curated source index and fetch_source routing")
-    hunt.add_argument("--code-repo",
-                      help="read-only local Git repository to index into the "
-                           "CodeGraph for graph-aware prompt context "
-                           "(default LASR_CODE_REPO)")
-    hunt.add_argument("--no-codegraph", action="store_true",
-                      help="disable CodeGraph indexing even when --code-repo is set")
-    hunt.add_argument("--codegraph-limit", type=int, default=20,
-                      help="maximum CodeGraph items selected per role prompt (default 20)")
-    hunt.add_argument("--tokenizer", default=None,
-                      help="tokenizer selection: char/4-approx (default), auto, "
-                           "tiktoken:<model|encoding>, or transformers:<model>")
-    hunt.add_argument("--no-ttda", action="store_true",
-                      help="disable the default-in-hunt TTDA policy guard")
-    hunt.add_argument("--ttda-policy",
-                      help="TTDA policy JSON override (default built-in policy)")
-    hunt.add_argument("--disposable-writes", action="store_true",
-                      help="route write_file through an explicit disposable "
-                           "workspace guard inside the run workspace")
-    hunt.add_argument("--ttda-target-id",
-                      help="TTDA target id override (default target URL)")
-    hunt.add_argument("--identities",
-                      help="operator JSON identity config (headers/cookies per "
-                           "identity, mode 600) for http_request(identity=...) "
-                           "and identity_diff (default LASR_IDENTITIES)")
-    hunt.add_argument("--control-dir",
-                      help="operator control queue directory for approvals and "
-                           "steering (default <db>.control)")
-    hunt.add_argument("--never-list",
-                      help="custom never-list file (paths, commands, hosts); "
-                           "built-in defaults always stay active")
-    hunt.add_argument("--sandbox-limits",
-                      help="JSON sandbox limits file (CPU, memory, file size, "
-                           "open files, processes, output cap)")
-    hunt.add_argument("--sandbox-backend", choices=["none", "auto", "bwrap", "docker"],
-                      default=None,
-                      help="optional OS sandbox for shell/codemode (none default; "
-                           "auto uses bubblewrap when available; bwrap requests it; "
-                           "docker uses an ephemeral container; falls back honestly; "
-                           "default LASR_SANDBOX)")
-    hunt.add_argument("--sandbox-image",
-                      help="container image for --sandbox-backend docker "
-                           "(default LASR_SANDBOX_IMAGE or python:3.12-slim)")
-    hunt.add_argument("--record-proxy", action="store_true",
-                      help="start a loopback traffic-recording proxy and route "
-                           "tool HTTP/shell traffic through it")
-    hunt.add_argument("--proxy-port", type=int, default=0,
-                      help="loopback port for the recording proxy (0 = ephemeral)")
-    hunt.add_argument("--proxy-pool", default=None,
-                      help="comma-separated proxy URLs or region=URL entries "
-                           "for sticky identity/host rotation (default LASR_PROXY_POOL)")
-    hunt.add_argument("--proxy-file", default=None,
-                      help="JSON or line-based proxy pool config file "
-                           "(default LASR_PROXY_FILE)")
-    hunt.add_argument("--program", default="",
-                      help="load reusable bug bounty program profile from vault "
-                           "(target, scope, headers, credentials, mailbox, pacing)")
-    hunt.add_argument("--vault", dest="vault_path", default=None,
-                      help="out-of-repo mode-600 vault path (default ~/.config/lasr/vault.json)")
-    hunt.add_argument("--header", dest="headers", action="append", default=[],
-                      help="extra mandatory program header 'Name: Value' (repeatable)")
-    hunt.add_argument("--secret-header", dest="secret_headers", action="append",
-                      default=[],
-                      help="extra secret program header 'Name: Value' (masked in logs/reports)")
-    hunt.add_argument("--creds", default="",
-                      help="comma-separated opt-in vault credential names for this hunt")
-    hunt.add_argument("--mailbox", default="",
-                      help="named read-only IMAP mailbox from vault")
-    hunt.add_argument("--auto-recon", action="store_true",
-                      help="run deterministic baseline surface recon bootstrap before planner round 1")
+                    "saved provider profile (run `lasr init`).",
+        epilog=(
+            "Examples:\n"
+            "  lasr hunt --target http://127.0.0.1:8766 --goal \"Audit auth\"\n"
+            "  lasr hunt --target https://app.test --scope *.app.test \\\n"
+            "    --goal \"Check multi-tenant isolation\" --identities ids.json \\\n"
+            "    --roe roe.json --approval-mode risk\n"
+            "  lasr hunt --resume <RUN_ID> --max-rounds 6"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+
+    g_target = hunt.add_argument_group("Target & Scope")
+    g_target.add_argument("--target", help="target URL; its host enters the scope allowlist")
+    g_target.add_argument("--scope", action="append", default=[],
+                          help="extra in-scope host or *.wildcard (repeatable, comma lists ok)")
+    g_target.add_argument("--goal", help="hunt goal for the agent (required unless --resume)")
+    g_target.add_argument("--resume", metavar="RUN_ID",
+                          help="resume a prior run from the event store; goal/target/scope/"
+                               "workspace/mode default to the prior run, budgets come from flags")
+    g_target.add_argument("--program", default="",
+                          help="load reusable bug bounty program profile from vault "
+                               "(target, scope, headers, credentials, mailbox, pacing)")
+    g_target.add_argument("--db", default="lasr.db", help="SQLite event/evidence database path")
+    g_target.add_argument("--workspace", help="per-run workspace dir (default lasr-runs/<run_id>)")
+    g_target.add_argument("--identify", default="X-Bug-Bounty: Ini-Amin",
+                          help="identification header always sent, 'Name: value'")
+    g_target.add_argument("--auto-recon", action="store_true",
+                          help="run deterministic baseline surface recon bootstrap before planner round 1")
+    g_target.add_argument("--status-file", help="live status JSON path (team mode; "
+                          "default <workspace>/lasr-status.json)")
+
+    g_llm = hunt.add_argument_group("LLM, Team & Reviewer")
+    g_llm.add_argument("--mode", choices=["team", "single"], default=None,
+                       help="team = planner/worker split (default); single = v1 loop")
+    g_llm.add_argument("--workers", type=int, default=2, help="parallel workers in team mode")
+    g_llm.add_argument("--max-rounds", type=int, default=10, help="planner rounds in team mode")
+    g_llm.add_argument("--provider", help="saved provider profile for both roles")
+    g_llm.add_argument("--planner-provider", help="saved provider profile for the planner")
+    g_llm.add_argument("--worker-provider", help="saved provider profile for workers")
+    g_llm.add_argument("--model", help="LLM model (default LASR_LLM_MODEL or profile model)")
+    g_llm.add_argument("--planner-model",
+                       help="planner model (default LASR_PLANNER_MODEL, then --model/LASR_LLM_MODEL)")
+    g_llm.add_argument("--worker-model",
+                       help="worker model (default LASR_WORKER_MODEL, then --model/LASR_LLM_MODEL)")
+    g_llm.add_argument("--reviewer-provider",
+                       help="saved provider profile for the reviewer (default: worker provider)")
+    g_llm.add_argument("--reviewer-model",
+                       help="reviewer model (default LASR_REVIEWER_MODEL, then worker model)")
+    g_llm.add_argument("--no-reviewer", action="store_true",
+                       help="skip the adversarial reviewer/falsification pass")
+    g_llm.add_argument("--reviewer-max-calls", type=int, default=4,
+                       help="cap reviewer LLM calls per run")
+    g_llm.add_argument("--reviewer-batch-size", type=int, default=10,
+                       help="findings per reviewer call")
+    g_llm.add_argument("--base-url", help="OpenAI-compatible base URL (default LASR_LLM_BASE_URL)")
+    g_llm.add_argument("--local-agent", choices=list(LOCAL_AGENT_NAMES), default=None,
+                       help="use an already-authenticated local agent CLI as the LLM "
+                            "backend (or LASR_LOCAL_AGENT); needs no LASR API key")
+    g_llm.add_argument("--local-agent-model", default=None,
+                       help="optional model id passed to the local agent CLI "
+                            "(or LASR_LOCAL_AGENT_MODEL)")
+    g_llm.add_argument("--llm-timeout", type=float, help="per-call LLM timeout seconds (default 120)")
+    g_llm.add_argument("--settlement", action=argparse.BooleanOptionalAction,
+                       default=True,
+                       help="one bounded final summary turn after an unclean stop")
+    g_llm.add_argument("--provider-max-concurrency", type=int, default=4,
+                       help="max concurrent provider calls per role (0 disables the cap)")
+    g_llm.add_argument("--provider-max-rpm", type=float, default=0.0,
+                       help="max provider calls per minute (0 disables the client-side limiter)")
+    g_llm.add_argument("--circuit-failure-threshold", type=int, default=3,
+                       help="consecutive provider failures before the circuit opens")
+    g_llm.add_argument("--circuit-cooldown", type=float, default=30.0,
+                       help="seconds before a half-open provider probe")
+    g_llm.add_argument("--fallback-provider",
+                       help="saved provider profile used when the primary circuit opens")
+    g_llm.add_argument("--fallback-model", help="fallback model override")
+    g_llm.add_argument("--fallback-base-url",
+                       help="fallback OpenAI-compatible base URL (or LASR_FALLBACK_BASE_URL)")
+
+    g_safety = hunt.add_argument_group("Safety, Policy & Approvals")
+    g_safety.add_argument("--approval-mode", choices=["auto", "ask", "block", "allow", "risk"],
+                          default="auto",
+                          help="medium/high-risk tool approval: auto (ask on production "
+                               "when an approver exists), ask, block, allow "
+                               "(loopback only; rejected for production targets), "
+                               "or risk (auto-approve read-only in-scope tools; ask "
+                               "only for state-changing/shell-write/credential actions)")
+    g_safety.add_argument("--approval-judge",
+                          action=argparse.BooleanOptionalAction, default=None,
+                          help="opt-in LLM judge approver inside the existing "
+                               "approval gate (default off, or LASR_APPROVAL_JUDGE)")
+    g_safety.add_argument("--approval-timeout", type=float, default=30.0,
+                          help="seconds to wait for approval; timeout always blocks")
+    g_safety.add_argument("--kill-switch", help="path to a kill switch file; while it "
+                          "exists every tool call is denied")
+    g_safety.add_argument("--policy",
+                          help="operator JSON policy file (mode 600) for HTTP/tool "
+                               "rules, request caps, canary overrides, and program "
+                               "pacing guidelines (default LASR_POLICY)")
+    g_safety.add_argument("--roe",
+                          help="rules of engagement JSON contract (fail-closed scope, "
+                               "method, path, tool, and approval constraints)")
+    g_safety.add_argument("--policy-bundle",
+                          help="signed policy/RoE bundle JSON; verified with "
+                               "LASR_BUNDLE_ED25519_PUBKEY or LASR_BUNDLE_HMAC_KEY "
+                               "before any tool call")
+    g_safety.add_argument("--opplan",
+                          help="OPPLAN JSON DAG file executed through the runtime "
+                               "gate before planner rounds (team mode)")
+    g_safety.add_argument("--control-dir",
+                          help="operator control queue directory for approvals and "
+                               "steering (default <db>.control)")
+    g_safety.add_argument("--never-list",
+                          help="custom never-list file (paths, commands, hosts); "
+                               "built-in defaults always stay active")
+    g_safety.add_argument("--sandbox-limits",
+                          help="JSON sandbox limits file (CPU, memory, file size, "
+                               "open files, processes, output cap)")
+    g_safety.add_argument("--sandbox-backend", choices=["none", "auto", "bwrap", "docker"],
+                          default=None,
+                          help="optional OS sandbox for shell/codemode (none default; "
+                               "auto uses bubblewrap when available; bwrap requests it; "
+                               "docker uses an ephemeral container; falls back honestly; "
+                               "default LASR_SANDBOX)")
+    g_safety.add_argument("--sandbox-image",
+                          help="container image for --sandbox-backend docker "
+                               "(default LASR_SANDBOX_IMAGE or python:3.12-slim)")
+    g_safety.add_argument("--no-ttda", action="store_true",
+                          help="disable the default-in-hunt TTDA policy guard")
+    g_safety.add_argument("--ttda-policy",
+                          help="TTDA policy JSON override (default built-in policy)")
+    g_safety.add_argument("--disposable-writes", action="store_true",
+                          help="route write_file through an explicit disposable "
+                               "workspace guard inside the run workspace")
+    g_safety.add_argument("--ttda-target-id",
+                          help="TTDA target id override (default target URL)")
+
+    g_pacing = hunt.add_argument_group("Pacing, Rate Limits & WAF")
+    g_pacing.add_argument("--program-name", default="",
+                          help="program name shown in role prompts and runtime summary")
+    g_pacing.add_argument("--scanner-allowed", action=argparse.BooleanOptionalAction,
+                          default=None,
+                          help="program allows scanners; false forces low-and-slow pacing")
+    g_pacing.add_argument("--automation-allowed", action=argparse.BooleanOptionalAction,
+                          default=None,
+                          help="program allows automation; false forces low-and-slow pacing")
+    g_pacing.add_argument("--max-rps", type=float, default=None,
+                          help="per-host request rate cap (0 disables the fixed cap; "
+                               "default dynamic 10 req/s)")
+    g_pacing.add_argument("--burst", type=int, default=None,
+                          help="per-host token bucket burst size (default 5)")
+    g_pacing.add_argument("--max-concurrency", type=int, default=None,
+                          help="max concurrent requests per host (default 1)")
+    g_pacing.add_argument("--min-delay-ms", type=float, default=None,
+                          help="minimum delay between request starts per host in ms")
+    g_pacing.add_argument("--max-retries", type=int, default=None,
+                          help="retries on HTTP 429/503 (default 3)")
+    g_pacing.add_argument("--backoff-base", type=float, default=None,
+                          help="exponential backoff base seconds for 429/503 (default 1)")
+    g_pacing.add_argument("--backoff-max", type=float, default=None,
+                          help="exponential backoff cap seconds (default 30)")
+    g_pacing.add_argument("--block-threshold", type=int, default=None,
+                          help="consecutive 403/429/503/WAF responses before pausing "
+                               "a host (default 3; 0 disables)")
+    g_pacing.add_argument("--pause-on-block", action=argparse.BooleanOptionalAction,
+                          default=None,
+                          help="pause a host after block_threshold blocks and notify "
+                               "the operator (default on)")
+    g_pacing.add_argument("--pause-seconds", type=float, default=None,
+                          help="seconds to pause a blocked host (default 30)")
+    g_pacing.add_argument("--dedupe-window", type=float, default=None,
+                          help="dedupe identical GET/HEAD requests within this many "
+                               "seconds (default 0 = off)")
+    g_pacing.add_argument("--program-guidelines", default="",
+                          help="free-text program rules included in every role prompt")
+    g_pacing.add_argument("--program-notes", default="",
+                          help="free-text operator notes included in every role prompt")
+
+    g_budget = hunt.add_argument_group("Budgets, Attention & Frontier")
+    g_budget.add_argument("--max-steps", type=int, default=50,
+                          help="single mode: total steps; team mode: steps per intent")
+    g_budget.add_argument("--max-llm-calls", type=int)
+    g_budget.add_argument("--max-tool-calls", type=int, default=200)
+    g_budget.add_argument("--max-tool-calls-per-intent", type=int, default=25,
+                          help="team mode: tool calls one worker may spend on one intent "
+                               "before it must wrap up and report back")
+    g_budget.add_argument("--max-llm-calls-per-intent", type=int, default=None,
+                          help="team mode: LLM calls one worker may spend on one intent")
+    g_budget.add_argument("--max-tokens-per-intent", type=int, default=None,
+                          help="team mode: input+output token cap for one intent")
+    g_budget.add_argument("--max-seconds-per-intent", type=float, default=None,
+                          help="per-intent wall-clock budget seconds")
+    g_budget.add_argument("--max-tokens", type=int, default=None,
+                          help="engagement-wide token budget")
+    g_budget.add_argument("--max-cost-usd", type=float,
+                          help="objective USD budget for LLM usage, reserved before each call")
+    g_budget.add_argument("--max-cost-usd-per-intent", type=float, default=None,
+                          help="team mode: estimated USD cap for one intent")
+    g_budget.add_argument("--prices-file",
+                          help="JSON model price table (default LASR_PRICES_FILE or builtin)")
+    g_budget.add_argument("--provider-budgets", default="",
+                          help="JSON mapping of model/provider name to scoped limits "
+                               "(max_requests, max_tokens, max_seconds, max_cost_usd)")
+    g_budget.add_argument("--max-browser-tabs", type=int, default=8,
+                          help="cap on open tabs in the one shared Camoufox browser")
+    g_budget.add_argument("--timeout", type=float, default=1800.0, help="wall-clock budget seconds")
+    g_budget.add_argument("--host-attention",
+                          action=argparse.BooleanOptionalAction, default=None,
+                          help="per-host attention budget and starvation guard "
+                               "(default on; --no-host-attention disables)")
+    g_budget.add_argument("--attention-max-share", type=float, default=0.75,
+                          help="maximum share of run attention one host may use "
+                               "while other hosts are starving (default 0.75)")
+    g_budget.add_argument("--attention-min-checks", type=int, default=2,
+                          help="minimum checks per concrete host before conclude "
+                               "(default 2)")
+    g_budget.add_argument("--launch-group-size", type=int, default=4,
+                          help="recommended launch group size 3-5 hosts "
+                               "(default 4)")
+    g_budget.add_argument("--max-intents", type=int, default=64,
+                          help="team mode: total admitted intents cap")
+    g_budget.add_argument("--max-intents-per-round", type=int, default=8,
+                          help="team mode: admitted intents cap per planner round")
+    g_budget.add_argument("--require-intent-reason", action=argparse.BooleanOptionalAction,
+                          default=True,
+                          help="team mode: require a reason on every add_intent (default on)")
+    g_budget.add_argument("--loop-guard-repeats", type=int, default=3,
+                          help="team mode: identical tool call/error repeats before a loop guard fires")
+    g_budget.add_argument("--max-no-progress-rounds", type=int, default=2,
+                          help="team mode: consecutive rounds with no new facts/findings before stopping")
+    g_budget.add_argument("--frontier-limit", type=int, default=10,
+                          help="team mode: top blind-spot frontier cells shown in snapshots")
+    g_budget.add_argument("--frontier-gate-conclude", action=argparse.BooleanOptionalAction,
+                          default=True,
+                          help="team mode: veto first planner conclude while frontier open (default on)")
+    g_budget.add_argument("--max-rabbit-hole-calls", type=int, default=0,
+                          help="team mode: probing tool calls without a write-back "
+                               "(add_note/record_finding) before further probing is "
+                               "blocked (0 disables)")
+    g_budget.add_argument("--max-workspace-bytes", type=int, default=256 * 1024 * 1024,
+                          help="workspace disk budget in bytes (0 disables)")
+    g_budget.add_argument("--max-db-bytes", type=int, default=512 * 1024 * 1024,
+                          help="SQLite database disk budget in bytes (0 disables)")
+    g_budget.add_argument("--max-spill-files", type=int, default=200,
+                          help="keep at most this many spill files per workspace (0 disables the cap)")
+    g_budget.add_argument("--min-free-disk-bytes", type=int, default=0,
+                          help="degrade when free disk space falls below this")
+
+    g_analysis = hunt.add_argument_group("Analysis, Codegraph & Skills")
+    g_analysis.add_argument("--codemode", choices=["on", "off"], default=None,
+                            help="execute_code tool for workers (default on, "
+                                 "or LASR_CODEMODE env; off is the baseline)")
+    g_analysis.add_argument("--codemode-max-inner-calls", type=int, default=50,
+                            help="cap on inner tool calls per execute_code script")
+    g_analysis.add_argument("--tool-rag", action=argparse.BooleanOptionalAction,
+                            default=None,
+                            help="opt-in BM25 re-ranking of worker tool schemas per "
+                                 "intent (default off, or LASR_TOOL_RAG env)")
+    g_analysis.add_argument("--tool-rag-limit", type=int, default=16,
+                            help="maximum ranked worker tool schemas before mandatory "
+                                 "tools are added (default 16)")
+    g_analysis.add_argument("--skills-dir",
+                            help="custom skill playbooks and specialists directory "
+                                 "(default LASR_SKILLS_DIR or ~/.config/lasr/skills)")
+    g_analysis.add_argument("--source-index",
+                            help="JSON manifest or SQLite pack of pinned reference "
+                                 "sources for fetch_source (default bundled curated "
+                                 "index, or LASR_SOURCE_INDEX)")
+    g_analysis.add_argument("--no-source-index", action="store_true",
+                            help="disable the bundled curated source index and fetch_source routing")
+    g_analysis.add_argument("--code-repo",
+                            help="read-only local Git repository to index into the "
+                                 "CodeGraph for graph-aware prompt context "
+                                 "(default LASR_CODE_REPO)")
+    g_analysis.add_argument("--no-codegraph", action="store_true",
+                            help="disable CodeGraph indexing even when --code-repo is set")
+    g_analysis.add_argument("--codegraph-limit", type=int, default=20,
+                            help="maximum CodeGraph items selected per role prompt (default 20)")
+    g_analysis.add_argument("--tokenizer", default=None,
+                            help="tokenizer selection: char/4-approx (default), auto, "
+                                 "tiktoken:<model|encoding>, or transformers:<model>")
+
+    g_net = hunt.add_argument_group("Network, Identities & Vault")
+    g_net.add_argument("--identities",
+                       help="operator JSON identity config (headers/cookies per "
+                            "identity, mode 600) for http_request(identity=...) "
+                            "and identity_diff (default LASR_IDENTITIES)")
+    g_net.add_argument("--vault", dest="vault_path", default=None,
+                       help="out-of-repo mode-600 vault path (default ~/.config/lasr/vault.json)")
+    g_net.add_argument("--header", dest="headers", action="append", default=[],
+                       help="extra mandatory program header 'Name: Value' (repeatable)")
+    g_net.add_argument("--secret-header", dest="secret_headers", action="append",
+                       default=[],
+                       help="extra secret program header 'Name: Value' (masked in logs/reports)")
+    g_net.add_argument("--creds", default="",
+                       help="comma-separated opt-in vault credential names for this hunt")
+    g_net.add_argument("--mailbox", default="",
+                       help="named read-only IMAP mailbox from vault")
+    g_net.add_argument("--oob-base",
+                       help="operator-controlled out-of-band callback base URL "
+                            "for oob_issue/oob_poll (default LASR_OOB_BASE)")
+    g_net.add_argument("--record-proxy", action="store_true",
+                       help="start a loopback traffic-recording proxy and route "
+                            "tool HTTP/shell traffic through it")
+    g_net.add_argument("--proxy-port", type=int, default=0,
+                       help="loopback port for the recording proxy (0 = ephemeral)")
+    g_net.add_argument("--proxy-pool", default=None,
+                       help="comma-separated proxy URLs or region=URL entries "
+                            "for sticky identity/host rotation (default LASR_PROXY_POOL)")
+    g_net.add_argument("--proxy-file", default=None,
+                       help="JSON or line-based proxy pool config file "
+                            "(default LASR_PROXY_FILE)")
 
 
 def resolve_role_models(args: argparse.Namespace) -> tuple[str, str]:
@@ -1679,13 +1703,18 @@ def _cmd_scope(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
+    parser = LasrArgumentParser(
         prog="lasr",
         description=identity_banner(color=False),
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--version", action="version", version=f"LASR {__version__}")
-    sub = parser.add_subparsers(dest="command", required=False)
+    sub = parser.add_subparsers(dest="command", required=False, metavar="<command>")
     sub.add_parser("tui", help="interactive LASR home: every lane, grouped menu")
+    doctor = sub.add_parser(
+        "doctor",
+        help="check environment, providers, packs integrity, and optional tools")
+    doctor.add_argument("--json", action="store_true",
+                        help="emit readiness diagnostics as JSON")
 
     demo = sub.add_parser("demo", help="run an offline architecture demonstration")
     demo.add_argument("--db", default="lasr-demo.db", help="SQLite database path")
@@ -1971,6 +2000,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.command in (None, "tui"):
         raise SystemExit(run_home_tui())
+    if args.command == "doctor":
+        raise SystemExit(run_doctor(json_mode=args.json))
     if args.command in ("xss-scan", "xss"):
         raise SystemExit(cmd_xss_scan(args))
     elif args.command == "xss-eval":

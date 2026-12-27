@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -472,3 +474,91 @@ def test_git_adapter_ignores_honeyguard_when_opted_out(tmp_path):
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
     snap = GitRevisionAdapter(check_honeyguard=True).snapshot(repo)
     assert "a.py" in snap.files
+
+
+def test_cross_domain_skills_playbooks_and_workflow_rules_verified():
+    lib = PackLibrary.load()
+    assert lib.verify()["ok"] is True
+    expected_ids = (
+        "lasr-specialists/skills/access-mode-and-resource-graph/SKILL.md",
+        "lasr-specialists/skills/functional-browser-xhr-harvest/SKILL.md",
+        "lasr-specialists/skills/crown-jewel-chain-hunt/SKILL.md",
+        "lasr-specialists/skills/hunt-closeout-and-cleanup/SKILL.md",
+        "lasr-specialists/playbooks/frontend-spa-and-rsc-verifier.md",
+        "lasr-specialists/playbooks/multi-tenant-saas-isolation.md",
+        "lasr-specialists/playbooks/payment-billing-and-quota-logic.md",
+        "lasr-specialists/playbooks/source-assisted-whitebox-audit.md",
+        "lasr-specialists/playbooks/duplicate-avoidance-and-report-craft.md",
+        "lasr-specialists/playbooks/mobile-client-and-api-boundary.md",
+        "lasr-specialists/playbooks/cloud-k8s-and-cicd-boundary.md",
+        "lasr-specialists/playbooks/binary-and-native-re-verifier.md",
+        "lasr-rules/rules/workflow-phase-gates.json",
+    )
+    for item_id in expected_ids:
+        item = lib.get_item(item_id)
+        assert item.verification_contract
+        content = lib.read(item_id, max_chars=20_000)["content"]
+        assert content
+        if item_id.endswith(".json"):
+            parsed = json.loads(content)
+            assert parsed["schema_version"] == 1
+            assert len(parsed["rules"]) == 4
+
+
+def test_cli_ux_grouped_help_doctor_typos_and_non_tty_fallback(tmp_path):
+    env = {
+        **os.environ,
+        "LASR_CONFIG_DIR": str(tmp_path / "cfg"),
+        "LASR_LLM_API_KEY": "super-secret-doctor-test-key",
+        "LASR_LLM_MODEL": "test-model",
+        "TERM": "dumb",
+    }
+    root_help = subprocess.run(
+        [sys.executable, "-m", "lasr.cli", "--help"],
+        capture_output=True, text=True, env=env)
+    assert root_help.returncode == 0, root_help.stderr
+    for header in ("Start & Setup:", "Hunt & Scan:", "Inspect & Deliver:",
+                   "Knowledge & Rules:", "Safety, Scope & Network:",
+                   "Labs & Benchmarks:", "Quick Start:"):
+        assert header in root_help.stdout
+    assert "{tui,demo," not in root_help.stdout
+
+    hunt_help = subprocess.run(
+        [sys.executable, "-m", "lasr.cli", "hunt", "--help"],
+        capture_output=True, text=True, env=env)
+    assert hunt_help.returncode == 0, hunt_help.stderr
+    for grp in ("Target & Scope:", "LLM, Team & Reviewer:",
+                "Safety, Policy & Approvals:", "Pacing, Rate Limits & WAF:",
+                "Budgets, Attention & Frontier:",
+                "Analysis, Codegraph & Skills:",
+                "Network, Identities & Vault:", "Examples:"):
+        assert grp in hunt_help.stdout
+
+    doctor = subprocess.run(
+        [sys.executable, "-m", "lasr.cli", "doctor", "--json"],
+        capture_output=True, text=True, env=env)
+    assert doctor.returncode == 0, doctor.stderr
+    assert "super-secret-doctor-test-key" not in doctor.stdout
+    report = json.loads(doctor.stdout)
+    checks = {c["id"]: c for c in report["checks"]}
+    assert checks["packs"]["status"] == "ok"
+    assert "287 items" in checks["packs"]["detail"]
+    assert checks["provider"]["status"] == "ok"
+
+    cmd_typo = subprocess.run(
+        [sys.executable, "-m", "lasr.cli", "hnt"],
+        capture_output=True, text=True, env=env)
+    assert cmd_typo.returncode == 2
+    assert "Did you mean:" in cmd_typo.stderr and "hunt" in cmd_typo.stderr
+
+    flag_typo = subprocess.run(
+        [sys.executable, "-m", "lasr.cli", "hunt", "--targetx", "http://x"],
+        capture_output=True, text=True, env=env)
+    assert flag_typo.returncode == 2
+    assert "Did you mean:" in flag_typo.stderr and "--target" in flag_typo.stderr
+
+    bare = subprocess.run(
+        [sys.executable, "-m", "lasr.cli"],
+        capture_output=True, text=True, env=env)
+    assert bare.returncode == 0, bare.stderr
+    assert "Quick commands:" in bare.stdout and "Traceback" not in bare.stderr
