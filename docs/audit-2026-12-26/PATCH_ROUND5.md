@@ -101,10 +101,9 @@ from the child environment so each CLI uses its own stored login.
 `tests/test_harness_phase1.py`, `tests/test_harness_hosts.py`,
 `tests/test_quarantine.py`, `tests/test_dashboard_interactive.py`,
 `tests/test_runtime_v13.py`, and the full suite in 6 batches over 151 test files
-(logs: `~/.cache/lasr-audit/batches-r6.log`, `batch-120.log`, `batch-150.log`):
-all pass except the environment-flaky
-`tests/test_dashboard.py::test_dashboard_ipv6_loopback_and_close_without_start`,
-which passes standalone and fails intermittently in parallel batches.
+(logs: `~/.cache/lasr-audit/batches-r6.log`, `batch-120.log`, `batch-150.log`),
+plus `tests/test_dashboard.py` re-run after the proxy-opener fix: all 151
+test files pass.
 
 Also fixed during re-audit: `secret_hygiene._SECRET_ENV` matched the
 ubiquitous `PWD` environment variable (redacting the working directory from
