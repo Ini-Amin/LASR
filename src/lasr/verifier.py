@@ -5,6 +5,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 
+from .receipts import compile_receipt
 from .store import EventStore
 from .evidence_crypto import EvidenceDecryptionError
 
@@ -45,6 +46,7 @@ class VerifiedFinding:
     proof_level: int
     quotes: tuple[str, ...]
     event_id: str
+    receipts: tuple[dict, ...] = ()
 
 
 class IndependentEvidenceVerifier:
@@ -83,7 +85,14 @@ class IndependentEvidenceVerifier:
             text = _observation_body_text(body)
         else:
             text = body.decode("utf-8", errors="replace")
-        missing = [quote for quote in quotes if quote not in text]
+        receipts: list[dict] = []
+        missing: list[str] = []
+        for quote in quotes:
+            receipt = compile_receipt(text, quote)
+            if receipt is None:
+                missing.append(quote)
+            else:
+                receipts.append(receipt)
         if missing:
             raise VerificationError("one or more proof quotes do not occur verbatim in the evidence")
         if not provenance or all(
@@ -98,9 +107,12 @@ class IndependentEvidenceVerifier:
             "evidence_sha256": evidence_sha256,
             "proof_level": proof_level,
             "quotes": list(quotes),
+            "receipts": receipts,
             "source_revision": source_revision,
             "verified": True,
         }
         event = self.store.append("finding.verified", payload,
                                   idempotency_key=f"finding-verified:{finding_id}:{evidence_sha256}")
-        return VerifiedFinding(finding_id, evidence_sha256, proof_level, tuple(quotes), event.event_id)
+        return VerifiedFinding(finding_id, evidence_sha256, proof_level,
+                               tuple(quotes), event.event_id,
+                               receipts=tuple(receipts))

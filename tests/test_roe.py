@@ -57,6 +57,56 @@ def test_roe_load_fails_closed_on_missing_or_ambiguous_contract(tmp_path):
                             valid_until="2026-01-01T00:00:00Z"))
 
 
+def test_roe_optional_weekday_and_time_window(tmp_path):
+    roe = RoE(_roe_data(
+        allowed_weekdays=["Monday", "wed"],
+        allowed_time_windows=["09:00-17:00", "22:00-02:00"]))
+    args = {"url": "http://127.0.0.1/api/x", "method": "GET"}
+    monday_10 = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
+    assert roe.evaluate("http_request", args, now=monday_10).allowed is True
+    assert roe.evaluate(
+        "http_request", args,
+        now=datetime(2026, 6, 1, 18, 0, tzinfo=timezone.utc)
+    ).reason == "time 18:00 UTC is outside RoE allowed_time_windows"
+    assert roe.evaluate(
+        "http_request", args,
+        now=datetime(2026, 6, 2, 1, 0, tzinfo=timezone.utc)
+    ).reason == "weekday tue is outside RoE allowed_weekdays"
+    # Overnight windows wrap past midnight.
+    wed_01 = datetime(2026, 6, 3, 1, 0, tzinfo=timezone.utc)
+    assert roe.evaluate("http_request", args, now=wed_01).allowed is True
+    assert roe.evaluate(
+        "http_request", args,
+        now=datetime(2026, 6, 3, 2, 0, tzinfo=timezone.utc)
+    ).allowed is False
+
+    exported = roe.to_dict()
+    assert exported["allowed_weekdays"] == ["mon", "wed"]
+    assert exported["allowed_time_windows"] == ["09:00-17:00", "22:00-02:00"]
+    assert RoE(exported).evaluate("http_request", args,
+                                   now=monday_10).allowed is True
+    # Omitting both fields keeps the old 24/7 behavior.
+    plain = RoE(_roe_data())
+    assert plain.evaluate("http_request", args,
+                           now=datetime(2026, 6, 1, 3, 0,
+                                        tzinfo=timezone.utc)).allowed is True
+    assert plain.allowed_weekdays == ()
+    assert plain.allowed_time_windows == ()
+    plain_dict = plain.to_dict()
+    assert "allowed_weekdays" not in plain_dict
+    assert "allowed_time_windows" not in plain_dict
+    assert RoE(plain_dict).allowed_time_windows == ()
+
+    with pytest.raises(ValueError, match="allowed_time_windows"):
+        RoE(_roe_data(allowed_time_windows=["24:00-01:00"]))
+    with pytest.raises(ValueError, match="start and end must differ"):
+        RoE(_roe_data(allowed_time_windows=["09:00-09:00"]))
+    with pytest.raises(ValueError, match="allowed_weekdays"):
+        RoE(_roe_data(allowed_weekdays=["funday"]))
+    with pytest.raises(ValueError, match="allowed_weekdays"):
+        RoE(_roe_data(allowed_weekdays=[]))
+
+
 def test_roe_evaluates_tool_host_method_path_window_and_approval(tmp_path):
     roe = RoE.load(_write_roe(tmp_path))
     now = datetime(2026, 6, 1, tzinfo=timezone.utc)

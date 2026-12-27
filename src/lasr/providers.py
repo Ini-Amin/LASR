@@ -754,6 +754,7 @@ class ResolvedProvider:
     model: str
     reasoning_effort: str = ""
     source: str = ""
+    protocol: str = "openai"
 
     def public_dict(self) -> dict[str, Any]:
         return {"profile": self.profile_name, "base_url": self.base_url,
@@ -765,6 +766,25 @@ def _env_has_legacy_config(env: Mapping[str, str]) -> bool:
     return any(env.get(name) for name in (
         "LASR_LLM_BASE_URL", "LASR_LLM_API_KEY", "LASR_LLM_MODEL",
         "LASR_PLANNER_MODEL", "LASR_WORKER_MODEL", "LASR_REVIEWER_MODEL"))
+
+
+def _configured_local_agent(args: Any, env: Mapping[str, str]) -> str:
+    return str(getattr(args, "local_agent", None)
+               or env.get("LASR_LOCAL_AGENT") or "").strip()
+
+
+def _local_agent_spec(role: str, agent: str, args: Any,
+                       env: Mapping[str, str]) -> ResolvedProvider:
+    from .local_agents import resolve_agent_name
+    name = resolve_agent_name(agent)
+    model = (getattr(args, f"{role}_model", None)
+             or getattr(args, "local_agent_model", None)
+             or getattr(args, "model", None)
+             or env.get("LASR_LOCAL_AGENT_MODEL")
+             or f"local:{name}")
+    return ResolvedProvider(
+        f"local:{name}", f"local://{name}", "", str(model), "",
+        "local_agent", protocol="local_cli")
 
 
 def _profile_spec(profile: ProviderProfile, role: str, args: Any,
@@ -784,7 +804,8 @@ def _profile_spec(profile: ProviderProfile, role: str, args: Any,
     base_url = getattr(args, "base_url", None) or profile.base_url
     key = profile.resolve_api_key(env)
     effort = env.get("LASR_LLM_REASONING_EFFORT") or profile.reasoning_effort
-    return ResolvedProvider(profile.name, base_url, key, model, effort, source)
+    return ResolvedProvider(profile.name, base_url, key, model, effort, source,
+                            protocol=profile.protocol)
 
 
 @dataclass(frozen=True)
@@ -849,6 +870,9 @@ def resolve_provider_for_role(role: str, args: Any, *, env: Mapping[str, str] | 
     """Resolve one role: role flag > common flag > legacy env > routing > default > error."""
     env = os.environ if env is None else env
     store = store or ProviderStore()
+    local_agent = _configured_local_agent(args, env)
+    if local_agent:
+        return _local_agent_spec(role, local_agent, args, env)
     role_flag = getattr(args, f"{role}_provider", None)
     common_flag = getattr(args, "provider", None)
     chosen = role_flag or common_flag
@@ -896,6 +920,8 @@ def resolve_worker_specs(args: Any, worker_spec: ResolvedProvider, *,
     """Resolve ordered worker pool entries; keeps explicit flags single."""
     env = os.environ if env is None else env
     store = store or ProviderStore()
+    if _configured_local_agent(args, env):
+        return [worker_spec]
     if getattr(args, "provider", None) or getattr(args, "worker_provider", None):
         return [worker_spec]
     if _env_has_legacy_config(env):
@@ -917,6 +943,8 @@ def resolve_specialist_specs(args: Any, *, env: Mapping[str, str] | None = None,
                              store: ProviderStore | None = None) -> dict[str, ResolvedProvider]:
     env = os.environ if env is None else env
     store = store or ProviderStore()
+    if _configured_local_agent(args, env):
+        return {}
     if getattr(args, "provider", None) or getattr(args, "worker_provider", None):
         return {}
     if _env_has_legacy_config(env):
@@ -942,6 +970,8 @@ def resolve_reviewer_enabled(args: Any, *, env: Mapping[str, str] | None = None,
     store = store or ProviderStore()
     if getattr(args, "no_reviewer", False):
         return False
+    if _configured_local_agent(args, env):
+        return True
     if getattr(args, "reviewer_provider", None) or getattr(args, "reviewer_model", None):
         return True
     if _env_has_legacy_config(env):
@@ -972,6 +1002,9 @@ def resolve_reviewer_provider(args: Any, worker_spec: ResolvedProvider, *,
     """Resolve reviewer: explicit flag, legacy behavior, routing, else follow worker."""
     env = os.environ if env is None else env
     store = store or ProviderStore()
+    local_agent = _configured_local_agent(args, env)
+    if local_agent:
+        return _local_agent_spec("reviewer", local_agent, args, env)
     if getattr(args, "reviewer_provider", None) or getattr(args, "provider", None):
         return resolve_provider_for_role("reviewer", args, env=env, store=store)
     if not _env_has_legacy_config(env):
@@ -995,7 +1028,8 @@ def resolve_reviewer_provider(args: Any, worker_spec: ResolvedProvider, *,
              or worker_spec.model)
     return ResolvedProvider(worker_spec.profile_name, worker_spec.base_url,
                             worker_spec.api_key, model,
-                            worker_spec.reasoning_effort, worker_spec.source)
+                            worker_spec.reasoning_effort, worker_spec.source,
+                            protocol=worker_spec.protocol)
 
 
 def resolve_fallback_provider(args: Any, *, env: Mapping[str, str] | None = None,
@@ -1003,6 +1037,8 @@ def resolve_fallback_provider(args: Any, *, env: Mapping[str, str] | None = None
     """Resolve optional fallback: flag > env > saved routing > none."""
     env = os.environ if env is None else env
     store = store or ProviderStore()
+    if _configured_local_agent(args, env):
+        return None
     name = getattr(args, "fallback_provider", None)
     if name:
         profile = store.get(name)

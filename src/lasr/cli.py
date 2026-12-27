@@ -23,6 +23,7 @@ from .engine import HuntConfig, HuntEngine
 from .home_tui import run_home_tui
 from .identity import banner as identity_banner
 from .llm import OpenAICompatibleProvider
+from .local_agents import LOCAL_AGENT_NAMES
 from .providers import (PRESETS, ProviderProfile, ProviderStore, fetch_models,
                         preset_defaults, resolve_fallback_provider,
                         resolve_hunt_providers, resolve_provider_for_role,
@@ -87,6 +88,12 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--reviewer-batch-size", type=int, default=10,
                       help="findings per reviewer call")
     hunt.add_argument("--base-url", help="OpenAI-compatible base URL (default LASR_LLM_BASE_URL)")
+    hunt.add_argument("--local-agent", choices=list(LOCAL_AGENT_NAMES), default=None,
+                      help="use an already-authenticated local agent CLI as the LLM "
+                           "backend (or LASR_LOCAL_AGENT); needs no LASR API key")
+    hunt.add_argument("--local-agent-model", default=None,
+                      help="optional model id passed to the local agent CLI "
+                           "(or LASR_LOCAL_AGENT_MODEL)")
     hunt.add_argument("--llm-timeout", type=float, help="per-call LLM timeout seconds (default 120)")
     hunt.add_argument("--max-steps", type=int, default=50,
                       help="single mode: total steps; team mode: steps per intent")
@@ -323,10 +330,17 @@ def resolve_reviewer_model(args: argparse.Namespace, worker_model: str) -> str:
             or os.environ.get("LASR_REVIEWER_MODEL") or worker_model)
 
 def _provider_from_spec(spec, timeout: float | None):
+    effective_timeout = timeout if timeout is not None else float(
+        os.environ.get("LASR_LLM_TIMEOUT", "120"))
+    if getattr(spec, "protocol", "openai") == "local_cli" or str(
+            getattr(spec, "base_url", "")).startswith("local://"):
+        from .local_agents import LocalAgentProvider
+        return LocalAgentProvider(
+            agent=str(spec.base_url).split("://", 1)[-1],
+            model=spec.model, timeout=effective_timeout)
     return OpenAICompatibleProvider(
         model=spec.model, base_url=spec.base_url, api_key=spec.api_key,
-        timeout=timeout if timeout is not None else float(
-            os.environ.get("LASR_LLM_TIMEOUT", "120")),
+        timeout=effective_timeout,
         reasoning_effort=spec.reasoning_effort or None,
         profile_name=getattr(spec, "profile_name", ""))
 
@@ -364,6 +378,10 @@ def _add_provider(sub: argparse._SubParsersAction) -> None:
 
     remove = psub.add_parser("remove", help="remove a provider profile")
     remove.add_argument("name")
+
+    local = psub.add_parser(
+        "local", help="list installed agent CLIs usable as an LLM backend")
+    local.add_argument("--json", action="store_true")
 
 
 def _prompt(label: str, default: str = "") -> str:
@@ -447,6 +465,17 @@ def _cmd_provider(args: argparse.Namespace) -> None:
         return
     if args.provider_command == "add":
         _provider_add(args, store)
+        return
+    if args.provider_command == "local":
+        from .local_agents import detect_local_agents
+        rows = detect_local_agents()
+        if getattr(args, "json", False):
+            print(json.dumps(rows, indent=2))
+            return
+        for row in rows:
+            state = row["path"] or "(not found)"
+            print(f"{row['agent']}: {state} ({row['binary']})")
+        return
 
 
 def _provider_add(args: argparse.Namespace, store: ProviderStore) -> None:
@@ -1411,6 +1440,16 @@ def main() -> None:
                                     help="inline server config JSON "
                                          "(overrides LASR_MCP_SERVERS)")
 
+    honeyguard = sub.add_parser(
+        "honeyguard",
+        help="scan an untrusted repository for trap artifacts (pickle models, "
+             "git hooks, startup hooks) without executing anything")
+    honeyguard.add_argument("path", help="repository or directory to scan")
+    honeyguard.add_argument("--json", action="store_true",
+                             help="print the full scan result as JSON")
+    honeyguard.add_argument("--max-files", type=int, default=5000,
+                             help="maximum files to inspect (default 5000)")
+
     evaluate = sub.add_parser(
         "evaluate",
         help="deterministic knowledge utilization, retrieval, and model "
@@ -1629,6 +1668,25 @@ def main() -> None:
     elif args.command == "mcp-client":
         from .mcp_client import cmd_mcp_client
         raise SystemExit(cmd_mcp_client(args))
+    elif args.command == "honeyguard":
+        from .honeyguard import scan_honeyguard
+        try:
+            report = scan_honeyguard(args.path, max_files=args.max_files)
+        except (OSError, ValueError) as exc:
+            print(f"lasr honeyguard: {exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        if args.json:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        elif report["findings"]:
+            print(f"honeyguard: BLOCKED ({len(report['findings'])} finding(s), "
+                  f"{report['scanned_files']} files scanned)")
+            for item in report["findings"]:
+                print(f"  {item['severity']} {item['kind']} {item['path']}: "
+                      f"{item['reason']}")
+        else:
+            print(f"honeyguard: clean ({report['scanned_files']} files scanned)")
+        if report["blocked"]:
+            raise SystemExit(1)
     elif args.command == "evaluate":
         from .knowledge import SourceIndex
         from .knowledge_evaluation import (citation_metrics, knowledge_ablation,

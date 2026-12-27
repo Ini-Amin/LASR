@@ -283,7 +283,10 @@ def test_chat_errors_and_no_provider_fallback(tmp_path):
             "run_id": "chat-run", "goal": "Review", "target": "http://127.0.0.1:9"})
     finally:
         store.close()
-    empty_server = DashboardServer(db, port=0).start()
+    # Point at a missing file so an operator's ~/.config/lasr/providers.json
+    # cannot turn this hermetic "no provider configured" test into a real call.
+    empty_server = DashboardServer(
+        db, port=0, providers_path=tmp_path / "no-providers.json").start()
     try:
         status, body = _post_json(empty_server.base_url + "/api/chat", {
             "question": "Any findings?", "run_id": "chat-run"})

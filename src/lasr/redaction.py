@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from .secret_hygiene import secret_values
+from .secret_hygiene import replace_secret_in_text, secret_values
 
 
 SENSITIVE_FIELD_NAMES = frozenset({
@@ -110,9 +110,8 @@ def _redact_text(value: str,
         secrets = tuple(sorted(set(secret_values().values()), key=len,
                                reverse=True))
     for secret in secrets:
-        if secret in result:
-            count += result.count(secret)
-            result = result.replace(secret, "[REDACTED]")
+        result, added = replace_secret_in_text(result, secret)
+        count += added
     return result, count
 
 

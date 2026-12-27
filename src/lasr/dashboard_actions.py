@@ -66,7 +66,15 @@ def _timeout_from_env() -> float:
 
 def default_provider_factory(role: str, spec: ResolvedProvider,
                              timeout: float) -> Any:
-    """Create the real OpenAI-compatible provider for a resolved spec."""
+    """Create the provider for a resolved spec (OpenAI-compatible or local CLI)."""
+    if getattr(spec, "protocol", "openai") == "local_cli" or str(
+            getattr(spec, "base_url", "")).startswith("local://"):
+        from .local_agents import LocalAgentProvider
+        return LocalAgentProvider(
+            agent=str(spec.base_url).split("://", 1)[-1],
+            model=spec.model,
+            timeout=timeout,
+        )
     return OpenAICompatibleProvider(
         model=spec.model,
         base_url=spec.base_url,

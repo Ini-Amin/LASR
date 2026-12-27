@@ -1059,6 +1059,57 @@ are marked untrusted, stored as evidence, and the CLI equivalent is
 performs a fresh stdio handshake (initialize -> notifications/initialized),
 rejects JSON-RPC errors, and closes the child process group.
 
+### Local agent CLI backend (no separate API key)
+
+If the machine already has a logged-in agent CLI, LASR can use it as the
+LLM backend instead of an OpenAI-compatible endpoint. The host CLI is only
+a text-completion source: LASR still owns prompt assembly, tool schemas,
+scope, gate, evidence, and budgets. Supported CLIs: `opencode`, `claude`
+(Claude Code), `codex`, `antigravity` (`agy`), `hermes`, `omp`.
+
+```bash
+lasr provider local                 # list installed agent CLIs
+lasr hunt --local-agent opencode --target http://127.0.0.1:8766 \
+  --goal "Recon the safety lab and record one fact"
+```
+
+`--local-agent` or `LASR_LOCAL_AGENT=<agent>` (and optional
+`--local-agent-model` / `LASR_LOCAL_AGENT_MODEL`) resolves every role
+(planner, workers, reviewer) to that CLI. Each call runs the CLI one-shot
+with `shell=False` in a temporary working directory, strips provider
+API-key environment variables so the CLI uses its own stored login, and
+asks for a JSON `{"content": ..., "tool_calls": [...]}` reply (plain text
+is accepted as content without tool calls). Tool use still happens only
+through LASR's gated executor. `lasr harness mcp` remains the approach
+where the host agent itself (OpenCode, Claude Code, Antigravity, ...) is
+the brain and drives LASR via MCP tools.
+
+Additional operator surfaces:
+
+- `lasr honeyguard <path> [--json]` scans an untrusted repository without
+  executing or loading anything: pickle/joblib/torch-zip/numpy artifacts,
+  `.git/hooks/*`, executing git config (`fsmonitor`, `hooksPath`,
+  `sshCommand`, filter smudge/clean), symlinked/redirected `.git`,
+  `sitecustomize.py`/`usercustomize.py`, and `.pth` import lines. Exit code
+  1 means blocked.
+- `finding.verified` events now carry deterministic `receipts`: exact
+  contiguous slice offsets and line numbers for the quoted evidence, with
+  CRLF/LF newline normalization only and oversized quotes (>4000 chars)
+  downgraded to `status: "progress"`.
+- RoE contracts accept optional `allowed_weekdays` (`mon`..`sun`/names) and
+  `allowed_time_windows` (`HH:MM-HH:MM` UTC, overnight wrap allowed); both
+  are evaluated fail-closed alongside `valid_from`/`valid_until`.
+- SQLite migrations record a SHA-256 checksum per applied migration;
+  changing an applied migration is rejected and reported by
+  `lasr migrations status`.
+- Coverage cells record provenance: `machine_observed` for tool-observed
+  assets and `agent_reported` for harness `coverage_delta` entries;
+  `matrix.provenance_counts` summarizes the split.
+- `lasr harness mcp` accepts `--bound-run`, `--bound-intent`, and
+  `--bound-worker` (or `LASR_HARNESS_BOUND_*`) to reject tool calls outside
+  one worker's ids, and frames `observe_http` target content in the MCP text
+  channel with a fresh nonce.
+
 ### Layer-2 defensive pack (`lasr defensive-pack`)
 
 Confirmed findings with a `replay_request` become candidate detection
@@ -1090,7 +1141,11 @@ Every tool result passes one output choke point before it reaches the
 model, the event store, or a spill file. Operator secret values (env vars
 ending in `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`, `_CREDENTIAL`, plus
 `LASR_LLM_API_KEY`) are redacted from results, event payloads, evidence
-blobs, spill files, and finalized reports.
+blobs, spill files, and finalized reports. Values of at least four
+characters are redacted; values shorter than eight characters match only on
+token boundaries so common words inside identifiers are preserved. Values
+shorter than four characters and common literals (`true`, `false`, `null`,
+`none`, `undefined`) are skipped, with a `RuntimeWarning` for the former.
 
 Untrusted tool results (http, shell, file, browser, codemode stdout) are
 wrapped in a frame with a fresh random nonce per result:

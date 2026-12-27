@@ -1,14 +1,28 @@
 """Operator secret hygiene shared by tools, gate, spill files, and bundles."""
 from __future__ import annotations
 
+import functools
 import os
 import re
 import threading
+import warnings
 from typing import Any, Mapping
 
+# Shortest secret value that is redacted at all, and the length below which
+# matching requires token boundaries so common words inside longer identifiers
+# are not masked.
+MIN_SECRET_LENGTH = 4
+BOUNDARY_SECRET_LENGTH = 8
+_NON_SECRET_LITERALS = frozenset({
+    "true", "false", "null", "none", "undefined",
+})
+_WARNED_SHORT_SECRETS: set[tuple[str, int]] = set()
 _SECRET_ENV = re.compile(
-    r"(?:^|_)(?:API_?KEY|KEY|KEY_ID|TOKEN|SECRET|PASSWORD|PASSWD|PASS|"
-    r"CREDENTIALS?|PWD|DSN|AUTH|SESSION|COOKIE)S?$|"
+    r"(?:^|_)(?:API_?KEY|KEY|KEY_ID|TOKEN|SECRET|PASSWORD|PASSWD|"
+    r"CREDENTIALS?|DSN|AUTH|SESSION|COOKIE)S?$|"
+    # Generic words only count with a leading underscore, so ubiquitous
+    # variables such as PWD (working directory) or PASS are not secrets.
+    r"_(?:PASS|PWD)$|"
     r"^(?:PGPASSWORD|DATABASE_URL|DB_URL|REDIS_URL|MONGO_URL|"
     r"POSTGRES_URL|MYSQL_URL|AMQP_URL|BROKER_URL|CONNECTION_STRING)$",
     re.I)
@@ -21,11 +35,55 @@ _RUNTIME_SECRETS: dict[str, dict[str, int]] = {}
 _REDACTION_SECRETS: dict[str, int] = {}
 
 
+def _is_secret_value(value: str) -> bool:
+    return (len(value) >= MIN_SECRET_LENGTH and bool(value.strip())
+            and value.lower() not in _NON_SECRET_LITERALS)
+
+
+def _warn_short_secret(name: str, length: int) -> None:
+    key = (name, length)
+    with _RUNTIME_LOCK:
+        if key in _WARNED_SHORT_SECRETS:
+            return
+        _WARNED_SHORT_SECRETS.add(key)
+    warnings.warn(
+        f"secret_hygiene: {name} is {length} character(s) long; values "
+        f"shorter than {MIN_SECRET_LENGTH} characters are not redacted",
+        RuntimeWarning, stacklevel=3)
+
+
+@functools.lru_cache(maxsize=256)
+def _short_secret_pattern(value: str) -> re.Pattern[str]:
+    return re.compile(
+        r"(?<![A-Za-z0-9_])" + re.escape(value) + r"(?![A-Za-z0-9_])")
+
+
+def secret_in_text(text: str, value: str) -> bool:
+    """Whether a secret value occurs in text (token-bounded when short)."""
+    if not text or not value:
+        return False
+    if len(value) < BOUNDARY_SECRET_LENGTH:
+        return _short_secret_pattern(value).search(text) is not None
+    return value in text
+
+
+def replace_secret_in_text(text: str, value: str) -> tuple[str, int]:
+    """Replace a secret in text; short values only match whole tokens."""
+    if not text or not value:
+        return text, 0
+    if len(value) < BOUNDARY_SECRET_LENGTH:
+        return _short_secret_pattern(value).subn("[REDACTED]", text)
+    count = text.count(value)
+    if count:
+        text = text.replace(value, "[REDACTED]")
+    return text, count
+
+
 def register_redaction_secrets(secrets: Mapping[str, str]) -> None:
     with _RUNTIME_LOCK:
         for raw in secrets.values():
             value = str(raw or "")
-            if len(value) >= 4:
+            if _is_secret_value(value):
                 _REDACTION_SECRETS[value] = _REDACTION_SECRETS.get(value, 0) + 1
 
 
@@ -46,7 +104,9 @@ def register_runtime_secrets(secrets: Mapping[str, str]) -> dict[str, str]:
     with _RUNTIME_LOCK:
         for name, raw in secrets.items():
             value = str(raw or "")
-            if len(value) < 6:
+            if not _is_secret_value(value):
+                if value and len(value) < MIN_SECRET_LENGTH:
+                    _warn_short_secret(str(name or "vault_secret"), len(value))
                 continue
             label = str(name or "vault_secret")
             bucket = _RUNTIME_SECRETS.setdefault(value, {})
@@ -79,8 +139,12 @@ def secret_values(env: Mapping[str, str] | None = None) -> dict[str, str]:
     source = os.environ if env is None else env
     values: dict[str, str] = {}
     for key, value in source.items():
-        if len(value) >= 8 and (key == "LASR_LLM_API_KEY" or _SECRET_ENV.search(key)):
+        if key != "LASR_LLM_API_KEY" and not _SECRET_ENV.search(key):
+            continue
+        if _is_secret_value(value):
             values[key] = value
+        elif value and len(value) < MIN_SECRET_LENGTH:
+            _warn_short_secret(key, len(value))
     with _RUNTIME_LOCK:
         for index, (value, labels) in enumerate(_RUNTIME_SECRETS.items()):
             if not labels:
@@ -103,7 +167,7 @@ def contains_operator_secret(text: str, env: Mapping[str, str] | None = None) ->
     if not text:
         return None
     for key, value in secret_values(env).items():
-        if value in text:
+        if secret_in_text(text, value):
             return key
     return None
 
@@ -113,8 +177,7 @@ def redact_secrets(text: str, env: Mapping[str, str] | None = None) -> str:
     if not text:
         return text
     for value in redaction_values(env):
-        if value in text:
-            text = text.replace(value, "[REDACTED]")
+        text, _count = replace_secret_in_text(text, value)
     return text
 
 

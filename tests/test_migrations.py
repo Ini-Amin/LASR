@@ -123,3 +123,50 @@ def test_cli_migrations_status_json_and_human(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Applied" in out and "Pending" in out
     assert "up to date" in out.lower()
+
+
+def test_runner_rejects_changed_migration_checksum(tmp_path):
+    from lasr.migrations import migration_status
+
+    connection = sqlite3.connect(tmp_path / "m.db")
+    try:
+        runner = MigrationRunner(connection)
+        migration = Migration(1, "base", "CREATE TABLE items (value TEXT);")
+        runner.apply([migration])
+        row = connection.execute(
+            "SELECT checksum FROM schema_migrations WHERE version=1"
+        ).fetchone()
+        assert row[0] == migration.checksum
+        changed = Migration(
+            1, "base", "CREATE TABLE items (value TEXT); -- changed")
+        with pytest.raises(MigrationError, match="checksum mismatch"):
+            runner.apply([changed])
+        status = runner.status([changed])
+        assert status["checksum_mismatches"] == [1]
+        assert status["applied"][0]["checksum_mismatch"] is True
+        assert status["up_to_date"] is False
+    finally:
+        connection.close()
+    disk = migration_status(tmp_path / "m.db", [changed])
+    assert disk["checksum_mismatches"] == [1]
+
+
+def test_runner_adds_checksum_column_to_legacy_table(tmp_path):
+    connection = sqlite3.connect(tmp_path / "legacy.db")
+    try:
+        connection.execute(
+            "CREATE TABLE schema_migrations ("
+            "version INTEGER PRIMARY KEY, name TEXT NOT NULL, "
+            "applied_at TEXT NOT NULL)")
+        connection.execute(
+            "INSERT INTO schema_migrations VALUES "
+            "(1, 'base', '2026-01-01T00:00:00+00:00')")
+        connection.commit()
+        runner = MigrationRunner(connection)
+        columns = [row[1] for row in connection.execute(
+            "PRAGMA table_info(schema_migrations)").fetchall()]
+        assert "checksum" in columns
+        migration = Migration(1, "base", "CREATE TABLE x (y INTEGER);")
+        assert runner.apply([migration]) == []
+    finally:
+        connection.close()

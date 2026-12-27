@@ -150,6 +150,12 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     mcp = hsub.add_parser(
         "mcp", help="serve the harness MCP server over stdio JSON-RPC")
     common(mcp)
+    mcp.add_argument("--bound-run", default=None,
+                     help="reject tool calls outside this run id")
+    mcp.add_argument("--bound-intent", default=None,
+                     help="reject tool calls outside this intent id")
+    mcp.add_argument("--bound-worker", default=None,
+                     help="reject tool calls outside this worker id")
 
 
 def _dispatch(adapter: HarnessAdapter,
@@ -169,7 +175,8 @@ def _dispatch(adapter: HarnessAdapter,
             run_id=args.run_id, intent_id=args.intent_id,
             worker_id=args.worker_id,
             idempotency_key=args.idempotency_key,
-            lease_seconds=args.lease_seconds)
+            lease_seconds=args.lease_seconds,
+            claim_token=args.claim_token)
     if command == "heartbeat":
         usage = json.loads(args.usage_json) if args.usage_json else None
         coverage = json.loads(args.coverage_json) \
@@ -213,13 +220,6 @@ def _dispatch(adapter: HarnessAdapter,
             timeout=args.timeout, max_bytes=args.max_bytes)
     if command == "status":
         return adapter.status(args.run_id)
-    if command == "claim":
-        return adapter.claim(
-            run_id=args.run_id, intent_id=args.intent_id,
-            worker_id=args.worker_id,
-            idempotency_key=args.idempotency_key,
-            lease_seconds=args.lease_seconds,
-            claim_token=args.claim_token)
     if command == "coverage":
         return adapter.coverage(args.run_id)
     raise HarnessError(f"unknown harness command: {command}")
@@ -228,7 +228,9 @@ def _dispatch(adapter: HarnessAdapter,
 def cmd_harness(args: argparse.Namespace) -> None:
     if args.harness_command == "mcp":
         from .harness_mcp import serve_stdio
-        serve_stdio(args.db)
+        serve_stdio(args.db, bound_run=args.bound_run,
+                     bound_intent=args.bound_intent,
+                     bound_worker=args.bound_worker)
         return
     store = EventStore(args.db)
     try:

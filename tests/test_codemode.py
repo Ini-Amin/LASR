@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -27,6 +28,8 @@ class _Lab:
             def do_GET(self):  # noqa: N802
                 lab.seen_headers.append(dict(self.headers))
                 lab.paths.append(self.path)
+                if self.path.startswith("/slow"):
+                    time.sleep(2.5)
                 payload = lab.body
                 if self.path.startswith("/p"):
                     payload = (b"x" * 2000) + self.path.encode()
@@ -197,6 +200,22 @@ while True:
     assert out["inner_calls"] == 1
     assert "before loop 200" in out["stdout"]
     assert executor.codemode_stats["timeouts"] == 1
+
+
+def test_timeout_preempts_inner_tool_call(tmp_path, lab):
+    executor, _ = make_executor(tmp_path, lab)
+    code = f"""
+r = http_request('GET', '{lab.base}/slow', timeout=10)
+print('after slow')
+"""
+    started = time.monotonic()
+    out = executor.execute("execute_code",
+                           {"code": code, "timeout": 1}, CTX)
+    elapsed = time.monotonic() - started
+    assert out["status"] == "timeout"
+    assert out["inner_calls"] == 1
+    assert "after slow" not in out["stdout"]
+    assert elapsed < 2.0
 
 
 def test_output_cap(tmp_path, lab):

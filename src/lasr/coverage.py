@@ -205,15 +205,19 @@ class CoverageMatrix:
             self.rows.append(row)
             self.cells[row] = {
                 column: {"status": "untested", "intents": [],
-                         "findings": [], "tool_calls": 0}
+                         "findings": [], "tool_calls": 0,
+                         "provenance": []}
                 for column in self.columns
             }
 
     def mark(self, row: str, column: str, status: str, *,
              intent_id: str | None = None, finding_id: str | None = None,
-             tool_calls: int = 0) -> None:
+             tool_calls: int = 0,
+             provenance: str = "machine_observed") -> None:
         if column not in self.columns:
             raise ValueError(f"unknown test class {column!r}")
+        if provenance not in {"machine_observed", "agent_reported"}:
+            raise ValueError(f"unknown provenance {provenance!r}")
         self.ensure_row(row)
         cell = self.cells[row][column]
         if STATUS_RANK[status] > STATUS_RANK[cell["status"]]:
@@ -223,6 +227,8 @@ class CoverageMatrix:
         if finding_id and finding_id not in cell["findings"]:
             cell["findings"].append(finding_id)
         cell["tool_calls"] += int(tool_calls)
+        if provenance not in cell["provenance"]:
+            cell["provenance"].append(provenance)
 
     def counts(self) -> dict[str, int]:
         counts = {status: 0 for status in STATUS_RANK}
@@ -246,6 +252,12 @@ class CoverageMatrix:
     def to_dict(self) -> dict[str, Any]:
         counts = self.counts()
         total = counts["total"]
+        provenance_counts = {"machine_observed": 0, "agent_reported": 0}
+        for row in self.rows:
+            for column in self.columns:
+                for item in self.cells[row][column].get("provenance", []):
+                    provenance_counts[item] = (
+                        provenance_counts.get(item, 0) + 1)
         return {
             "rows": list(self.rows),
             "columns": list(self.columns),
@@ -253,6 +265,7 @@ class CoverageMatrix:
                             for column in self.columns}
                       for row in self.rows},
             "counts": counts,
+            "provenance_counts": provenance_counts,
             "coverage_ratio": round(counts["covered"] / total, 4) if total else 0.0,
             "uncovered": self.uncovered(),
         }
@@ -503,9 +516,12 @@ def analyze_hunt(store: Any, run_id: str | None = None,
                 test_class = str(entry.get("test_class") or "other")
                 if test_class not in matrix.columns:
                     test_class = "other"
+                # Harness coverage entries are self-reported by the worker
+                # subagent; keep them distinguishable from tool-observed rows.
                 matrix.mark(row, test_class,
                             str(entry.get("status") or "tested"),
-                            intent_id=harness_intent_id)
+                            intent_id=harness_intent_id,
+                            provenance="agent_reported")
                 endpoint_attempts.setdefault(
                     row, {"ok": 0, "denied": 0})["ok"] += 1
         elif etype == "harness.evidence_recorded":

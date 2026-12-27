@@ -285,3 +285,41 @@ print(r['status'])
     assert "Coverage:" in human.stdout and "legend:" in human.stdout
     assert "/api" in human.stdout
     store.close()
+
+
+def test_coverage_tracks_agent_reported_vs_machine_observed_provenance(tmp_path):
+    store = EventStore(tmp_path / "prov.db")
+    try:
+        _append(store, "hunt.started", run_id="r1", goal="g",
+                target="http://127.0.0.1:9/", scope=["127.0.0.1:9"])
+        _append(store, "harness.run_created", run_id="r1",
+                target="127.0.0.1:9", scope=["127.0.0.1:9"])
+        _append(store, "harness.intent_created", run_id="r1",
+                intent_id="h1", packet={"objective": "check auth"})
+        _append(store, "harness.intent_claimed", run_id="r1",
+                intent_id="h1", attempt=1)
+        _append(store, "harness.intent_heartbeat", run_id="r1",
+                intent_id="h1", attempt=1, coverage_delta=[{
+                    "host": "127.0.0.1:9", "method": "GET",
+                    "path": "/self-reported", "test_class": "auth",
+                    "status": "tested"}])
+        _append(store, "hunt.tool_call", run_id="r1", tool="http_request",
+                arguments={"method": "GET",
+                           "url": "http://127.0.0.1:9/observed"},
+                role="worker", intent_id="")
+        _append(store, "hunt.tool_result", run_id="r1", tool="http_request",
+                result={"status": 200,
+                        "url": "http://127.0.0.1:9/observed"},
+                role="worker", intent_id="")
+        analysis = analyze_hunt(store, run_id="r1")
+        self_reported = analysis.matrix.cells[
+            "GET 127.0.0.1:9/self-reported"]["auth"]
+        assert self_reported["provenance"] == ["agent_reported"]
+        observed = analysis.matrix.cells["GET 127.0.0.1:9/observed"]
+        assert any("machine_observed" in cell["provenance"]
+                   for cell in observed.values())
+        payload = analysis.matrix.to_dict()
+        assert payload["provenance_counts"]["agent_reported"] >= 1
+        assert payload["provenance_counts"]["machine_observed"] >= 1
+    finally:
+        store.close()

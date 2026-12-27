@@ -9,8 +9,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from lasr.harness import HarnessAdapter, HarnessError, HarnessScopeError
+from lasr.harness import (HarnessAdapter, HarnessConflict, HarnessError,
+                          HarnessScopeError)
 from lasr.harness_mcp import HarnessMCPServer
+from lasr.output import parse_frame
 from lasr.store import EventStore
 
 
@@ -246,3 +248,112 @@ def test_mcp_initialize_list_call_and_errors(tmp_path, lab):
         assert json.loads(stdout.getvalue())["id"] == 7
     finally:
         store.close()
+
+
+def test_mcp_observe_http_text_is_nonce_framed(tmp_path, lab):
+    adapter, store, claim = make_adapter(tmp_path, lab)
+    try:
+        server = HarnessMCPServer(adapter)
+        observed = server.handle({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "observe_http", "arguments": {
+                "run_id": "run-1", "intent_id": "intent-1",
+                "worker_id": "worker-1",
+                "claim_token": claim["claim_token"],
+                "url": f"{lab}/objects/2",
+                "idempotency_key": "mcp-observe-frame-1"}}})
+        text = observed["result"]["content"][0]["text"]
+        parsed = parse_frame(text)
+        assert parsed is not None
+        assert parsed["tool"] == "harness_observe_http"
+        assert json.loads(parsed["inner"]) == \
+            observed["result"]["structuredContent"]
+        assert "bob-note" in parsed["inner"]
+    finally:
+        store.close()
+
+
+def test_submit_result_fences_atomically_under_takeover(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        now = [1000.0]
+        adapter = HarnessAdapter(store, clock=lambda: now[0])
+        adapter.create_run(run_id="run-1", target="127.0.0.1",
+                           scope=["127.0.0.1/objects"])
+        adapter.add_intent({
+            "schema_version": "0.1.0", "run_id": "run-1",
+            "intent_id": "intent-1", "idempotency_key": "task-key-0001",
+            "target": "127.0.0.1", "scope": ["127.0.0.1/objects"],
+            "objective": "check", "constraints": [],
+            "budget": {"tool_calls": 5, "minutes": 5, "tokens": 100},
+            "evidence_required": ["response", "negative_control"],
+            "lease_seconds": 60,
+        })
+        claim = adapter.claim(run_id="run-1", intent_id="intent-1",
+                              worker_id="worker-1",
+                              idempotency_key="claim-worker-1",
+                              lease_seconds=60)
+        in_append = threading.Event()
+        release = threading.Event()
+        original_append = store.append
+
+        def blocking_append(event_type, payload, *args, **kwargs):
+            if event_type == "harness.intent_result":
+                in_append.set()
+                release.wait(5.0)
+            return original_append(event_type, payload, *args, **kwargs)
+
+        monkeypatch.setattr(store, "append", blocking_append)
+        result_box = {}
+
+        def submit():
+            try:
+                result_box["result"] = adapter.submit_result({
+                    "schema_version": "0.1.0", "run_id": "run-1",
+                    "intent_id": "intent-1",
+                    "idempotency_key": "result-worker-1",
+                    "status": "rejected", "summary": "worker-1 result",
+                    "evidence_refs": [], "negative_control_ref": None,
+                    "coverage_delta": [], "blockers": [],
+                    "next_intent": None,
+                    "usage": {"tool_calls": 1, "minutes": 1, "tokens": 10},
+                }, worker_id="worker-1",
+                    claim_token=claim["claim_token"])
+            except BaseException as exc:  # noqa: BLE001
+                result_box["error"] = exc
+
+        submit_thread = threading.Thread(target=submit)
+        submit_thread.start()
+        assert in_append.wait(5.0)
+        # Lease expires while the result commit is in progress.
+        now[0] = 1061.0
+        takeover = {}
+        takeover_thread = threading.Thread(target=lambda: takeover.setdefault(
+            "outcome", _try_claim(adapter)))
+        takeover_thread.start()
+        takeover_thread.join(0.4)
+        # The takeover must wait for the locked commit, not interleave.
+        assert takeover_thread.is_alive()
+        release.set()
+        submit_thread.join(5.0)
+        takeover_thread.join(5.0)
+        assert result_box["result"]["status"] == "rejected"
+        assert isinstance(takeover["outcome"], HarnessConflict)
+        claimed = [event for event in store.events_by_type(
+            "harness.intent_claimed")]
+        assert len(claimed) == 1
+        status = adapter.status("run-1")
+        assert status["intents"][0]["result"]["summary"] == "worker-1 result"
+    finally:
+        store.close()
+
+
+def _try_claim(adapter):
+    try:
+        adapter.claim(run_id="run-1", intent_id="intent-1",
+                      worker_id="worker-2",
+                      idempotency_key="claim-worker-2",
+                      lease_seconds=60)
+    except BaseException as exc:  # noqa: BLE001
+        return exc
+    return None

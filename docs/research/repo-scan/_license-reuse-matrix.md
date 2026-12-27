@@ -72,6 +72,29 @@ repo code executed), license files read at the scanned commit SHA
   patterns are audit-only.
 - OWASP Top 10 2021 / CWE / WSTG taxonomy from LASR's own deterministic
   mapper (`src/lasr/taxonomy.py`), not copied from a scanned repo.
+- Local agent CLI backend (`src/lasr/local_agents.py`): one-shot invocation
+  of installed, authenticated agent CLIs (OpenCode, Claude Code, Codex,
+  Antigravity, Hermes, OMP) as a text-completion source; concept from the
+  T3MP3ST scan notes (AGPL-3.0), independently implemented in Python with
+  LASR's own prompt/reply contract and safety flags; no upstream code copied.
+- Trap-artifact scanner (`src/lasr/honeyguard.py`, `lasr honeyguard`):
+  read-only detection of pickle/joblib/torch/numpy artifacts, git hooks,
+  executing git config, startup hooks and `.pth` imports; concept from the
+  Pojun honeyguard scan notes (AGPL-3.0), independently implemented; no Go
+  code or documents copied.
+- Evidence receipts (`src/lasr/receipts.py`): exact contiguous slice and
+  line numbers for quoted evidence, CRLF/LF-only normalization, oversized
+  quotes downgraded to `progress`; concept from PentestGPT (MIT) scan notes
+  (`execution.py`), independently implemented.
+- RoE optional weekday/time-window fields (`src/lasr/roe.py`): concept from
+  the Decepticon time-window middleware scan notes (Apache-2.0), implemented
+  in LASR's own fail-closed RoE parser.
+- SQLite migration checksums (`src/lasr/migrations.py`): SHA-256 per applied
+  migration; concept from the BaaRai migration scan notes (AGPL-3.0),
+  independently implemented.
+- Coverage provenance split (`src/lasr/coverage.py`): `agent_reported` vs
+  `machine_observed` cell provenance; concept from the Strix coverage scan
+  notes (Apache-2.0), independently implemented.
 
 ## Ingestion checklist for future work
 

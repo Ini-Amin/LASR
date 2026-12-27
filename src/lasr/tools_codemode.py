@@ -49,6 +49,36 @@ def _write_with_deadline(stream: Any, text: str, deadline: float) -> bool:
     return bool(result.get("ok"))
 
 
+def _call_with_deadline(fn: Any, deadline: float) -> tuple[bool, Any]:
+    """Run an inner tool call without blocking past the codemode deadline.
+
+    Returns ``(completed, result)``. A call that outlives the deadline is
+    abandoned in its daemon thread so the parent can kill the child and
+    report ``timeout`` at the deadline instead of waiting for the inner
+    tool to return.
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return False, None
+    box: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            box["result"] = fn()
+        except BaseException as exc:  # re-raised in the parent thread
+            box["error"] = exc
+
+    thread = threading.Thread(
+        target=_runner, name="lasr-codemode-inner", daemon=True)
+    thread.start()
+    thread.join(remaining)
+    if thread.is_alive():
+        return False, None
+    if "error" in box:
+        raise box["error"]
+    return True, box.get("result")
+
+
 class CodemodeToolsMixin(ToolExecutorState):
     @staticmethod
     def _script_attribution(context: dict[str, Any] | None) -> dict[str, Any]:
@@ -490,9 +520,11 @@ class CodemodeToolsMixin(ToolExecutorState):
                         inner_calls += 1
                         inner_context = {**context, "via": "codemode",
                                          "script_id": script_id}
-                        inner_result = self.execute(tool, inner_args,
-                                                    inner_context)
-                        if time.monotonic() >= deadline:
+                        completed, inner_result = _call_with_deadline(
+                            lambda: self.execute(tool, inner_args,
+                                                  inner_context),
+                            deadline)
+                        if not completed or time.monotonic() >= deadline:
                             status = "timeout"
                             break
                         if isinstance(inner_result, dict) and inner_result.get("_untrusted"):

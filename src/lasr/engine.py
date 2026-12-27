@@ -109,7 +109,10 @@ def tool_result_for_context(result: dict[str, Any], cap: int, *,
     if not isinstance(cleaned, dict):
         cleaned = {"result": cleaned}
     serialized = json.dumps(cleaned)
-    if cleaned.get("_untrusted"):
+    quarantine = cleaned.get("_quarantine")
+    quarantined = isinstance(quarantine, dict) and str(
+        quarantine.get("action") or "") in {"wrap", "quarantine"}
+    if cleaned.get("_untrusted") or quarantined:
         tool_name = tool or str(cleaned.get("tool") or "tool")
         inner_cap = max(200, cap - frame_overhead(tool_name))
         content = truncate_for_context(serialized, inner_cap,

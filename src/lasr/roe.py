@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +18,19 @@ from urllib.parse import unquote
 from .url_policy import AmbiguousURLError, parse_strict_url
 
 ROE_SCHEMA_VERSION = 1
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_WEEKDAY_ALIASES = {
+    "mon": "mon", "monday": "mon",
+    "tue": "tue", "tuesday": "tue",
+    "wed": "wed", "wednesday": "wed",
+    "thu": "thu", "thursday": "thu",
+    "fri": "fri", "friday": "fri",
+    "sat": "sat", "saturday": "sat",
+    "sun": "sun", "sunday": "sun",
+}
+_TIME_WINDOW_RE = re.compile(
+    r"^([01][0-9]|2[0-3]):([0-5][0-9])-"
+    r"([01][0-9]|2[0-3]):([0-5][0-9])$")
 _REQUIRED_FIELDS = (
     "allowed_hosts",
     "allowed_methods",
@@ -73,6 +87,52 @@ def _string_list(data: dict[str, Any], field: str, *, required: bool) -> list[st
     if required and not values:
         raise RoEError(f"{field} must not be empty")
     return list(dict.fromkeys(values))
+
+
+def _parse_weekdays(data: dict[str, Any]) -> tuple[str, ...]:
+    if "allowed_weekdays" not in data:
+        return ()
+    raw = data["allowed_weekdays"]
+    if not isinstance(raw, list) or not raw:
+        raise RoEError("allowed_weekdays must be a non-empty list")
+    values: list[str] = []
+    for item in raw:
+        name = _WEEKDAY_ALIASES.get(str(item).strip().lower())
+        if name is None:
+            raise RoEError(
+                f"allowed_weekdays contains unknown day: {item!r}")
+        if name not in values:
+            values.append(name)
+    return tuple(values)
+
+
+def _parse_time_windows(data: dict[str, Any]) -> tuple[tuple[int, int], ...]:
+    if "allowed_time_windows" not in data:
+        return ()
+    raw = data["allowed_time_windows"]
+    if not isinstance(raw, list) or not raw:
+        raise RoEError("allowed_time_windows must be a non-empty list")
+    windows: list[tuple[int, int]] = []
+    for item in raw:
+        if not isinstance(item, str):
+            raise RoEError(
+                "allowed_time_windows entries must be 'HH:MM-HH:MM'")
+        match = _TIME_WINDOW_RE.match(item.strip())
+        if not match:
+            raise RoEError(
+                f"allowed_time_windows entry must be 'HH:MM-HH:MM': {item!r}")
+        start = int(match.group(1)) * 60 + int(match.group(2))
+        end = int(match.group(3)) * 60 + int(match.group(4))
+        if start == end:
+            raise RoEError(
+                "allowed_time_windows start and end must differ; omit the "
+                "field for 24/7")
+        windows.append((start, end))
+    return tuple(windows)
+
+
+def _format_window(start: int, end: int) -> str:
+    return f"{start // 60:02d}:{start % 60:02d}-{end // 60:02d}:{end % 60:02d}"
 
 
 def _normalize_path(raw_path: str) -> str:
@@ -164,6 +224,10 @@ class RoE:
         if self.valid_until <= self.valid_from:
             raise RoEError(
                 "valid_until must be later than valid_from")
+        # Optional engagement time window, evaluated in UTC. When absent
+        # there is no extra restriction beyond valid_from/valid_until.
+        self.allowed_weekdays = _parse_weekdays(data)
+        self.allowed_time_windows = _parse_time_windows(data)
 
     @classmethod
     def load(cls, path: str | Path) -> "RoE":
@@ -176,7 +240,7 @@ class RoE:
         return cls(raw)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "schema_version": self.schema_version,
             "engagement_id": self.engagement_id,
             "authorized_by": self.authorized_by,
@@ -189,6 +253,15 @@ class RoE:
             "valid_from": self.valid_from.isoformat(),
             "valid_until": self.valid_until.isoformat(),
         }
+        # Optional fields are omitted when unused so the dict round-trips
+        # through RoE(...) and works as a valid input schema again.
+        if self.allowed_weekdays:
+            payload["allowed_weekdays"] = list(self.allowed_weekdays)
+        if self.allowed_time_windows:
+            payload["allowed_time_windows"] = [
+                _format_window(start, end)
+                for start, end in self.allowed_time_windows]
+        return payload
 
     def _single_path_allowed(self, normalized: str) -> bool:
         for prefix in self.allowed_path_prefixes:
@@ -216,6 +289,27 @@ class RoE:
         if current > self.valid_until:
             return RoEDecision(False, False,
                                f"engagement expired at {self.valid_until.isoformat()}")
+        weekday = _WEEKDAYS[current.weekday()]
+        if self.allowed_weekdays and weekday not in self.allowed_weekdays:
+            return RoEDecision(
+                False, False,
+                f"weekday {weekday} is outside RoE allowed_weekdays")
+        if self.allowed_time_windows:
+            minutes = current.hour * 60 + current.minute
+            in_window = False
+            for start, end in self.allowed_time_windows:
+                if start < end:
+                    if start <= minutes < end:
+                        in_window = True
+                        break
+                elif minutes >= start or minutes < end:
+                    in_window = True
+                    break
+            if not in_window:
+                return RoEDecision(
+                    False, False,
+                    f"time {current.strftime('%H:%M')} UTC is outside RoE "
+                    "allowed_time_windows")
         if tool in self.denied_tools:
             return RoEDecision(False, False, f"tool {tool!r} is denied by RoE")
         if tool not in self.allowed_tools:

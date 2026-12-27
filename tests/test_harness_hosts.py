@@ -197,6 +197,92 @@ def test_allowed_scopes_restrict_create_run(tmp_path):
         store.close()
 
 
+def test_bound_server_restricts_calls_to_bound_run_intent_worker(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        adapter = HarnessAdapter(store)
+        for run_id in ("run-1", "run-2"):
+            adapter.create_run(run_id=run_id, target="example.invalid",
+                               scope=["example.invalid"])
+        adapter.add_intent({
+            "schema_version": "0.1.0", "run_id": "run-1",
+            "intent_id": "intent-1", "idempotency_key": "task-key-0001",
+            "target": "example.invalid", "scope": ["example.invalid"],
+            "objective": "check", "constraints": [],
+            "budget": {"tool_calls": 5, "minutes": 5, "tokens": 100},
+            "evidence_required": ["response", "negative_control"],
+            "lease_seconds": 60,
+        })
+        server = HarnessMCPServer(
+            adapter, coordinator_token="t", bound_run="run-1",
+            bound_intent="intent-1", bound_worker="worker-1")
+
+        def call(request_id, name, arguments):
+            reply = server.handle({
+                "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}})
+            return reply["result"]["structuredContent"]
+
+        assert call(1, "status", {"run_id": "run-1"})["ok"] is True
+        assert call(2, "status", {"run_id": "run-2"})["error"] == "scope"
+        assert call(3, "claim", {
+            "run_id": "run-1", "intent_id": "intent-1",
+            "worker_id": "worker-2",
+            "idempotency_key": "claim-key-0002"})["error"] == "scope"
+        assert call(4, "claim", {
+            "run_id": "run-1", "intent_id": "other-intent",
+            "worker_id": "worker-1",
+            "idempotency_key": "claim-key-0003"})["error"] == "scope"
+        assert call(5, "add_intent", {
+            "coordinator_token": "t", "packet": {
+                "run_id": "run-2", "intent_id": "intent-2"}
+        })["error"] == "scope"
+        claimed = call(6, "claim", {
+            "run_id": "run-1", "intent_id": "intent-1",
+            "worker_id": "worker-1",
+            "idempotency_key": "claim-key-0001"})
+        assert claimed["ok"] is True
+        assert claimed["claim_token"]
+    finally:
+        store.close()
+
+
+def test_module_cli_accepts_binding_flags(tmp_path):
+    db = tmp_path / "lasr.db"
+    store = EventStore(db)
+    try:
+        adapter = HarnessAdapter(store)
+        for run_id in ("run-1", "run-2"):
+            adapter.create_run(run_id=run_id, target="example.invalid",
+                               scope=["example.invalid"])
+    finally:
+        store.close()
+    requests = "\n".join(json.dumps(r) for r in (
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+         "params": {"name": "status", "arguments": {"run_id": "run-2"}}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+         "params": {"name": "status", "arguments": {"run_id": "run-1"}}},
+    )) + "\n"
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("LASR_LLM")
+           and key not in {"LASR_EVIDENCE_KEY", "LASR_HARNESS_ALLOWED_SCOPES",
+                            "LASR_HARNESS_BOUND_RUN",
+                            "LASR_HARNESS_BOUND_INTENT",
+                            "LASR_HARNESS_BOUND_WORKER"}}
+    env["PYTHONPATH"] = str(ROOT / "src")
+    env["HOME"] = str(tmp_path / "home")
+    proc = subprocess.run(
+        [sys.executable, "-m", "lasr.harness_mcp", "--db", str(db),
+         "--bound-run", "run-1"],
+        input=requests, capture_output=True, text=True, timeout=60, env=env)
+    assert proc.returncode == 0, proc.stderr
+    replies = {reply["id"]: reply
+               for reply in (json.loads(line)
+                              for line in proc.stdout.splitlines() if line)}
+    assert replies[1]["result"]["structuredContent"]["error"] == "scope"
+    assert replies[2]["result"]["structuredContent"]["ok"] is True
+
+
 def test_stdio_server_runs_without_lasr_llm_env(tmp_path):
     db = tmp_path / "lasr.db"
     requests = "\n".join(json.dumps(r) for r in (

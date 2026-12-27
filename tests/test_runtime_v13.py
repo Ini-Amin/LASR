@@ -301,9 +301,12 @@ def test_fetch_source_suppresses_environment_proxy(tmp_path, monkeypatch):
 def test_single_engine_proactive_compaction_below_default_budget(tmp_path):
     store = EventStore(tmp_path / "db.sqlite")
     try:
+        # Default cap is now late-compaction (320k chars) for prompt-cache
+        # discipline; exercise proactive compaction with an explicit cap.
         config = HuntConfig(
             goal="compact test", target="http://127.0.0.1:9",
-            workspace=tmp_path / "ws")
+            workspace=tmp_path / "ws", context_char_budget=24_000,
+            proactive_context_cap=24_000)
         engine = HuntEngine(ScriptedProvider(responses=[text_response("ok")]),
                             store, config)
         messages = [

@@ -130,6 +130,12 @@ class MutationLeaseManager:
             os.close(fd)
 
     @contextlib.contextmanager
+    def resource_lock(self, resource: str) -> Iterator[None]:
+        """Serialize cross-process work on one resource without touching its lease."""
+        with self._advisory_lock(resource):
+            yield
+
+    @contextlib.contextmanager
     def _transaction(self, resource: str | None = None) -> Iterator[sqlite3.Connection]:
         lock = self._advisory_lock(resource) if resource is not None else self._lock
         with lock:

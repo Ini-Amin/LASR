@@ -235,6 +235,26 @@ On startup the MCP server writes a random coordinator token to
 `LASR_HARNESS_ALLOWED_SCOPES="example.com,*.example.com"` in the server
 environment restricts `create_run` scopes to the operator-allowed entries.
 
+### Binding a server to one run/intent/worker
+
+For worker subagents, start a dedicated server bound to the ids that worker
+may touch:
+
+```bash
+lasr harness mcp --db lasr.db --bound-run <run-id> \
+  [--bound-intent <intent-id>] [--bound-worker <worker-id>]
+```
+
+The same bindings can be set with `LASR_HARNESS_BOUND_RUN`,
+`LASR_HARNESS_BOUND_INTENT` and `LASR_HARNESS_BOUND_WORKER`. Tool calls
+outside the binding are rejected with error `scope`; coordinator tools still
+require the coordinator token, which a worker server does not need to expose.
+
+`observe_http` target content is returned in the MCP `content` text channel
+inside a nonce frame (`[untrusted tool result: nonce=... tool=harness_observe_http]`);
+`structuredContent` carries the same payload with `_untrusted: true` and a
+`_trust_note`.
+
 ### Protocol notes
 
 - `initialize` returns `capabilities: {"tools": {}}`, `serverInfo` and

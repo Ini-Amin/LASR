@@ -19,6 +19,7 @@ from typing import Any, TextIO
 from .harness import (HarnessAdapter, HarnessConflict, HarnessError,
                       HarnessScopeError, scope_entry_allowed)
 from .leases import LeaseConflict
+from .output import frame_untrusted
 from .store import EventStore, IdempotencyConflict
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -119,11 +120,47 @@ class HarnessMCPServer:
     def __init__(self, adapter: HarnessAdapter, *,
                  coordinator_token: str | None = None,
                  allowed_scopes: list[str] | None = None,
-                 instructions: str | None = None):
+                 instructions: str | None = None,
+                 bound_run: str | None = None,
+                 bound_intent: str | None = None,
+                 bound_worker: str | None = None):
         self.adapter = adapter
         self.coordinator_token = coordinator_token
         self.allowed_scopes = allowed_scopes
         self.instructions = instructions or INSTRUCTIONS
+        # Optional per-process binding for worker sessions: every tool call
+        # must stay inside the bound run/intent/worker.
+        self.bound_run = bound_run or None
+        self.bound_intent = bound_intent or None
+        self.bound_worker = bound_worker or None
+
+    def _binding_error(self, name: str,
+                        arguments: dict[str, Any]) -> str | None:
+        if not (self.bound_run or self.bound_intent or self.bound_worker):
+            return None
+        run_id = arguments.get("run_id")
+        intent_id = arguments.get("intent_id")
+        worker_id = arguments.get("worker_id")
+        if name in {"add_intent", "submit_result"}:
+            packet = arguments.get("packet")
+            if isinstance(packet, dict):
+                run_id = packet.get("run_id", run_id)
+                intent_id = packet.get("intent_id", intent_id)
+        if self.bound_run and str(run_id or "") != self.bound_run:
+            return f"this server is bound to run {self.bound_run!r}"
+        intent_tools = {
+            "add_intent", "claim", "heartbeat", "record_evidence",
+            "observe_http", "submit_result", "reopen", "record_finding"}
+        worker_tools = {
+            "claim", "heartbeat", "record_evidence", "observe_http",
+            "submit_result"}
+        if self.bound_intent and name in intent_tools \
+                and str(intent_id or "") != self.bound_intent:
+            return f"this server is bound to intent {self.bound_intent!r}"
+        if self.bound_worker and name in worker_tools \
+                and str(worker_id or "") != self.bound_worker:
+            return f"this server is bound to worker {self.bound_worker!r}"
+        return None
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(message, dict):
@@ -197,6 +234,9 @@ class HarnessMCPServer:
                     return self._tool_error(
                         request_id, "scope",
                         "run scope must stay within operator-allowed scopes")
+            binding_error = self._binding_error(name, arguments)
+            if binding_error is not None:
+                return self._tool_error(request_id, "scope", binding_error)
             result = self._dispatch(name, arguments)
         except KeyError as exc:
             return self._tool_error(request_id, "validation",
@@ -213,9 +253,12 @@ class HarnessMCPServer:
             return self._tool_error(request_id, "internal",
                                     f"{type(exc).__name__}: {exc}"[:400])
         payload = {"ok": True, **result}
+        text = json.dumps(payload, sort_keys=True, allow_nan=False)
+        if payload.get("_untrusted"):
+            # Frame target-derived text for the host model with a fresh nonce.
+            text, _nonce = frame_untrusted(text, tool=f"harness_{name}")
         return self._result(request_id, {
-            "content": [{"type": "text",
-                         "text": json.dumps(payload, sort_keys=True, allow_nan=False)}],
+            "content": [{"type": "text", "text": text}],
             "structuredContent": payload,
             "isError": False,
         })
@@ -348,27 +391,63 @@ def _coordinator_token(db_path: str) -> str:
     return token
 
 
-def serve_stdio(db_path: str) -> None:
+def serve_stdio(db_path: str, *, bound_run: str | None = None,
+                 bound_intent: str | None = None,
+                 bound_worker: str | None = None) -> None:
     store = EventStore(db_path)
     scopes = [part.strip() for part in
               os.environ.get("LASR_HARNESS_ALLOWED_SCOPES", "").split(",")
               if part.strip()]
+    bound_run = bound_run or os.environ.get("LASR_HARNESS_BOUND_RUN") or None
+    bound_intent = (bound_intent or os.environ.get("LASR_HARNESS_BOUND_INTENT")
+                     or None)
+    bound_worker = (bound_worker or os.environ.get("LASR_HARNESS_BOUND_WORKER")
+                     or None)
     token_path = str(db_path) + ".coordinator_token"
     instructions = (
         INSTRUCTIONS.replace("<db>.coordinator_token", token_path))
+    bindings = [label for label, value in (
+        ("run", bound_run), ("intent", bound_intent),
+        ("worker", bound_worker)) if value]
+    if bindings:
+        instructions += (
+            " This server is bound to "
+            + ", ".join(f"{label}={value!r}" for label, value in (
+                ("run", bound_run), ("intent", bound_intent),
+                ("worker", bound_worker)) if value)
+            + "; tool calls outside the binding are rejected.")
     try:
         server = HarnessMCPServer(
             HarnessAdapter(store),
             coordinator_token=_coordinator_token(db_path),
             allowed_scopes=scopes or None,
-            instructions=instructions)
+            instructions=instructions,
+            bound_run=bound_run, bound_intent=bound_intent,
+            bound_worker=bound_worker)
         server.serve(sys.stdin, sys.stdout)
     finally:
         store.close()
 
 
+def _main(argv: list[str] | None = None) -> int:
+    import argparse
+    parser = argparse.ArgumentParser(
+        prog="python3 -m lasr.harness_mcp",
+        description="LASR harness MCP server over stdio")
+    parser.add_argument("--db", required=True,
+                        help="SQLite event/evidence database path")
+    parser.add_argument("--bound-run", default=None,
+                        help="reject tool calls outside this run id")
+    parser.add_argument("--bound-intent", default=None,
+                        help="reject tool calls outside this intent id")
+    parser.add_argument("--bound-worker", default=None,
+                        help="reject tool calls outside this worker id")
+    args = parser.parse_args(argv)
+    serve_stdio(args.db, bound_run=args.bound_run,
+                 bound_intent=args.bound_intent,
+                 bound_worker=args.bound_worker)
+    return 0
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "--db":
-        print("usage: python3 -m lasr.harness_mcp --db <db>", file=sys.stderr)
-        raise SystemExit(2)
-    serve_stdio(sys.argv[2])
+    raise SystemExit(_main())
