@@ -56,6 +56,11 @@ from .auth_verifier import add_auth_audit_parser, cmd_auth_audit
 from .campaign import add_campaign_parser, cmd_campaign
 from .concurrency_verifier import add_concurrency_parser, cmd_concurrency
 from .differential_oracle import add_diff_oracle_parser, cmd_diff_oracle
+from .edge_verifier import (
+    add_edge_audit_parsers,
+    cmd_cache_audit,
+    cmd_graphql_audit,
+)
 from .poc_packager import add_poc_packager_parser, cmd_poc_package
 from .protocol_transport import add_ws_observe_parser, cmd_ws_observe
 from .research_scraper import add_research_parser, cmd_research
@@ -2264,6 +2269,7 @@ def build_parser() -> LasrArgumentParser:
     add_auth_audit_parser(sub)
     add_ws_observe_parser(sub)
     add_poc_packager_parser(sub)
+    add_edge_audit_parsers(sub)
     return parser
 
 
@@ -2309,6 +2315,10 @@ def main() -> None:
         cmd_ws_observe(args)
     elif args.command == "poc-package":
         cmd_poc_package(args)
+    elif args.command == "graphql-audit":
+        cmd_graphql_audit(args)
+    elif args.command == "cache-audit":
+        cmd_cache_audit(args)
     elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":

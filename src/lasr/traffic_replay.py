@@ -434,15 +434,42 @@ class PersistentSessionStore:
         *,
         headers: Mapping[str, str] | None = None,
         cookies: Sequence[Mapping[str, Any]] | None = None,
+        refresh_spec: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         clean_name = str(name or "").strip()
         if not clean_name:
             raise TrafficReplayError("session profile name is required")
         data = self._load()
-        data[clean_name] = {
+        entry: dict[str, Any] = {
             "headers": {str(k): str(v) for k, v in (headers or {}).items()},
             "cookies": [dict(c) for c in (cookies or ())],
         }
+        if refresh_spec is not None:
+            if not isinstance(refresh_spec, Mapping) or not refresh_spec.get("url"):
+                raise TrafficReplayError("refresh_spec must be an object with 'url'")
+            entry["refresh_spec"] = dict(refresh_spec)
+        elif isinstance(data.get(clean_name), Mapping) and data[clean_name].get("refresh_spec"):
+            entry["refresh_spec"] = dict(data[clean_name]["refresh_spec"])
+        data[clean_name] = entry
+        self._save(data)
+        return self.describe_profile(clean_name)
+
+    def get_refresh_spec(self, name: str) -> dict[str, Any] | None:
+        prof = self.get_profile(name)
+        if not prof:
+            return None
+        spec = prof.get("refresh_spec")
+        return dict(spec) if isinstance(spec, Mapping) else None
+
+    def update_headers(self, name: str, updates: Mapping[str, str]) -> dict[str, Any]:
+        clean_name = str(name or "").strip()
+        data = self._load()
+        prof = dict(data.get(clean_name) or {})
+        hdrs = dict(prof.get("headers") or {})
+        for k, v in updates.items():
+            hdrs[str(k)] = str(v)
+        prof["headers"] = hdrs
+        data[clean_name] = prof
         self._save(data)
         return self.describe_profile(clean_name)
 
@@ -460,6 +487,7 @@ class PersistentSessionStore:
                 str(c.get("name")) for c in (prof.get("cookies") or ()) if c.get("name")
             }),
             "cookie_count": len(prof.get("cookies") or ()),
+            "has_refresh_spec": bool(prof.get("refresh_spec")),
         }
 
     def list_profiles(self) -> list[dict[str, Any]]:

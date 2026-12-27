@@ -674,6 +674,7 @@ def perform_observation(
     include_lasr_headers: bool = True,
     retries: int | None = None,
     proxy_url: str | None = None,
+    tls_impersonate: str | None = None,
     fingerprint_salt: str = "",
 ) -> dict[str, Any]:
     """Perform one bounded HTTP observation, validating every redirect hop."""
@@ -698,6 +699,23 @@ def perform_observation(
         max_retries = retries
 
     resolved_proxy = _resolve_proxy_url(proxy_url)
+    tls_profile: str | None = None
+    tls_fallback: str | None = None
+    raw_tls = (
+        tls_impersonate
+        if tls_impersonate is not None
+        else os.environ.get("LASR_HARNESS_TLS_IMPERSONATE")
+    )
+    if raw_tls and str(raw_tls).strip():
+        from .tls_fingerprint import is_available as tls_is_available
+        from .tls_fingerprint import normalize_impersonate
+        try:
+            tls_profile = normalize_impersonate(str(raw_tls))
+        except ValueError as exc:
+            raise ObservationError(str(exc)) from exc
+        if tls_profile and not tls_is_available():
+            tls_fallback = "curl_cffi_not_installed"
+            tls_profile = None
     payload_bytes, current_headers, body_meta = _prepare_request_body(
         body=body, json_body=json_body, body_base64=body_base64,
         multipart=multipart, headers=dict(headers))
@@ -751,35 +769,37 @@ def perform_observation(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise ObservationError("observation timed out")
-            request = urllib.request.Request(
-                current_url, data=current_payload,
-                headers=send_headers, method=current_method)
-            opener = _build_opener(
-                guard=guard, guard_scope=guard_scope,
-                proxy_url=resolved_proxy, cookie_jar=cookie_jar)
-            try:
+            if tls_profile is not None:
+                from .tls_fingerprint import (
+                    NetworkBlockedTransportError,
+                    TransportError,
+                    send_curl_cffi,
+                )
                 try:
-                    with opener.open(request, timeout=remaining) as response:
-                        status = int(response.status)
-                        response_headers = dict(response.headers.items())
-                        raw, truncated = _read_bounded(
-                            response, max_bytes, deadline)
-                except urllib.error.HTTPError as exc:
-                    status = int(exc.code)
-                    response_headers = (
-                        dict(exc.headers.items()) if exc.headers else {})
-                    if exc.fp is not None:
-                        raw, truncated = _read_bounded(
-                            exc.fp, max_bytes, deadline)
-                    else:
-                        raw, truncated = b"", False
-                except (urllib.error.URLError, TimeoutError, OSError,
-                        http.client.HTTPException, ssl.SSLError) as exc:
-                    blocked = getattr(exc, "reason", None)
-                    if isinstance(blocked, NetworkBlockedError):
-                        raise ObservationScopeError(
-                            "network guard blocked observation destination: "
-                            f"{blocked.reason}") from exc
+                    cffi_res = send_curl_cffi(
+                        method=current_method,
+                        url=current_url,
+                        headers=send_headers,
+                        body=current_payload,
+                        timeout=remaining,
+                        max_bytes=max_bytes + 1,
+                        follow_redirects=False,
+                        profile=tls_profile,
+                        proxy_url=resolved_proxy,
+                        cookie_jar=cookie_jar,
+                        host_allowed=guard_scope.allows,
+                        network_guard=guard,
+                        scope=guard_scope,
+                    )
+                    status = int(cffi_res["status"])
+                    response_headers = dict(cffi_res.get("headers") or {})
+                    raw = bytes(cffi_res.get("body") or b"")
+                    truncated = bool(cffi_res.get("truncated")) or len(raw) > max_bytes
+                except NetworkBlockedTransportError as exc:
+                    raise ObservationScopeError(
+                        f"network guard blocked observation destination: {exc.reason}"
+                    ) from exc
+                except TransportError as exc:
                     if attempt < max_retries and (deadline - time.monotonic()) > 0.1:
                         retries_used += 1
                         delay = _retry_delay(
@@ -788,10 +808,50 @@ def perform_observation(
                             time.sleep(delay)
                         continue
                     raise ObservationError(
-                        f"observation request failed: "
-                        f"{type(exc).__name__}: {exc}") from exc
-            finally:
-                _close_opener(opener)
+                        f"observation request failed: {exc}"
+                    ) from exc
+            else:
+                request = urllib.request.Request(
+                    current_url, data=current_payload,
+                    headers=send_headers, method=current_method)
+                opener = _build_opener(
+                    guard=guard, guard_scope=guard_scope,
+                    proxy_url=resolved_proxy, cookie_jar=cookie_jar)
+                try:
+                    try:
+                        with opener.open(request, timeout=remaining) as response:
+                            status = int(response.status)
+                            response_headers = dict(response.headers.items())
+                            raw, truncated = _read_bounded(
+                                response, max_bytes, deadline)
+                    except urllib.error.HTTPError as exc:
+                        status = int(exc.code)
+                        response_headers = (
+                            dict(exc.headers.items()) if exc.headers else {})
+                        if exc.fp is not None:
+                            raw, truncated = _read_bounded(
+                                exc.fp, max_bytes, deadline)
+                        else:
+                            raw, truncated = b"", False
+                    except (urllib.error.URLError, TimeoutError, OSError,
+                            http.client.HTTPException, ssl.SSLError) as exc:
+                        blocked = getattr(exc, "reason", None)
+                        if isinstance(blocked, NetworkBlockedError):
+                            raise ObservationScopeError(
+                                "network guard blocked observation destination: "
+                                f"{blocked.reason}") from exc
+                        if attempt < max_retries and (deadline - time.monotonic()) > 0.1:
+                            retries_used += 1
+                            delay = _retry_delay(
+                                attempt, None, deadline - time.monotonic())
+                            if delay > 0:
+                                time.sleep(delay)
+                            continue
+                        raise ObservationError(
+                            f"observation request failed: "
+                            f"{type(exc).__name__}: {exc}") from exc
+                finally:
+                    _close_opener(opener)
 
             if status in RETRYABLE_STATUSES and attempt < max_retries:
                 rem = deadline - time.monotonic()
@@ -893,5 +953,9 @@ def perform_observation(
             result["session_cookie_names"] = cookie_names
         if identity_label:
             result["identity_label"] = str(identity_label)
+        if tls_profile:
+            result["tls_impersonate"] = tls_profile
+        elif tls_fallback:
+            result["tls_impersonate_fallback"] = tls_fallback
         return result
     raise ObservationError("observation redirect limit exceeded")

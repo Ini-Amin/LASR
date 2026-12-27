@@ -29,8 +29,8 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     )),
     ("Hunt & Scan", (
         "hunt", "campaign", "replay-matrix", "race-check", "workflow-check",
-        "auth-audit", "ws-observe", "xss", "xss-scan", "dashboard", "steer",
-        "status", "harness", "launch-groups",
+        "auth-audit", "graphql-audit", "cache-audit", "ws-observe", "xss",
+        "xss-scan", "dashboard", "steer", "status", "harness", "launch-groups",
     )),
     ("Inspect & Deliver", (
         "sessions", "report", "poc-package", "delivery", "triage",
@@ -350,6 +350,47 @@ def collect_doctor_report(env: dict[str, str] | None = None) -> dict[str, Any]:
             f"absent=[{', '.join(missing_bins) or 'none'}]"
         ),
     })
+
+    # Harness MCP build & toolset readiness
+    try:
+        from .harness import runtime_build_info
+        from .harness_mcp import TOOLS as MCP_TOOLS
+        binfo = runtime_build_info()
+        checks.append({
+            "id": "harness_mcp",
+            "status": "ok",
+            "detail": (
+                f"{len(MCP_TOOLS)} tools available "
+                f"(version={binfo.get('lasr_version')}, "
+                f"commit={binfo.get('git_commit')})"
+            ),
+        })
+    except Exception as exc:
+        checks.append({
+            "id": "harness_mcp", "status": "warn", "detail": str(exc),
+        })
+
+    # Host agent skill freshness check (if ~/.agents/skills/lasr-hunter exists)
+    skill_path = Path.home() / ".agents" / "skills" / "lasr-hunter" / "SKILL.md"
+    if skill_path.is_file():
+        try:
+            stext = skill_path.read_text(encoding="utf-8", errors="replace")
+            if "GET/HEAD only" in stext or "GET/HEAD, GET/HEAD" in stext:
+                checks.append({
+                    "id": "hunter_skill",
+                    "status": "warn",
+                    "detail": f"{skill_path} contains stale GET/HEAD-only guidance; sync with skills/lasr-harness-driver/SKILL.md",
+                })
+            else:
+                checks.append({
+                    "id": "hunter_skill",
+                    "status": "ok",
+                    "detail": f"{skill_path} synced with current harness capabilities",
+                })
+        except OSError as exc:
+            checks.append({
+                "id": "hunter_skill", "status": "warn", "detail": str(exc),
+            })
 
     overall = "ok"
     if any(c["status"] == "fail" for c in checks):

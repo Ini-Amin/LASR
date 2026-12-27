@@ -211,6 +211,10 @@ TOOLS = [
            "include_lasr_headers": {"type": "boolean", "default": True},
            "retries": {"type": "integer", "minimum": 0, "maximum": 5},
            "proxy_url": {"type": "string", "description": "Optional operator proxy URL (http/https/socks5)"},
+           "tls_impersonate": {
+               "type": "string",
+               "description": "Optional browser TLS/HTTP2 fingerprint profile via curl_cffi (e.g. chrome, firefox, safari)",
+           },
            "timeout": {"type": "number"},
            "max_bytes": {"type": "integer"}},
           ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
@@ -386,6 +390,13 @@ TOOLS = [
            "storage_state": {},
            "headers": _OBJ,
            "cookies": {"type": "array", "items": _OBJ},
+           "refresh_spec": {
+               "type": "object",
+               "description": (
+                   "Optional auto-refresh spec on HTTP 401: "
+                   "{url, method?, headers?, body?, json_body?, extract_token_path?, header_name?, prefix?}"
+               ),
+           },
            "har": {},
            "burp_xml": _STR,
            "curl": _STR},
@@ -419,6 +430,28 @@ TOOLS = [
            "headers": _OBJ,
            "test_origins": {"type": "array", "items": _STR}},
           []),
+    _tool("audit_graphql",
+          "Audit an in-scope GraphQL endpoint (introspection, field suggestions, "
+          "array batching, aliases, GET queries) and record LASR-observed evidence.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR, "url": _STR,
+           "headers": _OBJ,
+           "session_id": _STR,
+           "timeout": {"type": "number", "default": 10.0},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+    _tool("audit_cache",
+          "Audit shared-cache response headers and benign forwarding-header "
+          "reflection/persistence inside frozen scope with LASR-observed evidence.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR, "url": _STR,
+           "headers": _OBJ,
+           "session_id": _STR,
+           "timeout": {"type": "number", "default": 10.0},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
     _tool("observe_websocket",
           "Perform a scope-checked RFC 6455 ws:// or wss:// handshake and bounded "
           "frame exchange with custom Origin/auth headers and EventStore evidence.",
@@ -470,6 +503,24 @@ COORDINATOR_TOOLS = frozenset({
     "create_run", "add_intent", "reopen", "record_finding", "create_campaign",
 })
 
+_CORE_TOOLSET = frozenset({
+    "create_run", "add_intent", "claim", "release_claim",
+    "heartbeat", "record_evidence", "observe_http", "submit_result",
+    "complete_intent", "reopen", "record_finding", "status",
+    "coverage",
+})
+_WEB_TOOLSET = _CORE_TOOLSET | frozenset({
+    "import_session", "replay_matrix", "diff_evidence", "race_check",
+    "verify_workflow", "auth_audit", "audit_graphql", "audit_cache",
+    "surface_diff", "track_marker", "get_evidence", "export_poc",
+})
+_FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
+TOOLSET_PROFILES: dict[str, frozenset[str]] = {
+    "core": _CORE_TOOLSET,
+    "web": _WEB_TOOLSET,
+    "full": _FULL_TOOLSET,
+}
+
 
 class HarnessMCPServer:
     def __init__(self, adapter: HarnessAdapter, *,
@@ -478,7 +529,13 @@ class HarnessMCPServer:
                  instructions: str | None = None,
                  bound_run: str | None = None,
                  bound_intent: str | None = None,
-                 bound_worker: str | None = None):
+                 bound_worker: str | None = None,
+                 toolset: str = "full"):
+        profile_name = str(toolset or "full").strip().lower()
+        if profile_name not in TOOLSET_PROFILES:
+            raise HarnessError(
+                f"unknown toolset {toolset!r}; expected one of "
+                + ", ".join(sorted(TOOLSET_PROFILES)))
         self.adapter = adapter
         self.coordinator_token = coordinator_token
         self.allowed_scopes = allowed_scopes
@@ -488,6 +545,11 @@ class HarnessMCPServer:
         self.bound_run = bound_run or None
         self.bound_intent = bound_intent or None
         self.bound_worker = bound_worker or None
+        self.toolset = profile_name
+        self._active_tool_names = TOOLSET_PROFILES[profile_name]
+        self._active_tools = [
+            tool for tool in TOOLS if tool["name"] in self._active_tool_names
+        ]
 
     def _binding_error(self, name: str,
                         arguments: dict[str, Any]) -> str | None:
@@ -521,13 +583,15 @@ class HarnessMCPServer:
         intent_tools = {
             "add_intent", "claim", "release_claim", "heartbeat",
             "record_evidence", "observe_http", "race_check",
-            "verify_workflow", "replay_matrix", "observe_websocket",
+            "verify_workflow", "replay_matrix", "audit_graphql",
+            "audit_cache", "observe_websocket",
             "observe_browser", "submit_result",
             "complete_intent", "reopen", "record_finding"}
         worker_tools = {
             "claim", "release_claim", "heartbeat", "record_evidence",
             "observe_http", "race_check", "verify_workflow",
-            "replay_matrix", "observe_websocket", "observe_browser",
+            "replay_matrix", "audit_graphql", "audit_cache",
+            "observe_websocket", "observe_browser",
             "submit_result", "complete_intent"}
         if self.bound_intent and name in intent_tools \
                 and str(intent_id or "") != self.bound_intent:
@@ -560,7 +624,7 @@ class HarnessMCPServer:
         if method == "ping":
             return self._result(request_id, {})
         if method == "tools/list":
-            return self._result(request_id, {"tools": TOOLS})
+            return self._result(request_id, {"tools": self._active_tools})
         if method == "resources/list":
             return self._result(request_id, {"resources": []})
         if method == "resources/templates/list":
@@ -593,6 +657,13 @@ class HarnessMCPServer:
         if not isinstance(name, str) or not isinstance(arguments, dict):
             return self._error(request_id, -32602,
                                "tools/call needs name and arguments object")
+        if name not in _FULL_TOOLSET:
+            return self._tool_error(
+                request_id, "validation", f"unknown tool: {name}")
+        if name not in self._active_tool_names:
+            return self._tool_error(
+                request_id, "validation",
+                f"tool {name!r} is not enabled in toolset {self.toolset!r}")
         try:
             if name in COORDINATOR_TOOLS and self.coordinator_token is not None:
                 presented = str(arguments.get("coordinator_token") or "")
@@ -727,6 +798,7 @@ class HarnessMCPServer:
                     args.get("include_lasr_headers", True)),
                 retries=args.get("retries"),
                 proxy_url=args.get("proxy_url"),
+                tls_impersonate=args.get("tls_impersonate"),
                 timeout=args.get("timeout") or 10.0,
                 max_bytes=args.get("max_bytes") or 65536)
         if name == "submit_result":
@@ -901,6 +973,7 @@ class HarnessMCPServer:
                 storage_state=args.get("storage_state"),
                 headers=args.get("headers"),
                 cookies=args.get("cookies"),
+                refresh_spec=args.get("refresh_spec"),
                 har=args.get("har"),
                 burp_xml=args.get("burp_xml"),
                 curl=args.get("curl"),
@@ -932,6 +1005,34 @@ class HarnessMCPServer:
                 cors_url=args.get("cors_url"),
                 headers=args.get("headers"),
                 test_origins=args.get("test_origins"),
+            )
+        if name == "audit_graphql":
+            return adapter.audit_graphql(
+                run_id=args["run_id"], intent_id=args["intent_id"],
+                worker_id=args["worker_id"], claim_token=args["claim_token"],
+                url=args["url"],
+                headers=args.get("headers"),
+                session_id=args.get("session_id"),
+                timeout=(
+                    float(args["timeout"])
+                    if args.get("timeout") is not None else 10.0
+                ),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "audit_cache":
+            return adapter.audit_cache(
+                run_id=args["run_id"], intent_id=args["intent_id"],
+                worker_id=args["worker_id"], claim_token=args["claim_token"],
+                url=args["url"],
+                headers=args.get("headers"),
+                session_id=args.get("session_id"),
+                timeout=(
+                    float(args["timeout"])
+                    if args.get("timeout") is not None else 10.0
+                ),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
             )
         if name == "observe_websocket":
             return adapter.observe_websocket(
@@ -1026,7 +1127,15 @@ def _coordinator_token(db_path: str) -> str:
 
 def serve_stdio(db_path: str, *, bound_run: str | None = None,
                  bound_intent: str | None = None,
-                 bound_worker: str | None = None) -> None:
+                 bound_worker: str | None = None,
+                 toolset: str | None = None) -> None:
+    effective_toolset = (
+        toolset or os.environ.get("LASR_HARNESS_TOOLSET") or "full"
+    ).strip().lower()
+    if effective_toolset not in TOOLSET_PROFILES:
+        raise HarnessError(
+            f"unknown toolset {effective_toolset!r}; expected one of "
+            + ", ".join(sorted(TOOLSET_PROFILES)))
     store = EventStore(db_path)
     scopes = [part.strip() for part in
               os.environ.get("LASR_HARNESS_ALLOWED_SCOPES", "").split(",")
@@ -1056,7 +1165,8 @@ def serve_stdio(db_path: str, *, bound_run: str | None = None,
             allowed_scopes=scopes or None,
             instructions=instructions,
             bound_run=bound_run, bound_intent=bound_intent,
-            bound_worker=bound_worker)
+            bound_worker=bound_worker,
+            toolset=effective_toolset)
         server.serve(sys.stdin, sys.stdout)
     finally:
         store.close()
@@ -1075,10 +1185,14 @@ def _main(argv: list[str] | None = None) -> int:
                         help="reject tool calls outside this intent id")
     parser.add_argument("--bound-worker", default=None,
                         help="reject tool calls outside this worker id")
+    parser.add_argument("--toolset", default=None,
+                        choices=sorted(TOOLSET_PROFILES),
+                        help="active MCP toolset profile (default: LASR_HARNESS_TOOLSET or full)")
     args = parser.parse_args(argv)
     serve_stdio(args.db, bound_run=args.bound_run,
                  bound_intent=args.bound_intent,
-                 bound_worker=args.bound_worker)
+                 bound_worker=args.bound_worker,
+                 toolset=args.toolset)
     return 0
 
 

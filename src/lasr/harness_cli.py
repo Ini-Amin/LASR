@@ -223,6 +223,8 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     observe.add_argument("--retries", type=int, default=None)
     observe.add_argument("--proxy", default=None,
                          help="operator proxy URL (http/https/socks5)")
+    observe.add_argument("--tls-impersonate", default=None,
+                         help="optional curl_cffi browser TLS profile (e.g. chrome)")
     observe.add_argument("--timeout", type=float, default=10.0)
     observe.add_argument("--max-bytes", type=int, default=65536)
     observe.add_argument("--idempotency-key", default=None)
@@ -276,6 +278,9 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
                      help="reject tool calls outside this intent id")
     mcp.add_argument("--bound-worker", default=None,
                      help="reject tool calls outside this worker id")
+    mcp.add_argument("--toolset", default=None,
+                     choices=["core", "web", "full"],
+                     help="active MCP toolset profile (default: LASR_HARNESS_TOOLSET or full)")
 
 
 def _dispatch(adapter: HarnessAdapter,
@@ -366,6 +371,7 @@ def _dispatch(adapter: HarnessAdapter,
             follow_redirects=not args.no_follow_redirects,
             include_lasr_headers=not args.no_lasr_headers,
             retries=args.retries, proxy_url=args.proxy,
+            tls_impersonate=args.tls_impersonate,
             timeout=args.timeout, max_bytes=args.max_bytes)
     if command == "status":
         return adapter.status(args.run_id)
@@ -406,7 +412,8 @@ def cmd_harness(args: argparse.Namespace) -> None:
         from .harness_mcp import serve_stdio
         serve_stdio(args.db, bound_run=args.bound_run,
                      bound_intent=args.bound_intent,
-                     bound_worker=args.bound_worker)
+                     bound_worker=args.bound_worker,
+                     toolset=args.toolset)
         return
     store = EventStore(args.db)
     try:

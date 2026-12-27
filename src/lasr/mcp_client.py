@@ -28,10 +28,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import __version__
 from .secret_hygiene import redact_value, sanitized_shell_env
 
 PROTOCOL_VERSION = "2025-06-18"
-CLIENT_INFO = {"name": "lasr", "version": "0.5.1"}
+CLIENT_INFO = {"name": "lasr", "version": __version__}
 MAX_MESSAGE_BYTES = 8 * 1024 * 1024
 DEFAULT_MAX_TOOLS = 64
 DEFAULT_MAX_RESPONSE_BYTES = 65_536

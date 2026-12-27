@@ -14,7 +14,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 
 | Version | Runtime | Delivery |
 |---|---|---|
-| 0.5.1 prototype | Python 3.11+ · SQLite | P0–P8 shipped; P8 initial GHSA integration with later families partial |
+| 0.6.0 prototype | Python 3.11+ · SQLite | P0–P8 shipped + v0.6.0 harness & verification engines; P8 initial GHSA integration with later families partial |
 
 | Phase | Status | Focus |
 |---|---|---|
@@ -39,7 +39,8 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, optional bubblewrap OS sandbox, loopback traffic-recording proxy |
 | Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, bundled offline skill/knowledge packs (`search_packs`, `read_pack`, `lasr packs`), pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
-| Reporting | Explicit finalization redaction, private POSIX JSON export, output-digest inspection |
+| Reporting | Explicit finalization redaction, private POSIX JSON/SARIF export, triager-ready PoC packaging (`lasr poc-package`), output-digest inspection |
+| Verification & harness | 35-tool stdio MCP harness (`lasr harness mcp --toolset core\|web\|full`), mutating HTTP/multipart/TLS observation with persistent sessions & auto-refresh, cross-actor replay matrix (`lasr replay-matrix`), differential oracle (`lasr diff-oracle`), HTTP/1.1 & HTTP/2 single-packet concurrency (`lasr race-check`), workflow state-machine verifier (`lasr workflow-check`), auth/GraphQL/cache auditors (`lasr auth-audit`, `lasr graphql-audit`, `lasr cache-audit`), WebSocket (`lasr ws-observe`), OOB & browser bridges, surface diff & marker tracking (`lasr surface-diff`), multi-host campaigns (`lasr campaign`), triage gate (`lasr triage`), access-mode graph (`lasr access-graph`), and local-first research (`lasr research`) |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), workspace live controls sharing the same queues, and standalone offline finalized-report reader |
 
@@ -1312,6 +1313,56 @@ over 20 turns; one codemode script doing the same 20 requests returned
 a 381 char summary, a 99.2 percent context reduction with identical
 tool-call spend. Script quality decides real-world savings; a script
 that errors repeatedly can waste the turns it saves.
+
+### v0.6.0 harness MCP & deterministic verification engines
+
+External MCP hosts (OpenCode, Claude Code, Antigravity, Muse) can drive
+LASR directly via `lasr harness mcp --db lasr.db [--toolset core|web|full]`
+(35 MCP tools over stdlib stdio JSON-RPC, with `--toolset core|web|full`
+or `LASR_HARNESS_TOOLSET` for schema scoping; see
+[docs/harness.md](docs/harness.md)). `observe_http` supports all 7 HTTP
+methods (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`),
+JSON/raw/base64/`multipart` request bodies, persistent mode-0600 actor
+sessions with optional auto-refresh (`refresh_spec`), cryptographic
+`auth_fingerprints`, and opt-in `tls_impersonate` via `curl_cffi`, while
+`record_finding` computes `proof_level` deterministically from EventStore
+provenance.
+
+Standalone CLI commands for the v0.6.0 verification and workflow engines:
+
+- `lasr harness ...` — external-agent harness CLI & 35-tool MCP server
+  (`create-run`, `add-intent`, `claim`, `release-claim`, `heartbeat`,
+  `observe-http`, `record-evidence`, `complete-intent`, `submit-result`,
+  `reopen [--force]`, `record-finding`, `status`, `coverage`,
+  `list-runs`, `get-evidence`, `export-report`, `export-bundle`, `mcp`)
+- `lasr campaign` — ROI-ranked multi-host campaign orchestration, Burp/H1
+  scope import, launch groups, and worker templates
+- `lasr replay-matrix` — HAR, Burp XML, cURL, and Playwright
+  `storageState` ingestion with cross-actor authorization replay and
+  soft-200/SPA filtering
+- `lasr diff-oracle` — dynamic-noise normalization and cross-actor
+  semantic response comparison
+- `lasr race-check` — synchronized HTTP/1.1 last-byte barrier and HTTP/2
+  single-packet multiplexed concurrency verification
+- `lasr workflow-check` — multi-step state-machine workflow checks
+  (`normal`, `skip_step`, `replay_step`, `reorder_steps`,
+  `cross_actor_step`) with invariant assertions
+- `lasr auth-audit` — JWT, OAuth2/OIDC authorize URL, cookie flags, CSRF
+  entropy/uniqueness, and live in-scope CORS credential-reflection checks
+- `lasr graphql-audit` / `lasr cache-audit` — benign in-scope GraphQL
+  configuration checks (introspection, field suggestions, batching,
+  aliases, GET queries) and shared-cache / unkeyed forwarding-header
+  auditing
+- `lasr ws-observe` — scope-checked RFC 6455 `ws://`/`wss://` WebSocket
+  handshake and bounded frame observation
+- `lasr surface-diff` — surface snapshot differential prioritization and
+  second-order `lasrmk_<hex>` marker tracking
+- `lasr triage` / `lasr poc-package` — deterministic finding quality
+  gate, CVSS v3.1 scorer, chain correlation, and triager-ready sanitized
+  dual-actor `curl` + Python replay PoC packages
+- `lasr access-graph` / `lasr research` — access-mode & ownership graph
+  projection and local-first research over bundled 287-item packs with
+  optional SSRF-safe advisory lookup
 
 ## 05 / Run locally
 

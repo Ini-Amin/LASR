@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from lasr.harness import HarnessAdapter
-from lasr.harness_mcp import HarnessMCPServer
+from lasr.harness import HarnessAdapter, HarnessError
+from lasr.harness_mcp import TOOLSET_PROFILES, HarnessMCPServer
 from lasr.store import EventStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -126,6 +126,7 @@ def test_mcp_handshake_works_for_host_clients(tmp_path, client_name, version):
             "research_knowledge", "race_check", "verify_workflow",
             "diff_evidence", "surface_diff", "track_marker",
             "import_session", "replay_matrix", "auth_audit",
+            "audit_graphql", "audit_cache",
             "observe_websocket", "oob_issue", "oob_poll",
             "observe_browser", "export_poc"}
         assert server.handle({"jsonrpc": "2.0", "id": 3,
@@ -305,7 +306,8 @@ def test_stdio_server_runs_without_lasr_llm_env(tmp_path):
     )) + "\n"
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("LASR_LLM")
-           and key not in {"LASR_EVIDENCE_KEY", "LASR_HARNESS_ALLOWED_SCOPES"}}
+           and key not in {"LASR_EVIDENCE_KEY", "LASR_HARNESS_ALLOWED_SCOPES",
+                            "LASR_HARNESS_TOOLSET"}}
     env["PYTHONPATH"] = str(ROOT / "src")
     env["HOME"] = str(tmp_path / "home")
     proc = subprocess.run(
@@ -315,7 +317,7 @@ def test_stdio_server_runs_without_lasr_llm_env(tmp_path):
     replies = [json.loads(line) for line in proc.stdout.splitlines() if line]
     by_id = {reply["id"]: reply for reply in replies}
     assert by_id[1]["result"]["protocolVersion"] == "2025-06-18"
-    assert len(by_id[2]["result"]["tools"]) == 33
+    assert len(by_id[2]["result"]["tools"]) == 35
     # no token supplied -> coordinator_auth, and the token file was created
     assert by_id[3]["result"]["structuredContent"]["error"] == "coordinator_auth"
     token_path = Path(str(db) + ".coordinator_token")
@@ -323,3 +325,300 @@ def test_stdio_server_runs_without_lasr_llm_env(tmp_path):
     assert token_path.stat().st_mode & 0o077 == 0
     token = token_path.read_text(encoding="utf-8").strip()
     assert len(token) >= 32
+
+
+def test_mcp_toolset_profiles_filter_and_reject(tmp_path):
+    assert len(TOOLSET_PROFILES["core"]) == 13
+    assert len(TOOLSET_PROFILES["web"]) == 25
+    assert len(TOOLSET_PROFILES["full"]) == 35
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        adapter = HarnessAdapter(store)
+        adapter.create_run(run_id="run-1", target="example.invalid",
+                           scope=["example.invalid"])
+        with pytest.raises(HarnessError):
+            HarnessMCPServer(adapter, toolset="nonexistent")
+
+        core_server = HarnessMCPServer(adapter, toolset="core")
+        core_tools = core_server.handle({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+        })["result"]["tools"]
+        assert {t["name"] for t in core_tools} == TOOLSET_PROFILES["core"]
+        blocked = core_server.handle({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "audit_graphql", "arguments": {}},
+        })
+        assert blocked["result"]["isError"] is True
+        assert blocked["result"]["structuredContent"]["error"] == "validation"
+
+        web_server = HarnessMCPServer(adapter, toolset="web")
+        web_tools = web_server.handle({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/list",
+        })["result"]["tools"]
+        assert {t["name"] for t in web_tools} == TOOLSET_PROFILES["web"]
+        assert "audit_graphql" in {t["name"] for t in web_tools}
+        assert "audit_cache" in {t["name"] for t in web_tools}
+        blocked_web = web_server.handle({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "observe_browser", "arguments": {}},
+        })
+        assert blocked_web["result"]["isError"] is True
+        assert blocked_web["result"]["structuredContent"]["error"] == "validation"
+    finally:
+        store.close()
+
+
+def test_stdio_server_respects_toolset_flag_and_env(tmp_path):
+    db = tmp_path / "lasr.db"
+    requests = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}) + "\n"
+    base_env = {key: value for key, value in os.environ.items()
+                if not key.startswith("LASR_LLM")
+                and key not in {"LASR_EVIDENCE_KEY", "LASR_HARNESS_TOOLSET"}}
+    base_env["PYTHONPATH"] = str(ROOT / "src")
+    base_env["HOME"] = str(tmp_path / "home")
+
+    proc_flag = subprocess.run(
+        [sys.executable, "-m", "lasr.harness_mcp", "--db", str(db),
+         "--toolset", "core"],
+        input=requests, capture_output=True, text=True, timeout=60, env=base_env)
+    assert proc_flag.returncode == 0, proc_flag.stderr
+    tools_flag = json.loads(proc_flag.stdout.strip())["result"]["tools"]
+    assert len(tools_flag) == 13
+
+    env_web = {**base_env, "LASR_HARNESS_TOOLSET": "web"}
+    proc_env = subprocess.run(
+        [sys.executable, "-m", "lasr.cli", "harness", "mcp", "--db", str(db)],
+        input=requests, capture_output=True, text=True, timeout=60, env=env_web)
+    assert proc_env.returncode == 0, proc_env.stderr
+    tools_env = json.loads(proc_env.stdout.strip())["result"]["tools"]
+    assert len(tools_env) == 25
+
+
+def test_observe_http_tls_impersonate_and_401_session_refresh(tmp_path, monkeypatch):
+    from lasr.store import IdempotencyConflict
+
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        adapter = HarnessAdapter(store)
+        adapter.create_run(run_id="run-1", target="api.example.invalid",
+                           scope=["https://api.example.invalid"])
+        adapter.add_intent({
+            "schema_version": "0.1.0", "run_id": "run-1",
+            "intent_id": "intent-1", "idempotency_key": "task-key-refresh-1",
+            "target": "api.example.invalid",
+            "scope": ["https://api.example.invalid/v1"],
+            "objective": "verify refresh and tls_impersonate",
+            "constraints": [],
+            "budget": {"tool_calls": 10, "minutes": 10, "tokens": 1000},
+            "evidence_required": ["response"],
+            "lease_seconds": 120,
+        })
+        claimed = adapter.claim(
+            run_id="run-1", intent_id="intent-1", worker_id="worker-1",
+            idempotency_key="claim-key-refresh-1",
+        )
+        token = claimed["claim_token"]
+
+        refresh_secret = "rtok_super_secret_987654321"
+        fresh_token = "atok_fresh_secret_123456789"
+        imported = adapter.import_session(
+            run_id="run-1",
+            session_id="alice",
+            headers={"Authorization": "Bearer expired-token"},
+            refresh_spec={
+                "url": "https://api.example.invalid/auth/refresh",
+                "method": "POST",
+                "json_body": {"refresh_token": refresh_secret},
+                "extract_token_path": "data.token",
+                "header_name": "Authorization",
+                "prefix": "Bearer ",
+            },
+        )
+        assert imported["session_profile"]["has_refresh_spec"] is True
+        assert refresh_secret not in json.dumps(imported)
+
+        calls: list[dict[str, object]] = []
+
+        def fake_perform_observation(**kwargs):
+            calls.append(dict(kwargs))
+            url = kwargs["url"]
+            hdrs = kwargs.get("headers") or {}
+            tls_val = kwargs.get("tls_impersonate")
+            if url.endswith("/auth/refresh"):
+                assert kwargs["method"] == "POST"
+                assert kwargs["retries"] == 0
+                body = json.dumps({"data": {"token": fresh_token}})
+                return {
+                    "method": "POST", "final_method": "POST",
+                    "request_url": url, "final_url": url,
+                    "request_headers": {}, "status": 200,
+                    "response_headers": {"Content-Type": "application/json"},
+                    "content_type": "application/json",
+                    "body": body, "body_base64": None,
+                    "body_sha256": "0" * 64, "body_byte_length": len(body),
+                    "truncated": False, "redirect_chain": [],
+                    "retries_used": 0, "proxy_used": False,
+                    "auth_fingerprints": {}, "elapsed_ms": 1,
+                }
+            auth = hdrs.get("Authorization", "")
+            status = 200 if auth == f"Bearer {fresh_token}" else 401
+            body = '{"ok":true}' if status == 200 else '{"error":"expired"}'
+            res = {
+                "method": kwargs["method"], "final_method": kwargs["method"],
+                "request_url": url, "final_url": url,
+                "request_headers": {"Authorization": "[REDACTED]"},
+                "status": status,
+                "response_headers": {"Content-Type": "application/json"},
+                "content_type": "application/json",
+                "body": body, "body_base64": None,
+                "body_sha256": "1" * 64, "body_byte_length": len(body),
+                "truncated": False, "redirect_chain": [],
+                "retries_used": 0, "proxy_used": False,
+                "auth_fingerprints": {"authorization": "fp:abcd1234abcd1234"},
+                "elapsed_ms": 1,
+            }
+            if tls_val:
+                res["tls_impersonate"] = tls_val
+            return res
+
+        monkeypatch.setattr("lasr.harness.perform_observation", fake_perform_observation)
+
+        obs = adapter.observe_http(
+            run_id="run-1", intent_id="intent-1", worker_id="worker-1",
+            claim_token=token, url="https://api.example.invalid/v1/me",
+            session_id="alice", tls_impersonate="chrome",
+            idempotency_key="obs-refresh-key-1",
+        )
+        assert len(calls) == 3
+        assert calls[0]["tls_impersonate"] == "chrome"
+        assert calls[1]["url"] == "https://api.example.invalid/auth/refresh"
+        assert calls[2]["headers"]["Authorization"] == f"Bearer {fresh_token}"
+        assert obs["http_status"] == 200
+        assert obs["session_refreshed"] is True
+        assert obs["observation"]["session_refreshed"] is True
+        assert obs["tls_impersonate"] == "chrome"
+
+        pstore = adapter._session_profile_store("run-1")
+        assert pstore.get_profile("alice")["headers"]["Authorization"] == f"Bearer {fresh_token}"
+
+        # Distinct tls_impersonate under same idempotency_key must conflict.
+        with pytest.raises(IdempotencyConflict):
+            adapter.observe_http(
+                run_id="run-1", intent_id="intent-1", worker_id="worker-1",
+                claim_token=token, url="https://api.example.invalid/v1/me",
+                session_id="alice", tls_impersonate="firefox",
+                idempotency_key="obs-refresh-key-1",
+            )
+
+        # Neither refresh_secret nor fresh_token may leak into EventStore events or evidence.
+        events_dump = json.dumps([e.payload for e in store.list_events(limit=1000)])
+        assert refresh_secret not in events_dump
+        assert fresh_token not in events_dump
+        blob = store.get_evidence(obs["sha256"]).decode("utf-8")
+        assert refresh_secret not in blob
+        assert fresh_token not in blob
+    finally:
+        store.close()
+
+
+def test_audit_graphql_and_audit_cache_mcp_and_proof_level(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        adapter = HarnessAdapter(store)
+        adapter.create_run(run_id="run-1", target="api.example.invalid",
+                           scope=["https://api.example.invalid"])
+        adapter.add_intent({
+            "schema_version": "0.1.0", "run_id": "run-1",
+            "intent_id": "intent-1", "idempotency_key": "task-key-edge-1",
+            "target": "api.example.invalid",
+            "scope": ["https://api.example.invalid"],
+            "objective": "audit graphql and cache headers",
+            "constraints": [],
+            "budget": {"tool_calls": 10, "minutes": 10, "tokens": 1000},
+            "evidence_required": ["response", "negative_control"],
+            "lease_seconds": 120,
+        })
+        claimed = adapter.claim(
+            run_id="run-1", intent_id="intent-1", worker_id="worker-1",
+            idempotency_key="claim-key-edge-1",
+        )
+        token = claimed["claim_token"]
+
+        def fake_edge_obs(**kwargs):
+            url = kwargs["url"]
+            jbody = kwargs.get("json_body")
+            if isinstance(jbody, list):
+                body = json.dumps([{"data": {"__typename": "Query"}},
+                                   {"data": {"__typename": "Query"}}])
+            elif isinstance(jbody, dict) and "__schema" in str(jbody.get("query", "")):
+                body = json.dumps({"data": {"__schema": {"queryType": {"name": "Query"}}}})
+            else:
+                body = '{"data":{"__typename":"Query"}}'
+            return {
+                "method": kwargs["method"], "final_method": kwargs["method"],
+                "request_url": url, "final_url": url,
+                "request_headers": {}, "status": 200,
+                "response_headers": {"Cache-Control": "public, max-age=60"},
+                "content_type": "application/json",
+                "body": body, "body_base64": None,
+                "body_sha256": "2" * 64, "body_byte_length": len(body),
+                "truncated": False, "redirect_chain": [],
+                "retries_used": 0, "proxy_used": False,
+                "auth_fingerprints": {}, "elapsed_ms": 1,
+            }
+
+        monkeypatch.setattr("lasr.edge_verifier.perform_observation", fake_edge_obs)
+
+        server = HarnessMCPServer(
+            adapter, bound_run="run-1", bound_intent="intent-1",
+            bound_worker="worker-1", toolset="web",
+        )
+        # Bound worker rejection works on audit_graphql & audit_cache
+        denied = server.handle({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "audit_graphql", "arguments": {
+                "run_id": "run-1", "intent_id": "intent-1",
+                "worker_id": "worker-2", "claim_token": token,
+                "url": "https://api.example.invalid/graphql",
+            }},
+        })
+        assert denied["result"]["structuredContent"]["error"] == "scope"
+
+        gql_res = server.handle({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "audit_graphql", "arguments": {
+                "run_id": "run-1", "intent_id": "intent-1",
+                "worker_id": "worker-1", "claim_token": token,
+                "url": "https://api.example.invalid/graphql",
+            }},
+        })["result"]["structuredContent"]
+        assert gql_res["ok"] is True
+        assert gql_res["tool"] == "harness_graphql_audit"
+        assert gql_res["checks"]["introspection"]["enabled"] is True
+        assert gql_res["checks"]["array_batching"]["enabled"] is True
+
+        cache_res = server.handle({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "audit_cache", "arguments": {
+                "run_id": "run-1", "intent_id": "intent-1",
+                "worker_id": "worker-1", "claim_token": token,
+                "url": "https://api.example.invalid/static",
+                "kind": "negative_control",
+            }},
+        })["result"]["structuredContent"]
+        assert cache_res["ok"] is True
+        assert cache_res["tool"] == "harness_cache_audit"
+        assert cache_res["shared_cache_detected"] is True
+
+        # Both tools count as LASR-observed evidence in _compute_proof_level.
+        projection = adapter._require_run("run-1")
+        intent = adapter._require_intent(projection, "intent-1")
+        level, basis = adapter._compute_proof_level(
+            intent,
+            evidence_sha=gql_res["sha256"],
+            negative_sha=cache_res["sha256"],
+        )
+        assert level == 3
+        assert basis == "lasr_dual_observation"
+    finally:
+        store.close()

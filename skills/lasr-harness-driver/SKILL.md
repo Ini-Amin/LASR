@@ -1,29 +1,39 @@
 ---
 name: lasr-harness-driver
-description: Drive LASR from Muse or another external agent host with coordinator and subagent workers, frozen scope, claim leases, evidence, HTTP observation, coverage, budget, MCP, and the coordinator finding gate. Use when running a LASR harness hunt, delegating intents to subagents, recording evidence, or verifying a finding candidate.
+description: Drive LASR v0.6.0 from an external agent host with coordinator and subagent workers, frozen scope, claim leases, mutating HTTP/multipart/TLS observation, persistent sessions with auto-refresh, 35 MCP verification/replay/protocol tools (--toolset core|web|full), coverage, budgets, and the deterministic coordinator finding gate. Use when running a LASR harness hunt, orchestrating campaigns, delegating intents to subagents, recording evidence, or verifying and packaging findings.
 ---
 
-# LASR Harness Driver
+# LASR Harness Driver (v0.6.0)
 
-LASR is the durable state and gate. The host agent is the brain and loop.
-Do not rebuild planner, scope, evidence, coverage, budget, or verifier
-state in chat. Every state change goes through the LASR harness CLI or
-the MCP server over the same service.
+LASR is the durable state, observation, verification, and finding gate.
+The host agent is the brain and loop. Do not rebuild planner, scope,
+evidence, session, coverage, budget, or verifier state in chat. Every
+state change goes through the LASR harness CLI or the 35-tool MCP server
+over the same `HarnessAdapter` service.
 
 ## Roles
 
-- Coordinator: creates the run, freezes scope, writes intents, spawns
-  workers, reads status/coverage, reopens blocked intents, and runs the
-  finding gate. The coordinator does not claim worker intents.
-- Worker subagent: claims exactly one intent, works only inside that
-  intent scope, heartbeats, records evidence, and submits one result.
-- LASR: owns run/intent events, claim leases and fencing tokens,
-  idempotency, evidence provenance, coverage projection, budget
-  accounting, scope checks, HTTP observation, and finding verification.
+- Coordinator: creates runs (`create_run`) or multi-host swarm campaigns
+  (`create_campaign`), freezes scope, writes intents, spawns workers,
+  reads `status` / `coverage` / `campaign_status`, reopens held/blocked
+  or stuck running intents (`reopen` / `force=True`), runs the
+  deterministic `record_finding` gate, and exports reports/PoCs. The
+  coordinator does not claim worker intents.
+- Worker subagent: claims exactly one intent (`claim`), works strictly
+  inside that intent scope, heartbeats, gathers external observations
+  (`observe_http` and Phase 4/5 verification engines), preserves leads,
+  and finishes via `complete_intent` or `submit_result` (or hands back a
+  lease cleanly via `release_claim`).
+- LASR: owns event-sourced run/intent/campaign state, claim leases and
+  fencing tokens, idempotency, evidence provenance, persistent actor
+  sessions (mode 0600 outside EventStore), measured + self-reported
+  coverage and usage, scope checks, NetworkGuard DNS pinning, HTTP/H2/
+  WebSocket/browser observation, deterministic proof levels, and finding
+  verification.
 
 ## Surfaces
 
-CLI, one JSON object per command:
+### CLI (one JSON object per command)
 
 ```bash
 lasr harness create-run --db lasr.db --run-id run-1 \
@@ -35,142 +45,237 @@ lasr harness heartbeat --db lasr.db --run-id run-1 --intent-id intent-1 \
   --worker-id worker-1 --claim-token <token> \
   --idempotency-key heartbeat-intent-1-1 \
   --usage-json '{"tool_calls":2,"minutes":1,"tokens":100}' \
-  --coverage-json '[{"host":"api.example.invalid","method":"GET","path":"/objects/1","test_class":"access_control","status":"tested"}]'
+  --coverage-json '[{"host":"api.example.invalid","method":"POST","path":"/objects/1","test_class":"access_control","status":"tested"}]'
 lasr harness observe-http --db lasr.db --run-id run-1 \
   --intent-id intent-1 --worker-id worker-1 --claim-token <token> \
-  --url https://api.example.invalid/objects/1 --kind response \
-  --idempotency-key observe-intent-1-response
+  --method POST --url https://api.example.invalid/objects/1 \
+  --json-body '{"role":"admin"}' --session-id actor_b \
+  --identity-label actor_b --kind response
 lasr harness record-evidence --db lasr.db --run-id run-1 \
   --intent-id intent-1 --worker-id worker-1 --claim-token <token> \
-  --file response.txt --kind response --media-type text/plain \
-  --idempotency-key evidence-intent-1-response
+  --file notes.txt --kind log --media-type text/plain \
+  --idempotency-key evidence-intent-1-notes
+lasr harness complete-intent --db lasr.db --result result-packet.json \
+  --worker-id worker-1 --claim-token <token> \
+  --evidence-items-json '[{"kind":"reproduction","content_text":"repro notes"}]'
 lasr harness submit-result --db lasr.db --result result-packet.json \
   --worker-id worker-1 --claim-token <token>
+lasr harness release-claim --db lasr.db --run-id run-1 --intent-id intent-1 \
+  --worker-id worker-1 --claim-token <token> --reason "handoff"
 lasr harness reopen --db lasr.db --run-id run-1 --intent-id intent-2 \
   --reason "coordinator supplied the missing test account" \
-  --idempotency-key reopen-intent-2-1
+  --idempotency-key reopen-intent-2-1 [--force]
 lasr harness record-finding --db lasr.db --run-id run-1 \
   --intent-id intent-1 --finding finding.json \
   --idempotency-key finding-intent-1
 lasr harness status --db lasr.db --run-id run-1
 lasr harness coverage --db lasr.db --run-id run-1
+lasr harness list-runs --db lasr.db
+lasr harness get-evidence --db lasr.db --run-id run-1 --evidence-ref sha256:<hex>
+lasr harness export-report --db lasr.db --run-id run-1 --format markdown --out report.md
+lasr harness export-bundle --db lasr.db --run-id run-1 --out bundle.json
 ```
 
-MCP stdio JSON-RPC, same service and gates:
+### MCP stdio JSON-RPC (35 tools, `--toolset core|web|full`)
 
 ```bash
-lasr harness mcp --db lasr.db
+lasr harness mcp --db lasr.db [--toolset core|web|full] \
+  [--bound-run <run-id>] [--bound-intent <intent-id>] [--bound-worker <worker-id>]
 ```
 
-Tools: `create_run`, `add_intent`, `claim`, `heartbeat`,
-`record_evidence`, `observe_http`, `submit_result`, `reopen`,
-`record_finding`, `status`, `coverage`. Prefer MCP when the host has an
-MCP client; otherwise use CLI JSON. Never mix a second state store.
+Toolset profiles (also configurable via `LASR_HARNESS_TOOLSET`):
+- `core`: minimal run/intent/lease/evidence/observation/status/report
+  surface for low-token hosts.
+- `web`: `core` plus web/API verification, session/replay, auth,
+  GraphQL, cache, concurrency, workflow, OOB, WebSocket, browser, and
+  PoC packaging tools.
+- `full` (default): all **35 MCP tools**, adding multi-host campaign
+  orchestration and local-first knowledge research.
+
+Prefer MCP when the host has an MCP client; otherwise use CLI JSON.
+Never mix a second state store.
+
+#### Full 35-tool inventory
+
+- **Coordinator (5, require `coordinator_token` from `<db>.coordinator_token`)**:
+  `create_run`, `add_intent`, `reopen` (`force=True` releases stuck running
+  leases), `record_finding`, `create_campaign`.
+- **Worker core & lifecycle (7, require `claim_token` except `claim`)**:
+  `claim`, `heartbeat`, `record_evidence`, `observe_http`,
+  `submit_result`, `release_claim`, `complete_intent`.
+- **Projections, evidence & export (7)**:
+  `status`, `coverage`, `list_runs`, `get_evidence`, `export_report`
+  (`markdown|json|sarif`), `export_bundle`, `campaign_status`.
+- **Knowledge & surface intelligence (3)**:
+  `research_knowledge`, `surface_diff`, `track_marker`.
+- **Phase 4 & 5 verification, replay, protocol & packaging engines (13)**:
+  `import_session`, `replay_matrix`, `diff_evidence`, `race_check`
+  (HTTP/1.1 & HTTP/2 single-packet), `verify_workflow`, `auth_audit`,
+  `audit_graphql`, `audit_cache`, `observe_websocket`, `oob_issue`,
+  `oob_poll`, `observe_browser`, `export_poc`.
 
 ## Coordinator workflow
 
-1. Confirm authorization and exact scope before creating the run. Scope
-   is frozen at `create-run`; recreating the run with wider scope
-   conflicts. Wildcards match subdomains, not the apex. Path entries
-   narrow by prefix. Pin scheme and port in scope when they matter, for
-   example `https://api.example.invalid:443/objects` or a local lab
-   `127.0.0.1:8765/objects`.
-2. Split work into intents that one worker can finish inside budget.
-   Each task packet has `schema_version: "0.1.0"`, `run_id`,
-   `intent_id`, `idempotency_key`, `target`, `scope`, `objective`,
-   `constraints`, `budget {tool_calls, minutes, tokens}`,
-   `evidence_required`, and `lease_seconds` (30 to 86400). Intent scope
-   may only narrow run scope.
-3. Spawn workers in parallel only for independent intents. Give each
-   worker its run ID, intent ID, worker ID, database or MCP endpoint,
-   and the packet. Tell it not to touch other intents and not to run
-   `record-finding`.
-4. Read `status` and `coverage` from LASR, not from worker narrative.
-   Reopen held/blocked intents only with a recorded reason that removes
-   the blocker. Terminal confirmed/rejected intents cannot reopen.
-5. For a confirmed candidate, run `record-finding` as coordinator.
-   Worker `confirmed` is only an intent outcome. A LASR finding is
-   confirmed only after finding controls and independent evidence
-   verification pass.
+1. Confirm authorization and exact scope before starting. Use
+   `create_run` for a single target or `create_campaign` for multi-host
+   swarms (ranks targets by ROI, groups hosts, freezes per-group runs,
+   and seeds worker intents from built-in templates: `recon_surface`,
+   `authz_idor`, `business_logic`, `identity_sso`, `mobile_apk`,
+   `whitebox_re`). Scope is frozen at run creation; wildcards match
+   subdomains (not apex), path entries narrow by prefix, and scheme/port
+   pinning is enforced strictly.
+2. Split work into intents one worker can finish inside budget. Each
+   task packet has `schema_version: "0.1.0"`, `run_id`, `intent_id`,
+   `idempotency_key`, `target`, `scope`, `objective`, `constraints`,
+   `budget {tool_calls, minutes, tokens}`, `evidence_required`, and
+   `lease_seconds` (30 to 86400). Intent scope may only narrow run scope.
+3. Spawn workers in parallel only for independent intents. Optionally
+   bind each worker MCP process with `--bound-run`, `--bound-intent`,
+   `--bound-worker`, and `--toolset web|core`. Workers never receive
+   `coordinator_token` and never call `record_finding`.
+4. Read `status`, `coverage`, and `campaign_status` from LASR (including
+   `measured_usage`, `measured_coverage`, `leads`, and `blockers_summary`),
+   not from worker narrative. Reopen held/blocked intents with a reason
+   that clears the blocker; use `reopen(..., force=True)` if a worker
+   crashed while holding an active lease. Terminal `confirmed`/`rejected`
+   intents cannot reopen.
+5. For a confirmed candidate outcome, run `record_finding` as
+   coordinator. LASR computes `proof_level` deterministically from
+   EventStore provenance and checks active-review controls plus
+   independent verbatim quote verification.
+6. Package verified findings with `export_poc` (sanitized dual-actor
+   `curl`, stdlib Python replay script, normalized differential summary,
+   Triage Gate verdict, CVSS 3.1 check), `export_report` (`markdown`,
+   `json`, or `sarif`), and `export_bundle` (self-verifying audit JSON).
 
-## Worker workflow
+## Worker workflow (Phase 4 & 5)
 
-1. Claim the assigned intent once with a stable idempotency key. Keep
-   the claim token private: never put it in chat, reports, packets,
-   evidence, or status summaries. A replay returns the live token only
-   while the same worker still holds the lease.
-2. Work only inside the packet scope and constraints. Heartbeat before
-   lease expiry and whenever reporting usage or coverage. Usage is
-   cumulative per attempt; exceeding tool calls, minutes, or tokens is
-   rejected at heartbeat/result time.
-3. Prefer `observe-http` / MCP `observe_http` for HTTP evidence. LASR
-   performs the GET/HEAD itself, checks frozen run scope and intent
-   scope on the first URL and every redirect, blocks userinfo and
-   non-http(s) schemes, applies the network guard, sends identification
-   headers, caps timeout and response bytes, and stores hash-bound
-   evidence with `harness_http_observation` provenance.
-4. Use `record-evidence` only for worker-produced artifacts such as
-   notes, local fixture output, or screenshots. Its provenance is
-   `harness_worker_evidence`, agent-controlled by design. It can support
-   a candidate outcome, but alone it cannot confirm a finding.
-5. A confirmed candidate needs non-empty evidence refs recorded for the
-   intent plus a different `negative_control_ref` recorded with kind
-   `negative_control`. The negative control must be the baseline that
-   should fail or stay denied, observed the same way when possible.
-6. Submit exactly one result packet: `schema_version`, `run_id`,
-   `intent_id`, `idempotency_key`, `status`
-   (`confirmed|held|rejected|blocked`), `summary`, `evidence_refs`,
-   `negative_control_ref`, structured `coverage_delta`, `blockers`
-   (required for held/blocked), `next_intent`, and `usage`. Coverage
-   entries are `{host, method, path, test_class, status}` and must be
-   inside intent scope.
-7. If blocked, say the exact blocker and what unblocks it. Do not claim
-   confirmed or rejected when the fixture, account, or target behavior
-   was not actually observed.
+1. **Claim once**: call `claim` with a stable `idempotency_key`. Keep
+   `claim_token` private — never put it in chat, packets, evidence, or
+   summaries. If you cannot finish, call `release_claim` so another
+   worker can immediately pick up the intent.
+2. **Bootstrap sessions & traffic (`import_session`)**: persist named
+   actor profiles (mode 0600 outside EventStore) from Playwright
+   `storageState`, headers, or cookies — with optional `refresh_spec`
+   for automatic session refresh when tokens expire — and/or ingest HAR,
+   Burp XML, or cURL captures to harvest candidate object IDs.
+3. **Research & diff surface**: query local bundled packs (and optional
+   SSRF-safe online advisories) with `research_knowledge`; compare runs
+   or snapshots with `surface_diff` to prioritize newly added routes,
+   parameters, GraphQL operations, JS chunks, and Server Actions.
+4. **Observe HTTP directly (`observe_http`)**: supports all 7 HTTP
+   methods (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`),
+   request bodies (`body`, `json_body`, `body_base64`, and `multipart`
+   `{fields, files}` up to 256 KiB), stateful `session_id` cookie jars
+   hydrated from persisted profiles with auto-refresh support, caller
+   `User-Agent`, opt-in `tls_impersonate` (browser TLS/HTTP2 profiles
+   via `curl_cffi`, falling back cleanly when unavailable), `proxy_url`,
+   bounded retries on 429/503, `identity_label`, and run-salted
+   `auth_fingerprints` proving distinct actors while redacting secrets.
+5. **Run specialized Phase 4 & 5 verification engines**:
+   - **Access control & differential oracle**: run `replay_matrix` to
+     replay captured requests across named actors, `stripped_anon`, and
+     optional `method_overrides` with soft-200/SPA filtering; compare
+     stored evidence refs with `diff_evidence` (normalizes UUIDs,
+     timestamps, tokens, volatile headers).
+   - **Concurrency & business logic**: run `race_check` with
+     `protocol="http11"` (last-byte barrier) or `protocol="h2"`
+     (HTTP/2 single-packet multiplexed burst, 2..20 requests); run
+     `verify_workflow` (`normal`, `skip_step`, `replay_step`,
+     `reorder_steps`, `cross_actor_step`) with deterministic invariants.
+   - **Protocol, GraphQL & cache auditing**: run `auth_audit` (JWT,
+     OAuth2/OIDC authorize URL, `Set-Cookie`, CSRF entropy/binding,
+     live in-scope CORS reflection), `audit_graphql` (introspection,
+     field suggestions, array batching, aliases, GET queries), and
+     `audit_cache` (shared-cache headers and unkeyed forwarding-header
+     reflection/persistence).
+   - **WebSocket, OOB, browser & second-order tracking**: run
+     `observe_websocket` (RFC 6455 `ws://`/`wss://` frame exchange),
+     `oob_issue` + `oob_poll` (blind SSRF/XXE/stored callback
+     correlation), `observe_browser` (scope-checked Camoufox actions
+     including `goto`, `forms`, `eval`, `screenshot`, `network`,
+     `xss_probe`, `xss_postmessage_probe`), and `track_marker`
+     (`issue`/`scan`/`summary` benign `lasrmk_<hex>` markers for
+     second-order and cross-actor propagation).
+   - **Read back stored blobs**: call `get_evidence` (`unwrap_body=True`)
+     to inspect SHA-256 verified observation payloads before quoting.
+6. **Record worker artifacts sparingly**: use `record_evidence` only for
+   worker-produced logs, notes, or local fixture output. Its provenance
+   is `harness_worker_evidence` (agent-controlled) and alone cannot
+   confirm a finding.
+7. **Heartbeat & finish atomically**: `heartbeat` before lease expiry
+   with cumulative `usage` and structured `coverage_delta`
+   (`{host, method, path, test_class, status}`). Prefer `complete_intent`
+   (or `submit_result`) to pre-validate claim/budget/`evidence_required`,
+   attach optional inline `evidence_items`, preserve structured `leads`
+   (retained even on `blocked`/`held` outcomes), and release the lease.
+   A `confirmed` outcome requires non-empty `evidence_refs`, a distinct
+   `negative_control_ref` recorded with kind `negative_control`, and all
+   kinds declared in `evidence_required`.
 
 ## Evidence and finding gate
 
-- Evidence refs are `sha256:<hex>` and must already be linked to the
-  intent. Do not invent refs or quote text that is not verbatim in the
-  stored evidence.
+- Evidence refs are `sha256:<hex>` linked to the intent. Quote verbatim
+  substrings verified via `get_evidence`; never invent refs or quotes.
 - Finding JSON needs `finding_id`, `title`, `severity`, `description`,
   `verification_method`, `evidence_ref`, verbatim `evidence_quote`,
-  `proof_level` at least 3, unprivileged `caller_privilege`,
+  `proof_level` (at least 3), unprivileged `caller_privilege`,
   `upstream_verified: true`, empty `stubbed_components`, and a distinct
   `negative_control_ref`.
-- Worker-uploaded evidence alone holds at the gate. Confirmation needs
-  external-observation evidence, normally `observe_http`, plus valid
-  controls and a distinct negative control.
-- Sensitive request headers may be sent through `observe_http`, but
-  LASR redacts sensitive header and query values from stored evidence
-  and events. Still never paste secrets into packets or chat.
+- LASR computes `proof_level` deterministically from EventStore
+  provenance:
+  - `1` (`self_attested`): worker-uploaded bytes only (holds at gate).
+  - `2` (`lasr_single_observation`): one LASR observation without a
+    LASR-observed negative control (capped below 3).
+  - `3` (`lasr_dual_observation` / `lasr_cross_identity_diff`): both
+    finding evidence and distinct negative control come from LASR
+    external-observation tools (`observe_http`, `race_check`,
+    `verify_workflow`, `replay_matrix`, `audit_graphql`, `audit_cache`,
+    `observe_websocket`, `observe_browser`), upgraded to
+    `lasr_cross_identity_diff` when `auth_fingerprints` or
+    `identity_label` prove distinct actors.
+- Sensitive headers, cookies, query keys, and sensitive JSON fields are
+  redacted in stored evidence and events; non-secret `auth_fingerprints`
+  prove credential differences without leaking secrets. Target-derived
+  MCP results carry `_untrusted: true` and are nonce-framed in the text
+  channel.
 
 ## Scope and network safety
 
-- Private and loopback destinations are allowed only when the exact
-  host is explicitly present in both frozen run scope and intent scope,
-  for a local lab. A public hostname resolving to a private address is
-  blocked by the network guard.
-- Redirects are followed manually, at most 5 hops, only while every hop
-  stays in run and intent scope, does not change port, and does not
-  downgrade https to http. Sensitive headers are stripped on cross-host
-  redirects.
-- Observation is GET/HEAD only, timeout at most 30 seconds, response
-  body capped at 1 MiB and marked truncated when capped.
-- Scope denial is a stop signal for that URL, not a prompt to try a
+- Private and loopback destinations are allowed only when the exact host
+  is explicitly present in both frozen run scope and intent scope (local
+  lab). Public hostnames resolving to private IPs are blocked by
+  `NetworkGuard` DNS pinning.
+- Strict port pinning applies across HTTP, H2, and WebSocket tools:
+  `https://host` pins 443, `http://host` pins 80, bare non-loopback
+  hosts allow 80/443, and `:port` or `:*` widens explicitly.
+- Redirects are followed manually up to 5 hops while every hop stays in
+  run and intent scope, preserves port, and does not downgrade `https`
+  to `http`. `301`/`302`/`303` downgrade mutating methods to `GET`;
+  cross-host redirects strip sensitive headers.
+- Request bodies are capped at 256 KiB; response bodies are capped at
+  1 MiB (marked `truncated`); timeout is capped at 30 seconds across
+  the full redirect/retry chain; `race_check` is bounded to 2..20
+  requests. Leases are fenced again after network I/O before evidence
+  is committed.
+- Scope denial is a stop signal for that URL, never a prompt to try a
   synonym, alternate host, or direct socket.
 
 ## Honest limits
 
-- Budget is self-reported accounting checked at heartbeat/result time,
-  not real-time enforcement inside the host loop. There is no stuck
-  brake inside Muse yet; the coordinator must watch status and stop
-  workers that loop.
-- Knowledge retrieval and utilization are not represented in harness
-  packets or status yet. Do not claim knowledge was used unless the
-  host recorded it elsewhere.
+- Budget accounting in `heartbeat`/`submit_result` is self-reported by
+  the worker and checked at report time, alongside LASR's
+  `measured_usage` / `measured_coverage` counters; there is no
+  real-time stuck brake inside external host loops, so the coordinator
+  must monitor `status` and use `reopen(..., force=True)` if needed.
+- Optional extras (`curl_cffi` for `tls_impersonate`, `camoufox` for
+  `observe_browser`) are not required by core stdlib LASR and degrade
+  with explicit fallback/unavailable status when uninstalled.
+- Persistent session profiles live in mode-0600 files next to `--db`
+  outside EventStore; `oob_poll` requires an operator-configured OOB
+  callback base or supplied feed.
 - Projection rebuild scans the event log per operation. Fine at current
   scale, not yet indexed for very large stores.
 - Claim tokens are never written to events or status. After lease
-  expiry, an old worker is fenced out and must not write evidence or
-  results for the takeover attempt.
+  expiry, an old worker is fenced out and cannot write evidence or
+  results for a takeover attempt.
