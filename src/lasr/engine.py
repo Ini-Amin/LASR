@@ -355,6 +355,7 @@ class HuntConfig:
     identities_path: str | Path | None = None
     policy_path: str | Path | None = None
     roe_path: str | Path | None = None
+    policy_bundle_path: str | Path | None = None
     opplan_path: str | Path | None = None
     program_name: str = ""
     scanner_allowed: bool | None = None
@@ -892,9 +893,23 @@ class HuntEngine:
         (self.extra_headers, self.credential_broker, self.imap_client,
          self.identities, self._owns_broker) = resolve_runtime_broker_and_identities(
              config, workspace)
-        self.policy = (PolicyGate.load(config.policy_path)
-                       if config.policy_path else None)
-        self.roe = RoE.load(config.roe_path) if config.roe_path else None
+        if config.policy_bundle_path is not None:
+            from .bundles import (load_bundle, verify_bundle,
+                                  verify_bundle_payload)
+            bundle = load_bundle(config.policy_bundle_path)
+            pubkey = os.environ.get("LASR_BUNDLE_ED25519_PUBKEY") or None
+            hmac_key = os.environ.get("LASR_BUNDLE_HMAC_KEY") or None
+            verified = verify_bundle(
+                bundle, ed25519_public_key=pubkey, hmac_key=hmac_key)
+            if not verified["valid"]:
+                raise ValueError(
+                    "invalid policy_bundle: "
+                    + ", ".join(verified["reasons"]))
+            self.policy, self.roe = verify_bundle_payload(verified["payload"])
+        else:
+            self.policy = (PolicyGate.load(config.policy_path)
+                           if config.policy_path else None)
+            self.roe = RoE.load(config.roe_path) if config.roe_path else None
         self.guidelines = resolve_guidelines(config, self.policy)
         self.alerts: list[str] = []
         self.pacer = HostPacer(self.guidelines, store=store,

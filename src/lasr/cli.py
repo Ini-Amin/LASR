@@ -163,6 +163,10 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
     hunt.add_argument("--roe",
                       help="rules of engagement JSON contract (fail-closed scope, "
                            "method, path, tool, and approval constraints)")
+    hunt.add_argument("--policy-bundle",
+                      help="signed policy/RoE bundle JSON; verified with "
+                           "LASR_BUNDLE_ED25519_PUBKEY or LASR_BUNDLE_HMAC_KEY "
+                           "before any tool call")
     hunt.add_argument("--opplan",
                       help="OPPLAN JSON DAG file executed through the runtime "
                            "gate before planner rounds (team mode)")
@@ -768,6 +772,59 @@ def _cmd_threat_model(args: argparse.Namespace) -> None:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         print(render_threat_model(report))
+
+def _cmd_bundle(args: argparse.Namespace) -> int:
+    from .bundles import (BundleError, load_bundle, sign_bundle,
+                          verify_bundle, verify_bundle_payload, write_bundle)
+    try:
+        if args.bundle_command == "sign":
+            if not args.policy and not args.roe:
+                raise BundleError("pass --policy and/or --roe")
+            payload: dict[str, Any] = {}
+            if args.policy:
+                payload["policy"] = json.loads(
+                    Path(args.policy).read_text(encoding="utf-8"))
+            if args.roe:
+                payload["roe"] = json.loads(
+                    Path(args.roe).read_text(encoding="utf-8"))
+            meta = json.loads(args.meta) if args.meta else {}
+            hmac_key = (os.environ.get(args.hmac_key_env or "")
+                        if args.hmac_key_env
+                        else (None if args.ed25519_key
+                              else os.environ.get("LASR_BUNDLE_HMAC_KEY")))
+            bundle = sign_bundle(
+                payload, ed25519_private_key=args.ed25519_key,
+                hmac_key=hmac_key, meta=meta)
+            verify_bundle_payload(payload)
+            write_bundle(bundle, args.out, force=args.force)
+            print(f"bundle signed: {args.out} "
+                  f"(algorithm={bundle['signature']['algorithm']})")
+            return 0
+        hmac_key = (os.environ.get(args.hmac_key_env or "")
+                    if args.hmac_key_env else os.environ.get("LASR_BUNDLE_HMAC_KEY"))
+        report = verify_bundle(
+            load_bundle(args.path),
+            ed25519_public_key=args.ed25519_pubkey
+            or os.environ.get("LASR_BUNDLE_ED25519_PUBKEY") or None,
+            hmac_key=hmac_key)
+        if report["valid"]:
+            try:
+                verify_bundle_payload(report["payload"])
+            except (BundleError, ValueError) as exc:
+                report = {**report, "valid": False,
+                          "reasons": [*report["reasons"], f"invalid_payload: {exc}"],
+                          "payload": None}
+        if args.json:
+            print(json.dumps(report, indent=2, sort_keys=True))
+        elif report["valid"]:
+            print(f"bundle valid: {report['algorithm']} key={report['key_id']}")
+        else:
+            print("bundle invalid: " + ", ".join(report["reasons"]),
+                  file=sys.stderr)
+        return 0 if report["valid"] else 1
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"lasr bundle: {exc}", file=sys.stderr)
+        return 2
 
 def _add_state_graph(sub: argparse._SubParsersAction) -> None:
     state = sub.add_parser(
@@ -1473,6 +1530,30 @@ def main() -> None:
                                     help="inline server config JSON "
                                          "(overrides LASR_MCP_SERVERS)")
 
+    bundle = sub.add_parser(
+        "bundle",
+        help="sign and verify canonical policy/RoE bundles")
+    bsub = bundle.add_subparsers(dest="bundle_command", required=True)
+    bsign = bsub.add_parser("sign", help="sign a policy and/or RoE contract")
+    bsign.add_argument("--policy", help="policy JSON file")
+    bsign.add_argument("--roe", help="RoE JSON file")
+    bsign.add_argument("--out", required=True, help="output bundle path (mode 600)")
+    bsign.add_argument("--meta", help="optional metadata JSON object")
+    bsign.add_argument("--ed25519-key",
+                       help="Ed25519 private key PEM/raw/base64 or PEM path")
+    bsign.add_argument("--hmac-key-env",
+                       help="environment variable holding the HMAC secret")
+    bsign.add_argument("--force", action="store_true",
+                       help="overwrite an existing bundle file")
+    bverify = bsub.add_parser("verify", help="verify bundle signature and integrity")
+    bverify.add_argument("path", help="bundle JSON path")
+    bverify.add_argument("--ed25519-pubkey",
+                         help="pinned Ed25519 public key PEM/raw/base64 or PEM path")
+    bverify.add_argument("--hmac-key-env",
+                         help="environment variable holding the HMAC secret")
+    bverify.add_argument("--json", action="store_true",
+                         help="emit the verification report as JSON")
+
     honeyguard = sub.add_parser(
         "honeyguard",
         help="scan an untrusted repository for trap artifacts (pickle models, "
@@ -1972,6 +2053,8 @@ def main() -> None:
         _cmd_coverage(args)
     elif args.command == "threat-model":
         _cmd_threat_model(args)
+    elif args.command == "bundle":
+        raise SystemExit(_cmd_bundle(args))
     elif args.command == "state-graph":
         _cmd_state_graph(args)
     elif args.command == "chains":
@@ -2091,6 +2174,7 @@ def main() -> None:
                 identities_path=args.identities,
                 policy_path=args.policy,
                 roe_path=args.roe,
+                policy_bundle_path=args.policy_bundle,
                 program_name=args.program_name,
                 scanner_allowed=args.scanner_allowed,
                 automation_allowed=args.automation_allowed,
