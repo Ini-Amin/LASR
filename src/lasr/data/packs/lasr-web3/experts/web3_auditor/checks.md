@@ -1,0 +1,22 @@
+# Web3 contract verification checklist
+
+- [ ] Chain id, addresses, verified source hashes, and compiler settings pinned.
+- [ ] Proxy implementation and admin/upgrade keys identified.
+- [ ] Every external call classified as trusted or untrusted.
+- [ ] State writes before external calls on all value-moving paths.
+- [ ] Reentrancy guards cover all functions sharing affected state.
+- [ ] View functions checked for read-only reentrancy.
+- [ ] Authorization on every state-changing and initializer function.
+- [ ] No authorization based on tx.origin.
+- [ ] Unchecked arithmetic and narrowing casts bounded.
+- [ ] Low-level call return values checked.
+- [ ] Storage layout compatible across implementation versions.
+- [ ] Initializer cannot be replayed on proxy, clone, or implementation.
+- [ ] Oracle heartbeat, stale round, decimals, and bounds enforced.
+- [ ] Flash-loan capital modeled against pool depth and borrow caps.
+- [ ] EIP-712 domain binds chain id, contract, nonce, and deadline.
+- [ ] Nonce consumed before effects; signatures cannot replay across chains.
+- [ ] Slippage and deadline enforced on user-facing swaps and settlements.
+- [ ] User-controlled loops and push payments bounded.
+- [ ] Reproduction on approved fork with clean baseline and negative control.
+- [ ] Documented centralization reported as trust assumption, not defect.

@@ -191,6 +191,35 @@
       "notice_files": [],
       "item_count": 14,
       "version": "1.0.0"
+    },
+    {
+      "id": "lasr-web3",
+      "title": "LASR Web3 contract audit pack",
+      "description": "1 original smart-contract assessment skill, 1 playbook, 1 expert with checklist, 8-entry Web3 knowledge pack, SWC-to-CWE taxonomy, and pack README.",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "source_repo": "https://github.com/Ini-Amin/LASR",
+      "source_commit": "lasr-original-v1",
+      "source_path": "src/lasr/data/packs/lasr-web3",
+      "coverage": {
+        "c2": false,
+        "soc": false,
+        "dfir": false,
+        "offensive_audit": true
+      },
+      "coverage_note": "Authorized Solidity/EVM contract and DeFi protocol methodology only. No exploit code, keys, or RPC endpoints bundled.",
+      "domains": [
+        "web3",
+        "smart-contract",
+        "defi",
+        "solidity",
+        "knowledge-base",
+        "playbooks"
+      ],
+      "license_files": [],
+      "notice_files": [],
+      "item_count": 7,
+      "version": "1.0.0"
     }
   ],
   "items": [
@@ -5621,6 +5650,166 @@
       "attribution": "LASR-authored structured payload cards curated from PayloadsAllTheThings, HackTricks, SecLists, and nuclei-templates contributors.",
       "sha256": "acb3942d3106aa7af512fa64650e8d3efbcc94e6575bb706477625fc004208d1",
       "bytes": 1364,
+      "media_type": "application/json"
+    },
+    {
+      "id": "lasr-web3/README.md",
+      "pack": "lasr-web3",
+      "kind": "skill",
+      "title": "LASR Web3 Contract Audit Pack",
+      "description": "Pack overview and scope boundary for Web3 contract audit methodology.",
+      "domain": "web3",
+      "tags": [
+        "web3",
+        "readme",
+        "lasr-web3"
+      ],
+      "path": "lasr-web3/README.md",
+      "source_path": "src/lasr/data/packs/lasr-web3/README.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-web3/README.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "8e477a1196ede2d5936a51678ab18ad185d4b473e25d5017a27451eacf1d58e8",
+      "bytes": 503,
+      "media_type": "text/markdown"
+    },
+    {
+      "id": "lasr-web3/knowledge/entries.json",
+      "pack": "lasr-web3",
+      "kind": "knowledge",
+      "title": "Web3 smart contract knowledge pack",
+      "description": "Original knowledge entries and verification checks for EVM contract, DeFi, proxy, and ordering risks.",
+      "domain": "web3",
+      "tags": [
+        "web3",
+        "knowledge",
+        "solidity",
+        "defi",
+        "lasr-web3"
+      ],
+      "path": "lasr-web3/knowledge/entries.json",
+      "source_path": "src/lasr/data/packs/lasr-web3/knowledge/entries.json",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-web3/knowledge/entries.json",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "4249b53b148c56180f63f563045843064ffc491bfe3dc03825dadf68d6b9b488",
+      "bytes": 7210,
+      "media_type": "application/json"
+    },
+    {
+      "id": "lasr-web3/skills/standard/analyst/smart-contract/SKILL.md",
+      "pack": "lasr-web3",
+      "kind": "skill",
+      "title": "Smart Contract Security Assessment",
+      "description": "Assess authorized EVM contracts for state, authorization, pricing, signature, and ordering weaknesses.",
+      "domain": "smart-contract",
+      "tags": [
+        "web3",
+        "smart-contract",
+        "analyst",
+        "lasr-web3"
+      ],
+      "path": "lasr-web3/skills/standard/analyst/smart-contract/SKILL.md",
+      "source_path": "src/lasr/data/packs/lasr-web3/skills/standard/analyst/smart-contract/SKILL.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-web3/skills/standard/analyst/smart-contract/SKILL.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "3b9cec92220e3998e7e91267c9ffe82924866afe36b4b95ea1e593514bf795ce",
+      "bytes": 2753,
+      "media_type": "text/markdown"
+    },
+    {
+      "id": "lasr-web3/playbooks/web3-contract-audit.md",
+      "pack": "lasr-web3",
+      "kind": "playbook",
+      "title": "Web3 contract audit playbook",
+      "description": "Nine-stage offline checklist for contract state, authorization, pricing, signatures, and liveness.",
+      "domain": "web3",
+      "tags": [
+        "web3",
+        "playbook",
+        "solidity",
+        "lasr-web3"
+      ],
+      "path": "lasr-web3/playbooks/web3-contract-audit.md",
+      "source_path": "src/lasr/data/packs/lasr-web3/playbooks/web3-contract-audit.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-web3/playbooks/web3-contract-audit.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "dbe58a4bb5d3d3aadf484db108464b73870973a611f7fe3fa2dc6c7989a969c3",
+      "bytes": 2504,
+      "media_type": "text/markdown"
+    },
+    {
+      "id": "lasr-web3/experts/web3_auditor/AGENTS.md",
+      "pack": "lasr-web3",
+      "kind": "expert",
+      "title": "Web3 Contract Audit Specialist",
+      "description": "Trace contract state, authority, and value flows in authorized EVM deployments.",
+      "domain": "web3",
+      "tags": [
+        "web3_auditor",
+        "expert",
+        "lasr-web3"
+      ],
+      "path": "lasr-web3/experts/web3_auditor/AGENTS.md",
+      "source_path": "src/lasr/data/packs/lasr-web3/experts/web3_auditor/AGENTS.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-web3/experts/web3_auditor/AGENTS.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "1eb2f99886cd7cb912a0127ca62f1b69ef9aa98b3dc965a4bd9963e0ef7a4781",
+      "bytes": 1695,
+      "media_type": "text/markdown"
+    },
+    {
+      "id": "lasr-web3/experts/web3_auditor/checks.md",
+      "pack": "lasr-web3",
+      "kind": "reference",
+      "title": "Web3 contract verification checklist",
+      "description": "Bounded checklist for contract state, upgrade, oracle, signature, and gas verification.",
+      "domain": "web3",
+      "tags": [
+        "web3",
+        "checklist",
+        "lasr-web3"
+      ],
+      "path": "lasr-web3/experts/web3_auditor/checks.md",
+      "source_path": "src/lasr/data/packs/lasr-web3/experts/web3_auditor/checks.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-web3/experts/web3_auditor/checks.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "ce3c5a140e4dedd67daa13f60fdc553aa33200829ba2dc1d3a03e0a7d3218289",
+      "bytes": 1350,
+      "media_type": "text/markdown"
+    },
+    {
+      "id": "lasr-web3/taxonomy/swc.json",
+      "pack": "lasr-web3",
+      "kind": "taxonomy",
+      "title": "LASR Web3 weakness quick map",
+      "description": "Original mapping from smart-contract weakness categories to CWE and verification prompts.",
+      "domain": "web3",
+      "tags": [
+        "web3",
+        "swc",
+        "cwe",
+        "taxonomy",
+        "lasr-web3"
+      ],
+      "path": "lasr-web3/taxonomy/swc.json",
+      "source_path": "src/lasr/data/packs/lasr-web3/taxonomy/swc.json",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-web3/taxonomy/swc.json",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "11b5bd26a7577dd28c294b0503c12ada1b8f503866d0e68655248b340864c1d0",
+      "bytes": 1713,
       "media_type": "application/json"
     }
   ]

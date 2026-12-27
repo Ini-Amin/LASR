@@ -26,8 +26,10 @@ The `artex` pack contains LASR-authored taxonomy quick maps only.
 | `pojun` | LASR domain knowledge packs | 11 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
 | `redcat` | LASR C2/SOC/DFIR field library | 45 | `c2=true`, `soc=true`, `dfir=true`, `offensive_audit=true` |
 | `artex` | LASR issue taxonomy quick maps | 4 | `c2=false`, `soc=false`, `dfir=false`, `taxonomy=true` |
+| `payloads` | LASR offline payload cards | 14 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
+| `lasr-web3` | LASR Web3 contract audit pack | 7 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
 
-Current bundled total: 232 manifest-listed items.
+Current bundled total: 253 manifest-listed items.
 
 ### `plumb`
 
@@ -151,3 +153,15 @@ for CLI and API compatibility. The manifest uses one origin label,
 third-party license texts, notices, or provenance files are shipped inside
 the pack tree. The top-level `src/lasr/data/packs/README.md` describes the
 bundle. LASR's own code and documentation remain Apache-2.0.
+
+### `lasr-web3`
+
+Contains 7 original Web3/EVM contract-audit items: `SKILL.md` for smart
+contract assessment, a nine-stage `web3-contract-audit.md` playbook, a
+`web3_auditor` expert profile with a verification checklist, an 8-entry JSON
+knowledge pack (reentrancy, authorization and `tx.origin`, arithmetic,
+upgradeable proxies, oracle and flash-loan pricing, signatures and replay,
+transaction ordering and MEV, gas and griefing), an SWC-to-CWE weakness quick
+map, and a pack README. All content is methodology and verification guidance;
+no contract exploit code, private keys, RPC endpoints, or upstream audit
+reports are bundled.

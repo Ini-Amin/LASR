@@ -138,3 +138,7 @@ repo code executed), license files read at the scanned commit SHA
 4. For CC-BY-SA (WSTG) data: preserve attribution and share-alike terms.
 5. Keep target-controlled values out of license/provenance metadata; store
    only fixed evidence labels.
+- Web3 contract audit pack (`src/lasr/data/packs/lasr-web3/`): original skill,
+  playbook, expert, checklist, 8-entry knowledge pack, and SWC-to-CWE quick
+  map authored for LASR (`LASR-Original`, `lasr-original-v1`); no upstream
+  Web3 audit text or code copied.

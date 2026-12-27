@@ -1,0 +1,90 @@
+[
+  {
+    "title": "External calls, state order, and reentrancy",
+    "description": "Check whether external calls occur before state updates or allow re-entry into the same function or a shared state path.",
+    "detail": "Review every call that transfers value or invokes an untrusted address, including ERC-777/ERC-223 hooks, ERC-721 safeTransferFrom callbacks, and token transfer hooks. Check checks-effects-interactions order, reentrancy guards across related functions, and read-only reentrancy where a view function returns intermediate state.",
+    "checks": [
+      "List state writes before and after each external call on value-moving paths.",
+      "Check guard coverage across all functions sharing the same state variable, not only the obvious withdraw path.",
+      "Verify view functions cannot be observed mid-update through a callback to price or share calculations."
+    ],
+    "tags": ["web3", "solidity", "reentrancy", "swc-107"]
+  },
+  {
+    "title": "Authorization, ownership, and tx.origin",
+    "description": "Verify privileged functions bind authority to msg.sender and that ownership transfer and role revocation complete atomically.",
+    "detail": "Inspect onlyOwner, role checks, initializer protection, delegatecall targets, and admin surfaces. Treat tx.origin as an authentication weakness when used for authorization. Confirm two-step ownership transfer, timelock coverage, and that renouncing ownership cannot brick required operations unintentionally.",
+    "checks": [
+      "Enumerate every state-changing function that lacks an access modifier or checks tx.origin.",
+      "Compare initializer, reinitializer, and upgrade entrypoints against caller identity and chain id.",
+      "Confirm privileged parameters such as fee recipients, oracles, and implementations are validated before assignment."
+    ],
+    "tags": ["web3", "solidity", "access-control", "swc-105"]
+  },
+  {
+    "title": "Arithmetic boundaries and unchecked low-level calls",
+    "description": "Check overflow/underflow in unchecked blocks and verify return values of low-level call, delegatecall, send, and callcode.",
+    "detail": "For Solidity 0.8+ review unchecked arithmetic and casts between signed, unsigned, and narrower integer types. For older compilers review token balance math, share conversion, and exponentiation. Confirm low-level calls check success and that failed native transfers are handled explicitly rather than silently ignored.",
+    "checks": [
+      "Locate unchecked blocks and narrowing casts on balances, shares, and price accumulators.",
+      "Check return value handling of every call, delegatecall, and send.",
+      "Verify division by zero and rounding direction in share-to-asset conversion."
+    ],
+    "tags": ["web3", "solidity", "arithmetic", "swc-101"]
+  },
+  {
+    "title": "Upgradeable proxy storage and initialization",
+    "description": "Check storage layout compatibility, initializer replay, and implementation authorization across proxy upgrades.",
+    "detail": "Compare storage slots between implementation versions for appended, reordered, or retyped variables. Verify initializer cannot be called on the implementation or replayed on the proxy, and that _disableInitializers is used in constructors. Check delegatecall to unvalidated implementation addresses and the timelock or multisig controlling upgrades.",
+    "checks": [
+      "Diff storage variable order and types between deployed and candidate implementations.",
+      "Confirm initializer guards bind msg.sender and cannot be re-entered during upgrades.",
+      "Verify implementation addresses are validated as contracts and upgrades emit events."
+    ],
+    "tags": ["web3", "proxy", "upgrade", "swc-124"]
+  },
+  {
+    "title": "Oracle freshness, manipulation, and flash-loan pricing",
+    "description": "Assess whether price or accounting inputs can be skewed within one transaction or stale beyond an accepted window.",
+    "detail": "Check spot reserve ratios from AMMs, TWAP window length, heartbeat and stale-round checks, circuit breakers, and deviation bounds. Model single-block flash-loan capital against pool depth and liquidation thresholds. Prefer verified signed price feeds with staleness checks over raw pair reserves.",
+    "checks": [
+      "Identify price sources derived from a single pool or a short TWAP window.",
+      "Check staleness, round completeness, heartbeat, and min/max answer bounds on external feeds.",
+      "Compare liquidation and borrow limits against a one-block reserve distortion."
+    ],
+    "tags": ["web3", "defi", "oracle", "flash-loan"]
+  },
+  {
+    "title": "Signature replay, domain separation, and nonce handling",
+    "description": "Verify signed messages bind chain id, contract address, nonce, deadline, and intended spender.",
+    "detail": "Inspect EIP-712 domain parameters, ecrecover return checks, malleability handling, and cross-contract or cross-chain replay. Check permit approvals, meta-transaction relayers, and off-chain authorization that can be replayed after a state change or after an upgrade changes the verifying contract.",
+    "checks": [
+      "Confirm signatures encode chain id, verifying contract, nonce, and expiry.",
+      "Verify nonce increments before external effects and that cancelled or used digests cannot be reused.",
+      "Check ecrecover zero-address and invalid-s signature handling."
+    ],
+    "tags": ["web3", "signatures", "eip-712", "replay"]
+  },
+  {
+    "title": "Transaction-ordering dependence and MEV exposure",
+    "description": "Identify state transitions whose outcome depends on inclusion order or mempool visibility.",
+    "detail": "Review settlement, liquidation, auction, and reward distribution for front-running, sandwich, and back-running profit. Assess commit-reveal schemes, batch auctions, slippage bounds, deadline checks, and private relay or MEV-protection assumptions. Distinguish protocol design tradeoffs from implementation defects.",
+    "checks": [
+      "List functions where another transaction between check and execution changes the caller's outcome.",
+      "Verify user-supplied minOut/maxIn and deadline parameters are enforced on the final state.",
+      "Check whether privileged keepers or searchers can extract value at the expense of ordinary users."
+    ],
+    "tags": ["web3", "mev", "ordering", "defi"]
+  },
+  {
+    "title": "Gas limits, unbounded loops, and griefing",
+    "description": "Check whether user-influenced arrays or callbacks can make core state transitions unusable.",
+    "detail": "Inspect loops over depositor arrays, reward distribution sweeps, and loops that push to storage arrays. Check pull-over-push payment patterns and whether an address that rejects transfers can block settlement for all participants. Verify gas-sensitive paths remain bounded by documented operational limits.",
+    "checks": [
+      "Identify loops whose iteration count grows with user-controlled input.",
+      "Check push payments to arbitrary recipient contracts and their failure behavior.",
+      "Verify cleanup or emergency exit paths do not depend on the same unbounded work."
+    ],
+    "tags": ["web3", "gas", "dos", "swc-128"]
+  }
+]

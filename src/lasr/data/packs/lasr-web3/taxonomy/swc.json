@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "title": "LASR Web3 weakness quick map",
+  "description": "Original mapping from common smart-contract weakness categories to CWE and verification prompts for authorized contract reviews.",
+  "items": [
+    {"id": "SWC-107", "name": "Reentrancy", "cwe": ["CWE-367"], "check": "Trace external calls before state updates and callback paths into shared state, including read-only reentrancy in views."},
+    {"id": "SWC-105", "name": "Unprotected Ether Withdrawal / Access Control", "cwe": ["CWE-284"], "check": "Enumerate privileged state changes lacking caller authorization or relying on tx.origin."},
+    {"id": "SWC-101", "name": "Integer Overflow and Underflow", "cwe": ["CWE-190"], "check": "Review unchecked arithmetic, narrowing casts, and share or price rounding boundaries."},
+    {"id": "SWC-124", "name": "Write to Arbitrary Storage Location", "cwe": ["CWE-1236"], "check": "Diff proxy storage layouts and validate implementation addresses before delegatecall."},
+    {"id": "SWC-128", "name": "DoS With Block Gas Limit", "cwe": ["CWE-400"], "check": "Check loops scaled by user input and push payments to arbitrary recipient contracts."},
+    {"id": "SWC-104", "name": "Unchecked Call Return Value", "cwe": ["CWE-252"], "check": "Verify success checks on call, delegatecall, staticcall, and send."},
+    {"id": "SWC-136", "name": "Unencrypted Private Data On-Chain", "cwe": ["CWE-311"], "check": "Treat all contract storage and calldata as public; check commitments and reveal timing."},
+    {"id": "SWC-132", "name": "Unexpected Ether Balance / Forced Send", "cwe": ["CWE-670"], "check": "Check accounting that assumes address(this).balance equals tracked deposits."}
+  ]
+}

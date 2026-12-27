@@ -770,6 +770,8 @@ integrity rules, and coverage labels.
 | `pojun` | `LASR-Original` | 11 offensive domain knowledge packs | `c2=false`, `soc=false` |
 | `redcat` | `LASR-Original` | 45 C2/SOC/DFIR field playbooks | `c2=true`, `soc=true`, `dfir=true` |
 | `artex` | `LASR-Original` | ATT&CK, CWE, WSTG, and source quick maps | `c2=false`, `soc=false`, `taxonomy=true` |
+| `payloads` | `LASR-Original` | 14 offline payload cards | `c2=false`, `soc=false`, `offensive_audit=true` |
+| `lasr-web3` | `LASR-Original` | Smart-contract skill, playbook, expert, checklist, 8-entry Web3 knowledge pack, SWC-to-CWE map | `c2=false`, `soc=false`, `offensive_audit=true` |
 
 The `plumb` pack has no dedicated C2 or SOC operations expert; C2/SOC search
 hits in it are evidence-channel labels only. Real C2/SOC material lives in
