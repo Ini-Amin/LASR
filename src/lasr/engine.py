@@ -103,7 +103,7 @@ def truncate_for_context(content: str, cap: int,
 
 
 def tool_result_for_context(result: dict[str, Any], cap: int, *,
-                            tool: str = "") -> str:
+                            tool: str = "", spill_dir: Any = None) -> str:
     """Serialise a tool result bounded for context, secret-redacted, framed."""
     cleaned = redact_value(result)
     if not isinstance(cleaned, dict):
@@ -112,14 +112,24 @@ def tool_result_for_context(result: dict[str, Any], cap: int, *,
     quarantine = cleaned.get("_quarantine")
     quarantined = isinstance(quarantine, dict) and str(
         quarantine.get("action") or "") in {"wrap", "quarantine"}
-    if cleaned.get("_untrusted") or quarantined:
+    untrusted = bool(cleaned.get("_untrusted") or quarantined)
+    effective_cap = cap
+    if untrusted:
         tool_name = tool or str(cleaned.get("tool") or "tool")
-        inner_cap = max(200, cap - frame_overhead(tool_name))
-        content = truncate_for_context(serialized, inner_cap,
-                                       cleaned.get("evidence_sha256"))
+        effective_cap = max(200, cap - frame_overhead(tool_name))
+    if spill_dir is not None and len(serialized) > effective_cap and effective_cap >= 600:
+        from .output_store import bound_and_store
+        spill = bound_and_store(
+            serialized, spill_dir, key=tool or str(cleaned.get("tool") or ""),
+            head=max(100, int(effective_cap * 0.55)),
+            tail=max(0, int(effective_cap * 0.30)))
+        content = spill["text"][:effective_cap]
+    else:
+        content = truncate_for_context(
+            serialized, effective_cap, cleaned.get("evidence_sha256"))
+    if untrusted:
         content, _nonce = frame_untrusted(content, tool=tool_name)
-        return content
-    return truncate_for_context(serialized, cap, cleaned.get("evidence_sha256"))
+    return content
 
 
 def prompt_composition(messages: list[dict[str, Any]],
@@ -323,6 +333,7 @@ class HuntConfig:
     tool_rag_limit: int = 16
     approval_mode: str = "auto"  # auto | ask | block | allow | risk
     approval_timeout: float = 30.0
+    approval_judge: bool | None = None  # None: LASR_APPROVAL_JUDGE env, default off
     kill_switch_path: str | Path | None = None
     max_intents: int = 64
     max_intents_per_round: int = 8
@@ -491,6 +502,10 @@ class HuntConfig:
                 in {"on", "1", "true", "yes"}
         if self.tool_rag_limit < 1:
             raise ValueError("tool_rag_limit must be positive")
+        if self.approval_judge is None:
+            self.approval_judge = os.environ.get(
+                "LASR_APPROVAL_JUDGE", "").strip().lower() \
+                in {"on", "1", "true", "yes"}
         if self.disable_source_index:
             self.source_index_path = None
         elif self.source_index_path is None:
@@ -649,7 +664,7 @@ _MANIFEST_CONFIG_FIELDS = (
     "timeout_seconds", "max_rounds", "workers", "max_tool_calls_per_intent",
     "max_browser_tabs", "max_cost_usd", "codemode",
     "codemode_max_inner_calls", "tool_rag", "tool_rag_limit",
-    "approval_mode", "approval_timeout",
+    "approval_mode", "approval_timeout", "approval_judge",
     "max_intents", "max_intents_per_round", "require_intent_reason",
     "loop_guard_repeats", "max_no_progress_rounds", "frontier_limit",
     "frontier_gate_conclude", "max_rabbit_hole_calls", "reviewer_enabled",
@@ -838,6 +853,12 @@ CODEMODE_GUIDANCE = """
 
 
 class HuntEngine:
+    def _approval_approver(self, judge_provider: Any) -> Any:
+        from .llm_judge import resolve_approval_approver
+        return resolve_approval_approver(
+            self.config, self.control, judge_provider, self.store,
+            getattr(self, "run_id", ""))
+
     def __init__(self, provider: Any, store: EventStore, config: HuntConfig, *,
                  reviewer_provider: Any = None, repair_provider: Any = None,
                  fallback_provider: Any = None):
@@ -945,7 +966,8 @@ class HuntEngine:
                                   codemode_max_inner_calls=config.codemode_max_inner_calls,
                                   approval_mode=config.approval_mode,
                                   approval_timeout=config.approval_timeout,
-                                  approver=self.control.approvals.approver,
+                                  approver=self._approval_approver(
+                                      reviewer_provider or provider),
                                   kill_switch_path=config.kill_switch_path,
                                   disk_budget=self.disk,
                                   never_list=self.never_list,

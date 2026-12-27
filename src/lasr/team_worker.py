@@ -751,7 +751,8 @@ class WorkerMixin(TeamEngineState):
                                 "budget_llm_calls"}:
                             probe_calls_since_write += 1
                     content = tool_result_for_context(
-                        result, config.tool_result_char_cap, tool=call.name)
+                        result, config.tool_result_char_cap, tool=call.name,
+                        spill_dir=self.tools.workspace / "spill")
                     messages.append({"role": "tool", "tool_call_id": call.id,
                                      "content": content})
                     if result.get("error") not in {

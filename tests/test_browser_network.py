@@ -346,3 +346,24 @@ def test_pinning_proxy_rewrites_absolute_form_to_origin_form():
     request_line = captured[0].split(b"\r\n", 1)[0]
     assert request_line == b"GET /main.js?v=1 HTTP/1.1"
     assert b"Connection: close" in captured[0]
+
+
+def test_camoufox_profile_session_files_hardened_to_0600(tmp_path):
+    import os
+    from lasr.browser import CamoufoxBackend
+
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    cookies = profile / "cookies.sqlite"
+    places = profile / "places.sqlite"
+    cookies.write_text("session")
+    places.write_text("history")
+    os.chmod(cookies, 0o644)
+    os.chmod(places, 0o644)
+    try:
+        CamoufoxBackend._active_profile = profile
+        CamoufoxBackend._harden_profile_files()
+        assert (cookies.stat().st_mode & 0o777) == 0o600
+        assert (places.stat().st_mode & 0o777) == 0o600
+    finally:
+        CamoufoxBackend._active_profile = None

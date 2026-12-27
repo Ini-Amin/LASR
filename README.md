@@ -1133,6 +1133,31 @@ Additional operator surfaces:
   Write-back tools, `abstain`, `execute_code`, and custom adapter tools are
   always retained; selections are recorded as `hunt.tool_rag` events.
 
+### Egress controls, output spill, coldgraph, and judge approval
+
+- `lasr egress-proxy --db <db> --allow <host> [--allow-private] [--port 0]`
+  runs a loopback-only HTTP/CONNECT proxy enforcing an explicit allowlist plus
+  `NetworkGuard` and pinned connections; every allow/deny emits an
+  `egress.decision` event. Default deny all.
+- `lasr transparent-egress --ip <addr> [--host <name>] [--proxy-port 8899]
+  [--dns <ip>] [--verify | --apply | --rollback]` plans a reviewable offline
+  nftables ruleset with pinned allow IPs, DNS resolver allowlist, and an owner
+  UID exclusion. `--apply`/`--rollback` require root and `nft`; default is
+  plan-only.
+- `--approval-judge` / `LASR_APPROVAL_JUDGE=on` opts into an LLM judge
+  approver inside the existing `ApprovalGate` (after RoE and policy checks).
+  Strict JSON `{"approve": bool, "reason": str}` only; any provider error,
+  tool call, or ambiguous reply fails closed. Decisions are recorded as
+  `gate.llm_judge_decision`.
+- Oversized tool results use `output_store.bound_and_store`: full redacted
+  content goes to a mode-600 atomic spill file; the model sees a head+tail
+  view with the spill path and SHA-256.
+- `lasr coldgraph --db <db> --run-id <run> [--expand <ref>] [--json]` builds
+  a lossy event digest with bounded seq/hash references that expand back to
+  original events from the ledger.
+- `waf_evasion_probe` now attaches `waf_profile`: `BLOCKED_BY_WAF` means the
+  application remains undetermined (`safe: false`), never "not vulnerable".
+
 ### Layer-2 defensive pack (`lasr defensive-pack`)
 
 Confirmed findings with a `replay_request` become candidate detection

@@ -139,6 +139,10 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                            "(loopback only; rejected for production targets), "
                            "or risk (auto-approve read-only in-scope tools; ask "
                            "only for state-changing/shell-write/credential actions)")
+    hunt.add_argument("--approval-judge",
+                      action=argparse.BooleanOptionalAction, default=None,
+                      help="opt-in LLM judge approver inside the existing "
+                           "approval gate (default off, or LASR_APPROVAL_JUDGE)")
     hunt.add_argument("--approval-timeout", type=float, default=30.0,
                       help="seconds to wait for approval; timeout always blocks")
     hunt.add_argument("--kill-switch", help="path to a kill switch file; while it "
@@ -832,6 +836,125 @@ def _cmd_bundle(args: argparse.Namespace) -> int:
     except (OSError, ValueError, TypeError) as exc:
         print(f"lasr bundle: {exc}", file=sys.stderr)
         return 2
+
+def _add_transparent_egress(sub: argparse._SubParsersAction) -> None:
+    te = sub.add_parser(
+        "transparent-egress",
+        help="plan, verify, or apply reviewable nftables transparent egress rules")
+    te.add_argument("--ip", action="append", default=[],
+                    help="pinned allow IP (repeatable; at least one required)")
+    te.add_argument("--host", action="append", default=[],
+                    help="documented allow host for audit only (repeatable)")
+    te.add_argument("--proxy-port", type=int, default=8899,
+                    help="loopback egress proxy port for redirects")
+    te.add_argument("--uid", default="lasr",
+                    help="proxy owner uid excluded from redirect (avoid recursion)")
+    te.add_argument("--dns", action="append", default=[],
+                    help="allowed DNS resolver IP (repeatable)")
+    te.add_argument("--apply", action="store_true",
+                    help="apply the ruleset (requires root and nft)")
+    te.add_argument("--rollback", action="store_true",
+                    help="delete the ruleset (requires root and nft)")
+    te.add_argument("--verify", action="store_true",
+                    help="read-only check whether the nftables table is installed")
+    te.add_argument("--json", action="store_true", help="emit JSON")
+
+def _cmd_transparent_egress(args: argparse.Namespace) -> int:
+    from .transparent_egress import (apply_transparent_egress,
+                                     plan_transparent_egress,
+                                     verify_transparent_egress)
+    try:
+        if args.verify:
+            result = verify_transparent_egress()
+        else:
+            plan = plan_transparent_egress(
+                args.ip, args.proxy_port, uid=args.uid,
+                dns_servers=args.dns, allow_hosts=args.host)
+            result = apply_transparent_egress(
+                plan, apply=args.apply, rollback=args.rollback)
+            if not args.apply and not args.rollback:
+                result = plan
+    except (OSError, ValueError) as exc:
+        print(f"lasr transparent-egress: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    elif "nftables" in result:
+        print(result["nftables"], end="")
+    else:
+        print(json.dumps(result, sort_keys=True))
+    return 0 if result.get("applied", True) else 1
+
+def _add_egress_proxy(sub: argparse._SubParsersAction) -> None:
+    ep = sub.add_parser(
+        "egress-proxy",
+        help="run a loopback egress allowlist proxy with pinned connections")
+    ep.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    ep.add_argument("--run-id", default="egress-proxy", help="run id for audit events")
+    ep.add_argument("--allow", action="append", default=[],
+                    help="allowed host or *.suffix (repeatable; default deny all)")
+    ep.add_argument("--port", type=int, default=0,
+                    help="loopback listen port (0 = ephemeral)")
+    ep.add_argument("--allow-private", action="store_true",
+                    help="allow private/loopback targets (local lab only)")
+    ep.add_argument("--print-url", action="store_true",
+                    help="print the proxy URL as JSON and exit")
+
+def _cmd_egress_proxy(args: argparse.Namespace) -> int:
+    from .egress_proxy import EgressAllowlist, EgressProxy
+    from .network_guard import NetworkGuard
+    store = EventStore(args.db)
+    proxy = EgressProxy(
+        store=store, run_id=args.run_id,
+        allowlist=EgressAllowlist(args.allow),
+        guard=NetworkGuard(allow_private=args.allow_private)).start(port=args.port)
+    try:
+        if args.print_url:
+            print(json.dumps({"proxy_url": proxy.proxy_url,
+                              "allowlist": proxy.allowlist.to_dict()}))
+            return 0
+        print(f"egress-proxy: {proxy.proxy_url} "
+              f"(allow={proxy.allowlist.to_dict()})", file=sys.stderr)
+        try:
+            if proxy._thread is not None:
+                proxy._thread.join()
+        except KeyboardInterrupt:
+            return 0
+        return 0
+    finally:
+        proxy.close()
+        store.close()
+
+def _add_coldgraph(sub: argparse._SubParsersAction) -> None:
+    cg = sub.add_parser(
+        "coldgraph",
+        help="build a lossy event digest with expandable references")
+    cg.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    cg.add_argument("--run-id", help="run id (default: latest run)")
+    cg.add_argument("--expand", help="expand one digest reference to events")
+    cg.add_argument("--json", action="store_true", help="emit JSON")
+    cg.add_argument("--max-events", type=int, default=2000)
+
+def _cmd_coldgraph(args: argparse.Namespace) -> None:
+    from .coldgraph import build_coldgraph, expand_digest, format_coldgraph
+    store = EventStore(args.db)
+    try:
+        report = build_coldgraph(store, args.run_id, max_events=args.max_events)
+        if args.expand:
+            result = expand_digest(store, report, args.expand)
+        else:
+            result = report
+    except (OSError, ValueError) as exc:
+        print(f"lasr coldgraph: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    elif args.expand:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    else:
+        print(format_coldgraph(report))
 
 def _add_state_graph(sub: argparse._SubParsersAction) -> None:
     state = sub.add_parser(
@@ -1670,6 +1793,9 @@ def main() -> None:
     _add_blackboard(sub)
     _add_coverage(sub)
     _add_threat_model(sub)
+    _add_coldgraph(sub)
+    _add_egress_proxy(sub)
+    _add_transparent_egress(sub)
     _add_state_graph(sub)
     _add_chains(sub)
     _add_delivery(sub)
@@ -2060,6 +2186,12 @@ def main() -> None:
         _cmd_coverage(args)
     elif args.command == "threat-model":
         _cmd_threat_model(args)
+    elif args.command == "coldgraph":
+        _cmd_coldgraph(args)
+    elif args.command == "egress-proxy":
+        raise SystemExit(_cmd_egress_proxy(args))
+    elif args.command == "transparent-egress":
+        raise SystemExit(_cmd_transparent_egress(args))
     elif args.command == "bundle":
         raise SystemExit(_cmd_bundle(args))
     elif args.command == "state-graph":
@@ -2146,6 +2278,7 @@ def main() -> None:
                 tool_rag_limit=args.tool_rag_limit,
                 approval_mode=args.approval_mode,
                 approval_timeout=args.approval_timeout,
+                approval_judge=args.approval_judge,
                 kill_switch_path=args.kill_switch,
                 max_intents=args.max_intents,
                 max_intents_per_round=args.max_intents_per_round,

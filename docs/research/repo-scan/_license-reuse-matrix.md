@@ -107,6 +107,26 @@ repo code executed), license files read at the scanned commit SHA
   schemas per intent with mandatory-tool retention; concept from the BaaRai
   tool RAG scan notes (AGPL-3.0), clean-room implementation reusing LASR's
   existing `BM25Index`.
+- WAF profiling verdict (`src/lasr/waf_profiling.py`): `BLOCKED_BY_WAF` never
+  treated as safe; concept from the redcat WAF profiling schema scan notes
+  (MIT glue, upstream AGPL reference), independently implemented.
+- Head+tail output spill (`src/lasr/output_store.py`): mode-600 atomic spill
+  file with bounded head+tail model view; concept from the Strix output_store
+  scan notes (Apache-2.0), independently implemented.
+- Coldgraph digest (`src/lasr/coldgraph.py`): lossy event cluster digest with
+  expandable seq/hash references; concept from the BaaRai coldgraph scan notes
+  (AGPL-3.0), independently implemented.
+- Egress allowlist proxy (`src/lasr/egress_proxy.py`): loopback HTTP/CONNECT
+  proxy with pinned `NetworkGuard` connections and `egress.decision` events;
+  concept from the OpenHack egress proxy scan notes (AGPL-3.0), clean-room.
+- Transparent egress planner (`src/lasr/transparent_egress.py`): offline
+  nftables ruleset generation with pinned allow IPs and explicit root-gated
+  apply; concept from the Pojun transparent egress scan notes (AGPL-3.0),
+  clean-room.
+- LLM judge approver (`src/lasr/llm_judge.py`): opt-in fail-closed approval
+  callable inside the existing deterministic gate; concept from the Strix
+  ActionApprovalGuard/LlmJudge scan notes (Apache-2.0), independently
+  implemented.
 
 ## Ingestion checklist for future work
 

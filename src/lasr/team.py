@@ -196,6 +196,12 @@ __all__ = [
 
 
 class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
+    def _approval_approver(self, judge_provider: Any) -> Any:
+        from .llm_judge import resolve_approval_approver
+        return resolve_approval_approver(
+            self.config, self.control, judge_provider, self.store,
+            getattr(self, "run_id", ""))
+
     def __init__(self, planner_provider: Any, worker_provider: Any,
                  store: EventStore, config: HuntConfig, *,
                  browser_backend: Any = None, browser_factory: Any = None,
@@ -348,7 +354,7 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
             codemode_max_inner_calls=config.codemode_max_inner_calls,
             approval_mode=config.approval_mode,
             approval_timeout=config.approval_timeout,
-            approver=self.control.approvals.approver,
+            approver=self._approval_approver(reviewer_provider or worker_provider),
             kill_switch_path=config.kill_switch_path,
             disk_budget=self.disk,
             never_list=self.never_list,

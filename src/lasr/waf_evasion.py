@@ -286,6 +286,7 @@ def probe_evasion(tools: Any, url: str, *,
     cap = max(1, min(int(max_variants), MAX_VARIANTS))
     probes: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
+    baseline_bodies: dict[str, str] = {}
     for path in target_paths:
         variants = path_obfuscation_variants(path, max_variants=cap)
         if not variants:
@@ -293,6 +294,10 @@ def probe_evasion(tools: Any, url: str, *,
         baseline_url = variant_url(url, variants[0]["path"])
         baseline_result = _probe_once(tools, baseline_url, timeout)
         baseline = response_signature(baseline_result)
+        raw_body = baseline_result.get("body")
+        baseline_bodies[baseline_url] = (
+            (raw_body.decode("utf-8", "replace") if isinstance(raw_body, (bytes, bytearray))
+             else str(raw_body or ""))[:4096])
         probes.append({
             "path": path, "name": variants[0]["name"],
             "variant_path": variants[0]["path"], "url": baseline_url,
@@ -338,9 +343,36 @@ def probe_evasion(tools: Any, url: str, *,
         status = record["signature"].get("status")
         key = str(status) if status is not None else "error"
         summary["statuses"][key] = summary["statuses"].get(key, 0) + 1
+    from .waf_profiling import classify_waf_response
+    baselines = [record for record in probes
+                 if record.get("verdict") == "baseline"]
+    profiles = []
+    for record in baselines:
+        signature = record.get("signature") or {}
+        profile = classify_waf_response(
+            signature.get("status"),
+            {"server": signature.get("server", "")},
+            baseline_bodies.get(record.get("url", ""), ""),
+            vendor=signature.get("waf_vendor", ""))
+        if signature.get("waf_blocked"):
+            profile = {**profile, "blocked_by_waf": True,
+                       "verdict": "BLOCKED_BY_WAF", "safe": False,
+                       "undetermined": True,
+                       "indicator": profile["indicator"] or "waf_signal"}
+        profiles.append(profile)
+    blocked_profiles = [item for item in profiles if item["blocked_by_waf"]]
+    waf_profile = (blocked_profiles[0] if blocked_profiles else
+                   (profiles[0] if profiles else
+                    classify_waf_response(None)))
+    waf_profile = {
+        **waf_profile,
+        "blocked_probes": len(blocked_profiles),
+        "baseline_probes": len(baselines),
+    }
     return {
         "url": url, "paths": target_paths, "max_variants": cap,
         "probes": probes, "candidates": candidates, "summary": summary,
+        "waf_profile": waf_profile,
     }
 
 

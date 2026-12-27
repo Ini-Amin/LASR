@@ -404,6 +404,8 @@ class CamoufoxBackend:
                 }
             self._camoufox = Camoufox(**launch)
             self._context = self._camoufox.__enter__()
+            self._active_profile = profile
+            self._harden_profile_files(profile)
         except Exception as exc:  # missing browser binary, launch failure, ...
             self.close()
             raise BrowserUnavailable(f"{INSTALL_HINT} ({exc})") from exc
@@ -781,6 +783,23 @@ class CamoufoxBackend:
             except Exception:
                 pass
             self._pinning_proxy = None
+        self._harden_profile_files()
+
+    @staticmethod
+    def _harden_profile_files(profile: Path | None = None) -> None:
+        """Keep browser session databases private even if created with 0644."""
+        root = Path(profile) if profile is not None else getattr(
+            CamoufoxBackend, "_active_profile", None)
+        if root is None or not root.is_dir():
+            return
+        for name in ("cookies.sqlite", "places.sqlite", "logins.json",
+                     "key4.db", "cert9.db", "webappsstore.sqlite"):
+            candidate = root / name
+            try:
+                if candidate.is_file():
+                    os.chmod(candidate, 0o600)
+            except OSError:
+                pass
 
 
 class _BrowserThread:
