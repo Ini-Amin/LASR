@@ -52,7 +52,8 @@ def _read_key_bytes(value: Any) -> bytes:
     if text.startswith("-----BEGIN ") or "\n" in text:
         return text.encode("utf-8")
     if os.path.isfile(text):
-        return open(text, "rb").read()
+        from pathlib import Path
+        return Path(text).read_bytes()
     try:
         return base64.b64decode(text, validate=True)
     except (ValueError, TypeError):

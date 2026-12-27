@@ -11,7 +11,7 @@ import pytest
 from lasr.bundles import (BundleError, load_bundle, sign_bundle, verify_bundle,
                           write_bundle)
 from lasr.cli import main
-from lasr.engine import HuntConfig
+from lasr.engine import HuntConfig, HuntEngine
 from lasr.store import EventStore
 from lasr.policy import PolicyGate
 from lasr.roe import RoE
@@ -150,6 +150,21 @@ def test_bundle_cli_sign_verify_and_exit_codes(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 1
+
+
+def test_policy_only_bundle_keeps_explicit_roe(tmp_path, monkeypatch):
+    bundle = sign_bundle({"policy": POLICY}, hmac_key="shared-secret-value")
+    path = tmp_path / "policy-only.json"
+    write_bundle(bundle, path, force=True)
+    roe_path = tmp_path / "roe.json"
+    roe_path.write_text(json.dumps(ROE), encoding="utf-8")
+    monkeypatch.setenv("LASR_BUNDLE_HMAC_KEY", "shared-secret-value")
+    monkeypatch.delenv("LASR_BUNDLE_ED25519_PUBKEY", raising=False)
+    config = HuntConfig(goal="g", target="http://example.test",
+                        policy_bundle_path=path, roe_path=roe_path)
+    engine = HuntEngine(object(), EventStore(tmp_path / "e.db"), config)
+    assert engine.policy.allow_methods == {"GET"}
+    assert engine.roe.engagement_id == "eng-1"
 
 
 def test_hunt_rejects_tampered_policy_bundle(tmp_path, monkeypatch):

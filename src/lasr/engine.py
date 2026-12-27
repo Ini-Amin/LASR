@@ -913,7 +913,13 @@ class HuntEngine:
                 raise ValueError(
                     "invalid policy_bundle: "
                     + ", ".join(verified["reasons"]))
-            self.policy, self.roe = verify_bundle_payload(verified["payload"])
+            bundle_policy, bundle_roe = verify_bundle_payload(
+                verified["payload"])
+            self.policy = bundle_policy or (
+                PolicyGate.load(config.policy_path)
+                if config.policy_path else None)
+            self.roe = bundle_roe or (
+                RoE.load(config.roe_path) if config.roe_path else None)
         else:
             self.policy = (PolicyGate.load(config.policy_path)
                            if config.policy_path else None)
