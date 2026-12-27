@@ -736,6 +736,39 @@ def _cmd_coverage(args: argparse.Namespace) -> None:
         return
     print(format_matrix(analysis, max_rows=max(1, args.max_rows)))
 
+def _add_threat_model(sub: argparse._SubParsersAction) -> None:
+    threat = sub.add_parser(
+        "threat-model",
+        help="derive a deterministic STRIDE threat model and test-object "
+             "registry from a run's event ledger")
+    threat.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    threat.add_argument("--run-id", help="run id (default: latest hunt run)")
+    threat.add_argument("--objects",
+                        help="optional operator JSON list of test objects")
+    threat.add_argument("--json", action="store_true",
+                        help="emit the full report as JSON")
+    threat.add_argument("--max-items", type=int, default=200,
+                        help="maximum threats, objects, and gaps (default 200)")
+
+def _cmd_threat_model(args: argparse.Namespace) -> None:
+    from .threat_model import build_threat_model, render_threat_model
+    store = EventStore(args.db)
+    try:
+        objects = None
+        if args.objects:
+            objects = json.loads(Path(args.objects).read_text(encoding="utf-8"))
+        report = build_threat_model(
+            store, args.run_id, objects=objects, max_items=args.max_items)
+    except (OSError, ValueError) as exc:
+        print(f"lasr threat-model: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(render_threat_model(report))
+
 def _add_state_graph(sub: argparse._SubParsersAction) -> None:
     state = sub.add_parser(
         "state-graph",
@@ -1548,6 +1581,7 @@ def main() -> None:
     _add_scope(sub)
     _add_blackboard(sub)
     _add_coverage(sub)
+    _add_threat_model(sub)
     _add_state_graph(sub)
     _add_chains(sub)
     _add_delivery(sub)
@@ -1936,6 +1970,8 @@ def main() -> None:
         _cmd_blackboard(args)
     elif args.command == "coverage":
         _cmd_coverage(args)
+    elif args.command == "threat-model":
+        _cmd_threat_model(args)
     elif args.command == "state-graph":
         _cmd_state_graph(args)
     elif args.command == "chains":
