@@ -52,11 +52,15 @@ from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
 from .store import EventStore
 from .team import TeamEngine
 from .access_graph import add_access_graph_parser, cmd_access_graph
+from .auth_verifier import add_auth_audit_parser, cmd_auth_audit
 from .campaign import add_campaign_parser, cmd_campaign
 from .concurrency_verifier import add_concurrency_parser, cmd_concurrency
 from .differential_oracle import add_diff_oracle_parser, cmd_diff_oracle
+from .poc_packager import add_poc_packager_parser, cmd_poc_package
+from .protocol_transport import add_ws_observe_parser, cmd_ws_observe
 from .research_scraper import add_research_parser, cmd_research
 from .surface_diff import add_surface_diff_parser, cmd_surface_diff
+from .traffic_replay import add_replay_matrix_parser, cmd_replay_matrix
 from .workflow_verifier import add_workflow_parser, cmd_workflow
 from .xss_gui import add_xss_gui_parser, cmd_xss_gui
 from .harness_cli import add_harness_parser, cmd_harness
@@ -2256,6 +2260,10 @@ def build_parser() -> LasrArgumentParser:
     add_workflow_parser(sub)
     add_diff_oracle_parser(sub)
     add_surface_diff_parser(sub)
+    add_replay_matrix_parser(sub)
+    add_auth_audit_parser(sub)
+    add_ws_observe_parser(sub)
+    add_poc_packager_parser(sub)
     return parser
 
 
@@ -2293,6 +2301,14 @@ def main() -> None:
         cmd_diff_oracle(args)
     elif args.command == "surface-diff":
         cmd_surface_diff(args)
+    elif args.command == "replay-matrix":
+        cmd_replay_matrix(args)
+    elif args.command == "auth-audit":
+        cmd_auth_audit(args)
+    elif args.command == "ws-observe":
+        cmd_ws_observe(args)
+    elif args.command == "poc-package":
+        cmd_poc_package(args)
     elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":

@@ -34,6 +34,7 @@ import http.cookiejar
 import json
 import os
 import re
+import secrets
 import ssl
 import time
 import urllib.error
@@ -262,8 +263,20 @@ def _redact_url(url: str) -> str:
         (parsed.scheme, netloc, parsed.path, query, ""))
 
 
+_NON_SECRET_POLICY_HEADERS = frozenset({
+    "access-control-allow-credentials",
+    "cross-origin-opener-policy",
+    "cross-origin-embedder-policy",
+    "cross-origin-resource-policy",
+    "content-security-policy",
+    "strict-transport-security",
+})
+
+
 def _is_sensitive_header(name: str) -> bool:
     lowered = str(name or "").lower()
+    if lowered in _NON_SECRET_POLICY_HEADERS:
+        return False
     return lowered in SENSITIVE_HEADERS or any(
         marker in lowered for marker in _SENSITIVE_HEADER_MARKERS)
 
@@ -354,20 +367,93 @@ def _redact_body_obj(value: Any) -> Any:
     return value
 
 
+def build_multipart_body(
+    multipart: dict[str, Any],
+) -> tuple[bytes, str, dict[str, Any]]:
+    """Encode ``multipart/form-data`` from ``{fields?, files?}`` safely."""
+    if not isinstance(multipart, dict):
+        raise ObservationError("multipart must be an object with fields and/or files")
+    boundary = f"----lasrBoundary{secrets.token_hex(12)}"
+    buf = bytearray()
+    summary_fields: list[str] = []
+    summary_files: list[dict[str, Any]] = []
+
+    fields = multipart.get("fields") or {}
+    if not isinstance(fields, dict):
+        raise ObservationError("multipart.fields must be an object")
+    for name, value in fields.items():
+        clean_name = str(name).replace('"', "").replace("\r", "").replace("\n", "")
+        val_bytes = str(value).encode("utf-8")
+        buf.extend(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{clean_name}"\r\n\r\n'.encode("utf-8")
+        )
+        buf.extend(val_bytes)
+        buf.extend(b"\r\n")
+        summary_fields.append(clean_name)
+
+    files = multipart.get("files") or []
+    if not isinstance(files, list):
+        raise ObservationError("multipart.files must be a list")
+    for item in files:
+        if not isinstance(item, dict):
+            raise ObservationError("each multipart.files entry must be an object")
+        f_name = str(item.get("name") or "file").replace('"', "").replace("\r", "").replace("\n", "")
+        filename = str(item.get("filename") or "upload.bin").replace('"', "").replace("\r", "").replace("\n", "")
+        ctype = str(item.get("content_type") or "application/octet-stream").replace("\r", "").replace("\n", "")
+        if item.get("content_base64") is not None:
+            try:
+                f_bytes = base64.b64decode(str(item["content_base64"]), validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ObservationError("multipart file content_base64 is invalid") from exc
+        elif item.get("content_text") is not None:
+            f_bytes = str(item["content_text"]).encode("utf-8")
+        else:
+            raise ObservationError("multipart file requires content_text or content_base64")
+        buf.extend(
+            (
+                f'--{boundary}\r\n'
+                f'Content-Disposition: form-data; name="{f_name}"; filename="{filename}"\r\n'
+                f'Content-Type: {ctype}\r\n\r\n'
+            ).encode("utf-8")
+        )
+        buf.extend(f_bytes)
+        buf.extend(b"\r\n")
+        summary_files.append({
+            "name": f_name, "filename": filename,
+            "content_type": ctype, "bytes": len(f_bytes),
+        })
+
+    if not summary_fields and not summary_files:
+        raise ObservationError("multipart requires at least one field or file")
+    buf.extend(f"--{boundary}--\r\n".encode("ascii"))
+    return (
+        bytes(buf),
+        f"multipart/form-data; boundary={boundary}",
+        {"multipart_fields": summary_fields, "multipart_files": summary_files},
+    )
+
+
 def _prepare_request_body(
     *, body: str | None = None, json_body: Any = None,
-    body_base64: str | None = None, headers: dict[str, str],
+    body_base64: str | None = None,
+    multipart: dict[str, Any] | None = None,
+    headers: dict[str, str],
 ) -> tuple[bytes | None, dict[str, str], dict[str, Any] | None]:
     """Encode optional request body and return safe redacted summary metadata."""
-    provided = sum(1 for item in (body, json_body, body_base64)
+    provided = sum(1 for item in (body, json_body, body_base64, multipart)
                    if item is not None)
     if provided > 1:
         raise ObservationError(
-            "provide at most one of body, json_body, or body_base64")
+            "provide at most one of body, json_body, body_base64, or multipart")
     out_headers = dict(headers)
     raw_bytes: bytes | None = None
     redacted_preview: Any = None
-    if json_body is not None:
+    if multipart is not None:
+        raw_bytes, mp_ctype, redacted_preview = build_multipart_body(multipart)
+        for existing_k in [k for k in out_headers if k.lower() == "content-type"]:
+            del out_headers[existing_k]
+        out_headers["Content-Type"] = mp_ctype
+    elif json_body is not None:
         raw_text = json.dumps(json_body, separators=(",", ":"),
                               ensure_ascii=False)
         raw_bytes = raw_text.encode("utf-8")
@@ -580,6 +666,7 @@ def perform_observation(
     body: str | None = None,
     json_body: Any = None,
     body_base64: str | None = None,
+    multipart: dict[str, Any] | None = None,
     cookie_jar: http.cookiejar.CookieJar | None = None,
     session_id: str | None = None,
     identity_label: str | None = None,
@@ -613,7 +700,7 @@ def perform_observation(
     resolved_proxy = _resolve_proxy_url(proxy_url)
     payload_bytes, current_headers, body_meta = _prepare_request_body(
         body=body, json_body=json_body, body_base64=body_base64,
-        headers=dict(headers))
+        multipart=multipart, headers=dict(headers))
 
     explicit_hosts = explicit_scope_hosts(run_scope, parse_scope_entry) \
         & explicit_scope_hosts(intent_scope, parse_scope_entry)

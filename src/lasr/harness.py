@@ -402,7 +402,8 @@ class HarnessAdapter:
     def __init__(self, store: EventStore, *,
                  lease_manager: MutationLeaseManager | None = None,
                  clock: Callable[[], float] = time.time,
-                 session_store: SessionJarStore | None = None):
+                 session_store: SessionJarStore | None = None,
+                 browser_backend_factory: Callable[[], Any] | None = None):
         if str(store.path) == ":memory:" and lease_manager is None:
             raise HarnessError(
                 "harness adapter needs a file-backed EventStore or an "
@@ -411,6 +412,9 @@ class HarnessAdapter:
         self.clock = clock
         self.leases = lease_manager or MutationLeaseManager(store.path)
         self.sessions = session_store or SessionJarStore()
+        self._browser_backend_factory = browser_backend_factory
+        self._browser_tools: dict[str, Any] = {}
+        self._hydrated_sessions: set[tuple[str, str]] = set()
 
     @staticmethod
     def _resource(run_id: str, intent_id: str) -> str:
@@ -1163,6 +1167,7 @@ class HarnessAdapter:
                      body: str | None = None,
                      json_body: Any = None,
                      body_base64: str | None = None,
+                     multipart: dict[str, Any] | None = None,
                      session_id: str | None = None,
                      clear_session: bool = False,
                      identity_label: str | None = None,
@@ -1232,6 +1237,10 @@ class HarnessAdapter:
         elif body_base64 is not None:
             body_digest = hashlib.sha256(
                 str(body_base64).encode("utf-8")).hexdigest()
+        elif multipart is not None:
+            body_digest = hashlib.sha256(
+                json.dumps(multipart, sort_keys=True,
+                           ensure_ascii=False).encode("utf-8")).hexdigest()
         fingerprint = request_fingerprint(
             method=method, url=url, kind=kind, headers=clean_headers,
             timeout=float(timeout), max_bytes=max_bytes,
@@ -1285,16 +1294,25 @@ class HarnessAdapter:
             self.sessions.get(run_id, clean_session, clear=clear_session)
             if clean_session else None
         )
+        effective_headers = dict(clean_headers)
+        if clean_session and not clear_session:
+            prof_headers = self._hydrate_persisted_session(run_id, clean_session)
+            if prof_headers:
+                lower_existing = {k.lower() for k in effective_headers}
+                for pk, pv in prof_headers.items():
+                    if pk.lower() not in lower_existing:
+                        effective_headers[pk] = pv
         fp_salt = f"{run_id}:{projection['run'].get('scope_hash', '')}"
         try:
             observation = perform_observation(
-                method=method, url=url, headers=clean_headers,
+                method=method, url=url, headers=effective_headers,
                 timeout=float(timeout), max_bytes=max_bytes,
                 run_scope=projection["run"]["scope"],
                 intent_scope=intent["packet"]["scope"],
                 parse_scope_entry=_parse_scope_entry,
                 normalize_scope_path=_normalize_scope_path,
                 body=body, json_body=json_body, body_base64=body_base64,
+                multipart=multipart,
                 cookie_jar=jar, session_id=clean_session,
                 identity_label=clean_identity,
                 follow_redirects=follow_redirects,
@@ -2049,16 +2067,16 @@ class HarnessAdapter:
             str(row.get("tool") or "")
             for row in self.store.evidence_provenance(negative_sha)
         }
-        ev_is_obs = bool(ev_tools & {
+        lasr_obs_tools = {
             OBSERVATION_TOOL,
             "harness_concurrency_check",
             "harness_workflow_check",
-        })
-        neg_is_obs = bool(neg_tools & {
-            OBSERVATION_TOOL,
-            "harness_concurrency_check",
-            "harness_workflow_check",
-        })
+            "harness_replay_matrix",
+            "harness_ws_observation",
+            "harness_browser_observation",
+        }
+        ev_is_obs = bool(ev_tools & lasr_obs_tools)
+        neg_is_obs = bool(neg_tools & lasr_obs_tools)
         if not ev_is_obs:
             return 1, "self_attested"
         if not neg_is_obs or evidence_sha == negative_sha:
@@ -2823,21 +2841,26 @@ class HarnessAdapter:
         body: str | None = None,
         json_body: Any = None,
         count: int = 5,
+        protocol: str = "http11",
         timeout: float = 10.0,
         max_bytes: int = 65536,
         request_variants: list[dict[str, Any]] | None = None,
         kind: str = "response",
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Run a synchronized last-byte barrier burst inside frozen scope."""
+        """Run a synchronized HTTP/1.1 last-byte or HTTP/2 single-packet burst."""
         from .concurrency_verifier import ConcurrencyError, run_last_byte_sync
         from .network_guard import NetworkGuard
+        from .protocol_transport import ProtocolTransportError, run_h2_single_packet_sync
 
         run_id = _require_id(run_id, "run_id")
         intent_id = _require_id(intent_id, "intent_id")
         worker_id = _require_text(worker_id, "worker_id")
         claim_token = _require_text(claim_token, "claim_token")
         url = _require_text(url, "url")
+        proto = str(protocol or "http11").strip().lower()
+        if proto not in {"http11", "h2"}:
+            raise HarnessError("race_check protocol must be 'http11' or 'h2'")
         if kind not in EVIDENCE_KINDS:
             raise HarnessError(f"unknown evidence kind: {kind}")
         key = (
@@ -2849,23 +2872,40 @@ class HarnessAdapter:
         projection, intent = self._assert_claim(
             run_id, intent_id, worker_id, claim_token)
         try:
-            report = run_last_byte_sync(
-                url=url,
-                method=method,
-                headers=headers,
-                body=body,
-                json_body=json_body,
-                count=int(count),
-                timeout=float(timeout),
-                max_bytes=int(max_bytes),
-                run_scope=projection["run"]["scope"],
-                intent_scope=intent["packet"]["scope"],
-                parse_scope_entry=_parse_scope_entry,
-                normalize_scope_path=_normalize_scope_path,
-                network_guard=NetworkGuard(),
-                request_variants=request_variants,
-            )
-        except ConcurrencyError as exc:
+            if proto == "h2":
+                report = run_h2_single_packet_sync(
+                    url=url,
+                    method=method,
+                    headers=headers,
+                    body=body,
+                    json_body=json_body,
+                    count=int(count),
+                    timeout=float(timeout),
+                    max_bytes=int(max_bytes),
+                    run_scope=projection["run"]["scope"],
+                    intent_scope=intent["packet"]["scope"],
+                    parse_scope_entry=_parse_scope_entry,
+                    normalize_scope_path=_normalize_scope_path,
+                    network_guard=NetworkGuard(),
+                )
+            else:
+                report = run_last_byte_sync(
+                    url=url,
+                    method=method,
+                    headers=headers,
+                    body=body,
+                    json_body=json_body,
+                    count=int(count),
+                    timeout=float(timeout),
+                    max_bytes=int(max_bytes),
+                    run_scope=projection["run"]["scope"],
+                    intent_scope=intent["packet"]["scope"],
+                    parse_scope_entry=_parse_scope_entry,
+                    normalize_scope_path=_normalize_scope_path,
+                    network_guard=NetworkGuard(),
+                    request_variants=request_variants,
+                )
+        except (ConcurrencyError, ProtocolTransportError) as exc:
             msg = str(exc)
             if "scope" in msg.lower() or "network guard" in msg.lower():
                 raise HarnessScopeError(msg) from exc
@@ -3140,3 +3180,552 @@ class HarnessAdapter:
         raise HarnessError(
             f"unknown track_marker action {action!r}; expected issue, scan, or summary"
         )
+
+    # -- Phase 5: traffic ingest, replay matrix, auth audit, WS, OOB, browser, PoC --
+    def _session_profile_store(self, run_id: str) -> Any:
+        from .traffic_replay import PersistentSessionStore
+        db_str = str(self.store.path)
+        if db_str == ":memory:":
+            return None
+        return PersistentSessionStore(Path(f"{db_str}.sessions.{run_id}.json"))
+
+    def _hydrate_persisted_session(
+        self, run_id: str, session_id: str,
+    ) -> dict[str, str]:
+        pstore = self._session_profile_store(run_id)
+        if pstore is None:
+            return {}
+        prof = pstore.get_profile(session_id)
+        if prof is None:
+            return {}
+        key = (run_id, session_id)
+        if key not in self._hydrated_sessions:
+            self._hydrated_sessions.add(key)
+            return pstore.hydrate_jar(self.sessions, run_id, session_id, session_id)
+        return dict(prof.get("headers") or {})
+
+    def import_session(
+        self, *, run_id: str,
+        session_id: str | None = None,
+        storage_state: dict[str, Any] | str | None = None,
+        headers: dict[str, str] | None = None,
+        cookies: list[dict[str, Any]] | None = None,
+        har: dict[str, Any] | str | None = None,
+        burp_xml: str | None = None,
+        curl: str | None = None,
+    ) -> dict[str, Any]:
+        """Import persistent actor sessions or captured traffic (HAR/Burp/cURL/storageState)."""
+        from .traffic_replay import (
+            TrafficReplayError,
+            harvest_object_ids,
+            import_burp_xml,
+            import_curl,
+            import_har,
+            import_storage_state,
+        )
+
+        run_id = _require_id(run_id, "run_id")
+        self._require_run(run_id)
+        pstore = self._session_profile_store(run_id)
+        result: dict[str, Any] = {"schema_version": SCHEMA_VERSION, "run_id": run_id}
+
+        try:
+            if storage_state is not None or headers is not None or cookies is not None:
+                sid = _require_id(session_id or "default", "session_id")
+                merged_headers: dict[str, str] = {}
+                merged_cookies: list[dict[str, Any]] = []
+                if storage_state is not None:
+                    imported = import_storage_state(storage_state, label=sid)
+                    merged_headers.update(imported["headers"])
+                    merged_cookies.extend(imported["cookies"])
+                    result["local_storage_token_keys"] = imported["local_storage_token_keys"]
+                if headers:
+                    merged_headers.update({str(k): str(v) for k, v in headers.items()})
+                if cookies:
+                    merged_cookies.extend(dict(c) for c in cookies)
+                if pstore is not None:
+                    profile_desc = pstore.save_profile(
+                        sid, headers=merged_headers, cookies=merged_cookies
+                    )
+                    pstore.hydrate_jar(self.sessions, run_id, sid, sid)
+                    self._hydrated_sessions.add((run_id, sid))
+                    result["session_profile"] = profile_desc
+                else:
+                    result["session_profile"] = {
+                        "name": sid,
+                        "cookie_count": len(merged_cookies),
+                        "headers": {k: "[REDACTED]" for k in merged_headers},
+                    }
+
+            captured: list[Any] = []
+            if har is not None:
+                captured.extend(import_har(har))
+            if burp_xml is not None:
+                captured.extend(import_burp_xml(burp_xml))
+            if curl is not None:
+                captured.append(import_curl(curl))
+            if captured:
+                result["imported_request_count"] = len(captured)
+                result["requests"] = [r.to_redacted_dict() for r in captured[:40]]
+                result["harvested_ids"] = harvest_object_ids(captured)
+                result["_untrusted"] = True
+        except TrafficReplayError as exc:
+            raise HarnessError(str(exc)) from exc
+
+        if "session_profile" not in result and "requests" not in result:
+            raise HarnessError(
+                "import_session requires storage_state/headers/cookies and/or har/burp_xml/curl"
+            )
+        return result
+
+    def replay_matrix(
+        self, *, run_id: str, intent_id: str, worker_id: str,
+        claim_token: str,
+        requests: list[dict[str, Any]],
+        actors: dict[str, dict[str, Any]],
+        baseline_actor: str | None = None,
+        include_stripped_auth: bool = True,
+        method_overrides: list[str] | None = None,
+        timeout: float = 10.0,
+        max_bytes: int = 65536,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Replay requests across actors inside frozen scope and persist evidence."""
+        from .network_guard import NetworkGuard
+        from .traffic_replay import TrafficReplayError, run_replay_matrix
+
+        run_id = _require_id(run_id, "run_id")
+        intent_id = _require_id(intent_id, "intent_id")
+        worker_id = _require_text(worker_id, "worker_id")
+        claim_token = _require_text(claim_token, "claim_token")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"matrix-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:replay_matrix:{key}"
+        projection, intent = self._assert_claim(
+            run_id, intent_id, worker_id, claim_token)
+
+        resolved_actors: dict[str, dict[str, Any]] = {}
+        for a_name, cfg in actors.items():
+            entry = dict(cfg or {})
+            sess_id = str(entry.get("session_id") or "")
+            if sess_id:
+                prof_hdrs = self._hydrate_persisted_session(run_id, sess_id)
+                if prof_hdrs:
+                    entry["headers"] = {**prof_hdrs, **(entry.get("headers") or {})}
+            resolved_actors[str(a_name)] = entry
+
+        try:
+            report = run_replay_matrix(
+                requests=requests,
+                actors=resolved_actors,
+                baseline_actor=baseline_actor,
+                include_stripped_auth=bool(include_stripped_auth),
+                method_overrides=method_overrides or (),
+                run_scope=projection["run"]["scope"],
+                intent_scope=intent["packet"]["scope"],
+                parse_scope_entry=_parse_scope_entry,
+                normalize_scope_path=_normalize_scope_path,
+                network_guard=NetworkGuard(),
+                session_store=self.sessions,
+                timeout=float(timeout),
+                max_bytes=int(max_bytes),
+                run_id=run_id,
+            )
+        except ObservationScopeError as exc:
+            raise HarnessScopeError(str(exc)) from exc
+        except (TrafficReplayError, ObservationError) as exc:
+            raise HarnessError(str(exc)) from exc
+
+        _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        tool_name = "harness_replay_matrix"
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "http_observation",
+             "tool": tool_name, "run_id": run_id,
+             "intent_id": intent_id, "kind": kind, **report},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=run_id,
+            tool=tool_name, tool_call_id=intent_id)
+        self.store.append("harness.evidence_recorded", {
+            "run_id": run_id, "intent_id": intent_id, "worker_id": worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "http_observation", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "candidate_count": report["candidate_count"],
+        }, idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id, "intent_id": intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **report,
+        }
+
+    def auth_audit(
+        self, *,
+        run_id: str | None = None,
+        intent_id: str | None = None,
+        worker_id: str | None = None,
+        claim_token: str | None = None,
+        jwt: str | None = None,
+        oauth_url: str | None = None,
+        set_cookies: list[str] | None = None,
+        csrf_a: str | None = None,
+        csrf_b: str | None = None,
+        cors_url: str | None = None,
+        headers: dict[str, str] | None = None,
+        test_origins: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Run deterministic JWT/OAuth/Cookie/CSRF/CORS protocol checks."""
+        from .auth_verifier import (
+            AuthAuditError,
+            audit_cookies,
+            audit_cors_endpoint,
+            audit_oauth_authorize_url,
+            check_csrf_tokens,
+            inspect_jwt,
+        )
+        from .network_guard import NetworkGuard
+
+        out: dict[str, Any] = {"schema_version": SCHEMA_VERSION}
+        try:
+            if jwt is not None:
+                out["jwt"] = inspect_jwt(jwt)
+            if oauth_url is not None:
+                out["oauth"] = audit_oauth_authorize_url(oauth_url)
+            if set_cookies is not None:
+                c_f = audit_cookies(set_cookies)
+                out["cookies"] = {"findings": c_f, "finding_count": len(c_f)}
+            if csrf_a is not None:
+                out["csrf"] = check_csrf_tokens(csrf_a, csrf_b)
+            if cors_url is not None:
+                if not (run_id and intent_id and worker_id and claim_token):
+                    raise HarnessError(
+                        "auth_audit live cors_url check requires run_id, intent_id, worker_id, and claim_token"
+                    )
+                projection, intent = self._assert_claim(
+                    _require_id(run_id, "run_id"),
+                    _require_id(intent_id, "intent_id"),
+                    _require_text(worker_id, "worker_id"),
+                    _require_text(claim_token, "claim_token"),
+                )
+                out["cors"] = audit_cors_endpoint(
+                    url=cors_url,
+                    run_scope=projection["run"]["scope"],
+                    intent_scope=intent["packet"]["scope"],
+                    headers=headers,
+                    test_origins=test_origins,
+                    parse_scope_entry=_parse_scope_entry,
+                    normalize_scope_path=_normalize_scope_path,
+                    network_guard=NetworkGuard(),
+                )
+                out["_untrusted"] = True
+        except ObservationScopeError as exc:
+            raise HarnessScopeError(str(exc)) from exc
+        except (AuthAuditError, ObservationError) as exc:
+            raise HarnessError(str(exc)) from exc
+
+        if len(out) == 1:
+            raise HarnessError(
+                "auth_audit requires at least one of jwt, oauth_url, set_cookies, csrf_a, or cors_url"
+            )
+        return out
+
+    def observe_websocket(
+        self, *, run_id: str, intent_id: str, worker_id: str,
+        claim_token: str, url: str,
+        headers: dict[str, Any] | None = None,
+        origin: str | None = None,
+        subprotocols: list[str] | None = None,
+        send_messages: list[Any] | None = None,
+        max_receive: int = 10,
+        timeout: float = 10.0,
+        identity_label: str | None = None,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Perform a scope-checked RFC 6455 WebSocket observation and store evidence."""
+        from .network_guard import NetworkGuard
+        from .protocol_transport import ProtocolTransportError, observe_websocket
+
+        run_id = _require_id(run_id, "run_id")
+        intent_id = _require_id(intent_id, "intent_id")
+        worker_id = _require_text(worker_id, "worker_id")
+        claim_token = _require_text(claim_token, "claim_token")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"ws-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:ws:{key}"
+        projection, intent = self._assert_claim(
+            run_id, intent_id, worker_id, claim_token)
+        fp_salt = f"{run_id}:{projection['run'].get('scope_hash', '')}"
+        try:
+            report = observe_websocket(
+                url=url,
+                headers=headers,
+                origin=origin,
+                subprotocols=subprotocols or (),
+                send_messages=send_messages or (),
+                max_receive=int(max_receive),
+                timeout=float(timeout),
+                run_scope=projection["run"]["scope"],
+                intent_scope=intent["packet"]["scope"],
+                parse_scope_entry=_parse_scope_entry,
+                normalize_scope_path=_normalize_scope_path,
+                network_guard=NetworkGuard(),
+                identity_label=identity_label,
+                fingerprint_salt=fp_salt,
+            )
+        except ProtocolTransportError as exc:
+            msg = str(exc)
+            if "scope" in msg.lower() or "network guard" in msg.lower():
+                raise HarnessScopeError(msg) from exc
+            raise HarnessError(msg) from exc
+
+        _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        tool_name = "harness_ws_observation"
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "http_observation",
+             "tool": tool_name, "run_id": run_id,
+             "intent_id": intent_id, "kind": kind, **report},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=run_id,
+            tool=tool_name, tool_call_id=intent_id)
+        self.store.append("harness.evidence_recorded", {
+            "run_id": run_id, "intent_id": intent_id, "worker_id": worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "http_observation", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "url": report["url"],
+            "upgraded": report["upgraded"],
+            "auth_fingerprints": report.get("auth_fingerprints") or {},
+        }, idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id, "intent_id": intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **report,
+        }
+
+    def oob_issue(
+        self, *, run_id: str, label: str = "",
+        intent_id: str | None = None,
+        oob_base: str | None = None,
+    ) -> dict[str, Any]:
+        """Mint a unique OOB callback token and URL tracked in EventStore."""
+        from .oob import OobCorrelator
+
+        run_id = _require_id(run_id, "run_id")
+        self._require_run(run_id)
+        base = str(oob_base or os.environ.get("LASR_OOB_BASE") or "").strip()
+        try:
+            corr = OobCorrelator(self.store, run_id, base_url=base)
+        except ValueError as exc:
+            raise HarnessError(str(exc)) from exc
+        issued = corr.issue(label=label, context={"intent_id": intent_id})
+        if issued.get("error"):
+            raise HarnessError(str(issued.get("message") or issued["error"]))
+        return {"schema_version": SCHEMA_VERSION, "run_id": run_id, **issued}
+
+    def oob_poll(
+        self, *, run_id: str,
+        feed_text: str | None = None,
+        evidence_ref: str | None = None,
+        feed_url: str | None = None,
+        intent_id: str | None = None,
+        worker_id: str | None = None,
+        claim_token: str | None = None,
+        oob_base: str | None = None,
+    ) -> dict[str, Any]:
+        """Correlate OOB interaction callbacks from feed text, evidence ref, or feed URL."""
+        from .oob import OobCorrelator
+
+        run_id = _require_id(run_id, "run_id")
+        self._require_run(run_id)
+        base = str(oob_base or os.environ.get("LASR_OOB_BASE") or "").strip()
+        try:
+            corr = OobCorrelator(self.store, run_id, base_url=base)
+        except ValueError as exc:
+            raise HarnessError(str(exc)) from exc
+
+        ev_sha = ""
+        raw_bytes = b""
+        if feed_text is not None:
+            raw_bytes = str(feed_text).encode("utf-8")
+        elif evidence_ref is not None:
+            ev = self.get_evidence(run_id=run_id, evidence_ref=evidence_ref, unwrap_body=True)
+            raw_bytes = str(ev.get("content_text") or "").encode("utf-8")
+            ev_sha = str(ev.get("sha256") or "")
+        elif feed_url is not None:
+            if not (intent_id and worker_id and claim_token):
+                raise HarnessError(
+                    "oob_poll with feed_url requires intent_id, worker_id, and claim_token"
+                )
+            obs = self.observe_http(
+                run_id=run_id, intent_id=intent_id, worker_id=worker_id,
+                claim_token=claim_token, url=feed_url, method="GET",
+            )
+            ev_sha = str(obs.get("sha256") or "")
+            raw_bytes = str((obs.get("observation") or {}).get("body") or "").encode("utf-8")
+        else:
+            raise HarnessError(
+                "oob_poll requires one of feed_text, evidence_ref, or feed_url"
+            )
+
+        res = corr.correlate(raw_bytes, evidence_sha256=ev_sha)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id,
+            "evidence_sha256": ev_sha,
+            **res,
+            "_untrusted": True,
+        }
+
+    def observe_browser(
+        self, *, run_id: str, intent_id: str, worker_id: str,
+        claim_token: str, action: str,
+        action_args: dict[str, Any] | None = None,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Bridge LASR BrowserTool into Harness MCP with scope & evidence recording."""
+        from .browser import BrowserTool
+        from .harness_observation import (
+            _ExplicitScope,
+            explicit_scope_hosts,
+            url_within_scope,
+        )
+        from .network_guard import NetworkGuard
+        from .url_policy import AmbiguousURLError, parse_strict_url
+
+        run_id = _require_id(run_id, "run_id")
+        intent_id = _require_id(intent_id, "intent_id")
+        worker_id = _require_text(worker_id, "worker_id")
+        claim_token = _require_text(claim_token, "claim_token")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"browser-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:browser:{key}"
+        projection, intent = self._assert_claim(
+            run_id, intent_id, worker_id, claim_token)
+
+        run_scope = projection["run"]["scope"]
+        intent_scope = intent["packet"]["scope"]
+        params = dict(action_args or {})
+        params["action"] = str(action or "").strip().lower()
+        target_url = params.get("url")
+        if target_url:
+            try:
+                parsed_u = parse_strict_url(str(target_url))
+            except AmbiguousURLError as exc:
+                raise HarnessScopeError(f"invalid browser URL: {exc}") from exc
+            if not url_within_scope(parsed_u, run_scope, _parse_scope_entry, _normalize_scope_path) \
+                    or not url_within_scope(parsed_u, intent_scope, _parse_scope_entry, _normalize_scope_path):
+                raise HarnessScopeError("browser URL is outside frozen run/intent scope")
+
+        cache_key = f"{run_id}:{intent_id}"
+        btool = self._browser_tools.get(cache_key)
+        if btool is None:
+            hosts = (
+                explicit_scope_hosts(run_scope, _parse_scope_entry)
+                & explicit_scope_hosts(intent_scope, _parse_scope_entry)
+            )
+            ws_dir = (
+                Path(str(self.store.path)).parent / f"browser-{run_id}"
+                if str(self.store.path) != ":memory:"
+                else Path(".")
+            )
+            btool = BrowserTool(
+                store=self.store,
+                run_id=run_id,
+                workspace=ws_dir,
+                scope=_ExplicitScope(hosts),
+                backend_factory=self._browser_backend_factory,
+                network_guard=NetworkGuard(),
+            )
+            self._browser_tools[cache_key] = btool
+
+        res = btool.execute(
+            params,
+            context={"worker_id": worker_id, "intent_id": intent_id, "role": "harness_worker"},
+        )
+        _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        tool_name = "harness_browser_observation"
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "http_observation",
+             "tool": tool_name, "run_id": run_id,
+             "intent_id": intent_id, "kind": kind,
+             "action": params["action"], "result": res},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=run_id,
+            tool=tool_name, tool_call_id=intent_id)
+        self.store.append("harness.evidence_recorded", {
+            "run_id": run_id, "intent_id": intent_id, "worker_id": worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "http_observation", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "browser_action": params["action"],
+        }, idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id, "intent_id": intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            "action": params["action"],
+            "result": res,
+            "_untrusted": True,
+        }
+
+    def export_poc(
+        self, *, run_id: str,
+        finding_id: str | None = None,
+        cvss_vector: str | None = None,
+        include_python_poc: bool = True,
+    ) -> dict[str, Any]:
+        """Export triager-ready PoC package (sanitized curl, Python replay, diff, triage gate)."""
+        from .poc_packager import package_triager_submission
+
+        run_id = _require_id(run_id, "run_id")
+        self._require_run(run_id)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            **package_triager_submission(
+                self.store,
+                run_id,
+                finding_id=finding_id,
+                cvss_vector=cvss_vector,
+                include_python_poc=bool(include_python_poc),
+            ),
+        }

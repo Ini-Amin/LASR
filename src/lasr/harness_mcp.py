@@ -200,6 +200,10 @@ TOOLS = [
            "body": {"type": "string", "description": "UTF-8 request body"},
            "json_body": {"description": "JSON-serializable request body (sets Content-Type if unset)"},
            "body_base64": {"type": "string", "description": "Base64-encoded binary request body"},
+           "multipart": {
+               "type": "object",
+               "description": "multipart/form-data payload: {fields?: {...}, files?: [{name, filename, content_type?, content_text?|content_base64?}]}",
+           },
            "session_id": {"type": "string", "description": "Stateful cookie-jar session id (e.g. alice, bob)"},
            "clear_session": _BOOL,
            "identity_label": {"type": "string", "description": "Non-secret actor label recorded alongside auth_fingerprints"},
@@ -295,12 +299,13 @@ TOOLS = [
            "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8}},
           ["query"]),
     _tool("race_check",
-          "Execute a synchronized last-byte barrier HTTP concurrency burst (2..20 "
-          "simultaneous connections) inside frozen run/intent scope and store "
-          "redacted timing/status/body evidence in EventStore.",
+          "Execute a synchronized HTTP/1.1 last-byte barrier or HTTP/2 single-packet "
+          "multiplexed burst (2..20 simultaneous requests) inside frozen scope and "
+          "store redacted timing/status/body evidence in EventStore.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR, "url": _STR,
            "method": {"type": "string", "enum": sorted(ALLOWED_METHODS), "default": "POST"},
+           "protocol": {"type": "string", "enum": ["http11", "h2"], "default": "http11"},
            "headers": _OBJ,
            "body": _STR,
            "json_body": {},
@@ -372,6 +377,92 @@ TOOLS = [
            "body_text": _STR,
            "evidence_ref": _STR},
           ["run_id", "action"]),
+    _tool("import_session",
+          "Persist named actor session profiles (mode 0600 outside EventStore) from "
+          "Playwright storageState/headers/cookies and/or ingest HAR, Burp XML, or "
+          "cURL traffic with automatic object-ID harvesting.",
+          {"run_id": _STR,
+           "session_id": _STR,
+           "storage_state": {},
+           "headers": _OBJ,
+           "cookies": {"type": "array", "items": _OBJ},
+           "har": {},
+           "burp_xml": _STR,
+           "curl": _STR},
+          ["run_id"]),
+    _tool("replay_matrix",
+          "Autorize-in-LASR: replay captured requests across named actor profiles, "
+          "stripped anonymous context, and optional method overrides inside frozen "
+          "scope, automatically filtering soft-200/SPA noise via differential_oracle.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "requests": {"type": "array", "items": _OBJ},
+           "actors": _OBJ,
+           "baseline_actor": _STR,
+           "include_stripped_auth": {**_BOOL, "default": True},
+           "method_overrides": {"type": "array", "items": _STR},
+           "timeout": {"type": "number", "default": 10.0},
+           "max_bytes": {"type": "integer", "default": 65536},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "requests", "actors"]),
+    _tool("auth_audit",
+          "Deterministic JWT, OAuth2/OIDC authorize URL, Set-Cookie, CSRF entropy/"
+          "binding, and live in-scope CORS credential-reflection auditor.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR, "claim_token": _STR,
+           "jwt": _STR,
+           "oauth_url": _STR,
+           "set_cookies": {"type": "array", "items": _STR},
+           "csrf_a": _STR,
+           "csrf_b": _STR,
+           "cors_url": _STR,
+           "headers": _OBJ,
+           "test_origins": {"type": "array", "items": _STR}},
+          []),
+    _tool("observe_websocket",
+          "Perform a scope-checked RFC 6455 ws:// or wss:// handshake and bounded "
+          "frame exchange with custom Origin/auth headers and EventStore evidence.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR, "url": _STR,
+           "headers": _OBJ,
+           "origin": _STR,
+           "subprotocols": {"type": "array", "items": _STR},
+           "send_messages": {"type": "array"},
+           "max_receive": {"type": "integer", "minimum": 0, "maximum": 20, "default": 10},
+           "timeout": {"type": "number", "default": 10.0},
+           "identity_label": _STR,
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+    _tool("oob_issue",
+          "Mint a unique out-of-band (OOB) callback token and URL persisted in "
+          "EventStore for blind SSRF/XXE/stored verification.",
+          {"run_id": _STR, "label": _STR, "intent_id": _STR, "oob_base": _STR},
+          ["run_id"]),
+    _tool("oob_poll",
+          "Correlate out-of-band interactions from supplied feed text, a stored "
+          "evidence_ref, or an in-scope feed_url.",
+          {"run_id": _STR, "feed_text": _STR, "evidence_ref": _STR,
+           "feed_url": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR, "oob_base": _STR},
+          ["run_id"]),
+    _tool("observe_browser",
+          "Execute a scope-checked LASR BrowserTool action (goto, text, links, "
+          "forms, eval, screenshot, network, xss_probe, xss_postmessage_probe) "
+          "with EventStore evidence recording.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR, "action": _STR,
+           "action_args": _OBJ,
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "action"]),
+    _tool("export_poc",
+          "Generate a triager-ready submission package: sanitized dual-actor curl, "
+          "stdlib Python replay script, side-by-side differential summary, Triage "
+          "Gate verdict, and CVSS 3.1 check.",
+          {"run_id": _STR, "finding_id": _STR, "cvss_vector": _STR,
+           "include_python_poc": {**_BOOL, "default": True}},
+          ["run_id"]),
 ]
 
 
@@ -415,6 +506,8 @@ class HarnessMCPServer:
             if cur_r and str(cur_r) != self.bound_run:
                 return f"this server is bound to run {self.bound_run!r}"
             return None
+        if name == "auth_audit" and not arguments.get("cors_url") and not arguments.get("run_id"):
+            return None
         run_id = arguments.get("run_id")
         intent_id = arguments.get("intent_id")
         worker_id = arguments.get("worker_id")
@@ -428,11 +521,13 @@ class HarnessMCPServer:
         intent_tools = {
             "add_intent", "claim", "release_claim", "heartbeat",
             "record_evidence", "observe_http", "race_check",
-            "verify_workflow", "submit_result",
+            "verify_workflow", "replay_matrix", "observe_websocket",
+            "observe_browser", "submit_result",
             "complete_intent", "reopen", "record_finding"}
         worker_tools = {
             "claim", "release_claim", "heartbeat", "record_evidence",
             "observe_http", "race_check", "verify_workflow",
+            "replay_matrix", "observe_websocket", "observe_browser",
             "submit_result", "complete_intent"}
         if self.bound_intent and name in intent_tools \
                 and str(intent_id or "") != self.bound_intent:
@@ -623,6 +718,7 @@ class HarnessMCPServer:
                 body=args.get("body"),
                 json_body=args.get("json_body"),
                 body_base64=args.get("body_base64"),
+                multipart=args.get("multipart"),
                 session_id=args.get("session_id"),
                 clear_session=bool(args.get("clear_session", False)),
                 identity_label=args.get("identity_label"),
@@ -734,6 +830,7 @@ class HarnessMCPServer:
                 worker_id=args["worker_id"], claim_token=args["claim_token"],
                 url=args["url"],
                 method=args.get("method") or "POST",
+                protocol=args.get("protocol") or "http11",
                 headers=args.get("headers"),
                 body=args.get("body"),
                 json_body=args.get("json_body"),
@@ -796,6 +893,94 @@ class HarnessMCPServer:
                 sink_actor=str(args.get("sink_actor") or "user_a"),
                 body_text=args.get("body_text"),
                 evidence_ref=args.get("evidence_ref"),
+            )
+        if name == "import_session":
+            return adapter.import_session(
+                run_id=args["run_id"],
+                session_id=args.get("session_id"),
+                storage_state=args.get("storage_state"),
+                headers=args.get("headers"),
+                cookies=args.get("cookies"),
+                har=args.get("har"),
+                burp_xml=args.get("burp_xml"),
+                curl=args.get("curl"),
+            )
+        if name == "replay_matrix":
+            return adapter.replay_matrix(
+                run_id=args["run_id"], intent_id=args["intent_id"],
+                worker_id=args["worker_id"], claim_token=args["claim_token"],
+                requests=args["requests"], actors=args["actors"],
+                baseline_actor=args.get("baseline_actor"),
+                include_stripped_auth=bool(args.get("include_stripped_auth", True)),
+                method_overrides=args.get("method_overrides"),
+                timeout=float(args.get("timeout") or 10.0),
+                max_bytes=int(args.get("max_bytes") or 65536),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "auth_audit":
+            return adapter.auth_audit(
+                run_id=args.get("run_id"),
+                intent_id=args.get("intent_id"),
+                worker_id=args.get("worker_id"),
+                claim_token=args.get("claim_token"),
+                jwt=args.get("jwt"),
+                oauth_url=args.get("oauth_url"),
+                set_cookies=args.get("set_cookies"),
+                csrf_a=args.get("csrf_a"),
+                csrf_b=args.get("csrf_b"),
+                cors_url=args.get("cors_url"),
+                headers=args.get("headers"),
+                test_origins=args.get("test_origins"),
+            )
+        if name == "observe_websocket":
+            return adapter.observe_websocket(
+                run_id=args["run_id"], intent_id=args["intent_id"],
+                worker_id=args["worker_id"], claim_token=args["claim_token"],
+                url=args["url"],
+                headers=args.get("headers"),
+                origin=args.get("origin"),
+                subprotocols=args.get("subprotocols"),
+                send_messages=args.get("send_messages"),
+                max_receive=int(args["max_receive"]) if args.get("max_receive") is not None else 10,
+                timeout=float(args.get("timeout") or 10.0),
+                identity_label=args.get("identity_label"),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "oob_issue":
+            return adapter.oob_issue(
+                run_id=args["run_id"],
+                label=str(args.get("label") or ""),
+                intent_id=args.get("intent_id"),
+                oob_base=args.get("oob_base"),
+            )
+        if name == "oob_poll":
+            return adapter.oob_poll(
+                run_id=args["run_id"],
+                feed_text=args.get("feed_text"),
+                evidence_ref=args.get("evidence_ref"),
+                feed_url=args.get("feed_url"),
+                intent_id=args.get("intent_id"),
+                worker_id=args.get("worker_id"),
+                claim_token=args.get("claim_token"),
+                oob_base=args.get("oob_base"),
+            )
+        if name == "observe_browser":
+            return adapter.observe_browser(
+                run_id=args["run_id"], intent_id=args["intent_id"],
+                worker_id=args["worker_id"], claim_token=args["claim_token"],
+                action=args["action"],
+                action_args=args.get("action_args"),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "export_poc":
+            return adapter.export_poc(
+                run_id=args["run_id"],
+                finding_id=args.get("finding_id"),
+                cvss_vector=args.get("cvss_vector"),
+                include_python_poc=bool(args.get("include_python_poc", True)),
             )
         raise HarnessError(f"unknown tool: {name}")
 

@@ -499,6 +499,8 @@ def add_concurrency_parser(sub: argparse._SubParsersAction[Any]) -> None:
                    help="JSON object of request headers")
     p.add_argument("--body", default=None, help="UTF-8 request body")
     p.add_argument("--json-body", default=None, help="JSON request body string")
+    p.add_argument("--h2", action="store_true",
+                   help="use HTTP/2 single-packet multiplexed burst instead of HTTP/1.1")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS)
     p.add_argument("--allow-private", action="store_true",
                    help="allow loopback/private destinations for local lab verification")
@@ -511,23 +513,42 @@ def cmd_concurrency(args: argparse.Namespace) -> None:
     json_body = json.loads(args.json_body) if args.json_body else None
     scope = HuntScope.build(args.url)
     guard = NetworkGuard(allow_private=bool(args.allow_private))
-    report = run_last_byte_sync(
-        url=args.url,
-        method=args.method,
-        headers=headers,
-        body=args.body,
-        json_body=json_body,
-        count=args.count,
-        timeout=args.timeout,
-        scope=scope,
-        network_guard=guard,
-    )
+    if getattr(args, "h2", False):
+        from .protocol_transport import run_h2_single_packet_sync
+        report = run_h2_single_packet_sync(
+            url=args.url,
+            method=args.method,
+            headers=headers,
+            body=args.body,
+            json_body=json_body,
+            count=args.count,
+            timeout=args.timeout,
+            scope=scope,
+            network_guard=guard,
+        )
+    else:
+        report = run_last_byte_sync(
+            url=args.url,
+            method=args.method,
+            headers=headers,
+            body=args.body,
+            json_body=json_body,
+            count=args.count,
+            timeout=args.timeout,
+            scope=scope,
+            network_guard=guard,
+        )
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
         return
+    metric = (
+        f"write={report.get('single_packet_write_ms')}ms"
+        if report.get("mode") == "h2_single_packet"
+        else f"spread={report.get('barrier_spread_ms')}ms"
+    )
     print(
-        f"race-check {report['method']} {report['url']} "
-        f"(n={report['count']}, spread={report['barrier_spread_ms']}ms)"
+        f"race-check [{report['mode']}] {report['method']} {report['url']} "
+        f"(n={report['count']}, {metric})"
     )
     print(f"  statuses: {report['status_counts']}  distinct_bodies={report['distinct_bodies']}")
     if report["anomalies"]:

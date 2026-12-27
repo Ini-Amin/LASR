@@ -1,0 +1,821 @@
+"""Traffic & session ingestion (HAR, Burp XML, cURL, Playwright storageState)
+and automated cross-actor authorization replay matrix.
+
+Pure Python standard library. All outbound requests flow through LASR's
+``perform_observation`` pipeline (inheriting frozen scope checks, strict port
+pinning, NetworkGuard DNS pinning, per-session cookie jars, cryptographic
+auth fingerprints, bounded reads, and secret redaction).
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import http.cookiejar
+import json
+import os
+import re
+import shlex
+import urllib.parse
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from .differential_oracle import compare_responses
+from .harness_observation import (
+    ALLOWED_METHODS,
+    SessionJarStore,
+    perform_observation,
+    redact_headers,
+    validate_headers,
+)
+from .network_guard import NetworkGuard
+from .secret_hygiene import redact_value
+
+MAX_INGEST_ITEMS = 200
+MAX_MATRIX_REQUESTS = 40
+_UUID_RE = re.compile(
+    r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+)
+_PREFIXED_ID_RE = re.compile(
+    r"\b(?:usr|ord|inv|acct|org|proj|team|tx|pay|doc|sub|cust|item)_[A-Za-z0-9]{4,36}\b"
+)
+_PATH_INT_RE = re.compile(r"/([0-9]{1,12})(?=/|$|\?)")
+_SKIP_HEADERS = frozenset({
+    "host", "content-length", "connection", "transfer-encoding",
+    "proxy-connection", "accept-encoding", "upgrade-insecure-requests",
+    ":authority", ":method", ":path", ":scheme",
+})
+
+
+class TrafficReplayError(ValueError):
+    """Validation or parsing error in traffic ingest or replay matrix."""
+
+
+@dataclass(frozen=True)
+class CapturedRequest:
+    """Normalized HTTP request imported from HAR, Burp XML, or cURL."""
+
+    method: str
+    url: str
+    headers: dict[str, str] = field(default_factory=dict)
+    body: str | None = None
+    source: str = "manual"
+    baseline_status: int | None = None
+    baseline_body: str | None = None
+    label: str = ""
+
+    def to_redacted_dict(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "source": self.source,
+            "method": self.method,
+            "url": self.url,
+            "headers": redact_headers(self.headers),
+            "has_body": self.body is not None,
+            "baseline_status": self.baseline_status,
+        }
+
+
+def _clean_headers(raw: Mapping[str, str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    seen: set[str] = set()
+    for name, value in raw.items():
+        key = str(name or "").strip()
+        lower = key.lower()
+        if not key or lower.startswith(":") or lower in _SKIP_HEADERS or lower in seen:
+            continue
+        seen.add(lower)
+        out[key] = str(value)
+    return validate_headers(out)
+
+
+def import_har(source: str | Path | Mapping[str, Any]) -> list[CapturedRequest]:
+    """Import HTTP requests from a HAR 1.2 JSON file or mapping."""
+    if isinstance(source, Mapping):
+        data = dict(source)
+    else:
+        raw_text = (
+            source.read_text(encoding="utf-8")
+            if isinstance(source, Path)
+            else (
+                Path(source).read_text(encoding="utf-8")
+                if not str(source).lstrip().startswith("{")
+                else str(source)
+            )
+        )
+        try:
+            data = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise TrafficReplayError(f"invalid HAR JSON: {exc}") from exc
+    log = data.get("log") if isinstance(data, Mapping) else None
+    entries = log.get("entries") if isinstance(log, Mapping) else None
+    if not isinstance(entries, list):
+        raise TrafficReplayError("HAR payload missing log.entries list")
+
+    requests: list[CapturedRequest] = []
+    for idx, entry in enumerate(entries[:MAX_INGEST_ITEMS]):
+        if not isinstance(entry, Mapping):
+            continue
+        req = entry.get("request")
+        if not isinstance(req, Mapping):
+            continue
+        method = str(req.get("method") or "GET").upper()
+        if method not in ALLOWED_METHODS:
+            continue
+        url = str(req.get("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            continue
+        raw_hdrs: dict[str, str] = {}
+        for item in req.get("headers") or ():
+            if isinstance(item, Mapping) and item.get("name"):
+                raw_hdrs[str(item["name"])] = str(item.get("value") or "")
+        post_data = req.get("postData")
+        body: str | None = None
+        if isinstance(post_data, Mapping) and post_data.get("text") is not None:
+            body = str(post_data["text"])
+        resp_raw = entry.get("response")
+        resp: Mapping[str, Any] = resp_raw if isinstance(resp_raw, Mapping) else {}
+        resp_status = resp.get("status")
+        rc_raw = resp.get("content")
+        resp_content: Mapping[str, Any] = rc_raw if isinstance(rc_raw, Mapping) else {}
+        resp_body = resp_content.get("text")
+        try:
+            headers = _clean_headers(raw_hdrs)
+        except Exception:
+            headers = {}
+        requests.append(CapturedRequest(
+            method=method,
+            url=url,
+            headers=headers,
+            body=body,
+            source="har",
+            baseline_status=int(resp_status) if isinstance(resp_status, int) else None,
+            baseline_body=str(resp_body) if isinstance(resp_body, str) else None,
+            label=f"har-{idx + 1}",
+        ))
+    return requests
+
+
+def _parse_raw_http_request(raw: bytes, url: str) -> tuple[str, dict[str, str], str | None]:
+    sep = raw.find(b"\r\n\r\n")
+    delim = b"\r\n"
+    if sep == -1:
+        sep = raw.find(b"\n\n")
+        delim = b"\n"
+    head = raw if sep == -1 else raw[:sep]
+    body_bytes = b"" if sep == -1 else raw[sep + len(delim) * 2:]
+    lines = head.decode("latin-1", errors="replace").split(delim.decode("ascii"))
+    method = "GET"
+    if lines and lines[0].strip():
+        parts = lines[0].strip().split(" ")
+        if parts:
+            method = parts[0].upper()
+    hdrs: dict[str, str] = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, _, v = line.partition(":")
+            hdrs[k.strip()] = v.strip()
+    body = body_bytes.decode("utf-8", errors="replace") if body_bytes else None
+    return method, _clean_headers(hdrs), body
+
+
+def import_burp_xml(source: str | Path) -> list[CapturedRequest]:
+    """Safely import HTTP items from a Burp Suite XML export (rejects DTD/XXE)."""
+    xml_text = (
+        source.read_text(encoding="utf-8")
+        if isinstance(source, Path)
+        else (
+            Path(source).read_text(encoding="utf-8")
+            if not str(source).lstrip().startswith("<")
+            else str(source)
+        )
+    )
+    upper = xml_text[:4096].upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        raise TrafficReplayError("Burp XML DTD/ENTITY declarations are forbidden")
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise TrafficReplayError(f"invalid Burp XML: {exc}") from exc
+
+    requests: list[CapturedRequest] = []
+    for idx, item in enumerate(root.findall(".//item")[:MAX_INGEST_ITEMS]):
+        url = (item.findtext("url") or "").strip()
+        if not url.startswith(("http://", "https://")):
+            continue
+        req_el = item.find("request")
+        method = (item.findtext("method") or "GET").strip().upper()
+        headers: dict[str, str] = {}
+        body: str | None = None
+        if req_el is not None and (req_el.text or "").strip():
+            raw_text = req_el.text or ""
+            is_b64 = (req_el.attrib.get("base64") or "").lower() == "true"
+            raw_bytes = (
+                base64.b64decode(raw_text) if is_b64
+                else raw_text.encode("utf-8", errors="replace")
+            )
+            parsed_method, headers, body = _parse_raw_http_request(raw_bytes, url)
+            if parsed_method in ALLOWED_METHODS:
+                method = parsed_method
+        if method not in ALLOWED_METHODS:
+            continue
+        status_text = (item.findtext("status") or "").strip()
+        status_int = int(status_text) if status_text.isdigit() else None
+        resp_body: str | None = None
+        resp_el = item.find("response")
+        if resp_el is not None and (resp_el.text or "").strip():
+            r_raw = (
+                base64.b64decode(resp_el.text or "")
+                if (resp_el.attrib.get("base64") or "").lower() == "true"
+                else (resp_el.text or "").encode("utf-8", errors="replace")
+            )
+            sep = r_raw.find(b"\r\n\r\n")
+            if sep != -1:
+                resp_body = r_raw[sep + 4:].decode("utf-8", errors="replace")
+        requests.append(CapturedRequest(
+            method=method,
+            url=url,
+            headers=headers,
+            body=body,
+            source="burp_xml",
+            baseline_status=status_int,
+            baseline_body=resp_body,
+            label=f"burp-{idx + 1}",
+        ))
+    return requests
+
+
+def import_curl(command: str) -> CapturedRequest:
+    """Parse a standard cURL command (e.g. Copy as cURL) into CapturedRequest."""
+    text = str(command or "").strip()
+    if not text:
+        raise TrafficReplayError("empty cURL command")
+    text = text.replace("\\\r\n", " ").replace("\\\n", " ")
+    try:
+        tokens = shlex.split(text)
+    except ValueError as exc:
+        raise TrafficReplayError(f"invalid cURL shell syntax: {exc}") from exc
+    if not tokens:
+        raise TrafficReplayError("empty cURL tokens")
+    if Path(tokens[0]).name.lower() in {"curl", "curl.exe"}:
+        tokens = tokens[1:]
+
+    method: str | None = None
+    url = ""
+    raw_headers: dict[str, str] = {}
+    body_parts: list[str] = []
+    cookies: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in {"-X", "--request"} and i + 1 < len(tokens):
+            method = tokens[i + 1].upper()
+            i += 2
+            continue
+        if tok in {"-H", "--header"} and i + 1 < len(tokens):
+            hdr = tokens[i + 1]
+            if ":" in hdr:
+                k, _, v = hdr.partition(":")
+                raw_headers[k.strip()] = v.strip()
+            i += 2
+            continue
+        if tok in {"-b", "--cookie"} and i + 1 < len(tokens):
+            cookies.append(tokens[i + 1])
+            i += 2
+            continue
+        if tok in {"-A", "--user-agent"} and i + 1 < len(tokens):
+            raw_headers["User-Agent"] = tokens[i + 1]
+            i += 2
+            continue
+        if tok in {"-u", "--user"} and i + 1 < len(tokens):
+            encoded = base64.b64encode(tokens[i + 1].encode("utf-8")).decode("ascii")
+            raw_headers["Authorization"] = f"Basic {encoded}"
+            i += 2
+            continue
+        if tok in {"-d", "--data", "--data-raw", "--data-binary", "--data-urlencode"} and i + 1 < len(tokens):
+            body_parts.append(tokens[i + 1])
+            i += 2
+            continue
+        if tok == "--json" and i + 1 < len(tokens):
+            body_parts.append(tokens[i + 1])
+            raw_headers.setdefault("Content-Type", "application/json")
+            raw_headers.setdefault("Accept", "application/json")
+            i += 2
+            continue
+        if tok == "--url" and i + 1 < len(tokens):
+            url = tokens[i + 1]
+            i += 2
+            continue
+        if tok in {"-I", "--head"}:
+            method = "HEAD"
+            i += 1
+            continue
+        if tok.startswith(("http://", "https://")) and not url:
+            url = tok
+        i += 1
+
+    if not url:
+        raise TrafficReplayError("could not find http(s) URL in cURL command")
+    if cookies and not any(k.lower() == "cookie" for k in raw_headers):
+        raw_headers["Cookie"] = "; ".join(cookies)
+    body = "&".join(body_parts) if len(body_parts) > 1 else (body_parts[0] if body_parts else None)
+    final_method = method or ("POST" if body is not None else "GET")
+    if final_method not in ALLOWED_METHODS:
+        raise TrafficReplayError(f"unsupported HTTP method in cURL: {final_method}")
+    return CapturedRequest(
+        method=final_method,
+        url=url,
+        headers=_clean_headers(raw_headers),
+        body=body,
+        source="curl",
+        label="curl-1",
+    )
+
+
+def import_storage_state(
+    source: str | Path | Mapping[str, Any],
+    *,
+    label: str = "imported_actor",
+) -> dict[str, Any]:
+    """Import Playwright ``storageState.json`` into a reusable session profile."""
+    if isinstance(source, Mapping):
+        data = dict(source)
+    else:
+        raw_text = (
+            source.read_text(encoding="utf-8")
+            if isinstance(source, Path)
+            else (
+                Path(source).read_text(encoding="utf-8")
+                if not str(source).lstrip().startswith("{")
+                else str(source)
+            )
+        )
+        try:
+            data = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
+            raise TrafficReplayError(f"invalid storageState JSON: {exc}") from exc
+
+    cookies_out: list[dict[str, Any]] = []
+    for c in data.get("cookies") or ():
+        if not isinstance(c, Mapping) or not c.get("name"):
+            continue
+        cookies_out.append({
+            "name": str(c["name"]),
+            "value": str(c.get("value") or ""),
+            "domain": str(c.get("domain") or ""),
+            "path": str(c.get("path") or "/"),
+            "secure": bool(c.get("secure", False)),
+            "httpOnly": bool(c.get("httpOnly", False)),
+        })
+
+    derived_headers: dict[str, str] = {}
+    origin_tokens: list[dict[str, str]] = []
+    for origin_entry in data.get("origins") or ():
+        if not isinstance(origin_entry, Mapping):
+            continue
+        origin = str(origin_entry.get("origin") or "")
+        for item in origin_entry.get("localStorage") or ():
+            if not isinstance(item, Mapping):
+                continue
+            k = str(item.get("name") or "")
+            v = str(item.get("value") or "")
+            lower_k = k.lower()
+            if v and any(t in lower_k for t in ("token", "jwt", "auth", "access")):
+                origin_tokens.append({"origin": origin, "key": k, "has_value": "true"})
+                if (
+                    "Authorization" not in derived_headers
+                    and (v.count(".") == 2 or v.lower().startswith("bearer "))
+                ):
+                    derived_headers["Authorization"] = (
+                        v if v.lower().startswith("bearer ") else f"Bearer {v}"
+                    )
+
+    return {
+        "label": label,
+        "cookies": cookies_out,
+        "headers": derived_headers,
+        "local_storage_token_keys": origin_tokens,
+    }
+
+
+class PersistentSessionStore:
+    """Persist named actor session profiles (mode 0600) outside EventStore.
+
+    Allows importing browser sessions once and rehydrating LASR's
+    ``SessionJarStore`` across CLI runs or MCP server restarts without ever
+    writing raw session credentials into EventStore logs or reports.
+    """
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+
+    def _load(self) -> dict[str, dict[str, Any]]:
+        if not self.path.is_file():
+            return {}
+        try:
+            parsed = json.loads(self.path.read_text(encoding="utf-8"))
+            return parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            return {}
+
+    def _save(self, data: Mapping[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+        os.replace(tmp, self.path)
+        os.chmod(self.path, 0o600)
+
+    def save_profile(
+        self,
+        name: str,
+        *,
+        headers: Mapping[str, str] | None = None,
+        cookies: Sequence[Mapping[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            raise TrafficReplayError("session profile name is required")
+        data = self._load()
+        data[clean_name] = {
+            "headers": {str(k): str(v) for k, v in (headers or {}).items()},
+            "cookies": [dict(c) for c in (cookies or ())],
+        }
+        self._save(data)
+        return self.describe_profile(clean_name)
+
+    def get_profile(self, name: str) -> dict[str, Any] | None:
+        return self._load().get(str(name))
+
+    def describe_profile(self, name: str) -> dict[str, Any]:
+        prof = self.get_profile(name)
+        if prof is None:
+            raise TrafficReplayError(f"unknown session profile: {name!r}")
+        return {
+            "name": name,
+            "headers": redact_headers(prof.get("headers") or {}),
+            "cookie_names": sorted({
+                str(c.get("name")) for c in (prof.get("cookies") or ()) if c.get("name")
+            }),
+            "cookie_count": len(prof.get("cookies") or ()),
+        }
+
+    def list_profiles(self) -> list[dict[str, Any]]:
+        data = self._load()
+        return [self.describe_profile(k) for k in sorted(data)]
+
+    def hydrate_jar(
+        self,
+        session_store: SessionJarStore,
+        run_id: str,
+        session_id: str,
+        profile_name: str,
+    ) -> dict[str, str]:
+        """Populate a SessionJarStore cookie jar from a saved profile."""
+        prof = self.get_profile(profile_name)
+        if prof is None:
+            raise TrafficReplayError(f"unknown session profile: {profile_name!r}")
+        jar = session_store.get(run_id, session_id, clear=True)
+        for c in prof.get("cookies") or ():
+            name = str(c.get("name") or "")
+            if not name:
+                continue
+            domain = str(c.get("domain") or "localhost")
+            cookie = http.cookiejar.Cookie(
+                version=0,
+                name=name,
+                value=str(c.get("value") or ""),
+                port=None,
+                port_specified=False,
+                domain=domain,
+                domain_specified=bool(domain),
+                domain_initial_dot=domain.startswith("."),
+                path=str(c.get("path") or "/"),
+                path_specified=True,
+                secure=bool(c.get("secure", False)),
+                expires=None,
+                discard=True,
+                comment=None,
+                comment_url=None,
+                rest={},
+            )
+            jar.set_cookie(cookie)
+        return dict(prof.get("headers") or {})
+
+
+def harvest_object_ids(requests: Sequence[CapturedRequest]) -> dict[str, Any]:
+    """Extract candidate object/tenant identifiers from captured traffic."""
+    uuids: set[str] = set()
+    prefixed: set[str] = set()
+    path_ints: set[str] = set()
+    id_endpoints: list[dict[str, Any]] = []
+
+    for req in requests:
+        split = urllib.parse.urlsplit(req.url)
+        found_for_req: set[str] = set()
+        for src in (split.path, split.query, req.body or "", req.baseline_body or ""):
+            for m in _UUID_RE.findall(src):
+                uuids.add(m)
+                found_for_req.add(m)
+            for m in _PREFIXED_ID_RE.findall(src):
+                prefixed.add(m)
+                found_for_req.add(m)
+        for m in _PATH_INT_RE.findall(split.path):
+            path_ints.add(m)
+            found_for_req.add(m)
+        if found_for_req:
+            id_endpoints.append({
+                "label": req.label,
+                "method": req.method,
+                "url": req.url,
+                "ids": sorted(found_for_req)[:15],
+            })
+    return {
+        "uuids": sorted(uuids)[:50],
+        "prefixed_ids": sorted(prefixed)[:50],
+        "path_numeric_ids": sorted(path_ints)[:50],
+        "parameterized_requests": id_endpoints[:50],
+    }
+
+
+def run_replay_matrix(
+    *,
+    requests: Sequence[CapturedRequest | Mapping[str, Any]],
+    actors: Mapping[str, Mapping[str, Any]],
+    baseline_actor: str | None = None,
+    include_stripped_auth: bool = True,
+    method_overrides: Sequence[str] = (),
+    run_scope: Sequence[str] = (),
+    intent_scope: Sequence[str] | None = None,
+    parse_scope_entry: Any = None,
+    normalize_scope_path: Any = None,
+    network_guard: NetworkGuard | None = None,
+    session_store: SessionJarStore | None = None,
+    timeout: float = 10.0,
+    max_bytes: int = 65_536,
+    run_id: str = "replay-matrix",
+    transport: Callable[[str, CapturedRequest, dict[str, str], str | None], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Replay captured requests across actors and classify authorization diffs."""
+    if not requests:
+        raise TrafficReplayError("replay matrix requires at least one request")
+    if len(requests) > MAX_MATRIX_REQUESTS:
+        raise TrafficReplayError(
+            f"replay matrix supports at most {MAX_MATRIX_REQUESTS} requests per call"
+        )
+    if not actors:
+        raise TrafficReplayError("replay matrix requires at least one actor profile")
+
+    parsed_reqs: list[CapturedRequest] = []
+    for idx, item in enumerate(requests):
+        if isinstance(item, CapturedRequest):
+            parsed_reqs.append(item)
+        else:
+            parsed_reqs.append(CapturedRequest(
+                method=str(item.get("method") or "GET").upper(),
+                url=str(item.get("url") or ""),
+                headers=_clean_headers(item.get("headers") or {}),
+                body=str(item["body"]) if item.get("body") is not None else None,
+                source=str(item.get("source") or "spec"),
+                label=str(item.get("label") or f"req-{idx + 1}"),
+            ))
+
+    actor_names = list(actors.keys())
+    base_actor = baseline_actor or actor_names[0]
+    if base_actor not in actors:
+        raise TrafficReplayError(
+            f"baseline_actor {base_actor!r} not in actors {actor_names}"
+        )
+
+    effective_actors: dict[str, dict[str, Any]] = {
+        name: dict(cfg) for name, cfg in actors.items()
+    }
+    if include_stripped_auth and "stripped_anon" not in effective_actors:
+        effective_actors["stripped_anon"] = {"headers": {}, "strip_auth": True}
+
+    r_scope = list(run_scope)
+    i_scope = list(intent_scope) if intent_scope is not None else list(r_scope)
+    if transport is None and not r_scope:
+        raise TrafficReplayError("run_scope is required for live HTTP replay")
+
+    p_entry = parse_scope_entry
+    n_path = normalize_scope_path
+    if transport is None and (p_entry is None or n_path is None):
+        from .harness import _normalize_scope_path, _parse_scope_entry
+        p_entry = p_entry or _parse_scope_entry
+        n_path = n_path or _normalize_scope_path
+
+    def _exec(actor_name: str, req: CapturedRequest, method_override: str | None = None) -> dict[str, Any]:
+        cfg = effective_actors[actor_name]
+        req_headers = {
+            k: v for k, v in req.headers.items()
+            if k.lower() not in {"authorization", "cookie", "x-api-key", "x-auth-token"}
+        }
+        actor_hdrs = cfg.get("headers") or {}
+        if isinstance(actor_hdrs, Mapping):
+            for k, v in actor_hdrs.items():
+                req_headers[str(k)] = str(v)
+        effective_method = method_override or req.method
+        if transport is not None:
+            return transport(actor_name, req, req_headers, effective_method)
+        sess_id = str(cfg.get("session_id") or "") or None
+        jar = (
+            session_store.get(run_id, sess_id)
+            if (session_store is not None and sess_id) else None
+        )
+        return perform_observation(
+            method=effective_method,
+            url=req.url,
+            headers=req_headers,
+            body=req.body,
+            run_scope=r_scope,
+            intent_scope=i_scope,
+            parse_scope_entry=p_entry,
+            normalize_scope_path=n_path,
+            network_guard=network_guard,
+            timeout=timeout,
+            max_bytes=max_bytes,
+            cookie_jar=jar,
+            session_id=sess_id,
+            identity_label=actor_name,
+            fingerprint_salt=run_id,
+        )
+
+    matrix_rows: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+    harvested = harvest_object_ids(parsed_reqs)
+
+    for req in parsed_reqs:
+        base_obs = _exec(base_actor, req)
+        row_comparisons: list[dict[str, Any]] = []
+        for actor_name in effective_actors:
+            if actor_name == base_actor:
+                continue
+            cand_obs = _exec(actor_name, req)
+            diff = compare_responses(
+                base_obs, cand_obs,
+                baseline_label=base_actor,
+                candidate_label=actor_name,
+            )
+            diff.pop("_untrusted", None)
+            row_comparisons.append(diff)
+            if (
+                diff["classification"] in {"identical_normalized", "subset_disclosure"}
+                and not diff["baseline_soft_error"]
+                and not diff["candidate_soft_error"]
+                and 200 <= diff["status_pair"][0] < 300
+                and 200 <= diff["status_pair"][1] < 300
+                and "auth_fingerprints_identical_warning" not in diff["signals"]
+            ):
+                candidates.append({
+                    "request_label": req.label,
+                    "method": req.method,
+                    "url": base_obs.get("request_url") or req.url,
+                    "baseline_actor": base_actor,
+                    "candidate_actor": actor_name,
+                    "classification": diff["classification"],
+                    "structural_similarity": diff["structural_similarity"],
+                    "distinct_auth_fingerprints": diff["distinct_auth_fingerprints"],
+                    "shared_sensitive_keys": diff["json_diff"]["shared_sensitive_keys"],
+                    "signals": diff["signals"],
+                })
+        # Optional HTTP method tampering checks (e.g., GET -> PUT/DELETE)
+        method_results: list[dict[str, Any]] = []
+        for alt_m in method_overrides:
+            m_up = str(alt_m).upper()
+            if m_up == req.method or m_up not in ALLOWED_METHODS:
+                continue
+            for actor_name in effective_actors:
+                if actor_name == base_actor:
+                    continue
+                m_obs = _exec(actor_name, req, method_override=m_up)
+                m_status = int(m_obs.get("status") or 0)
+                method_results.append({
+                    "actor": actor_name,
+                    "method": m_up,
+                    "status": m_status,
+                })
+                if 200 <= m_status < 300:
+                    candidates.append({
+                        "request_label": req.label,
+                        "method": m_up,
+                        "url": m_obs.get("request_url") or req.url,
+                        "baseline_actor": base_actor,
+                        "candidate_actor": actor_name,
+                        "classification": "method_override_2xx",
+                        "structural_similarity": None,
+                        "distinct_auth_fingerprints": None,
+                        "shared_sensitive_keys": [],
+                        "signals": [f"unexpected_2xx_on_method_{m_up}"],
+                    })
+
+        matrix_rows.append({
+            "label": req.label,
+            "method": req.method,
+            "url": base_obs.get("request_url") or req.url,
+            "baseline_actor": base_actor,
+            "baseline_status": int(base_obs.get("status") or 0),
+            "comparisons": row_comparisons,
+            "method_checks": method_results,
+        })
+
+    return {
+        "requests_tested": len(parsed_reqs),
+        "actors": list(effective_actors.keys()),
+        "baseline_actor": base_actor,
+        "harvested_ids": redact_value(harvested),
+        "candidate_count": len(candidates),
+        "candidates": candidates,
+        "rows": matrix_rows,
+        "_untrusted": True,
+    }
+
+
+def add_replay_matrix_parser(sub: argparse._SubParsersAction[Any]) -> None:
+    """Register ``lasr replay-matrix`` CLI command."""
+    p = sub.add_parser(
+        "replay-matrix",
+        help="ingest HAR/Burp XML/cURL traffic and run automated cross-actor authorization replay",
+    )
+    p.add_argument("--har", default=None, help="HAR 1.2 file path")
+    p.add_argument("--burp-xml", default=None, help="Burp Suite XML export path")
+    p.add_argument("--curl", default=None, help="single cURL command string")
+    p.add_argument("--actors-json", required=True,
+                   help="JSON file mapping actor names to {headers?, session_id?, storage_state?}")
+    p.add_argument("--baseline-actor", default=None,
+                   help="owner/baseline actor name (default: first key in actors-json)")
+    p.add_argument("--scope", action="append", default=[],
+                   help="authorized scope entry (repeatable)")
+    p.add_argument("--no-stripped-anon", action="store_true",
+                   help="do not auto-add stripped_anon actor")
+    p.add_argument("--allow-private", action="store_true",
+                   help="allow loopback/private destinations for local labs")
+    p.add_argument("--json", action="store_true", help="emit structured JSON")
+
+
+def cmd_replay_matrix(args: argparse.Namespace) -> None:
+    reqs: list[CapturedRequest] = []
+    if args.har:
+        reqs.extend(import_har(Path(args.har)))
+    if args.burp_xml:
+        reqs.extend(import_burp_xml(Path(args.burp_xml)))
+    if args.curl:
+        reqs.append(import_curl(args.curl))
+    if not reqs:
+        raise TrafficReplayError(
+            "replay-matrix requires at least one of --har, --burp-xml, or --curl"
+        )
+    actors_raw = json.loads(Path(args.actors_json).read_text(encoding="utf-8"))
+    if not isinstance(actors_raw, Mapping):
+        raise TrafficReplayError("--actors-json must be a JSON object")
+    actors: dict[str, dict[str, Any]] = {}
+    session_store = SessionJarStore()
+    for name, cfg in actors_raw.items():
+        entry = dict(cfg) if isinstance(cfg, Mapping) else {}
+        if entry.get("storage_state"):
+            imported = import_storage_state(Path(str(entry["storage_state"])), label=name)
+            merged_hdrs = {**imported["headers"], **(entry.get("headers") or {})}
+            entry["headers"] = merged_hdrs
+            entry.setdefault("session_id", name)
+            jar = session_store.get("replay-matrix", entry["session_id"], clear=True)
+            for c in imported["cookies"]:
+                jar.set_cookie(http.cookiejar.Cookie(
+                    0, c["name"], c["value"], None, False,
+                    c["domain"] or "localhost", bool(c["domain"]),
+                    str(c["domain"]).startswith("."), c["path"], True,
+                    c["secure"], None, True, None, None, {},
+                ))
+        actors[str(name)] = entry
+
+    scope = list(args.scope or ())
+    if not scope:
+        hosts = sorted({
+            f"{urllib.parse.urlsplit(r.url).scheme}://{urllib.parse.urlsplit(r.url).netloc}"
+            for r in reqs
+        })
+        scope = hosts
+
+    report = run_replay_matrix(
+        requests=reqs,
+        actors=actors,
+        baseline_actor=args.baseline_actor,
+        include_stripped_auth=not bool(args.no_stripped_anon),
+        run_scope=scope,
+        network_guard=NetworkGuard(allow_private=bool(args.allow_private)),
+        session_store=session_store,
+    )
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return
+    print(
+        f"replay-matrix: tested={report['requests_tested']} "
+        f"actors={report['actors']} candidates={report['candidate_count']}"
+    )
+    for c in report["candidates"]:
+        print(
+            f"  [{c['classification']}] {c['method']} {c['url']} "
+            f"({c['baseline_actor']} vs {c['candidate_actor']}, "
+            f"sim={c['structural_similarity']})"
+        )
