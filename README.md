@@ -772,6 +772,12 @@ integrity rules, and coverage labels.
 | `artex` | `LASR-Original` | ATT&CK, CWE, WSTG, and source quick maps | `c2=false`, `soc=false`, `taxonomy=true` |
 | `payloads` | `LASR-Original` | 14 offline payload cards | `c2=false`, `soc=false`, `offensive_audit=true` |
 | `lasr-web3` | `LASR-Original` | Smart-contract skill, playbook, expert, checklist, 8-entry Web3 knowledge pack, SWC-to-CWE map | `c2=false`, `soc=false`, `offensive_audit=true` |
+| `lasr-specialists` | `LASR-Original` | 8 stack-specific specialists (PHP, Python, WordPress, WebSocket, JWT, secrets, PoC validator, starter onboarding) | `c2=false`, `soc=false`, `offensive_audit=true` |
+| `lasr-rules` | `LASR-Original` | 4 machine-readable gate rule items (scope/RoE, evidence, pacing, false-positive) | `c2=false`, `soc=false`, `offensive_audit=true` |
+
+Every manifest item now carries `version`, `stage` (`starter`/`guided`/`advanced`),
+`prerequisites`, and `verification_contract`. Filter with `lasr packs search
+<query> --kind rules --stage guided`, or pass `kind`/`stage` to `search_packs`.
 
 The `plumb` pack has no dedicated C2 or SOC operations expert; C2/SOC search
 hits in it are evidence-channel labels only. Real C2/SOC material lives in

@@ -1389,6 +1389,11 @@ def _add_packs(sub: argparse._SubParsersAction) -> None:
     search.add_argument("query")
     search.add_argument("--pack", default="", help="pack id filter")
     search.add_argument("--domain", default="", help="domain filter")
+    search.add_argument("--kind", default="",
+                        help="item kind filter (skill, playbook, expert, "
+                             "knowledge, payload, taxonomy, rules, reference)")
+    search.add_argument("--stage", choices=["", "starter", "guided", "advanced"],
+                        default="", help="readiness stage filter")
     search.add_argument("--limit", type=int, default=5, help="max matches (1-50)")
     search.add_argument("--json", action="store_true")
     read = psub.add_parser("read", help="read one bundled pack item")
@@ -1443,7 +1448,8 @@ def _cmd_packs(args: argparse.Namespace) -> None:
             return
         if args.packs_command == "search":
             results = library.search(
-                args.query, pack=args.pack, domain=args.domain, limit=args.limit)
+                args.query, pack=args.pack, domain=args.domain,
+                kind=args.kind, stage=args.stage, limit=args.limit)
             if args.json:
                 print(json.dumps({
                     "query": args.query, "pack": args.pack,

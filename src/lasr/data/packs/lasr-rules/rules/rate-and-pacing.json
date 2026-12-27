@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "rule_id": "PACING-1",
+      "name": "Polite request pacing",
+      "applies_to": ["http_request", "http_burst", "ffuf", "sqlmap"],
+      "condition": "host rate, burst, or concurrency exceeds the operator program guidelines",
+      "action": "delay_or_deny",
+      "evidence_required": "gate.pacing_decision",
+      "negative_control": "request within documented rate"
+    },
+    {
+      "rule_id": "PACING-2",
+      "name": "Retry-After and block circuit",
+      "applies_to": ["http_request"],
+      "condition": "target returns 429 or a Retry-After header and the host block circuit is tripped",
+      "action": "pause_host",
+      "evidence_required": "host_paused event with retry_after_seconds",
+      "negative_control": "fresh request after the documented cooldown"
+    }
+  ]
+}

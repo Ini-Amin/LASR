@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "rule_id": "EVID-1",
+      "name": "Verbatim evidence and hash binding",
+      "applies_to": ["hunt.finding"],
+      "condition": "confirmed finding lacks evidence_sha256 or evidence_quote does not occur verbatim in the stored blob",
+      "action": "hold",
+      "evidence_required": "evidence_sha256 and evidence_quote",
+      "negative_control": "same quote absent from a baseline blob"
+    },
+    {
+      "rule_id": "EVID-2",
+      "name": "Negative control baseline",
+      "applies_to": ["hunt.finding", "harness.submit_result"],
+      "condition": "negative_control_sha256 or negative_control_ref is missing, equals evidence hash, or refers to a missing blob",
+      "action": "hold",
+      "evidence_required": "distinct baseline evidence blob",
+      "negative_control": "benign request differing only in the candidate variable"
+    },
+    {
+      "rule_id": "EVID-3",
+      "name": "Receipt slice verification",
+      "applies_to": ["finding.verified"],
+      "condition": "quoted slice offsets or line numbers do not resolve against the normalized evidence blob",
+      "action": "downgrade_to_progress",
+      "evidence_required": "deterministic receipts with offsets and line numbers",
+      "negative_control": "unchanged offsets against a different blob"
+    }
+  ]
+}

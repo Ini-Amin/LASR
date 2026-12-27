@@ -28,8 +28,12 @@ The `artex` pack contains LASR-authored taxonomy quick maps only.
 | `artex` | LASR issue taxonomy quick maps | 4 | `c2=false`, `soc=false`, `dfir=false`, `taxonomy=true` |
 | `payloads` | LASR offline payload cards | 14 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
 | `lasr-web3` | LASR Web3 contract audit pack | 7 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
+| `lasr-specialists` | LASR Specialist Extension Pack | 9 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
+| `lasr-rules` | LASR Deterministic Rules Pack | 5 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
 
-Current bundled total: 253 manifest-listed items.
+Current bundled total: 267 manifest-listed items across 9 packs. Every item
+carries `version`, `stage` (`starter`, `guided`, `advanced`), `prerequisites`,
+and `verification_contract`.
 
 ### `plumb`
 
@@ -165,3 +169,21 @@ transaction ordering and MEV, gas and griefing), an SWC-to-CWE weakness quick
 map, and a pack README. All content is methodology and verification guidance;
 no contract exploit code, private keys, RPC endpoints, or upstream audit
 reports are bundled.
+
+### `lasr-specialists`
+
+Contains 8 original stack-specific playbooks and one starter skill:
+`php-hunter`, `python-hunter`, `wordpress-hunter`, `websocket-hunter`,
+`jwt-cracker`, `secrets-hunter`, `poc-validator`, and `starter-guided`.
+Each item names surfaces, ordered procedure, a verification contract, and
+false-positive controls. All content is methodology only; no exploits, keys,
+or target data are bundled.
+
+### `lasr-rules`
+
+Contains 4 machine-readable JSON rule items documenting fail-closed
+conditions enforced by LASR's runtime code: `authorization-scope.json`,
+`evidence-confirmation.json`, `rate-and-pacing.json`, and
+`false-positive-gates.json`. Rules are reference definitions with `rule_id`,
+`applies_to`, `condition`, `action`, `evidence_required`, and
+`negative_control`; pack text never overrides the policy or RoE gates.

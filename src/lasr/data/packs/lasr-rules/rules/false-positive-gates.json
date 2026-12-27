@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "rule_id": "FP-1",
+      "name": "WAF block is undetermined",
+      "applies_to": ["waf_evasion_probe", "hunt.finding"],
+      "condition": "response shows BLOCKED_BY_WAF (403/429/503 or challenge signature)",
+      "action": "mark_undetermined_not_safe",
+      "evidence_required": "waf_profile with blocked_by_waf and safe=false",
+      "negative_control": "unblocked baseline response from the same application"
+    },
+    {
+      "rule_id": "FP-2",
+      "name": "Quarantine framed content",
+      "applies_to": ["tool_result_for_context", "harness_observe_http"],
+      "condition": "result carries _untrusted or _quarantine.action in {wrap, quarantine}",
+      "action": "wrap_with_fresh_nonce",
+      "evidence_required": "nonce-framed content with matching close nonce",
+      "negative_control": "operator-local trusted result without untrusted markers"
+    },
+    {
+      "rule_id": "FP-3",
+      "name": "Shortcut privilege corroboration",
+      "applies_to": ["hunt.finding"],
+      "condition": "caller_privilege is root, cdp, debugger, or devtools, or stubbed_components is non-empty",
+      "action": "hold_until_unprivileged_corroboration",
+      "evidence_required": "unprivileged end-to-end observation",
+      "negative_control": "same request with an ordinary authenticated identity"
+    }
+  ]
+}

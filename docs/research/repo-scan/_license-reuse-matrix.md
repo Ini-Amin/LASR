@@ -142,3 +142,7 @@ repo code executed), license files read at the scanned commit SHA
   playbook, expert, checklist, 8-entry knowledge pack, and SWC-to-CWE quick
   map authored for LASR (`LASR-Original`, `lasr-original-v1`); no upstream
   Web3 audit text or code copied.
+- Versioned catalog metadata and `rules` item kind (`src/lasr/packs.py`,
+  `lasr-specialists`, `lasr-rules`): per-item `version`, `stage`,
+  `prerequisites`, `verification_contract`, and 4 deterministic rule items;
+  catalog-structure concept only, with all content authored as LASR-Original.

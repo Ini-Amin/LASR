@@ -298,6 +298,11 @@ class KnowledgeToolsMixin(ToolExecutorState):
                     "message": "search_packs needs a non-empty query"}
         pack = str(args.get("pack") or "").strip()
         domain = str(args.get("domain") or "").strip()
+        kind = str(args.get("kind") or "").strip().lower()
+        stage = str(args.get("stage") or "").strip().lower()
+        if stage and stage not in {"starter", "guided", "advanced"}:
+            return {"error": "invalid_stage", "tool": "search_packs",
+                    "message": "stage must be starter, guided, or advanced"}
         try:
             raw_limit = args.get("limit")
             limit = int(5 if raw_limit is None or raw_limit == "" else raw_limit)
@@ -307,11 +312,13 @@ class KnowledgeToolsMixin(ToolExecutorState):
         limit = max(1, min(limit, MAX_SEARCH_LIMIT))
         try:
             results = self._pack_library().search(
-                query, pack=pack, domain=domain, limit=limit)
+                query, pack=pack, domain=domain, kind=kind, stage=stage,
+                limit=limit)
         except PackError as exc:
             return self._pack_error("search_packs", exc, pack=pack)
         return {"offline": True, "tool": "search_packs",
                 "query": query[:500], "pack": pack, "domain": domain,
+                "kind": kind, "stage": stage,
                 "count": len(results), "results": results,
                 "_untrusted": True}
 

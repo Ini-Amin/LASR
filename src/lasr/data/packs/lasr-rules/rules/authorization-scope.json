@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "rule_id": "SCOPE-1",
+      "name": "Explicit host allowlist",
+      "applies_to": ["http_request", "browser", "shell", "oob_issue", "mcp_call"],
+      "condition": "destination host is not in the frozen HuntScope allowed_hosts or is an ambiguous URL",
+      "action": "deny",
+      "evidence_required": "gate.decision with reason",
+      "negative_control": "identical request to an in-scope host"
+    },
+    {
+      "rule_id": "SCOPE-2",
+      "name": "RoE fail-closed precedence",
+      "applies_to": ["*"],
+      "condition": "RoE denies the tool, host, method, path prefix, or current UTC weekday/time window",
+      "action": "deny",
+      "evidence_required": "gate.decision with roe_denied reason",
+      "negative_control": "same call inside the allowed window and path"
+    },
+    {
+      "rule_id": "SCOPE-3",
+      "name": "Launch group and per-host attention",
+      "applies_to": ["add_intent", "_claim_next"],
+      "condition": "target host exceeds its intent/tool-call cap or dominates attention while other concrete hosts are starving",
+      "action": "reject_or_defer",
+      "evidence_required": "hunt.host_attention_rejected or hunt.host_starvation",
+      "negative_control": "intent targeting an under-checked host"
+    }
+  ]
+}

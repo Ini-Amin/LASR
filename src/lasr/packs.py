@@ -50,6 +50,10 @@ class PackItem:
     sha256: str
     bytes: int
     media_type: str = "text/plain"
+    version: str = ""
+    stage: str = "advanced"
+    prerequisites: tuple[str, ...] = ()
+    verification_contract: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -62,6 +66,9 @@ class PackItem:
             "license": self.license, "attribution": self.attribution,
             "sha256": self.sha256, "bytes": self.bytes,
             "media_type": self.media_type,
+            "version": self.version, "stage": self.stage,
+            "prerequisites": list(self.prerequisites),
+            "verification_contract": self.verification_contract,
         }
 
 
@@ -241,6 +248,16 @@ def _item_from_raw(raw: Any, packs: dict[str, PackSummary]) -> PackItem:
     media_type = raw.get("media_type", "text/plain")
     if not isinstance(media_type, str) or not media_type.strip():
         raise PackError(f"item {item_id!r} media_type must be a string")
+    version = str(raw.get("version") or "1.0.0").strip()
+    stage = str(raw.get("stage") or "advanced").strip().lower()
+    if stage not in {"starter", "guided", "advanced"}:
+        raise PackError(f"item {item_id!r} invalid stage {stage!r}")
+    prereq_raw = raw.get("prerequisites", [])
+    if not isinstance(prereq_raw, list) or not all(
+            isinstance(p, str) for p in prereq_raw):
+        raise PackError(f"item {item_id!r} prerequisites must be a list of strings")
+    prerequisites = tuple(p.strip() for p in prereq_raw if p.strip())
+    verification_contract = str(raw.get("verification_contract") or "").strip()
     return PackItem(
         id=item_id, pack=pack, kind=kind, title=title,
         description=description, domain=domain,
@@ -248,7 +265,9 @@ def _item_from_raw(raw: Any, packs: dict[str, PackSummary]) -> PackItem:
         path=path, source_path=source_path, source_url=source_url,
         source_commit=source_commit, license=license_name,
         attribution=attribution, sha256=sha256, bytes=size,
-        media_type=media_type.strip())
+        media_type=media_type.strip(), version=version, stage=stage,
+        prerequisites=prerequisites,
+        verification_contract=verification_contract)
 
 
 def _search_tokens(query: str) -> list[str]:
@@ -460,6 +479,7 @@ class PackLibrary:
         return _check_checksum(path, item.sha256, item.bytes, item.id)
 
     def search(self, query: str, *, pack: str = "", domain: str = "",
+               kind: str = "", stage: str = "",
                limit: int = 5) -> list[dict[str, Any]]:
         pack_name = str(pack or "").strip()
         if pack_name and pack_name not in self._packs:
@@ -476,6 +496,8 @@ class PackLibrary:
         patterns = _token_patterns(tokens)
         phrase = cleaned.lower()
         domain_filter = str(domain or "").strip().lower()
+        kind_filter = str(kind or "").strip().lower()
+        stage_filter = str(stage or "").strip().lower()
         scored: list[tuple[float, PackItem, str, str]] = []
         for item in self._items.values():
             if item.kind in SEARCH_EXCLUDED_KINDS:
@@ -483,6 +505,10 @@ class PackLibrary:
             if pack_name and item.pack != pack_name:
                 continue
             if domain_filter and item.domain.lower() != domain_filter:
+                continue
+            if kind_filter and item.kind.lower() != kind_filter:
+                continue
+            if stage_filter and item.stage.lower() != stage_filter:
                 continue
             raw = self._read_verified(item)
             text = raw.decode("utf-8", "replace")
@@ -520,6 +546,9 @@ class PackLibrary:
                 "license": item.license, "attribution": item.attribution,
                 "source_url": item.source_url,
                 "source_commit": item.source_commit,
+                "version": item.version, "stage": item.stage,
+                "prerequisites": list(item.prerequisites),
+                "verification_contract": item.verification_contract,
                 "score": round(float(score), 4),
                 "snippet": _snippet(text, lower, tokens, phrase, patterns),
             })
@@ -550,6 +579,9 @@ class PackLibrary:
             "source_commit": item.source_commit,
             "license": item.license, "attribution": item.attribution,
             "sha256": item.sha256, "bytes": item.bytes,
+            "version": item.version, "stage": item.stage,
+            "prerequisites": list(item.prerequisites),
+            "verification_contract": item.verification_contract,
             "total_chars": len(text), "offset": start,
             "max_chars": char_limit,
         }
