@@ -702,6 +702,30 @@ class PlannerMixin(TeamEngineState):
                     title=title, instruction=instruction, reason=reason,
                     reason_code=decision.reason_code, message=decision.message,
                     duplicate_of=decision.duplicate_of)
+            if getattr(self.config, "host_attention", False):
+                from .attention import (AttentionPolicy, admit_intent,
+                                        build_attention_ledger, host_of_text)
+                policy = AttentionPolicy(
+                    max_intents_per_host=self.config.attention_max_intents_per_host,
+                    max_tool_calls_per_host=self.config.attention_max_tool_calls_per_host,
+                    max_share=self.config.attention_max_share,
+                    min_checks_per_host=self.config.attention_min_checks_per_host)
+                ledger = build_attention_ledger(
+                    self.store.list_events(limit=1_000_000), self.scope,
+                    run_id=self.run_id)
+                target_host = host_of_text(
+                    f"{title} {instruction} {reason}", self.scope)
+                allowed, cap_reason = admit_intent(target_host, ledger, policy)
+                if not allowed:
+                    self.store.append("hunt.host_attention_rejected", {
+                        "run_id": self.run_id, "title": title[:200],
+                        "host": target_host, "reason": cap_reason})
+                    return self._reject_intent(
+                        title=title, instruction=instruction, reason=reason,
+                        reason_code=cap_reason,
+                        message=f"host attention cap for {target_host}: "
+                                f"{cap_reason}; target under-checked hosts",
+                        extra={"error": cap_reason, "host": target_host})
             raw_deps = args.get("depends_on") or []
             if isinstance(raw_deps, str):
                 raw_deps = [raw_deps]

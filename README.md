@@ -1133,6 +1133,30 @@ Additional operator surfaces:
   Write-back tools, `abstain`, `execute_code`, and custom adapter tools are
   always retained; selections are recorded as `hunt.tool_rag` events.
 
+### Wide-scope attention control (launch groups, per-host budget, starvation)
+
+Wide or wildcard scopes are split into launch groups of 3 to 5 related hosts:
+
+```bash
+lasr launch-groups --db lasr.db --run-id <wide-run> --group-size 4
+lasr host-attention --db lasr.db --run-id <wide-run> --json
+```
+
+- `lasr launch-groups` partitions concrete hosts known from the scope or from
+  recorded events into balanced 3-5 host groups and prints ready `lasr hunt`
+  commands. Wildcards with no observed concrete hosts are flagged as
+  unresolved instead of being handed to one agent as a single run.
+- Per-host attention budget (`--host-attention`, on by default):
+  `--attention-max-share` (default 0.75), `--attention-min-checks` (default 2),
+  plus caps of 6 intents and 40 tool calls per host (`HuntConfig` fields).
+  The planner rejects intents over a host's cap, the scheduler defers
+  dominant-host intents while other hosts are starving, and the first
+  `conclude` is vetoed when concrete hosts received fewer than the minimum
+  checks. Decisions are recorded as `hunt.host_attention_rejected` and
+  `hunt.host_starvation` events. Single-host scopes are unaffected.
+- `lasr host-attention` reports intents, checks, effort share, dominant hosts,
+  and starving hosts for any run.
+
 ### Egress controls, output spill, coldgraph, and judge approval
 
 - `lasr egress-proxy --db <db> --allow <host> [--allow-private] [--port 0]`

@@ -721,10 +721,33 @@ class SchedulerMixin(TeamEngineState):
             ready = viable
             if not ready:
                 return None
+            starvation: dict[str, Any] = {}
+            if getattr(self.config, "host_attention", False):
+                from .attention import (AttentionPolicy, assess_host_starvation,
+                                        build_attention_ledger, claim_penalty,
+                                        host_of_text)
+                policy = AttentionPolicy(
+                    max_intents_per_host=self.config.attention_max_intents_per_host,
+                    max_tool_calls_per_host=self.config.attention_max_tool_calls_per_host,
+                    max_share=self.config.attention_max_share,
+                    min_checks_per_host=self.config.attention_min_checks_per_host)
+                ledger = build_attention_ledger(
+                    self.store.list_events(limit=1_000_000), self.scope,
+                    run_id=self.run_id)
+                starvation = assess_host_starvation(ledger, policy)
+                if starvation["needs_rebalance"]:
+                    self._safe_append("hunt.host_starvation", {
+                        "run_id": self.run_id, "role": "scheduler",
+                        "dominant": starvation["dominant"],
+                        "starving": starvation["starving"],
+                        "total_effort": starvation["total_effort"]})
             # Cost-aware order among ready intents: higher priority first,
             # then lower estimated cost, then planner creation order.
+            # When a host is starving, dominant-host intents are deferred.
             order = {intent.id: index for index, intent in enumerate(self.intents)}
             intent = min(ready, key=lambda item: (
+                *claim_penalty(host_of_text(
+                    f"{item.title} {item.instruction}", self.scope), starvation),
                 -int(item.priority), float(item.estimated_cost),
                 order.get(item.id, 0)))
             intent.blocked_reason = ""
@@ -976,7 +999,24 @@ class SchedulerMixin(TeamEngineState):
                             or (bool(frontier_now.get("attempted"))
                                 and int(counts_now.get("tested") or 0) == 0
                                 and int(counts_now.get("finding") or 0) == 0))
-                        if gate_open and actionable and not frontier_now.get("saturated"):
+                        starving_hosts: list[str] = []
+                        if getattr(config, "host_attention", False):
+                            from .attention import (AttentionPolicy,
+                                                    assess_host_starvation,
+                                                    build_attention_ledger)
+                            policy = AttentionPolicy(
+                                max_intents_per_host=config.attention_max_intents_per_host,
+                                max_tool_calls_per_host=config.attention_max_tool_calls_per_host,
+                                max_share=config.attention_max_share,
+                                min_checks_per_host=config.attention_min_checks_per_host)
+                            ledger = build_attention_ledger(
+                                self.store.list_events(limit=1_000_000),
+                                self.scope, run_id=self.run_id)
+                            starving_hosts = assess_host_starvation(
+                                ledger, policy)["starving"]
+                        if (gate_open and actionable
+                                and not frontier_now.get("saturated")) \
+                                or starving_hosts:
                             self._frontier_conclude_vetoes += 1
                             self._safe_append("hunt.frontier_open", {
                                 "run_id": self.run_id, "role": "planner",
@@ -985,8 +1025,10 @@ class SchedulerMixin(TeamEngineState):
                                 "counts": frontier_now.get("counts", {}),
                                 "reachability": frontier_now.get("reachability", {}),
                                 "frontier": frontier_now.get("frontier", [])[:5],
+                                "starving_hosts": starving_hosts,
                                 "message": "planner conclude vetoed once: "
-                                           "blind-spot frontier still open"})
+                                           "blind-spot frontier still open or "
+                                           "hosts under-checked"})
                             try:
                                 self._blackboard().add_hint(
                                     "Frontier gate: blind-spot cells remain "

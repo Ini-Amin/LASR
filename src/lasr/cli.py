@@ -139,6 +139,19 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                            "(loopback only; rejected for production targets), "
                            "or risk (auto-approve read-only in-scope tools; ask "
                            "only for state-changing/shell-write/credential actions)")
+    hunt.add_argument("--host-attention",
+                      action=argparse.BooleanOptionalAction, default=None,
+                      help="per-host attention budget and starvation guard "
+                           "(default on; --no-host-attention disables)")
+    hunt.add_argument("--attention-max-share", type=float, default=0.75,
+                      help="maximum share of run attention one host may use "
+                           "while other hosts are starving (default 0.75)")
+    hunt.add_argument("--attention-min-checks", type=int, default=2,
+                      help="minimum checks per concrete host before conclude "
+                           "(default 2)")
+    hunt.add_argument("--launch-group-size", type=int, default=4,
+                      help="recommended launch group size 3-5 hosts "
+                           "(default 4)")
     hunt.add_argument("--approval-judge",
                       action=argparse.BooleanOptionalAction, default=None,
                       help="opt-in LLM judge approver inside the existing "
@@ -924,6 +937,91 @@ def _cmd_egress_proxy(args: argparse.Namespace) -> int:
     finally:
         proxy.close()
         store.close()
+
+def _add_host_attention(sub: argparse._SubParsersAction) -> None:
+    ha = sub.add_parser(
+        "host-attention",
+        help="report per-host attention share and starvation status for a run")
+    ha.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    ha.add_argument("--run-id", help="run id (default: latest run)")
+    ha.add_argument("--max-share", type=float, default=0.75)
+    ha.add_argument("--min-checks", type=int, default=2)
+    ha.add_argument("--json", action="store_true", help="emit JSON")
+
+def _cmd_host_attention(args: argparse.Namespace) -> None:
+    from .attention import (AttentionPolicy, assess_host_starvation,
+                            build_attention_ledger)
+    from .store import EventStore, select_run_id
+    store = EventStore(args.db)
+    try:
+        events = store.list_events(limit=1_000_000)
+        selected = select_run_id(events, args.run_id)
+        from .tools_base import HuntScope
+        scope_events = [e for e in events if str(
+            (getattr(e, "payload", None) or {}).get("run_id") or "") == selected]
+        hosts: list[str] = []
+        for event in scope_events:
+            if event.event_type in {"hunt.started", "harness.run_created"}:
+                raw = (event.payload or {}).get("scope") or []
+                if isinstance(raw, (list, tuple)):
+                    hosts = [str(item) for item in raw if str(item).strip()]
+                    break
+        if not hosts:
+            print("lasr host-attention: no scope recorded for this run",
+                  file=sys.stderr)
+            raise SystemExit(2)
+        scope = HuntScope.build(None, hosts)
+        ledger = build_attention_ledger(events, scope, run_id=selected)
+        policy = AttentionPolicy(max_share=args.max_share,
+                                 min_checks_per_host=args.min_checks)
+        report = {"run_id": selected, "ledger": ledger,
+                  "starvation": assess_host_starvation(ledger, policy)}
+    finally:
+        store.close()
+    if args.json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return
+    print(f"host-attention: run={selected} effort={ledger['total_effort']}")
+    for host, data in sorted(ledger["hosts"].items()):
+        print(f"  {host:36} intents={data['intents']:>3} "
+              f"checks={data['checks']:>3} share={data['share']:.2f}")
+    star = report["starvation"]
+    print("dominant: " + (", ".join(star["dominant"]) or "(none)"))
+    print("starving: " + (", ".join(star["starving"]) or "(none)"))
+
+def _add_launch_groups(sub: argparse._SubParsersAction) -> None:
+    lg = sub.add_parser(
+        "launch-groups",
+        help="split a concrete or wildcard scope into 3-5 host launch groups")
+    lg.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    lg.add_argument("--run-id", help="read observed hosts from this run")
+    lg.add_argument("--target", help="target URL or host")
+    lg.add_argument("--scope", action="append", default=[],
+                    help="in-scope host or *.suffix (repeatable)")
+    lg.add_argument("--group-size", type=int, default=4,
+                    help="group size 3-5 (default 4)")
+    lg.add_argument("--json", action="store_true", help="emit JSON")
+
+def _cmd_launch_groups(args: argparse.Namespace) -> None:
+    from .host_groups import format_launch_groups, plan_launch_groups
+    events = []
+    if args.run_id:
+        store = EventStore(args.db)
+        try:
+            events = store.list_events(limit=1_000_000)
+        finally:
+            store.close()
+    try:
+        plan = plan_launch_groups(
+            args.target, args.scope or None, events=events,
+            group_size=args.group_size)
+    except (OSError, ValueError) as exc:
+        print(f"lasr launch-groups: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    if args.json:
+        print(json.dumps(plan, indent=2, sort_keys=True))
+    else:
+        print(format_launch_groups(plan, db=args.db))
 
 def _add_coldgraph(sub: argparse._SubParsersAction) -> None:
     cg = sub.add_parser(
@@ -1794,6 +1892,8 @@ def main() -> None:
     _add_coverage(sub)
     _add_threat_model(sub)
     _add_coldgraph(sub)
+    _add_host_attention(sub)
+    _add_launch_groups(sub)
     _add_egress_proxy(sub)
     _add_transparent_egress(sub)
     _add_state_graph(sub)
@@ -2188,6 +2288,10 @@ def main() -> None:
         _cmd_threat_model(args)
     elif args.command == "coldgraph":
         _cmd_coldgraph(args)
+    elif args.command == "host-attention":
+        _cmd_host_attention(args)
+    elif args.command == "launch-groups":
+        _cmd_launch_groups(args)
     elif args.command == "egress-proxy":
         raise SystemExit(_cmd_egress_proxy(args))
     elif args.command == "transparent-egress":
@@ -2279,6 +2383,11 @@ def main() -> None:
                 approval_mode=args.approval_mode,
                 approval_timeout=args.approval_timeout,
                 approval_judge=args.approval_judge,
+                host_attention=(True if args.host_attention is None
+                                else args.host_attention),
+                attention_max_share=args.attention_max_share,
+                attention_min_checks_per_host=args.attention_min_checks,
+                launch_group_size=args.launch_group_size,
                 kill_switch_path=args.kill_switch,
                 max_intents=args.max_intents,
                 max_intents_per_round=args.max_intents_per_round,

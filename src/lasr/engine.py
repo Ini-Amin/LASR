@@ -334,6 +334,12 @@ class HuntConfig:
     approval_mode: str = "auto"  # auto | ask | block | allow | risk
     approval_timeout: float = 30.0
     approval_judge: bool | None = None  # None: LASR_APPROVAL_JUDGE env, default off
+    host_attention: bool = True
+    attention_max_intents_per_host: int = 6
+    attention_max_tool_calls_per_host: int = 40
+    attention_max_share: float = 0.75
+    attention_min_checks_per_host: int = 2
+    launch_group_size: int = 4
     kill_switch_path: str | Path | None = None
     max_intents: int = 64
     max_intents_per_round: int = 8
@@ -506,6 +512,13 @@ class HuntConfig:
             self.approval_judge = os.environ.get(
                 "LASR_APPROVAL_JUDGE", "").strip().lower() \
                 in {"on", "1", "true", "yes"}
+        if (self.attention_max_intents_per_host < 1
+                or self.attention_max_tool_calls_per_host < 1
+                or not 0.1 < self.attention_max_share <= 1.0
+                or self.attention_min_checks_per_host < 1):
+            raise ValueError("invalid host attention policy")
+        if not 3 <= self.launch_group_size <= 5:
+            raise ValueError("launch_group_size must be between 3 and 5")
         if self.disable_source_index:
             self.source_index_path = None
         elif self.source_index_path is None:
@@ -665,6 +678,9 @@ _MANIFEST_CONFIG_FIELDS = (
     "max_browser_tabs", "max_cost_usd", "codemode",
     "codemode_max_inner_calls", "tool_rag", "tool_rag_limit",
     "approval_mode", "approval_timeout", "approval_judge",
+    "host_attention", "attention_max_intents_per_host",
+    "attention_max_tool_calls_per_host", "attention_max_share",
+    "attention_min_checks_per_host", "launch_group_size",
     "max_intents", "max_intents_per_round", "require_intent_reason",
     "loop_guard_repeats", "max_no_progress_rounds", "frontier_limit",
     "frontier_gate_conclude", "max_rabbit_hole_calls", "reviewer_enabled",
