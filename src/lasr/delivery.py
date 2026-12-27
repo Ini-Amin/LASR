@@ -17,6 +17,7 @@ from .coverage import analyze_hunt
 from .finding_policy import normalize_stubbed
 from .output import terminal_safe
 from .redaction import finalize_report_draft
+from .triage_gate import audit_findings_triage, detect_chain_opportunities
 
 DELIVERY_SCHEMA_VERSION = 1
 PROOF_LEVELS: dict[int, str] = {
@@ -367,6 +368,10 @@ def build_delivery(store: Any, run_id: str | None = None, *,
             derived_steps.append("Resume the hunt with a larger budget.")
         next_steps = derived_steps
 
+    triage_audit = audit_findings_triage(findings[fid] for fid in order)
+    chain_opportunities = detect_chain_opportunities(
+        store, selected_run, events=run_events)
+
     delivery = {
         "schema_version": DELIVERY_SCHEMA_VERSION,
         "generated_at": _now(),
@@ -387,6 +392,8 @@ def build_delivery(store: Any, run_id: str | None = None, *,
         "next_steps": list(next_steps),
         "evidence_index": evidence_index,
         "alerts": alerts,
+        "triage_audit": triage_audit,
+        "chain_opportunities": chain_opportunities,
     }
     return delivery
 

@@ -11,7 +11,19 @@ from typing import Any
 
 from . import __version__
 from .budget import BudgetLedger
-from .cli_ux import LasrArgumentParser, run_doctor
+from .cli_ux import (
+    SUPPORTED_SHELLS,
+    LasrArgumentParser,
+    build_hunt_explain_plan,
+    collect_pretty_sessions,
+    format_hunt_explain,
+    format_report_summary,
+    format_sessions_pretty,
+    format_status_pretty,
+    generate_completion,
+    run_doctor,
+    write_private_text,
+)
 from .context import ContextCompiler
 from .dashboard import ControlPlane, serve_dashboard
 from .defensive import (build_defensive_pack, load_traffic_file,
@@ -39,8 +51,10 @@ from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
                      search_trace)
 from .store import EventStore
 from .team import TeamEngine
+from .access_graph import add_access_graph_parser, cmd_access_graph
 from .xss_gui import add_xss_gui_parser, cmd_xss_gui
 from .harness_cli import add_harness_parser, cmd_harness
+from .triage_gate import add_triage_parser, cmd_triage
 from .xss_scan import (add_xss_eval_parser, add_xss_scan_parser,
                        cmd_xss_eval, cmd_xss_scan)
 from .vault_cli import (add_imap_parser, add_vault_parser,
@@ -84,6 +98,12 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                           help="run deterministic baseline surface recon bootstrap before planner round 1")
     g_target.add_argument("--status-file", help="live status JSON path (team mode; "
                           "default <workspace>/lasr-status.json)")
+    g_target.add_argument("--explain", "--dry-run", dest="explain",
+                          action="store_true",
+                          help="validate target, scope, policy, RoE, and provider resolution "
+                               "offline without network/LLM calls and print the execution plan")
+    g_target.add_argument("--explain-json", action="store_true",
+                          help="emit the offline --explain execution plan as JSON")
 
     g_llm = hunt.add_argument_group("LLM, Team & Reviewer")
     g_llm.add_argument("--mode", choices=["team", "single"], default=None,
@@ -1276,6 +1296,73 @@ def _cmd_delivery(args: argparse.Namespace) -> None:
     finally:
         store.close()
 
+
+def _add_report(sub: argparse._SubParsersAction) -> None:
+    report = sub.add_parser(
+        "report",
+        help="show a crisp report summary, markdown, JSON, or SARIF for a hunt run")
+    report.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    report.add_argument("--run-id", help="run id (default: latest hunt run)")
+    report.add_argument(
+        "--format", choices=["summary", "markdown", "json", "sarif"],
+        default="summary",
+        help="output format (default: summary)")
+    report.add_argument("--out", help="write output to PATH (mode 0600)")
+
+
+def _cmd_report(args: argparse.Namespace) -> None:
+    store = EventStore(args.db)
+    try:
+        events = store.list_events(limit=1_000_000)
+        delivery = build_delivery(store, args.run_id, events=events)
+        completeness = CompletenessGate(store).check(delivery)
+        delivery = finalize_report_draft(delivery).content
+    finally:
+        store.close()
+
+    fmt = args.format
+    if fmt == "summary":
+        stdout_text = format_report_summary(delivery, completeness)
+        file_text = format_report_summary(delivery, completeness, color=False) + "\n"
+        if args.out:
+            write_private_text(args.out, file_text)
+        print(stdout_text)
+    elif fmt == "markdown":
+        rendered = terminal_safe(render_markdown(delivery))
+        file_text = rendered if rendered.endswith("\n") else rendered + "\n"
+        if args.out:
+            write_private_text(args.out, file_text)
+        print(rendered.rstrip("\n"))
+    elif fmt == "json":
+        rendered = json.dumps(delivery, indent=2)
+        if args.out:
+            write_private_text(args.out, rendered + "\n")
+        print(rendered)
+    elif fmt == "sarif":
+        from .sarif_export import build_sarif, write_sarif
+        sarif_doc = build_sarif(delivery)
+        if args.out:
+            write_sarif(delivery, args.out)
+        print(json.dumps(sarif_doc, indent=2, sort_keys=True))
+
+
+def _add_completion(sub: argparse._SubParsersAction) -> None:
+    completion = sub.add_parser(
+        "completion",
+        help="generate shell completion scripts for bash, zsh, or fish",
+        description="Generate shell completion scripts dynamically from LASR's "
+                    "registered subcommands and options.",
+        epilog=(
+            "Examples:\n"
+            "  eval \"$(lasr completion bash)\"\n"
+            "  eval \"$(lasr completion zsh)\"\n"
+            "  lasr completion fish | source"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    completion.add_argument(
+        "shell", choices=list(SUPPORTED_SHELLS),
+        help="target shell (bash, zsh, or fish)")
+
 def _add_usage(sub: argparse._SubParsersAction) -> None:
     usage = sub.add_parser(
         "usage", help="show the USD usage ledger and budget summary")
@@ -1702,7 +1789,156 @@ def _cmd_scope(args: argparse.Namespace) -> None:
         store.close()
 
 
-def main() -> None:
+def _prepare_hunt_config(
+    args: argparse.Namespace,
+    *,
+    allow_missing_goal: bool = False,
+    dry_run: bool = False,
+) -> tuple[HuntConfig, dict[str, str], tuple[str, ...], bool]:
+    """Resolve resume state, vault defaults, and HuntConfig for live hunt or --explain."""
+    if args.resume:
+        from .sessions import load_run_state
+        if dry_run and not Path(args.db).exists():
+            raise ValueError(
+                f"cannot resume {args.resume!r}: database {args.db} does not exist"
+            )
+        resume_store = EventStore(args.db)
+        try:
+            state = load_run_state(resume_store, args.resume)
+        finally:
+            resume_store.close()
+        args.goal = args.goal or state["goal"]
+        args.target = args.target or state["target"]
+        if not args.scope:
+            args.scope = list(state["scope"])
+        if not args.workspace:
+            args.workspace = state["workspace"]
+        if args.mode is None:
+            args.mode = state["mode"]
+        if args.identify == "X-Bug-Bounty: Ini-Amin" and state.get("identify"):
+            args.identify = state["identify"]
+    if args.mode is None:
+        args.mode = "team"
+    extra_headers, secret_header_names = apply_program_defaults_to_hunt_args(args)
+    cred_names = [
+        item.strip()
+        for item in str(getattr(args, "creds", "") or "").split(",")
+        if item.strip()
+    ]
+    goal_set = bool(args.goal and str(args.goal).strip())
+    if args.goal is not None and not str(args.goal).strip():
+        raise ValueError("--goal is required unless --resume is given")
+    if not goal_set and not allow_missing_goal:
+        raise ValueError("--goal is required unless --resume is given")
+    effective_goal = args.goal if goal_set else "(explain)"
+    reviewer_enabled = resolve_reviewer_enabled(args)
+    config = HuntConfig(
+        goal=effective_goal, target=args.target, scope=args.scope,
+        identify=args.identify, max_steps=args.max_steps,
+        extra_headers=extra_headers,
+        secret_header_names=secret_header_names,
+        vault_path=getattr(args, "vault_path", None),
+        program_slug=str(getattr(args, "program", "") or ""),
+        credential_names=cred_names,
+        mailbox_name=str(getattr(args, "mailbox", "") or ""),
+        auto_recon=bool(getattr(args, "auto_recon", False)),
+        max_llm_calls=args.max_llm_calls, max_tool_calls=args.max_tool_calls,
+        timeout_seconds=args.timeout, workspace=args.workspace,
+        mode=args.mode, workers=args.workers, max_rounds=args.max_rounds,
+        max_tool_calls_per_intent=args.max_tool_calls_per_intent,
+        max_llm_calls_per_intent=args.max_llm_calls_per_intent,
+        max_tokens_per_intent=args.max_tokens_per_intent,
+        max_cost_usd_per_intent=args.max_cost_usd_per_intent,
+        max_seconds_per_intent=args.max_seconds_per_intent,
+        max_tokens=args.max_tokens,
+        provider_budgets=(
+            json.loads(args.provider_budgets)
+            if args.provider_budgets else {}),
+        max_browser_tabs=args.max_browser_tabs,
+        status_path=args.status_file,
+        codemode=None if args.codemode is None else args.codemode == "on",
+        codemode_max_inner_calls=args.codemode_max_inner_calls,
+        tool_rag=args.tool_rag,
+        tool_rag_limit=args.tool_rag_limit,
+        approval_mode=args.approval_mode,
+        approval_timeout=args.approval_timeout,
+        approval_judge=args.approval_judge,
+        host_attention=(True if args.host_attention is None
+                        else args.host_attention),
+        attention_max_share=args.attention_max_share,
+        attention_min_checks_per_host=args.attention_min_checks,
+        launch_group_size=args.launch_group_size,
+        kill_switch_path=args.kill_switch,
+        max_intents=args.max_intents,
+        max_intents_per_round=args.max_intents_per_round,
+        require_intent_reason=args.require_intent_reason,
+        loop_guard_repeats=args.loop_guard_repeats,
+        max_no_progress_rounds=args.max_no_progress_rounds,
+        frontier_limit=args.frontier_limit,
+        frontier_gate_conclude=args.frontier_gate_conclude,
+        max_rabbit_hole_calls=args.max_rabbit_hole_calls,
+        reviewer_enabled=reviewer_enabled,
+        reviewer_max_calls=args.reviewer_max_calls,
+        reviewer_batch_size=args.reviewer_batch_size,
+        max_cost_usd=args.max_cost_usd,
+        prices_file=args.prices_file,
+        max_workspace_bytes=args.max_workspace_bytes,
+        max_db_bytes=args.max_db_bytes,
+        max_spill_files=args.max_spill_files,
+        min_free_disk_bytes=args.min_free_disk_bytes,
+        settlement_enabled=args.settlement,
+        provider_max_concurrency=args.provider_max_concurrency,
+        provider_max_rpm=args.provider_max_rpm,
+        circuit_failure_threshold=args.circuit_failure_threshold,
+        circuit_cooldown_seconds=args.circuit_cooldown,
+        skills_dir=args.skills_dir,
+        source_index_path=args.source_index,
+        disable_source_index=args.no_source_index,
+        code_repo_path=args.code_repo,
+        codegraph_enabled=(False if args.no_codegraph else None),
+        codegraph_limit=args.codegraph_limit,
+        ttda_enabled=not args.no_ttda,
+        ttda_policy_path=args.ttda_policy,
+        ttda_target_id=args.ttda_target_id or "",
+        tokenizer=args.tokenizer,
+        disposable_writes=args.disposable_writes,
+        identities_path=args.identities,
+        policy_path=args.policy,
+        roe_path=args.roe,
+        policy_bundle_path=args.policy_bundle,
+        program_name=args.program_name,
+        scanner_allowed=args.scanner_allowed,
+        automation_allowed=args.automation_allowed,
+        max_rps=args.max_rps,
+        burst=args.burst,
+        max_concurrency=args.max_concurrency,
+        min_delay_ms=args.min_delay_ms,
+        max_retries=args.max_retries,
+        backoff_base_seconds=args.backoff_base,
+        backoff_max_seconds=args.backoff_max,
+        block_threshold=args.block_threshold,
+        pause_on_block=args.pause_on_block,
+        pause_seconds=args.pause_seconds,
+        dedupe_window_seconds=args.dedupe_window,
+        program_guidelines=args.program_guidelines,
+        program_notes=args.program_notes,
+        oob_base=args.oob_base or "",
+        control_dir=args.control_dir,
+        never_list_path=args.never_list,
+        sandbox_limits_path=args.sandbox_limits,
+        sandbox_backend=args.sandbox_backend,
+        sandbox_image=args.sandbox_image,
+        opplan_path=args.opplan,
+        record_proxy=args.record_proxy,
+        proxy_port=args.proxy_port,
+        proxy_pool=args.proxy_pool,
+        proxy_file=args.proxy_file,
+        resume_run_id=args.resume)
+    return config, extra_headers, secret_header_names, goal_set
+
+
+def build_parser() -> LasrArgumentParser:
+    """Construct the full top-level LASR CLI argument parser."""
     parser = LasrArgumentParser(
         prog="lasr",
         description=identity_banner(color=False),
@@ -1892,6 +2128,8 @@ def main() -> None:
     ssub = sessions.add_subparsers(dest="sessions_command", required=True)
     slist = ssub.add_parser("list", help="list hunt runs in a database")
     slist.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    slist.add_argument("--pretty", action="store_true",
+                       help="render an aligned table with status, timing, findings, and spend")
     sshow = ssub.add_parser("show", help="show reconstructed state for one run")
     sshow.add_argument("run_id")
     sshow.add_argument("--db", default="lasr.db", help="SQLite event database path")
@@ -1935,6 +2173,7 @@ def main() -> None:
     _add_state_graph(sub)
     _add_chains(sub)
     _add_delivery(sub)
+    _add_report(sub)
     _add_usage(sub)
     _add_cleanup(sub)
     _add_skills(sub)
@@ -1942,10 +2181,13 @@ def main() -> None:
     _add_trace_search(sub)
     _add_dashboard(sub)
     _add_steer(sub)
+    _add_completion(sub)
 
     status = sub.add_parser("status", help="print live hunt status JSON")
     status.add_argument("path", nargs="?", default="lasr-status.json",
                         help="status file written by lasr hunt (team mode)")
+    status.add_argument("--pretty", action="store_true",
+                        help="render an aligned table with status, timing, findings, and spend")
 
     lab = sub.add_parser("lab", help="serve a loopback local lab target for first hunts")
     lab.add_argument("--host", default="127.0.0.1")
@@ -1996,12 +2238,21 @@ def main() -> None:
     add_xss_eval_parser(sub)
     add_xss_gui_parser(sub)
     add_harness_parser(sub)
+    add_access_graph_parser(sub)
+    add_triage_parser(sub)
+    return parser
 
+
+def main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
     if args.command in (None, "tui"):
         raise SystemExit(run_home_tui())
     if args.command == "doctor":
         raise SystemExit(run_doctor(json_mode=args.json))
+    if args.command == "completion":
+        print(generate_completion(parser, args.shell), end="")
+        return
     if args.command in ("xss-scan", "xss"):
         raise SystemExit(cmd_xss_scan(args))
     elif args.command == "xss-eval":
@@ -2010,6 +2261,10 @@ def main() -> None:
         raise SystemExit(cmd_xss_gui(args))
     elif args.command == "harness":
         cmd_harness(args)
+    elif args.command == "access-graph":
+        cmd_access_graph(args)
+    elif args.command == "triage":
+        cmd_triage(args)
     elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":
@@ -2184,7 +2439,10 @@ def main() -> None:
         store = EventStore(args.db)
         try:
             if args.sessions_command == "list":
-                print(json.dumps(list_runs(store), indent=2, sort_keys=True))
+                if getattr(args, "pretty", False):
+                    print(format_sessions_pretty(collect_pretty_sessions(store)))
+                else:
+                    print(json.dumps(list_runs(store), indent=2, sort_keys=True))
             else:
                 print(json.dumps(load_run_state(store, args.run_id),
                                  indent=2, sort_keys=True))
@@ -2307,9 +2565,15 @@ def main() -> None:
             print(json.dumps(pack, indent=2, sort_keys=True))
     elif args.command == "status":
         try:
-            with open(args.path, encoding="utf-8") as handle:
-                print(handle.read())
-        except OSError as exc:
+            raw_status = Path(args.path).read_text(encoding="utf-8")
+            if getattr(args, "pretty", False):
+                parsed_status = json.loads(raw_status)
+                if not isinstance(parsed_status, dict):
+                    raise ValueError("status file must contain a JSON object")
+                print(format_status_pretty(parsed_status))
+            else:
+                print(raw_status)
+        except (OSError, ValueError) as exc:
             print(f"lasr status: {exc}", file=sys.stderr)
             raise SystemExit(2) from exc
     elif args.command == "provider":
@@ -2342,6 +2606,8 @@ def main() -> None:
         _cmd_chains(args)
     elif args.command == "delivery":
         _cmd_delivery(args)
+    elif args.command == "report":
+        _cmd_report(args)
     elif args.command == "usage":
         _cmd_usage(args)
     elif args.command == "cleanup":
@@ -2364,134 +2630,30 @@ def main() -> None:
         from .local_lab import serve_lab
         serve_lab(args.host, args.port)
     elif args.command == "hunt":
+        explain_mode = bool(
+            getattr(args, "explain", False)
+            or getattr(args, "explain_json", False)
+        )
         try:
-            if args.resume:
-                from .sessions import load_run_state
-                resume_store = EventStore(args.db)
-                try:
-                    state = load_run_state(resume_store, args.resume)
-                finally:
-                    resume_store.close()
-                args.goal = args.goal or state["goal"]
-                args.target = args.target or state["target"]
-                if not args.scope:
-                    args.scope = list(state["scope"])
-                if not args.workspace:
-                    args.workspace = state["workspace"]
-                if args.mode is None:
-                    args.mode = state["mode"]
-                if args.identify == "X-Bug-Bounty: Ini-Amin" and state.get("identify"):
-                    args.identify = state["identify"]
-            if args.mode is None:
-                args.mode = "team"
-            extra_headers, secret_header_names = apply_program_defaults_to_hunt_args(args)
-            cred_names = [item.strip() for item in str(getattr(args, "creds", "") or "").split(",")
-                          if item.strip()]
-            if not args.goal:
-                raise ValueError("--goal is required unless --resume is given")
-            reviewer_enabled = resolve_reviewer_enabled(args)
-            config = HuntConfig(
-                goal=args.goal, target=args.target, scope=args.scope,
-                identify=args.identify, max_steps=args.max_steps,
-                extra_headers=extra_headers,
-                secret_header_names=secret_header_names,
-                vault_path=getattr(args, "vault_path", None),
-                program_slug=str(getattr(args, "program", "") or ""),
-                credential_names=cred_names,
-                mailbox_name=str(getattr(args, "mailbox", "") or ""),
-                auto_recon=bool(getattr(args, "auto_recon", False)),
-                max_llm_calls=args.max_llm_calls, max_tool_calls=args.max_tool_calls,
-                timeout_seconds=args.timeout, workspace=args.workspace,
-                mode=args.mode, workers=args.workers, max_rounds=args.max_rounds,
-                max_tool_calls_per_intent=args.max_tool_calls_per_intent,
-                max_llm_calls_per_intent=args.max_llm_calls_per_intent,
-                max_tokens_per_intent=args.max_tokens_per_intent,
-                max_cost_usd_per_intent=args.max_cost_usd_per_intent,
-                max_seconds_per_intent=args.max_seconds_per_intent,
-                max_tokens=args.max_tokens,
-                provider_budgets=(
-                    json.loads(args.provider_budgets)
-                    if args.provider_budgets else {}),
-                max_browser_tabs=args.max_browser_tabs,
-                status_path=args.status_file,
-                codemode=None if args.codemode is None else args.codemode == "on",
-                codemode_max_inner_calls=args.codemode_max_inner_calls,
-                tool_rag=args.tool_rag,
-                tool_rag_limit=args.tool_rag_limit,
-                approval_mode=args.approval_mode,
-                approval_timeout=args.approval_timeout,
-                approval_judge=args.approval_judge,
-                host_attention=(True if args.host_attention is None
-                                else args.host_attention),
-                attention_max_share=args.attention_max_share,
-                attention_min_checks_per_host=args.attention_min_checks,
-                launch_group_size=args.launch_group_size,
-                kill_switch_path=args.kill_switch,
-                max_intents=args.max_intents,
-                max_intents_per_round=args.max_intents_per_round,
-                require_intent_reason=args.require_intent_reason,
-                loop_guard_repeats=args.loop_guard_repeats,
-                max_no_progress_rounds=args.max_no_progress_rounds,
-                frontier_limit=args.frontier_limit,
-                frontier_gate_conclude=args.frontier_gate_conclude,
-                max_rabbit_hole_calls=args.max_rabbit_hole_calls,
-                reviewer_enabled=reviewer_enabled,
-                reviewer_max_calls=args.reviewer_max_calls,
-                reviewer_batch_size=args.reviewer_batch_size,
-                max_cost_usd=args.max_cost_usd,
-                prices_file=args.prices_file,
-                max_workspace_bytes=args.max_workspace_bytes,
-                max_db_bytes=args.max_db_bytes,
-                max_spill_files=args.max_spill_files,
-                min_free_disk_bytes=args.min_free_disk_bytes,
-                settlement_enabled=args.settlement,
-                provider_max_concurrency=args.provider_max_concurrency,
-                provider_max_rpm=args.provider_max_rpm,
-                circuit_failure_threshold=args.circuit_failure_threshold,
-                circuit_cooldown_seconds=args.circuit_cooldown,
-                skills_dir=args.skills_dir,
-                source_index_path=args.source_index,
-                disable_source_index=args.no_source_index,
-                code_repo_path=args.code_repo,
-                codegraph_enabled=(False if args.no_codegraph else None),
-                codegraph_limit=args.codegraph_limit,
-                ttda_enabled=not args.no_ttda,
-                ttda_policy_path=args.ttda_policy,
-                ttda_target_id=args.ttda_target_id or "",
-                tokenizer=args.tokenizer,
-                disposable_writes=args.disposable_writes,
-                identities_path=args.identities,
-                policy_path=args.policy,
-                roe_path=args.roe,
-                policy_bundle_path=args.policy_bundle,
-                program_name=args.program_name,
-                scanner_allowed=args.scanner_allowed,
-                automation_allowed=args.automation_allowed,
-                max_rps=args.max_rps,
-                burst=args.burst,
-                max_concurrency=args.max_concurrency,
-                min_delay_ms=args.min_delay_ms,
-                max_retries=args.max_retries,
-                backoff_base_seconds=args.backoff_base,
-                backoff_max_seconds=args.backoff_max,
-                block_threshold=args.block_threshold,
-                pause_on_block=args.pause_on_block,
-                pause_seconds=args.pause_seconds,
-                dedupe_window_seconds=args.dedupe_window,
-                program_guidelines=args.program_guidelines,
-                program_notes=args.program_notes,
-                oob_base=args.oob_base or "",
-                control_dir=args.control_dir,
-                never_list_path=args.never_list,
-                sandbox_limits_path=args.sandbox_limits,
-                sandbox_backend=args.sandbox_backend,
-                sandbox_image=args.sandbox_image,
-                opplan_path=args.opplan,
-                record_proxy=args.record_proxy,
-                proxy_port=args.proxy_port,
-                proxy_pool=args.proxy_pool,
-                proxy_file=args.proxy_file,
-                resume_run_id=args.resume)
+            config, extra_headers, secret_header_names, goal_set = _prepare_hunt_config(
+                args,
+                allow_missing_goal=explain_mode,
+                dry_run=explain_mode,
+            )
+            if explain_mode:
+                explain_plan = build_hunt_explain_plan(
+                    args,
+                    config,
+                    extra_headers=extra_headers,
+                    secret_header_names=secret_header_names,
+                    goal_set=goal_set,
+                )
+                if getattr(args, "explain_json", False):
+                    print(json.dumps(explain_plan, indent=2))
+                else:
+                    print(format_hunt_explain(explain_plan))
+                return
+            reviewer_enabled = config.reviewer_enabled
             fallback_spec = resolve_fallback_provider(args)
             fallback_provider = (_provider_from_spec(fallback_spec, args.llm_timeout)
                                  if fallback_spec is not None else None)

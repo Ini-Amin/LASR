@@ -5,6 +5,9 @@ import json
 import uuid
 from typing import Any
 
+from .access_graph import (build_access_graph,
+                           check_authz_intent_precondition,
+                           format_access_graph_summary)
 from .blackboard import (Blackboard)
 from .coverage import analyze_hunt
 from .frontier import build_frontier
@@ -239,6 +242,11 @@ class PlannerMixin(TeamEngineState):
         self._last_frontier = view
         return view
 
+    def _access_graph_view(self) -> dict[str, Any]:
+        """Deterministic access-mode and resource-ownership projection."""
+        return build_access_graph(
+            self.store, self.run_id, identities=self.identities)
+
     def _blackboard(self) -> Blackboard:
         board = getattr(self.tools, "blackboard", None)
         if board is None:
@@ -433,6 +441,38 @@ class PlannerMixin(TeamEngineState):
                 limit=3 if intent is None else 2)
         except Exception as exc:  # chain projection must never fail the hunt
             attack_chains = {"error": f"{type(exc).__name__}: {exc}"}
+        access_view: dict[str, Any] | None = None
+        if intent is None and self.config.snapshot_char_cap >= 1500:
+            try:
+                full_access = self._access_graph_view()
+                relevant = bool(
+                    self.identities is not None
+                    or full_access.get("access_mode") != "UNAUTH"
+                    or full_access.get("identities")
+                    or full_access.get("owned_resources")
+                    or full_access.get("stale_identities")
+                    or full_access.get("uncleaned_fixtures")
+                )
+                if relevant:
+                    access_view = {
+                        "access_mode": full_access["access_mode"],
+                        "authz_ready": bool(full_access.get("authz_ready")),
+                        "verified_identities": list(
+                            full_access.get("verified_identities") or [])[:6],
+                        "stale_identities": list(
+                            full_access.get("stale_identities") or [])[:6],
+                        "owned_resources": len(
+                            full_access.get("owned_resources") or []),
+                        "uncleaned_fixtures": len(
+                            full_access.get("uncleaned_fixtures") or []),
+                    }
+                    if self.config.snapshot_char_cap >= 3000:
+                        access_view["missing_preconditions"] = list(
+                            full_access.get("missing_preconditions") or [])[:2]
+                        access_view["summary"] = format_access_graph_summary(
+                            full_access, max_chars=280)
+            except Exception as exc:  # access projection must never fail the hunt
+                access_view = {"error": f"{type(exc).__name__}: {exc}"}
         payload: dict[str, Any] = {
             "intents": intents, "frontier": frontier_view,
             "facts": facts, "hints": hints, "reasons": reasons,
@@ -441,6 +481,8 @@ class PlannerMixin(TeamEngineState):
             "context_plan": context_plan,
             "attack_chains": attack_chains,
         }
+        if access_view is not None:
+            payload["access_graph"] = access_view
         if hypothesis_view:
             payload["hypotheses"] = hypothesis_view
         if intent is not None:
@@ -790,11 +832,28 @@ class PlannerMixin(TeamEngineState):
                 **self._task_dag_snapshot()})
             self._blackboard().add_reason(reason, intent_id=intent.id,
                                           role="planner", refs=[intent.id])
+            access_advisory: dict[str, Any] | None = None
+            try:
+                access_snap = self._access_graph_view()
+                precondition = check_authz_intent_precondition(
+                    access_snap, title, instruction)
+                if not precondition.get("ready", True):
+                    access_advisory = precondition
+                    self.store.append("hunt.access_advisory", {
+                        "run_id": self.run_id, "role": "planner",
+                        "intent_id": intent.id, "title": title[:200],
+                        **precondition})
+            except Exception:
+                access_advisory = None
             self._write_status()
-            return {"recorded": True, "intent_id": intent.id, "title": title,
-                    "specialist": intent.specialist,
-                    "hypothesis_id": intent.hypothesis_id,
-                    "depends_on": list(intent.depends_on), "reason": reason}
+            out: dict[str, Any] = {
+                "recorded": True, "intent_id": intent.id, "title": title,
+                "specialist": intent.specialist,
+                "hypothesis_id": intent.hypothesis_id,
+                "depends_on": list(intent.depends_on), "reason": reason}
+            if access_advisory is not None:
+                out["access_advisory"] = access_advisory
+            return out
         if name == "add_hypothesis":
             try:
                 hypothesis = self.hypotheses.add(

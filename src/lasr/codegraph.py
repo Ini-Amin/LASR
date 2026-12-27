@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
-import posixpath
 import heapq
+import os
+import posixpath
 import re
+import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1939,3 +1942,1338 @@ class CodeGraphIndexer:
             "dependent_nodes": sorted(dependent_nodes),
         }
         return snapshot
+
+
+# ---------------------------------------------------------------------------
+# Whitebox SAST Analyzers (stdlib-only, offline)
+# ---------------------------------------------------------------------------
+
+_SAST_SKIP_DIRS = frozenset({
+    ".git", "node_modules", ".venv", "venv", "__pycache__",
+    ".tox", ".mypy_cache", ".pytest_cache", "dist", "build",
+    "vendor", "target",
+})
+_SAST_TEST_DIRS = frozenset({"tests", "test", "__tests__", "spec", "fixtures"})
+_MUTATING_HTTP_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+_PUBLIC_ROUTE_SEGMENTS = frozenset({
+    "login", "signin", "sign-in", "sign_in",
+    "logout", "signout", "sign-out", "sign_out",
+    "register", "signup", "sign-up", "sign_up",
+    "health", "healthz", "health-check", "health_check", "healthcheck",
+    "live", "livez", "liveness",
+    "ready", "readyz", "readiness",
+    "ping", "pong", "metrics", "status", "version",
+    "favicon.ico", "robots.txt", "sitemap.xml",
+    "openapi.json", "swagger", "docs", "redoc",
+    "forgot-password", "forgot_password", "reset-password", "reset_password",
+    "verify-email", "verify_email",
+})
+_PUBLIC_ROUTE_PREFIXES = (
+    "/.well-known/", "/public/", "/static/", "/assets/", "/oauth/",
+    "/auth/login", "/auth/logout", "/auth/register", "/auth/signup",
+    "/auth/callback", "/auth/token", "/auth/refresh",
+)
+
+_AUTH_MARKER_RE = re.compile(
+    r"\b(?:"
+    r"login_required|permission_required|permissions_required|jwt_required|"
+    r"auth_required|require_auth|requires_auth|authenticated|is_authenticated|"
+    r"isAuthenticated|authenticate|Authenticate|authentication|Authentication|"
+    r"authMiddleware|AuthMiddleware|auth_middleware|"
+    r"authGuard|AuthGuard|auth_guard|requireAuth|RequireAuth|requiresAuth|RequiresAuth|"
+    r"withAuth|WithAuth|with_auth|ensureAuth|EnsureAuth|ensure_auth|"
+    r"checkAuth|CheckAuth|check_auth|checkPermission|CheckPermission|"
+    r"check_permission|has_permission|require_permission|requirePermission|RequirePermission|"
+    r"require_admin|requireAdmin|RequireAdmin|admin_required|staff_member_required|"
+    r"roles_required|role_required|require_role|requireRole|RequireRole|require_user|"
+    r"requireUser|RequireUser|require_login|requireLogin|RequireLogin|"
+    r"token_required|api_key_required|"
+    r"verify_token|verifyToken|VerifyToken|verify_jwt|verifyJwt|verifyJWT|VerifyJWT|"
+    r"verify_auth|verifyAuth|VerifyAuth|validate_token|validateToken|ValidateToken|"
+    r"get_current_user|get_current_active_user|current_user|currentUser|getServerSession|"
+    r"getSession|permission_classes|IsAuthenticated|IsAdminUser|"
+    r"oauth2_scheme|http_bearer|api_key_header|passport\.authenticate|"
+    r"protectRoute|UseGuards"
+    r")\b"
+)
+_AUTH_SUFFIX_RE = re.compile(
+    r"\b([A-Za-z_]\w*(?:Auth|AuthMiddleware|AuthGuard|Authentication|"
+    r"Authorize|Permission|Permissions|_auth|_auth_required|_authenticated))\b"
+)
+_FASTAPI_DEP_RE = re.compile(
+    r"\b(Depends|Security)\s*\(\s*([A-Za-z_][\w.]*)"
+)
+_FASTAPI_DEP_AUTH_HINT_RE = re.compile(
+    r"(?:auth|user|admin|role|perm|token|jwt|session|key|login|bearer|oauth|guard)",
+    re.I,
+)
+_INLINE_HTTP_401_RE = re.compile(
+    r"\b(?:abort\s*\(\s*(?:401|403)\b|status_code\s*=\s*(?:401|403)\b|"
+    r"StatusUnauthorized|StatusForbidden|status\s*\(\s*(?:401|403)\s*\))"
+)
+
+
+def _is_sast_test_path(rel_path: str) -> bool:
+    posix = rel_path.replace("\\", "/")
+    parts = posix.split("/")
+    if any(part in _SAST_TEST_DIRS for part in parts[:-1]):
+        return True
+    name = parts[-1].lower()
+    return (
+        name.startswith("test_")
+        or name.endswith(("_test.py", "_test.go", ".test.js", ".test.ts",
+                          ".test.jsx", ".test.tsx", ".spec.js", ".spec.ts",
+                          ".spec.jsx", ".spec.tsx"))
+    )
+
+
+def _strip_line_comment_preserving_strings(line: str) -> str:
+    quote: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        else:
+            if ch in "'\"`":
+                quote = ch
+            elif ch == "/" and i + 1 < n and line[i + 1] == "/":
+                return line[:i]
+        i += 1
+    return line
+
+
+def _join_route_path(prefix: str, path: str) -> str:
+    p1 = (prefix or "").strip()
+    p2 = (path or "").strip()
+    if not p1:
+        return p2 or "/"
+    if not p2 or p2 == "/":
+        return p1 if p1.startswith("/") else "/" + p1
+    combined = "/" + "/".join(
+        seg for seg in (*p1.strip("/").split("/"), *p2.strip("/").split("/"))
+        if seg
+    )
+    return combined or "/"
+
+
+def _is_public_route(method: str, path: str) -> bool:
+    upper_method = (method or "GET").upper()
+    if upper_method in {"OPTIONS", "HEAD"}:
+        return True
+    clean = (path or "").split("?", 1)[0].strip().lower()
+    if clean in {"", "/"} and upper_method == "GET":
+        return True
+    for prefix in _PUBLIC_ROUTE_PREFIXES:
+        if clean.startswith(prefix) or clean == prefix.rstrip("/"):
+            return True
+    segments = [seg for seg in clean.strip("/").split("/") if seg]
+    if not segments:
+        return upper_method == "GET"
+    if segments[-1] in _PUBLIC_ROUTE_SEGMENTS:
+        return True
+    if segments[0] in {"health", "healthz", "metrics", "ping", "ready", "readyz"}:
+        return True
+    return False
+
+
+def _extract_auth_markers(text: str, *, include_401: bool = False) -> list[str]:
+    markers: list[str] = []
+    seen: set[str] = set()
+
+    def add(marker: str) -> None:
+        item = marker.strip()
+        if item and item not in seen:
+            seen.add(item)
+            markers.append(item)
+
+    def _collect_dep(match: re.Match[str]) -> str:
+        kind, target = match.groups()
+        if (_AUTH_MARKER_RE.search(target)
+                or _AUTH_SUFFIX_RE.search(target)
+                or _FASTAPI_DEP_AUTH_HINT_RE.search(target)):
+            add(f"{kind}({target})")
+            return " " * len(match.group(0))
+        return match.group(0)
+
+    masked = _FASTAPI_DEP_RE.sub(_collect_dep, text)
+    for match in _AUTH_MARKER_RE.finditer(masked):
+        add(match.group(0))
+    for match in _AUTH_SUFFIX_RE.finditer(masked):
+        add(match.group(1))
+    if include_401 and _INLINE_HTTP_401_RE.search(text):
+        add("http_401_403_guard")
+    return markers
+
+
+def _balanced_call_slice(lines: list[str], start_idx: int, start_col: int,
+                         *, max_lines: int = 25) -> tuple[str, int]:
+    """Return balanced parentheses body starting at the opening '('."""
+    chunks: list[str] = []
+    depth = 0
+    quote: str | None = None
+    started = False
+    limit = min(len(lines), start_idx + max_lines)
+    for idx in range(start_idx, limit):
+        line = lines[idx]
+        col_start = start_col if idx == start_idx else 0
+        pos = col_start
+        while pos < len(line):
+            ch = line[pos]
+            if quote:
+                chunks.append(ch)
+                if ch == "\\":
+                    if pos + 1 < len(line):
+                        chunks.append(line[pos + 1])
+                    pos += 2
+                    continue
+                if ch == quote:
+                    quote = None
+            else:
+                if ch in "'\"`":
+                    quote = ch
+                    chunks.append(ch)
+                elif ch == "(":
+                    depth += 1
+                    started = True
+                    chunks.append(ch)
+                elif ch == ")":
+                    depth -= 1
+                    chunks.append(ch)
+                    if started and depth <= 0:
+                        return "".join(chunks), idx + 1
+                elif started:
+                    chunks.append(ch)
+            pos += 1
+        if started:
+            chunks.append("\n")
+    return "".join(chunks), limit
+
+
+def _split_top_level_args(inner: str) -> list[str]:
+    """Split comma-separated call arguments respecting nesting and quotes."""
+    args: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    quote: str | None = None
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if quote:
+            buf.append(ch)
+            if ch == "\\":
+                if i + 1 < n:
+                    buf.append(inner[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        else:
+            if ch in "'\"`":
+                quote = ch
+                buf.append(ch)
+            elif ch in "([{":
+                depth += 1
+                buf.append(ch)
+            elif ch in ")]}":
+                depth = max(0, depth - 1)
+                buf.append(ch)
+            elif ch == "," and depth == 0:
+                piece = "".join(buf).strip()
+                if piece:
+                    args.append(piece)
+                buf = []
+                i += 1
+                continue
+            else:
+                buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        args.append(tail)
+    return args
+
+
+def _strip_string_literal(expr: str) -> str | None:
+    s = expr.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"', "`"):
+        return s[1:-1]
+    return None
+
+
+def _extract_code_functions(source_text: str, language: str) -> list[dict[str, Any]]:
+    """Extract function/method spans cleanly using stdlib AST or brace scan."""
+    lines = source_text.splitlines()
+    if language == "python":
+        try:
+            tree = ast.parse(source_text)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            functions: list[dict[str, Any]] = []
+
+            def visit(node: ast.AST, scopes: tuple[str, ...]) -> None:
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, ast.ClassDef):
+                        visit(child, (*scopes, child.name))
+                    elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        dec_lines = [d.lineno for d in child.decorator_list]
+                        header_start = min([*dec_lines, child.lineno])
+                        end_line = child.end_lineno or child.lineno
+                        qname = ".".join((*scopes, child.name))
+                        functions.append({
+                            "name": child.name,
+                            "qualified_name": qname,
+                            "header_start_line": header_start,
+                            "start_line": child.lineno,
+                            "end_line": end_line,
+                            "text": "\n".join(lines[header_start - 1:end_line]),
+                            "node": child,
+                        })
+                        visit(child, (*scopes, child.name))
+
+            visit(tree, ())
+            functions.sort(key=lambda item: (item["start_line"], item["qualified_name"]))
+            return functions
+        # Fallback for Python files with syntax errors
+        owners = _infer_owners(lines, "python")
+        grouped: dict[str, list[int]] = {}
+        for line_no, owner in owners.items():
+            if owner:
+                grouped.setdefault(owner, []).append(line_no)
+        out: list[dict[str, Any]] = []
+        for owner, nums in grouped.items():
+            s_line, e_line = min(nums), max(nums)
+            out.append({
+                "name": owner.split(".")[-1],
+                "qualified_name": owner,
+                "header_start_line": s_line,
+                "start_line": s_line,
+                "end_line": e_line,
+                "text": "\n".join(lines[s_line - 1:e_line]),
+            })
+        return out
+
+    if language in {"javascript", "typescript", "go"}:
+        comment_free = [
+            _strip_line_comment_preserving_strings(line)
+            for line in _strip_block_comments(lines)
+        ]
+        if language == "go":
+            header_re = re.compile(
+                r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*\(")
+        else:
+            header_re = re.compile(
+                r"^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+"
+                r"([A-Za-z_$][\w$]*)\s*\(|"
+                r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+                r"(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][\w$]*\s*=>)"
+            )
+        functions = []
+        idx = 0
+        total = len(lines)
+        while idx < total:
+            clean_line = comment_free[idx]
+            match = header_re.match(clean_line)
+            if not match:
+                idx += 1
+                continue
+            name = next((grp for grp in match.groups() if grp), "")
+            if not name:
+                idx += 1
+                continue
+            start_line = idx + 1
+            depth = 0
+            saw_open = False
+            end_idx = idx
+            for scan in range(idx, total):
+                line_scan = comment_free[scan]
+                quote: str | None = None
+                j = 0
+                while j < len(line_scan):
+                    ch = line_scan[j]
+                    if quote:
+                        if ch == "\\":
+                            j += 2
+                            continue
+                        if ch == quote:
+                            quote = None
+                    else:
+                        if ch in "'\"`":
+                            quote = ch
+                        elif ch == "{":
+                            depth += 1
+                            saw_open = True
+                        elif ch == "}":
+                            depth -= 1
+                    j += 1
+                end_idx = scan
+                if saw_open and depth <= 0:
+                    break
+            end_line = end_idx + 1
+            functions.append({
+                "name": name,
+                "qualified_name": name,
+                "header_start_line": start_line,
+                "start_line": start_line,
+                "end_line": end_line,
+                "text": "\n".join(lines[start_line - 1:end_line]),
+            })
+            idx = end_idx + 1
+        return functions
+
+    return []
+
+
+@dataclass(frozen=True)
+class _RouteRecord:
+    file: str
+    line: int
+    method: str
+    path: str
+    router: str
+    group_key: str
+    auth_markers: tuple[str, ...]
+
+
+def _extract_python_routes(rel_path: str, text: str) -> list[_RouteRecord]:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    lines = text.splitlines()
+    router_prefixes: dict[str, str] = {}
+    router_auth: dict[str, list[str]] = {}
+
+    def add_router_auth(var_name: str, markers: list[str]) -> None:
+        if not markers:
+            return
+        bucket = router_auth.setdefault(var_name, [])
+        for marker in markers:
+            if marker not in bucket:
+                bucket.append(marker)
+
+    # First pass: APIRouter/Blueprint definitions and before_request hooks.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            if isinstance(target, ast.Name) and isinstance(node.value, ast.Call):
+                callee_name = ""
+                if isinstance(node.value.func, ast.Name):
+                    callee_name = node.value.func.id
+                elif isinstance(node.value.func, ast.Attribute):
+                    callee_name = node.value.func.attr
+                if callee_name in {"APIRouter", "Blueprint", "Router", "FastAPI"}:
+                    for kw in node.value.keywords:
+                        if kw.arg in {"prefix", "url_prefix"} and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            router_prefixes[target.id] = kw.value.value
+                        elif kw.arg == "dependencies":
+                            seg = ast.get_source_segment(text, kw.value) or ""
+                            add_router_auth(target.id, _extract_auth_markers(seg))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if isinstance(dec, ast.Attribute) and dec.attr == "before_request":
+                    seg = "\n".join(lines[node.lineno - 1:min(node.end_lineno or node.lineno, node.lineno + 15)])
+                    markers = _extract_auth_markers(seg, include_401=True)
+                    if markers and isinstance(dec.value, ast.Name):
+                        add_router_auth(dec.value.id, markers)
+
+    routes: list[_RouteRecord] = []
+    http_methods = {"get", "post", "put", "patch", "delete", "options", "head"}
+    route_attrs = http_methods | {"route", "api_route"}
+
+    def visit_fn(node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        other_dec_markers: list[str] = []
+        route_decs: list[tuple[int, str, str, list[str], list[str]]] = []
+
+        for dec in node.decorator_list:
+            dec_src = ast.get_source_segment(text, dec) or ""
+            is_route = False
+            if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute):
+                attr = dec.func.attr
+                if attr in route_attrs:
+                    router_var = ast.get_source_segment(text, dec.func.value) or "app"
+                    raw_path = ""
+                    if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+                        raw_path = dec.args[0].value
+                    methods: list[str] = []
+                    extra_markers: list[str] = []
+                    for kw in dec.keywords:
+                        if kw.arg == "path" and not raw_path and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            raw_path = kw.value.value
+                        elif kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple, ast.Set)):
+                            for elt in kw.value.elts:
+                                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                                    methods.append(elt.value.upper())
+                        elif kw.arg == "dependencies":
+                            dep_src = ast.get_source_segment(text, kw.value) or ""
+                            extra_markers.extend(_extract_auth_markers(dep_src))
+                    if not methods:
+                        methods = [attr.upper()] if attr in http_methods else ["GET"]
+                    if raw_path:
+                        is_route = True
+                        route_decs.append((
+                            dec.lineno, router_var, raw_path, methods, extra_markers
+                        ))
+            if not is_route and dec_src:
+                other_dec_markers.extend(_extract_auth_markers(dec_src))
+
+        if not route_decs:
+            return
+
+        sig_end = node.body[0].lineno - 1 if node.body else node.lineno
+        sig_text = "\n".join(lines[node.lineno - 1:max(node.lineno, sig_end)])
+        sig_markers = _extract_auth_markers(sig_text)
+
+        body_start = node.body[0].lineno if node.body else node.lineno + 1
+        body_end = min(node.end_lineno or body_start, body_start + 12)
+        body_head = "\n".join(lines[body_start - 1:body_end])
+        body_markers = _extract_auth_markers(body_head, include_401=True)
+
+        for dec_line, router_var, raw_path, methods, dec_markers in route_decs:
+            base_var = router_var.split(".")[0]
+            prefix = router_prefixes.get(base_var, "")
+            full_path = _join_route_path(prefix, raw_path)
+            combined: list[str] = []
+            for marker in (*router_auth.get(base_var, ()), *other_dec_markers,
+                           *dec_markers, *sig_markers, *body_markers):
+                if marker not in combined:
+                    combined.append(marker)
+            router_label = (
+                f"{router_var} ({prefix})" if prefix else router_var
+            )
+            group_key = f"{rel_path}:{router_var}"
+            for method in methods:
+                routes.append(_RouteRecord(
+                    file=rel_path,
+                    line=dec_line,
+                    method=method,
+                    path=full_path,
+                    router=router_label,
+                    group_key=group_key,
+                    auth_markers=tuple(combined),
+                ))
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            visit_fn(node)
+
+    # Also inspect Django urlpatterns path()/re_path() registrations.
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func_name = ""
+        if isinstance(node.func, ast.Name):
+            func_name = node.func.id
+        elif isinstance(node.func, ast.Attribute):
+            func_name = node.func.attr
+        if func_name not in {"path", "re_path"} or len(node.args) < 2:
+            continue
+        if not (isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            continue
+        route_str = "/" + node.args[0].value.lstrip("/")
+        view_src = ast.get_source_segment(text, node.args[1]) or ""
+        markers = _extract_auth_markers(view_src)
+        routes.append(_RouteRecord(
+            file=rel_path,
+            line=node.lineno,
+            method="ANY",
+            path=route_str,
+            router="urlpatterns",
+            group_key=f"{rel_path}:urlpatterns",
+            auth_markers=tuple(markers),
+        ))
+    return routes
+
+
+def _extract_js_routes(rel_path: str, text: str, language: str) -> list[_RouteRecord]:
+    lines = text.splitlines()
+    clean_lines = [
+        _strip_line_comment_preserving_strings(line)
+        for line in _strip_block_comments(lines)
+    ]
+    funcs = {
+        fn["name"]: fn["text"]
+        for fn in _extract_code_functions(text, language)
+    }
+
+    # Detect Next.js App Router API files: .../api/.../route.{ts,js,tsx,jsx}
+    posix_parts = rel_path.replace("\\", "/").split("/")
+    stem = Path(posix_parts[-1]).stem.lower()
+    if stem == "route" and ("api" in posix_parts or "app" in posix_parts):
+        route_parts: list[str] = []
+        if "app" in posix_parts:
+            idx = posix_parts.index("app")
+            route_parts = [
+                part for part in posix_parts[idx + 1:-1]
+                if not (part.startswith("(") and part.endswith(")"))
+            ]
+        elif "api" in posix_parts:
+            idx = posix_parts.index("api")
+            route_parts = posix_parts[idx:-1]
+        route_path = "/" + "/".join(route_parts) if route_parts else "/"
+        ns_parts = [p for p in route_parts[:2] if not p.startswith("[")]
+        group_ns = "/" + "/".join(ns_parts) if ns_parts else "/"
+        next_routes: list[_RouteRecord] = []
+        next_fn_re = re.compile(
+            r"^\s*export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE)\b|"
+            r"^\s*export\s+const\s+(GET|POST|PUT|PATCH|DELETE)\s*="
+        )
+        for i, line in enumerate(clean_lines):
+            m = next_fn_re.match(line)
+            if not m:
+                continue
+            method = next(g for g in m.groups() if g)
+            snippet = "\n".join(lines[i:min(len(lines), i + 20)])
+            markers = _extract_auth_markers(snippet, include_401=True)
+            next_routes.append(_RouteRecord(
+                file=rel_path,
+                line=i + 1,
+                method=method.upper(),
+                path=route_path,
+                router=f"nextjs:{group_ns}",
+                group_key=f"nextjs:{group_ns}",
+                auth_markers=tuple(markers),
+            ))
+        return next_routes
+
+    router_use_history: dict[str, list[tuple[int, list[str]]]] = {}
+    mount_prefixes: dict[str, str] = {}
+    mount_auth: dict[str, list[str]] = {}
+
+    use_re = re.compile(r"\b([A-Za-z_$][\w$]*)\s*\.\s*(use|addHook)\s*\(")
+    for i, line in enumerate(clean_lines):
+        for match in use_re.finditer(line):
+            var_name, method_name = match.groups()
+            call_body, _ = _balanced_call_slice(clean_lines, i, match.end() - 1)
+            inner = call_body.strip()
+            if inner.startswith("(") and inner.endswith(")"):
+                inner = inner[1:-1]
+            args = _split_top_level_args(inner)
+            if not args:
+                continue
+            if method_name == "addHook":
+                hook_type = _strip_string_literal(args[0]) or ""
+                if hook_type in {"onRequest", "preHandler", "preValidation"} and len(args) > 1:
+                    markers = _extract_auth_markers(" ".join(args[1:]))
+                    if markers:
+                        router_use_history.setdefault(var_name, []).append((i + 1, markers))
+                continue
+            first_path = _strip_string_literal(args[0])
+            if first_path is not None and len(args) >= 2:
+                # Possible sub-router mount: app.use("/admin", requireAuth, adminRouter)
+                last_arg = args[-1].strip()
+                if re.match(r"^[A-Za-z_$][\w$]*$", last_arg):
+                    mount_prefixes[last_arg] = first_path
+                    mw_markers = _extract_auth_markers(" ".join(args[1:-1]))
+                    if mw_markers:
+                        mount_auth.setdefault(last_arg, []).extend(mw_markers)
+                elif first_path in {"/", "*"}:
+                    mw_markers = _extract_auth_markers(" ".join(args[1:]))
+                    if mw_markers:
+                        router_use_history.setdefault(var_name, []).append((i + 1, mw_markers))
+            else:
+                mw_markers = _extract_auth_markers(inner)
+                if mw_markers:
+                    router_use_history.setdefault(var_name, []).append((i + 1, mw_markers))
+
+    route_re = re.compile(
+        r"\b([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete|all|del)\s*\("
+    )
+    routes: list[_RouteRecord] = []
+    for i, line in enumerate(clean_lines):
+        for match in route_re.finditer(line):
+            router_var, raw_method = match.groups()
+            call_body, end_line = _balanced_call_slice(clean_lines, i, match.end() - 1)
+            inner = call_body.strip()
+            if inner.startswith("(") and inner.endswith(")"):
+                inner = inner[1:-1]
+            args = _split_top_level_args(inner)
+            if len(args) < 2:
+                continue
+            raw_path = _strip_string_literal(args[0])
+            if not raw_path or not raw_path.startswith("/"):
+                continue
+            rest = args[1:]
+            # Collect auth markers from middleware args & inline handler body.
+            arg_markers = _extract_auth_markers(" , ".join(rest), include_401=True)
+            handler_markers: list[str] = []
+            last_arg = rest[-1].strip()
+            if re.match(r"^[A-Za-z_$][\w$]*$", last_arg) and last_arg in funcs:
+                handler_markers = _extract_auth_markers(funcs[last_arg], include_401=True)
+            inherited: list[str] = []
+            for use_line, mw_markers in router_use_history.get(router_var, ()):
+                if use_line < i + 1:
+                    inherited.extend(mw_markers)
+            inherited.extend(mount_auth.get(router_var, ()))
+
+            combined: list[str] = []
+            for marker in (*inherited, *arg_markers, *handler_markers):
+                if marker not in combined:
+                    combined.append(marker)
+
+            prefix = mount_prefixes.get(router_var, "")
+            full_path = _join_route_path(prefix, raw_path)
+            norm_method = "DELETE" if raw_method.lower() == "del" else raw_method.upper()
+            router_label = f"{router_var} ({prefix})" if prefix else router_var
+            routes.append(_RouteRecord(
+                file=rel_path,
+                line=i + 1,
+                method=norm_method,
+                path=full_path,
+                router=router_label,
+                group_key=f"{rel_path}:{router_var}",
+                auth_markers=tuple(combined),
+            ))
+    return routes
+
+
+def _extract_go_routes(rel_path: str, text: str) -> list[_RouteRecord]:
+    lines = text.splitlines()
+    clean_lines = [
+        _strip_line_comment_preserving_strings(line)
+        for line in _strip_block_comments(lines)
+    ]
+    funcs = {
+        fn["name"]: fn["text"]
+        for fn in _extract_code_functions(text, "go")
+    }
+    group_prefixes: dict[str, str] = {}
+    group_use_history: dict[str, list[tuple[int, list[str]]]] = {}
+
+    group_re = re.compile(
+        r"^\s*([A-Za-z_]\w*)\s*:?=\s*([A-Za-z_]\w*)\s*\.\s*Group\s*\("
+    )
+    use_re = re.compile(r"\b([A-Za-z_]\w*)\s*\.\s*Use\s*\(")
+    for i, line in enumerate(clean_lines):
+        gm = group_re.match(line)
+        if gm:
+            child_var, parent_var = gm.groups()
+            call_body, _ = _balanced_call_slice(clean_lines, i, line.find("(", gm.end() - 1))
+            inner = call_body.strip()[1:-1] if call_body.strip().startswith("(") else call_body
+            args = _split_top_level_args(inner)
+            if args:
+                grp_path = _strip_string_literal(args[0]) or ""
+                parent_prefix = group_prefixes.get(parent_var, "")
+                group_prefixes[child_var] = _join_route_path(parent_prefix, grp_path)
+                mw = _extract_auth_markers(" , ".join(args[1:]))
+                if mw:
+                    group_use_history.setdefault(child_var, []).append((i + 1, mw))
+        for um in use_re.finditer(line):
+            var_name = um.group(1)
+            call_body, _ = _balanced_call_slice(clean_lines, i, um.end() - 1)
+            mw = _extract_auth_markers(call_body)
+            if mw:
+                group_use_history.setdefault(var_name, []).append((i + 1, mw))
+
+    route_re = re.compile(
+        r"\b([A-Za-z_]\w*)\s*\.\s*"
+        r"(GET|POST|PUT|PATCH|DELETE|Get|Post|Put|Patch|Delete|HandleFunc|Handle)\s*\("
+    )
+    routes: list[_RouteRecord] = []
+    for i, line in enumerate(clean_lines):
+        for match in route_re.finditer(line):
+            router_var, method_tok = match.groups()
+            call_body, _ = _balanced_call_slice(clean_lines, i, match.end() - 1)
+            inner = call_body.strip()
+            if inner.startswith("(") and inner.endswith(")"):
+                inner = inner[1:-1]
+            args = _split_top_level_args(inner)
+            if len(args) < 2:
+                continue
+            raw_path = _strip_string_literal(args[0])
+            if not raw_path or not raw_path.startswith("/"):
+                continue
+            rest = args[1:]
+            arg_markers = _extract_auth_markers(" , ".join(rest), include_401=True)
+            handler_markers: list[str] = []
+            handler_expr = rest[-1].strip()
+            if re.match(r"^[A-Za-z_]\w*$", handler_expr) and handler_expr in funcs:
+                handler_markers = _extract_auth_markers(funcs[handler_expr], include_401=True)
+            inherited: list[str] = []
+            for use_line, mw in group_use_history.get(router_var, ()):
+                if use_line < i + 1:
+                    inherited.extend(mw)
+            combined: list[str] = []
+            for marker in (*inherited, *arg_markers, *handler_markers):
+                if marker not in combined:
+                    combined.append(marker)
+            prefix = group_prefixes.get(router_var, "")
+            full_path = _join_route_path(prefix, raw_path)
+            norm_method = "ANY" if method_tok in {"HandleFunc", "Handle"} else method_tok.upper()
+            router_label = f"{router_var} ({prefix})" if prefix else router_var
+            routes.append(_RouteRecord(
+                file=rel_path,
+                line=i + 1,
+                method=norm_method,
+                path=full_path,
+                router=router_label,
+                group_key=f"{rel_path}:{router_var}",
+                auth_markers=tuple(combined),
+            ))
+    return routes
+
+
+def _shares_resource_prefix(path: str, peer_paths: list[str]) -> bool:
+    parts = [p for p in path.split("?")[0].strip("/").split("/") if p]
+    if not parts:
+        return False
+    head = parts[0]
+    for peer in peer_paths:
+        peer_parts = [p for p in peer.split("?")[0].strip("/").split("/") if p]
+        if not peer_parts:
+            continue
+        if len(parts) >= 2 and len(peer_parts) >= 2 and parts[:2] == peer_parts[:2]:
+            return True
+        if head == peer_parts[0] and head not in {"api", "v1", "v2"}:
+            return True
+    return False
+
+
+def find_auth_middleware_outliers(
+    repo_root: Path | str, *, max_files: int = 500,
+) -> list[dict[str, Any]]:
+    """Find routes missing auth decorators/middleware present on sibling routes.
+
+    Scans Python (FastAPI/Flask/Django), JS/TS (Express/Fastify/Next.js), and
+    Go (Gin/Echo/Chi/net-http) route definitions offline without external deps.
+    """
+    if max_files < 1:
+        raise ValueError("max_files must be positive")
+    try:
+        root = Path(repo_root).expanduser().resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"repo_root is not accessible: {repo_root}") from exc
+    if not root.is_dir():
+        raise ValueError("repo_root must be a directory")
+
+    route_extensions = {
+        ".py": "python",
+        ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "javascript",
+        ".ts": "typescript", ".tsx": "typescript",
+        ".go": "go",
+    }
+    routes: list[_RouteRecord] = []
+    scanned = 0
+
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if name not in _SAST_SKIP_DIRS and name not in _SAST_TEST_DIRS
+            and not (Path(dirpath) / name).is_symlink()
+        )
+        for filename in sorted(filenames):
+            if scanned >= max_files:
+                break
+            path = Path(dirpath) / filename
+            if path.is_symlink():
+                continue
+            lang = route_extensions.get(path.suffix.lower())
+            if lang is None:
+                continue
+            try:
+                rel = path.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if _is_sast_test_path(rel):
+                continue
+            try:
+                if path.stat().st_size > 1_000_000:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            scanned += 1
+            if lang == "python":
+                routes.extend(_extract_python_routes(rel, text))
+            elif lang in {"javascript", "typescript"}:
+                routes.extend(_extract_js_routes(rel, text, lang))
+            elif lang == "go":
+                routes.extend(_extract_go_routes(rel, text))
+        if scanned >= max_files:
+            break
+
+    groups: dict[str, list[_RouteRecord]] = {}
+    for route in routes:
+        groups.setdefault(route.group_key, []).append(route)
+
+    outliers: list[dict[str, Any]] = []
+    for group_routes in groups.values():
+        non_public = [
+            r for r in group_routes if not _is_public_route(r.method, r.path)
+        ]
+        protected = [r for r in non_public if r.auth_markers]
+        unprotected = [r for r in non_public if not r.auth_markers]
+        if not protected or not unprotected:
+            continue
+
+        peer_markers = sorted({
+            marker for r in protected for marker in r.auth_markers
+        })
+        protected_paths = [r.path for r in protected]
+
+        for route in unprotected:
+            shares_prefix = _shares_resource_prefix(route.path, protected_paths)
+            is_mutating = route.method in _MUTATING_HTTP_METHODS
+            if not (
+                len(protected) >= 2
+                or len(protected) >= len(unprotected)
+                or is_mutating
+                or shares_prefix
+            ):
+                continue
+            high_conf = (
+                (len(protected) >= 2 or len(protected) > len(unprotected))
+                and (is_mutating or shares_prefix)
+            )
+            confidence = "high" if high_conf else "medium"
+            outliers.append({
+                "file": route.file,
+                "line": route.line,
+                "method": route.method,
+                "path": route.path,
+                "router": route.router,
+                "peer_auth_markers": peer_markers,
+                "confidence": confidence,
+                "reason": (
+                    f"{route.method} {route.path} on {route.router} omits auth "
+                    f"decorator/middleware present on {len(protected)} sibling "
+                    f"route(s): {', '.join(peer_markers[:4])}"
+                ),
+            })
+
+    outliers.sort(key=lambda item: (item["file"], item["line"], item["method"], item["path"]))
+    return outliers
+
+
+_SAFE_GIT_REF_RE = re.compile(r"^[A-Za-z0-9_@][A-Za-z0-9_./@^~:-]{0,255}$")
+_HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+# (pattern, canonical_guard_name, category, related_sink_categories)
+_PATCH_GUARD_RULES: tuple[tuple[re.Pattern[str], str, str, frozenset[str]], ...] = (
+    (re.compile(r"\bhmac\.compare_digest\b"), "hmac.compare_digest", "constant_time", frozenset({"secret_compare"})),
+    (re.compile(r"\bcompare_digest\b"), "compare_digest", "constant_time", frozenset({"secret_compare"})),
+    (re.compile(r"\btimingSafeEqual\b"), "timingSafeEqual", "constant_time", frozenset({"secret_compare"})),
+    (re.compile(r"\bConstantTimeCompare\b"), "ConstantTimeCompare", "constant_time", frozenset({"secret_compare"})),
+    (re.compile(r"\bis_relative_to\b"), "is_relative_to", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\bcommonpath\b"), "commonpath", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\bstartswith\b"), "startswith", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\bstartsWith\b"), "startsWith", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\brealpath\b"), "realpath", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\babspath\b"), "abspath", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\bnormpath\b"), "normpath", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\b(?:Path|path)\.resolve\b|\.resolve\s*\("), "resolve", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\bfilepath\.(?:Clean|Rel)\b|\bpath\.Clean\b"), "filepath.Clean", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\bsecure_filename\b"), "secure_filename", "path_traversal", frozenset({"file_read", "file_write", "path_join"})),
+    (re.compile(r"\bhtml\.escape\b|\bmarkupsafe\.escape\b"), "html.escape", "xss_sanitization", frozenset({"html_sink", "template_sink"})),
+    (re.compile(r"\bDOMPurify\.sanitize\b|\bbleach\.clean\b"), "sanitize", "xss_sanitization", frozenset({"html_sink", "template_sink"})),
+    (re.compile(r"\b(?:escapeHtml|escape_html|sanitize|sanitize_html|escape)\b"), "escape_or_sanitize", "xss_sanitization", frozenset({"html_sink", "template_sink"})),
+    (re.compile(r"\bshlex\.(?:quote|split)\b"), "shlex.quote", "command_injection", frozenset({"cmd_exec"})),
+    (re.compile(r"\bshell\s*=\s*False\b"), "shell=False", "command_injection", frozenset({"cmd_exec"})),
+    (re.compile(r"\b(?:allowlist|allowed_hosts|is_safe_url|validate_url)\b"), "allowlist", "allowlist_ssrf", frozenset({"http_client", "url_open"})),
+    (re.compile(r"\byaml\.safe_load\b|\bsafe_load\b|\bast\.literal_eval\b"), "safe_load", "deserialization", frozenset({"deserial_sink"})),
+    (_AUTH_MARKER_RE, "auth_check", "auth", frozenset({"route_handler", "db_query", "file_read", "file_write", "cmd_exec"})),
+)
+_PATH_CONTAINMENT_GUARDS = frozenset({
+    "is_relative_to", "commonpath", "startswith", "startsWith", "filepath.Clean", "secure_filename",
+})
+
+# (pattern, canonical_sink_name, category)
+_PATCH_SINK_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"\bopen\s*\("), "open", "file_read"),
+    (re.compile(r"\b(?:send_file|send_from_directory)\s*\("), "send_file", "file_read"),
+    (re.compile(r"\bos\.path\.join\s*\("), "os.path.join", "path_join"),
+    (re.compile(r"\bpath\.join\s*\("), "path.join", "path_join"),
+    (re.compile(r"\b(?:os\.(?:remove|unlink|rename)|shutil\.\w+)\s*\("), "file_write", "file_write"),
+    (re.compile(r"\bfs\.(?:readFile|readFileSync|createReadStream)\s*\("), "fs.readFile", "file_read"),
+    (re.compile(r"\bfs\.(?:writeFile|writeFileSync|unlink|rm)\s*\("), "fs.writeFile", "file_write"),
+    (re.compile(r"\b(?:os\.(?:Open|ReadFile)|http\.ServeFile)\s*\("), "os.ReadFile", "file_read"),
+    (re.compile(r"\b(?:eval|exec)\s*\("), "eval_exec", "cmd_exec"),
+    (re.compile(r"\b(?:os\.system|os\.popen|subprocess\.(?:run|call|Popen|check_output|check_call))\s*\("), "subprocess", "cmd_exec"),
+    (re.compile(r"\bchild_process\.(?:exec|execSync|spawn|spawnSync)\s*\("), "child_process", "cmd_exec"),
+    (re.compile(r"\bexec\.Command\s*\("), "exec.Command", "cmd_exec"),
+    (re.compile(r"\.(?:execute|executemany|raw|query|Query|Exec)\s*\("), "db.execute", "db_query"),
+    (re.compile(r"\brender_template_string\s*\("), "render_template_string", "template_sink"),
+    (re.compile(r"\.(?:innerHTML|outerHTML)\b|\bdocument\.write\s*\(|\bdangerouslySetInnerHTML\b"), "innerHTML", "html_sink"),
+    (re.compile(r"\b(?:pickle\.loads?|yaml\.load|marshal\.loads)\s*\("), "unsafe_deserialize", "deserial_sink"),
+    (re.compile(r"\b(?:requests\.(?:get|post|put|delete|request)|urllib\.request\.urlopen|urlopen|httpx\.\w+|fetch|axios\.\w+|http\.(?:Get|Post))\s*\("), "http_client", "http_client"),
+    (re.compile(r"\b(?:token|secret|signature|sig|hmac|digest|api_key|password)\s*(?:==|!=)"), "secret_compare", "secret_compare"),
+    (re.compile(r"@(?:app|router|bp)\.(?:route|get|post|put|patch|delete)\s*\(|\b(?:app|router)\.(?:get|post|put|patch|delete)\s*\("), "route_handler", "route_handler"),
+)
+
+
+def _validate_git_ref(ref: str, label: str = "ref") -> str:
+    value = str(ref or "").strip()
+    if not value:
+        raise ValueError(f"{label} must be non-empty")
+    if value.startswith("-"):
+        raise ValueError(
+            f"invalid git {label} {value!r}: leading '-' is not allowed")
+    if ".." in value or any(ch.isspace() or ord(ch) < 32 for ch in value):
+        raise ValueError(f"invalid git {label} {value!r}")
+    if not _SAFE_GIT_REF_RE.match(value):
+        raise ValueError(f"invalid git {label} {value!r}")
+    return value
+
+
+def _run_offline_git(root: Path, *args: str) -> bytes:
+    env = dict(os.environ)
+    env.update({
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_COUNT": "0",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+    })
+    try:
+        result = subprocess.run(
+            ["git", "-c", "core.fsmonitor=false",
+             "-c", "core.hooksPath=/dev/null",
+             "-C", str(root), *args],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            shell=False, env=env,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        detail = ""
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            detail = ": " + exc.stderr.decode("utf-8", "replace").strip()
+        raise ValueError(f"offline git command failed{detail}") from exc
+    return result.stdout
+
+
+def _extract_guards_from_text(text: str) -> dict[str, tuple[str, frozenset[str]]]:
+    """Return ``{guard_token: (category, related_sink_categories)}``."""
+    found: dict[str, tuple[str, frozenset[str]]] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "//", "/*", "*")):
+            continue
+        covered_spans: list[tuple[int, int]] = []
+        for pattern, canonical, category, related in _PATCH_GUARD_RULES:
+            for match in pattern.finditer(line):
+                span = (match.start(), match.end())
+                if any(s <= span[0] and span[1] <= e for s, e in covered_spans):
+                    continue
+                covered_spans.append(span)
+                token = (
+                    match.group(0).strip()
+                    if canonical in {"auth_check", "escape_or_sanitize"}
+                    else canonical
+                )
+                found.setdefault(token, (category, related))
+    return found
+
+
+def _extract_sinks_from_text(text: str) -> tuple[set[str], set[str]]:
+    """Return ``(sink_names, sink_categories)``."""
+    sink_names: set[str] = set()
+    sink_cats: set[str] = set()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", "//", "/*", "*")):
+            continue
+        for pattern, name, category in _PATCH_SINK_RULES:
+            if pattern.search(line):
+                sink_names.add(name)
+                sink_cats.add(category)
+    return sink_names, sink_cats
+
+
+def _parse_unified_diff(diff_text: str) -> dict[str, list[dict[str, Any]]]:
+    """Parse ``git diff --unified=3`` output into per-file hunks."""
+    files: dict[str, list[dict[str, Any]]] = {}
+    current_file: str | None = None
+    current_hunk: dict[str, Any] | None = None
+    new_line = 0
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            current_hunk = None
+            current_file = None
+            continue
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            if target == "/dev/null":
+                current_file = None
+            elif target.startswith("b/"):
+                current_file = target[2:]
+            else:
+                current_file = target
+            continue
+        if line.startswith("--- "):
+            continue
+        hunk_match = _HUNK_HEADER_RE.match(line)
+        if hunk_match and current_file is not None:
+            new_line = int(hunk_match.group(1))
+            current_hunk = {
+                "added": [],
+                "removed": [],
+            }
+            files.setdefault(current_file, []).append(current_hunk)
+            continue
+        if current_hunk is None or current_file is None:
+            continue
+        if line.startswith("+"):
+            current_hunk["added"].append((new_line, line[1:]))
+            new_line += 1
+        elif line.startswith("-"):
+            current_hunk["removed"].append(line[1:])
+        elif line.startswith(" "):
+            new_line += 1
+    return files
+
+
+def _sibling_is_guarded(
+    category: str, added_tokens: set[str], sib_guards: dict[str, tuple[str, frozenset[str]]],
+) -> bool:
+    sib_tokens = set(sib_guards)
+    sib_categories = {cat for cat, _ in sib_guards.values()}
+    if category == "path_traversal":
+        if added_tokens & _PATH_CONTAINMENT_GUARDS:
+            return bool(sib_tokens & _PATH_CONTAINMENT_GUARDS)
+        return category in sib_categories
+    if added_tokens & sib_tokens:
+        return True
+    return category in sib_categories
+
+
+def find_patch_diff_siblings(
+    repo_root: Path | str,
+    *,
+    base_ref: str = "HEAD~1",
+    target_ref: str = "HEAD",
+) -> dict[str, Any]:
+    """Extract security guards added in a git diff and find unpatched siblings.
+
+    Runs offline on local git repositories, strictly validates git refs against
+    leading-dash flag injection, parses ``git diff --unified=3``, and inspects
+    sibling functions in the same file/directory sharing matching dangerous sinks.
+    """
+    safe_base = _validate_git_ref(base_ref, "base_ref")
+    safe_target = _validate_git_ref(target_ref, "target_ref")
+    try:
+        root = Path(repo_root).expanduser().resolve(strict=True)
+    except OSError as exc:
+        raise ValueError(f"repo_root is not accessible: {repo_root}") from exc
+    if not root.is_dir():
+        raise ValueError("repo_root must be a directory")
+
+    _run_offline_git(root, "rev-parse", "--verify", f"{safe_base}^{{commit}}")
+    _run_offline_git(root, "rev-parse", "--verify", f"{safe_target}^{{commit}}")
+
+    diff_text = _run_offline_git(
+        root, "diff", "--no-color", "--no-ext-diff", "--unified=3",
+        safe_base, safe_target, "--",
+    ).decode("utf-8", "replace")
+
+    hunks_by_file = _parse_unified_diff(diff_text)
+    file_cache: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+
+    def load_target_file(rel_path: str) -> tuple[str, list[dict[str, Any]]]:
+        cached = file_cache.get(rel_path)
+        if cached is not None:
+            return cached
+        lang = language_for_path(rel_path)
+        if lang is None:
+            file_cache[rel_path] = ("", [])
+            return "", []
+        try:
+            content = _run_offline_git(
+                root, "show", f"{safe_target}:{rel_path}",
+            ).decode("utf-8", "replace")
+        except ValueError:
+            file_cache[rel_path] = ("", [])
+            return "", []
+        fns = _extract_code_functions(content, lang)
+        file_cache[rel_path] = (content, fns)
+        return content, fns
+
+    # Identify patched functions and the newly added guards inside each.
+    patched_records: list[dict[str, Any]] = []
+    patched_fn_keys: set[tuple[str, str, int]] = set()
+
+    for rel_path, hunks in sorted(hunks_by_file.items()):
+        if language_for_path(rel_path) is None or _is_sast_test_path(rel_path):
+            continue
+        content, fns = load_target_file(rel_path)
+        if not content:
+            continue
+        per_fn: dict[tuple[str, int], dict[str, Any]] = {}
+        for hunk in hunks:
+            removed_guards = _extract_guards_from_text("\n".join(hunk["removed"]))
+            for line_no, added_line in hunk["added"]:
+                added_guards = _extract_guards_from_text(added_line)
+                new_guards = {
+                    tok: meta for tok, meta in added_guards.items()
+                    if tok not in removed_guards
+                }
+                if not new_guards:
+                    continue
+                owner = next(
+                    (fn for fn in fns
+                     if fn["header_start_line"] <= line_no <= fn["end_line"]),
+                    None,
+                )
+                fn_name = owner["qualified_name"] if owner else "<module>"
+                fn_line = owner["start_line"] if owner else line_no
+                fn_text = owner["text"] if owner else added_line
+                entry = per_fn.setdefault((fn_name, fn_line), {
+                    "file": rel_path,
+                    "function": fn_name,
+                    "line": fn_line,
+                    "text": fn_text,
+                    "guards": {},
+                })
+                entry["guards"].update(new_guards)
+                if owner is not None:
+                    patched_fn_keys.add((rel_path, fn_name, fn_line))
+
+        for entry in per_fn.values():
+            sinks, sink_cats = _extract_sinks_from_text(entry["text"])
+            categories = sorted({cat for cat, _ in entry["guards"].values()})
+            patched_records.append({
+                "file": entry["file"],
+                "function": entry["function"],
+                "line": entry["line"],
+                "guards": entry["guards"],
+                "tokens": sorted(entry["guards"]),
+                "categories": categories,
+                "sinks": sorted(sinks),
+                "sink_categories": sink_cats,
+            })
+
+    # Discover candidate sibling files in each patched file's directory.
+    dir_files_cache: dict[str, list[str]] = {}
+
+    def dir_candidates(directory: str) -> list[str]:
+        if directory in dir_files_cache:
+            return dir_files_cache[directory]
+        args = ["ls-tree", "-r", "--name-only", safe_target]
+        if directory:
+            args.extend(["--", directory])
+        try:
+            raw_list = _run_offline_git(root, *args).decode("utf-8", "replace")
+        except ValueError:
+            dir_files_cache[directory] = []
+            return []
+        candidates = [
+            p for p in raw_list.splitlines()
+            if p and language_for_path(p) is not None and not _is_sast_test_path(p)
+        ][:100]
+        dir_files_cache[directory] = candidates
+        return candidates
+
+    siblings: list[dict[str, Any]] = []
+    seen_findings: set[tuple[str, str, int, str]] = set()
+
+    for patched in patched_records:
+        patched_file = patched["file"]
+        patched_dir = posixpath.dirname(patched_file)
+        candidate_files = sorted({patched_file, *dir_candidates(patched_dir)})
+        patched_sinks = set(patched["sinks"])
+        patched_sink_cats: set[str] = patched["sink_categories"]
+        by_cat: dict[str, tuple[set[str], frozenset[str]]] = {}
+        for tok, (cat, related) in patched["guards"].items():
+            toks, rel_cats = by_cat.setdefault(cat, (set(), related))
+            toks.add(tok)
+            by_cat[cat] = (toks, rel_cats | related)
+
+        for cand_file in candidate_files:
+            _, cand_fns = load_target_file(cand_file)
+            for sib in cand_fns:
+                sib_key = (cand_file, sib["qualified_name"], sib["start_line"])
+                if sib_key in patched_fn_keys:
+                    continue
+                sib_sinks, sib_sink_cats = _extract_sinks_from_text(sib["text"])
+                if not sib_sinks:
+                    continue
+                shared_sinks = sorted(patched_sinks & sib_sinks)
+                shared_cats = patched_sink_cats & sib_sink_cats
+                related_cats = frozenset().union(
+                    *(rel for _, rel in by_cat.values())
+                )
+                if not shared_sinks and not shared_cats:
+                    if patched_sinks or not (sib_sink_cats & related_cats):
+                        continue
+
+                sib_guards = _extract_guards_from_text(sib["text"])
+                missing_tokens: list[str] = []
+                missing_cats: list[str] = []
+                for cat, (cat_tokens, cat_related) in sorted(by_cat.items()):
+                    # Only require a guard when the sibling's sinks intersect the
+                    # patched function's sinks or that guard category's sinks.
+                    if not (
+                        (sib_sink_cats & cat_related)
+                        or (sib_sink_cats & patched_sink_cats)
+                    ):
+                        continue
+                    if not _sibling_is_guarded(cat, cat_tokens, sib_guards):
+                        missing_cats.append(cat)
+                        missing_tokens.extend(sorted(cat_tokens))
+
+                if not missing_tokens:
+                    continue
+
+                dedup_key = (
+                    cand_file, sib["qualified_name"], sib["start_line"],
+                    ",".join(sorted(set(missing_tokens))),
+                )
+                if dedup_key in seen_findings:
+                    continue
+                seen_findings.add(dedup_key)
+
+                matched_display = shared_sinks or sorted(sib_sinks)
+                same_file = cand_file == patched_file
+                confidence = (
+                    "high"
+                    if (shared_sinks and (same_file or len(shared_sinks) >= 2))
+                    else "medium"
+                )
+                siblings.append({
+                    "file": cand_file,
+                    "function": sib["qualified_name"],
+                    "line": sib["start_line"],
+                    "patched_file": patched_file,
+                    "patched_function": patched["function"],
+                    "missing_guards": sorted(set(missing_tokens)),
+                    "guard_categories": sorted(set(missing_cats)),
+                    "shared_sinks": matched_display,
+                    "confidence": confidence,
+                    "reason": (
+                        f"sibling function {sib['qualified_name']} in "
+                        f"{cand_file}:{sib['start_line']} uses matching sink(s) "
+                        f"({', '.join(matched_display[:4])}) without guard(s) added "
+                        f"to {patched['function']} "
+                        f"({', '.join(sorted(set(missing_tokens))[:4])})"
+                    ),
+                })
+
+    siblings.sort(key=lambda item: (
+        0 if item["confidence"] == "high" else 1,
+        item["file"], item["line"], item["function"],
+    ))
+    guard_summary = [
+        {
+            "file": item["file"],
+            "function": item["function"],
+            "line": item["line"],
+            "tokens": item["tokens"],
+            "categories": item["categories"],
+            "sinks": item["sinks"],
+        }
+        for item in patched_records
+    ]
+    return {
+        "base_ref": safe_base,
+        "target_ref": safe_target,
+        "changed_files": sorted(hunks_by_file),
+        "guards": guard_summary,
+        "siblings": siblings,
+        "count": len(siblings),
+    }
