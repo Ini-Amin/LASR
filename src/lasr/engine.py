@@ -319,6 +319,8 @@ class HuntConfig:
     max_browser_tabs: int = 8
     codemode: bool | None = None  # None: LASR_CODEMODE env, default on
     codemode_max_inner_calls: int = 50
+    tool_rag: bool | None = None  # None: LASR_TOOL_RAG env, default off
+    tool_rag_limit: int = 16
     approval_mode: str = "auto"  # auto | ask | block | allow | risk
     approval_timeout: float = 30.0
     kill_switch_path: str | Path | None = None
@@ -484,6 +486,11 @@ class HuntConfig:
                 not in {"off", "0", "false", "no"}
         if self.codemode_max_inner_calls < 1:
             raise ValueError("codemode inner call cap must be positive")
+        if self.tool_rag is None:
+            self.tool_rag = os.environ.get("LASR_TOOL_RAG", "").strip().lower() \
+                in {"on", "1", "true", "yes"}
+        if self.tool_rag_limit < 1:
+            raise ValueError("tool_rag_limit must be positive")
         if self.disable_source_index:
             self.source_index_path = None
         elif self.source_index_path is None:
@@ -641,7 +648,8 @@ _MANIFEST_CONFIG_FIELDS = (
     "mode", "goal", "target", "max_steps", "max_llm_calls", "max_tool_calls",
     "timeout_seconds", "max_rounds", "workers", "max_tool_calls_per_intent",
     "max_browser_tabs", "max_cost_usd", "codemode",
-    "codemode_max_inner_calls", "approval_mode", "approval_timeout",
+    "codemode_max_inner_calls", "tool_rag", "tool_rag_limit",
+    "approval_mode", "approval_timeout",
     "max_intents", "max_intents_per_round", "require_intent_reason",
     "loop_guard_repeats", "max_no_progress_rounds", "frontier_limit",
     "frontier_gate_conclude", "max_rabbit_hole_calls", "reviewer_enabled",

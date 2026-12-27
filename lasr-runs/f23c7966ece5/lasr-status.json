@@ -1,0 +1,59 @@
+{
+ "run_id": "f23c7966ece5",
+ "updated_at": 1798342304.7966425,
+ "llm_calls": 0,
+ "tool_calls": 0,
+ "stop_reason": "",
+ "per_role": {
+  "planner": {
+   "model": "worker",
+   "llm_calls": 0,
+   "input_tokens": 0,
+   "output_tokens": 0
+  },
+  "worker": {
+   "model": "worker",
+   "llm_calls": 1,
+   "input_tokens": 10,
+   "output_tokens": 5
+  }
+ },
+ "input_tokens": 10,
+ "output_tokens": 5,
+ "intents": [],
+ "findings": 0,
+ "held_findings": 0,
+ "alerts": [],
+ "codemode": {
+  "enabled": false,
+  "scripts": 0,
+  "inner_calls": 0,
+  "timeouts": 0,
+  "by_intent": {}
+ },
+ "blackboard": {
+  "facts": 0,
+  "hints": 0,
+  "reasons": 0,
+  "notes": 0,
+  "total": 0
+ },
+ "intents_rejected": 0,
+ "loop_guards": [],
+ "cost_usd": 0.0,
+ "token_accounting": {
+  "default_tokenizer": "char/4-approx",
+  "exact": false,
+  "status": "provider_reported",
+  "calls": 1,
+  "estimated_calls": 0,
+  "provider_reported_calls": 1,
+  "estimated_share": 0.0,
+  "input_estimate_delta": -8096,
+  "input_estimate_abs_delta": 8096,
+  "output_estimate_delta": -507,
+  "output_estimate_abs_delta": 507,
+  "max_input_estimate_abs_delta": 8096
+ },
+ "degraded": false
+}

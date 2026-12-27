@@ -20,6 +20,7 @@ from .reliability import (CircuitBreaker, UsageTrackingProvider, provider_health
                           settlement_messages, settlement_record,
                           wrap_provider)
 from .skills import (filter_tool_schemas,
+                     rank_tool_schemas,
                      resolve_specialist)
 from .tokenizers import tokenizer_info
 from .task_runtime import (BudgetLimits, CapabilitySpec,
@@ -498,6 +499,23 @@ class WorkerMixin(TeamEngineState):
                     "selected": selected_source.name,
                     "candidates": len(self.source_index.entries)})
         worker_schemas = filter_tool_schemas(self.worker_tool_schemas, specialist)
+        if config.tool_rag:
+            query = f"{intent.title} {intent.instruction}"
+            ranked = rank_tool_schemas(
+                worker_schemas, query, limit=config.tool_rag_limit,
+                always={"abstain", "execute_code"})
+            if len(ranked) < len(worker_schemas):
+                kept = [str((s.get("function") or {}).get("name") or "")
+                        for s in ranked]
+                dropped = sorted({
+                    str((s.get("function") or {}).get("name") or "")
+                    for s in worker_schemas} - set(kept))
+                self.store.append("hunt.tool_rag", {
+                    "run_id": self.run_id, "intent_id": intent.id,
+                    "worker_id": context["worker_id"],
+                    "query": query[:500], "kept": kept,
+                    "dropped": dropped, "limit": config.tool_rag_limit})
+            worker_schemas = ranked
         if intent.skill:
             self.store.append("hunt.skill_used", {
                 "run_id": self.run_id, "intent_id": intent.id,

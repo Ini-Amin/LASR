@@ -735,6 +735,58 @@ def _parse_specialist_json(path: Path) -> Specialist:
                       classes=classes, skills=skills, tools=tools,
                       prompt=prompt, source="custom")
 
+def rank_tool_schemas(schemas: list[dict[str, Any]], query: str, *,
+                      limit: int = 16,
+                      always: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """Opt-in BM25 re-ranking of worker tool schemas for one intent.
+
+    Mandatory write-back tools, custom adapter tools, and names in ``always``
+    are retained regardless of score. When the query has no lexical overlap
+    with any tool, the full input is returned unchanged (fail-open).
+    """
+    from .models import ContextItem
+    from .retrieval import BM25Index
+    from .tools_base import TOOL_SCHEMAS, WORKER_TOOL_SCHEMAS
+    if limit <= 0 or not str(query or "").strip() or not schemas:
+        return list(schemas)
+    items: list[ContextItem] = []
+    seen: set[str] = set()
+    for schema in schemas:
+        fn = schema.get("function") or {}
+        name = str(fn.get("name") or "")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        params = (fn.get("parameters") or {}).get("properties") or {}
+        content = " ".join([name, str(fn.get("description") or ""),
+                            " ".join(str(key) for key in params)])
+        items.append(ContextItem(item_id=name, category="tool_schema",
+                                 content=content, summary=content))
+    scores = dict(BM25Index(items).search(str(query)))
+    if not scores:
+        return list(schemas)
+    builtin = {
+        str((s.get("function") or {}).get("name") or "")
+        for s in (*TOOL_SCHEMAS, *WORKER_TOOL_SCHEMAS)}
+    mandatory = set(WRITE_BACK_TOOLS) | {str(name) for name in always}
+    mandatory.update(name for name in seen if name not in builtin)
+    ranked_order = sorted(
+        range(len(schemas)),
+        key=lambda index: (
+            -scores.get(str((schemas[index].get("function") or {}).get("name") or ""), 0.0),
+            index))
+    kept: set[str] = set()
+    for index in ranked_order:
+        if len(kept) >= limit:
+            break
+        name = str((schemas[index].get("function") or {}).get("name") or "")
+        if name:
+            kept.add(name)
+    kept.update(mandatory)
+    return [schema for index, schema in enumerate(schemas)
+            if str((schema.get("function") or {}).get("name") or "") in kept]
+
+
 def filter_tool_schemas(schemas: list[dict[str, Any]],
                         specialist: Specialist | None) -> list[dict[str, Any]]:
     """Keep specialist tools, write-back tools, and custom adapter tools."""

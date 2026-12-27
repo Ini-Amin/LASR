@@ -125,6 +125,13 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                            "or LASR_CODEMODE env; off is the baseline)")
     hunt.add_argument("--codemode-max-inner-calls", type=int, default=50,
                       help="cap on inner tool calls per execute_code script")
+    hunt.add_argument("--tool-rag", action=argparse.BooleanOptionalAction,
+                      default=None,
+                      help="opt-in BM25 re-ranking of worker tool schemas per "
+                           "intent (default off, or LASR_TOOL_RAG env)")
+    hunt.add_argument("--tool-rag-limit", type=int, default=16,
+                      help="maximum ranked worker tool schemas before mandatory "
+                           "tools are added (default 16)")
     hunt.add_argument("--approval-mode", choices=["auto", "ask", "block", "allow", "risk"],
                       default="auto",
                       help="medium/high-risk tool approval: auto (ask on production "
@@ -2135,6 +2142,8 @@ def main() -> None:
                 status_path=args.status_file,
                 codemode=None if args.codemode is None else args.codemode == "on",
                 codemode_max_inner_calls=args.codemode_max_inner_calls,
+                tool_rag=args.tool_rag,
+                tool_rag_limit=args.tool_rag_limit,
                 approval_mode=args.approval_mode,
                 approval_timeout=args.approval_timeout,
                 kill_switch_path=args.kill_switch,
