@@ -294,6 +294,84 @@ TOOLS = [
            "domain": _STR,
            "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8}},
           ["query"]),
+    _tool("race_check",
+          "Execute a synchronized last-byte barrier HTTP concurrency burst (2..20 "
+          "simultaneous connections) inside frozen run/intent scope and store "
+          "redacted timing/status/body evidence in EventStore.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR, "url": _STR,
+           "method": {"type": "string", "enum": sorted(ALLOWED_METHODS), "default": "POST"},
+           "headers": _OBJ,
+           "body": _STR,
+           "json_body": {},
+           "count": {"type": "integer", "minimum": 2, "maximum": 20, "default": 5},
+           "timeout": {"type": "number", "default": 10.0},
+           "max_bytes": {"type": "integer", "default": 65536},
+           "request_variants": {"type": "array", "items": _OBJ},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+    _tool("verify_workflow",
+          "Execute a multi-step HTTP state-machine workflow (normal, skip_step, "
+          "replay_step, reorder_steps, cross_actor_step) inside frozen scope with "
+          "deterministic invariant assertions and EventStore evidence recording.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "steps": {"type": "array", "items": _OBJ},
+           "invariants": {"type": "array", "items": _OBJ},
+           "mode": {"type": "string",
+                    "enum": ["normal", "skip_step", "replay_step",
+                             "reorder_steps", "cross_actor_step"],
+                    "default": "normal"},
+           "target_step": _STR,
+           "swap_with": _STR,
+           "repeat_count": {"type": "integer", "minimum": 2, "maximum": 5, "default": 2},
+           "alt_session_id": _STR,
+           "alt_identity_label": _STR,
+           "alt_headers": _OBJ,
+           "initial_vars": _OBJ,
+           "timeout": {"type": "number", "default": 10.0},
+           "max_bytes": {"type": "integer", "default": 65536},
+           "include_lasr_headers": {**_BOOL, "default": True},
+           "proxy_url": _STR,
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "steps"]),
+    _tool("diff_evidence",
+          "Normalize dynamic noise (UUIDs, timestamps, tokens, volatile headers) "
+          "and semantically compare two or more stored HTTP observations in a run "
+          "(cross-actor parity, subset disclosure, soft-200 error/SPA fallback).",
+          {"run_id": _STR,
+           "baseline_ref": _STR,
+           "candidate_ref": _STR,
+           "baseline_label": _STR,
+           "candidate_label": _STR,
+           "refs": _OBJ},
+          ["run_id"]),
+    _tool("surface_diff",
+          "Compare two surface snapshots or runs to prioritize newly introduced "
+          "routes, parameters, GraphQL operations, JS chunks, and Server Actions.",
+          {"baseline_run_id": _STR,
+           "current_run_id": _STR,
+           "baseline_snapshot": _OBJ,
+           "current_snapshot": _OBJ},
+          []),
+    _tool("track_marker",
+          "Issue unique benign markers (lasrmk_<hex>), scan observed responses or "
+          "evidence refs for second-order / cross-actor propagation, or summarize hits.",
+          {"run_id": _STR,
+           "action": {"type": "string", "enum": ["issue", "scan", "summary"]},
+           "source_endpoint": _STR,
+           "field": _STR,
+           "channel": _STR,
+           "actor": _STR,
+           "note": _STR,
+           "sink_endpoint": _STR,
+           "sink_channel": _STR,
+           "sink_actor": _STR,
+           "body_text": _STR,
+           "evidence_ref": _STR},
+          ["run_id", "action"]),
 ]
 
 
@@ -332,6 +410,11 @@ class HarnessMCPServer:
             return None
         if name in {"create_campaign", "campaign_status"}:
             return f"{name} is disabled on bound worker sessions"
+        if name == "surface_diff" and self.bound_run:
+            cur_r = arguments.get("current_run_id")
+            if cur_r and str(cur_r) != self.bound_run:
+                return f"this server is bound to run {self.bound_run!r}"
+            return None
         run_id = arguments.get("run_id")
         intent_id = arguments.get("intent_id")
         worker_id = arguments.get("worker_id")
@@ -344,11 +427,13 @@ class HarnessMCPServer:
             return f"this server is bound to run {self.bound_run!r}"
         intent_tools = {
             "add_intent", "claim", "release_claim", "heartbeat",
-            "record_evidence", "observe_http", "submit_result",
+            "record_evidence", "observe_http", "race_check",
+            "verify_workflow", "submit_result",
             "complete_intent", "reopen", "record_finding"}
         worker_tools = {
             "claim", "release_claim", "heartbeat", "record_evidence",
-            "observe_http", "submit_result", "complete_intent"}
+            "observe_http", "race_check", "verify_workflow",
+            "submit_result", "complete_intent"}
         if self.bound_intent and name in intent_tools \
                 and str(intent_id or "") != self.bound_intent:
             return f"this server is bound to intent {self.bound_intent!r}"
@@ -642,6 +727,75 @@ class HarnessMCPServer:
                 pack=str(args.get("pack") or ""),
                 domain=str(args.get("domain") or ""),
                 limit=int(args.get("limit") or 8),
+            )
+        if name == "race_check":
+            return adapter.race_check(
+                run_id=args["run_id"], intent_id=args["intent_id"],
+                worker_id=args["worker_id"], claim_token=args["claim_token"],
+                url=args["url"],
+                method=args.get("method") or "POST",
+                headers=args.get("headers"),
+                body=args.get("body"),
+                json_body=args.get("json_body"),
+                count=int(args.get("count") or 5),
+                timeout=float(args.get("timeout") or 10.0),
+                max_bytes=int(args.get("max_bytes") or 65536),
+                request_variants=args.get("request_variants"),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "verify_workflow":
+            return adapter.verify_workflow(
+                run_id=args["run_id"], intent_id=args["intent_id"],
+                worker_id=args["worker_id"], claim_token=args["claim_token"],
+                steps=args["steps"],
+                invariants=args.get("invariants"),
+                mode=args.get("mode") or "normal",
+                target_step=args.get("target_step"),
+                swap_with=args.get("swap_with"),
+                repeat_count=int(args.get("repeat_count") or 2),
+                alt_session_id=args.get("alt_session_id"),
+                alt_identity_label=args.get("alt_identity_label"),
+                alt_headers=args.get("alt_headers"),
+                initial_vars=args.get("initial_vars"),
+                timeout=float(args.get("timeout") or 10.0),
+                max_bytes=int(args.get("max_bytes") or 65536),
+                include_lasr_headers=bool(
+                    args.get("include_lasr_headers", True)),
+                proxy_url=args.get("proxy_url"),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "diff_evidence":
+            return adapter.diff_evidence(
+                run_id=args["run_id"],
+                baseline_ref=args.get("baseline_ref"),
+                candidate_ref=args.get("candidate_ref"),
+                baseline_label=args.get("baseline_label") or "baseline",
+                candidate_label=args.get("candidate_label") or "candidate",
+                refs=args.get("refs"),
+            )
+        if name == "surface_diff":
+            return adapter.surface_diff(
+                baseline_run_id=args.get("baseline_run_id"),
+                current_run_id=args.get("current_run_id"),
+                baseline_snapshot=args.get("baseline_snapshot"),
+                current_snapshot=args.get("current_snapshot"),
+            )
+        if name == "track_marker":
+            return adapter.track_marker(
+                run_id=args["run_id"],
+                action=args["action"],
+                source_endpoint=str(args.get("source_endpoint") or ""),
+                field=str(args.get("field") or ""),
+                channel=str(args.get("channel") or "http_body"),
+                actor=str(args.get("actor") or "user_a"),
+                note=str(args.get("note") or ""),
+                sink_endpoint=str(args.get("sink_endpoint") or ""),
+                sink_channel=str(args.get("sink_channel") or "http_response"),
+                sink_actor=str(args.get("sink_actor") or "user_a"),
+                body_text=args.get("body_text"),
+                evidence_ref=args.get("evidence_ref"),
             )
         raise HarnessError(f"unknown tool: {name}")
 

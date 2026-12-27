@@ -123,7 +123,8 @@ def test_mcp_handshake_works_for_host_clients(tmp_path, client_name, version):
             "complete_intent", "reopen", "record_finding", "status",
             "coverage", "list_runs", "get_evidence", "export_report",
             "export_bundle", "create_campaign", "campaign_status",
-            "research_knowledge"}
+            "research_knowledge", "race_check", "verify_workflow",
+            "diff_evidence", "surface_diff", "track_marker"}
         assert server.handle({"jsonrpc": "2.0", "id": 3,
                                "method": "resources/list"})["result"] == {
             "resources": []}
@@ -311,7 +312,7 @@ def test_stdio_server_runs_without_lasr_llm_env(tmp_path):
     replies = [json.loads(line) for line in proc.stdout.splitlines() if line]
     by_id = {reply["id"]: reply for reply in replies}
     assert by_id[1]["result"]["protocolVersion"] == "2025-06-18"
-    assert len(by_id[2]["result"]["tools"]) == 20
+    assert len(by_id[2]["result"]["tools"]) == 25
     # no token supplied -> coordinator_auth, and the token file was created
     assert by_id[3]["result"]["structuredContent"]["error"] == "coordinator_auth"
     token_path = Path(str(db) + ".coordinator_token")

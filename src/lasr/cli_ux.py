@@ -28,13 +28,14 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "completion",
     )),
     ("Hunt & Scan", (
-        "hunt", "campaign", "xss", "xss-scan", "dashboard", "steer",
-        "status", "harness", "launch-groups",
+        "hunt", "campaign", "race-check", "workflow-check", "xss", "xss-scan",
+        "dashboard", "steer", "status", "harness", "launch-groups",
     )),
     ("Inspect & Deliver", (
-        "sessions", "report", "delivery", "triage", "access-graph",
-        "coverage", "threat-model", "host-attention", "blackboard",
-        "state-graph", "chains", "memory", "trace-search", "usage",
+        "sessions", "report", "delivery", "triage", "diff-oracle",
+        "surface-diff", "access-graph", "coverage", "threat-model",
+        "host-attention", "blackboard", "state-graph", "chains", "memory",
+        "trace-search", "usage",
     )),
     ("Knowledge & Rules", (
         "research", "packs", "skills", "vulnintel", "defensive-pack",

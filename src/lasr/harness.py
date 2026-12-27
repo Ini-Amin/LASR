@@ -2049,8 +2049,16 @@ class HarnessAdapter:
             str(row.get("tool") or "")
             for row in self.store.evidence_provenance(negative_sha)
         }
-        ev_is_obs = OBSERVATION_TOOL in ev_tools
-        neg_is_obs = OBSERVATION_TOOL in neg_tools
+        ev_is_obs = bool(ev_tools & {
+            OBSERVATION_TOOL,
+            "harness_concurrency_check",
+            "harness_workflow_check",
+        })
+        neg_is_obs = bool(neg_tools & {
+            OBSERVATION_TOOL,
+            "harness_concurrency_check",
+            "harness_workflow_check",
+        })
         if not ev_is_obs:
             return 1, "self_attested"
         if not neg_is_obs or evidence_sha == negative_sha:
@@ -2805,3 +2813,330 @@ class HarnessAdapter:
             "ledger_chain_valid": chain_valid,
         }
         return {**bundle_body, "integrity": integrity}
+
+    # -- Phase 4 verification engines -----------------------------------------
+    def race_check(
+        self, *, run_id: str, intent_id: str, worker_id: str,
+        claim_token: str, url: str,
+        method: str = "POST",
+        headers: dict[str, Any] | None = None,
+        body: str | None = None,
+        json_body: Any = None,
+        count: int = 5,
+        timeout: float = 10.0,
+        max_bytes: int = 65536,
+        request_variants: list[dict[str, Any]] | None = None,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Run a synchronized last-byte barrier burst inside frozen scope."""
+        from .concurrency_verifier import ConcurrencyError, run_last_byte_sync
+        from .network_guard import NetworkGuard
+
+        run_id = _require_id(run_id, "run_id")
+        intent_id = _require_id(intent_id, "intent_id")
+        worker_id = _require_text(worker_id, "worker_id")
+        claim_token = _require_text(claim_token, "claim_token")
+        url = _require_text(url, "url")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"race-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:race:{key}"
+        projection, intent = self._assert_claim(
+            run_id, intent_id, worker_id, claim_token)
+        try:
+            report = run_last_byte_sync(
+                url=url,
+                method=method,
+                headers=headers,
+                body=body,
+                json_body=json_body,
+                count=int(count),
+                timeout=float(timeout),
+                max_bytes=int(max_bytes),
+                run_scope=projection["run"]["scope"],
+                intent_scope=intent["packet"]["scope"],
+                parse_scope_entry=_parse_scope_entry,
+                normalize_scope_path=_normalize_scope_path,
+                network_guard=NetworkGuard(),
+                request_variants=request_variants,
+            )
+        except ConcurrencyError as exc:
+            msg = str(exc)
+            if "scope" in msg.lower() or "network guard" in msg.lower():
+                raise HarnessScopeError(msg) from exc
+            raise HarnessError(msg) from exc
+        _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        tool_name = "harness_concurrency_check"
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "http_observation",
+             "tool": tool_name, "run_id": run_id,
+             "intent_id": intent_id, "kind": kind, **report},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=run_id,
+            tool=tool_name, tool_call_id=intent_id)
+        payload = {
+            "run_id": run_id, "intent_id": intent_id, "worker_id": worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "http_observation", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "url": report["url"], "method": report["method"],
+            "potential_concurrency_issue": report["potential_concurrency_issue"],
+        }
+        self.store.append("harness.evidence_recorded", payload,
+                          idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id, "intent_id": intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **report,
+        }
+
+    def verify_workflow(
+        self, *, run_id: str, intent_id: str, worker_id: str,
+        claim_token: str,
+        steps: list[dict[str, Any]],
+        invariants: list[dict[str, Any]] | None = None,
+        mode: str = "normal",
+        target_step: str | None = None,
+        swap_with: str | None = None,
+        repeat_count: int = 2,
+        alt_session_id: str | None = None,
+        alt_identity_label: str | None = None,
+        alt_headers: dict[str, str] | None = None,
+        initial_vars: dict[str, Any] | None = None,
+        timeout: float = 10.0,
+        max_bytes: int = 65536,
+        include_lasr_headers: bool = True,
+        proxy_url: str | None = None,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Run a multi-step state-machine workflow check inside frozen scope."""
+        from .workflow_verifier import WorkflowError, run_workflow_check
+
+        run_id = _require_id(run_id, "run_id")
+        intent_id = _require_id(intent_id, "intent_id")
+        worker_id = _require_text(worker_id, "worker_id")
+        claim_token = _require_text(claim_token, "claim_token")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"wf-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:workflow:{key}"
+        projection, intent = self._assert_claim(
+            run_id, intent_id, worker_id, claim_token)
+        try:
+            report = run_workflow_check(
+                steps=steps,
+                invariants=invariants or (),
+                mode=mode,
+                target_step=target_step,
+                swap_with=swap_with,
+                repeat_count=int(repeat_count),
+                alt_session_id=alt_session_id,
+                alt_identity_label=alt_identity_label,
+                alt_headers=alt_headers,
+                initial_vars=initial_vars,
+                run_scope=projection["run"]["scope"],
+                intent_scope=intent["packet"]["scope"],
+                parse_scope_entry=_parse_scope_entry,
+                normalize_scope_path=_normalize_scope_path,
+                timeout=float(timeout),
+                max_bytes=int(max_bytes),
+                include_lasr_headers=bool(include_lasr_headers),
+                proxy_url=proxy_url,
+                session_store=self.sessions,
+                run_id=run_id,
+            )
+        except ObservationScopeError as exc:
+            raise HarnessScopeError(str(exc)) from exc
+        except (WorkflowError, ObservationError) as exc:
+            raise HarnessError(str(exc)) from exc
+        _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        tool_name = "harness_workflow_check"
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "http_observation",
+             "tool": tool_name, "run_id": run_id,
+             "intent_id": intent_id, "kind": kind, **report},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=run_id,
+            tool=tool_name, tool_call_id=intent_id)
+        payload = {
+            "run_id": run_id, "intent_id": intent_id, "worker_id": worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "http_observation", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "workflow_mode": report["mode"],
+            "workflow_passed": report["passed"],
+        }
+        self.store.append("harness.evidence_recorded", payload,
+                          idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id, "intent_id": intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **report,
+        }
+
+    def diff_evidence(
+        self, *, run_id: str,
+        baseline_ref: str | None = None,
+        candidate_ref: str | None = None,
+        baseline_label: str = "baseline",
+        candidate_label: str = "candidate",
+        refs: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Semantically compare two or more stored evidence observations."""
+        from .differential_oracle import (
+            _load_observation_from_store,
+            compare_evidence_pair,
+            compare_matrix,
+        )
+
+        run_id = _require_id(run_id, "run_id")
+        self._require_run(run_id)
+        if refs:
+            if not isinstance(refs, dict) or len(refs) < 2:
+                raise HarnessError("refs must map at least 2 labels to sha256 refs")
+            loaded = {
+                str(label): _load_observation_from_store(
+                    self.store, run_id, normalize_evidence_ref(ref, label)
+                )
+                for label, ref in refs.items()
+            }
+            return {"schema_version": SCHEMA_VERSION, "run_id": run_id,
+                    **compare_matrix(loaded)}
+        if not baseline_ref or not candidate_ref:
+            raise HarnessError(
+                "diff_evidence requires baseline_ref and candidate_ref (or refs map)"
+            )
+        b_ref = normalize_evidence_ref(baseline_ref, "baseline_ref")
+        c_ref = normalize_evidence_ref(candidate_ref, "candidate_ref")
+        return {
+            "schema_version": SCHEMA_VERSION,
+            **compare_evidence_pair(
+                self.store, run_id, b_ref, c_ref,
+                baseline_label=baseline_label,
+                candidate_label=candidate_label,
+            ),
+        }
+
+    def surface_diff(
+        self, *,
+        baseline_run_id: str | None = None,
+        current_run_id: str | None = None,
+        baseline_snapshot: dict[str, Any] | None = None,
+        current_snapshot: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Compare surface inventories across two runs or snapshot dicts."""
+        from .surface_diff import diff_runs_surface, diff_surface_snapshots
+
+        if baseline_snapshot is not None and current_snapshot is not None:
+            return {
+                "schema_version": SCHEMA_VERSION,
+                **diff_surface_snapshots(baseline_snapshot, current_snapshot),
+            }
+        if baseline_run_id and current_run_id:
+            b_id = _require_id(baseline_run_id, "baseline_run_id")
+            c_id = _require_id(current_run_id, "current_run_id")
+            return {
+                "schema_version": SCHEMA_VERSION,
+                **diff_runs_surface(self.store, b_id, c_id),
+            }
+        raise HarnessError(
+            "surface_diff requires baseline_run_id/current_run_id "
+            "or baseline_snapshot/current_snapshot"
+        )
+
+    def track_marker(
+        self, *, run_id: str, action: str,
+        source_endpoint: str = "",
+        field: str = "",
+        channel: str = "http_body",
+        actor: str = "user_a",
+        note: str = "",
+        sink_endpoint: str = "",
+        sink_channel: str = "http_response",
+        sink_actor: str = "user_a",
+        body_text: str | None = None,
+        evidence_ref: str | None = None,
+    ) -> dict[str, Any]:
+        """Issue, scan, or summarize cross-channel markers for a run."""
+        from .surface_diff import CrossChannelMarkerLedger
+
+        run_id = _require_id(run_id, "run_id")
+        self._require_run(run_id)
+        ledger = CrossChannelMarkerLedger(self.store, run_id)
+        act = str(action or "").strip().lower()
+        if act == "issue":
+            if not source_endpoint or not field:
+                raise HarnessError(
+                    "track_marker action='issue' requires source_endpoint and field"
+                )
+            rec = ledger.issue_marker(
+                source_endpoint=source_endpoint,
+                field=field,
+                channel=channel,
+                actor=actor,
+                note=note,
+            )
+            return {"schema_version": SCHEMA_VERSION, "action": "issue", **rec}
+        if act == "scan":
+            if not sink_endpoint:
+                raise HarnessError(
+                    "track_marker action='scan' requires sink_endpoint"
+                )
+            ev_sha = ""
+            text = body_text or ""
+            if evidence_ref:
+                ev = self.get_evidence(
+                    run_id=run_id, evidence_ref=evidence_ref, unwrap_body=True
+                )
+                text = str(ev.get("content_text") or "")
+                ev_sha = str(ev.get("sha256") or "")
+            hits = ledger.scan_observation(
+                sink_endpoint=sink_endpoint,
+                body_text=text,
+                sink_channel=sink_channel,
+                sink_actor=sink_actor,
+                evidence_sha256=ev_sha,
+            )
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "action": "scan",
+                "run_id": run_id,
+                "hits_count": len(hits),
+                "hits": hits,
+                "_untrusted": True,
+            }
+        if act == "summary":
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "action": "summary",
+                **ledger.summary(),
+            }
+        raise HarnessError(
+            f"unknown track_marker action {action!r}; expected issue, scan, or summary"
+        )
