@@ -401,7 +401,7 @@ class TypeRef:
         return self.kind == "NON_NULL"
 
     def is_list(self) -> bool:
-        node: TypeRef | None = self
+        node: TypeRef = self
         if node.kind == "NON_NULL" and node.of_type is not None:
             node = node.of_type
         return node.kind == "LIST"
@@ -1426,7 +1426,8 @@ class GraphQLXssLane:
             request_json = getattr(fetcher, "request_json", None)
             if headers and (post_json is not None
                             or graphql_fn is not None):
-                fn = post_json or graphql_fn
+                fn = post_json if post_json is not None else graphql_fn
+                assert fn is not None
                 result = _call_supported(
                     fn, (url, payload),
                     {"identity": identity, "headers": headers})
@@ -1685,14 +1686,14 @@ class GraphQLXssLane:
         if isinstance(result, dict):
             if result.get("landed") is False:
                 return None
-            url = result.get("render_url") or result.get("url")
-            if not url and candidates:
-                url = candidates[0]
-            if not url:
+            found_url = result.get("render_url") or result.get("url")
+            if not found_url and candidates:
+                found_url = candidates[0]
+            if not found_url:
                 return None
             via = result.get("render_via") or result.get("via") \
                 or "spa-route"
-            return str(url), str(via), str(result.get("body") or "")
+            return str(found_url), str(via), str(result.get("body") or "")
         return None
 
     # -- confirmation ------------------------------------------------------
@@ -1923,8 +1924,8 @@ class GraphQLXssLane:
             else:
                 finding["bypass_attempts"] += 1
             planted = self._plant(endpoint, schema, field_path,
-                                  entry["payload"], "payload",
-                                  token=entry["nonce"])
+                                  str(entry["payload"] or ""), "payload",
+                                  token=str(entry["nonce"] or ""))
             if planted is None:
                 break
             _response, plant = planted
@@ -1934,7 +1935,7 @@ class GraphQLXssLane:
             plant["render_url"] = render_url
             if entry["tier"] == 2:
                 plant["bypass_technique"] = entry.get("technique")
-            verdict = self._confirm(render_url, entry["nonce"])
+            verdict = self._confirm(render_url, str(entry["nonce"] or ""))
             if verdict.get("executed"):
                 executed = (entry, verdict)
                 break
@@ -1984,6 +1985,8 @@ class GraphQLXssLane:
             "body": readback.body if readback else "",
             "nonce": marker,
         }]
+        if self.bypass_fn is None:
+            return []
         try:
             variants = self.bypass_fn(finding, observations) or []
         except Exception:

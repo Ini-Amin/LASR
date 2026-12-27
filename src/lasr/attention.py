@@ -88,11 +88,23 @@ def host_of_arguments(arguments: Any, scope: HuntScope) -> str:
 def build_attention_ledger(events: Any, scope: HuntScope,
                            *, run_id: str = "") -> dict[str, Any]:
     """Count intents, tool calls, findings, and effort share per host."""
-    concrete = sorted(h for h in scope.allowed_hosts if not h.startswith("*."))
-    counts = {host: {"intents": 0, "tool_calls": 0, "checks": 0,
-                     "findings": 0, "effort": 0} for host in concrete}
-    unassigned = {"intents": 0, "tool_calls": 0, "checks": 0,
-                  "findings": 0, "effort": 0}
+    concrete: list[str] = sorted(
+        h for h in scope.allowed_hosts if not h.startswith("*."))
+    counts: dict[str, dict[str, Any]] = {
+        host: {"intents": 0, "tool_calls": 0, "checks": 0,
+               "findings": 0, "effort": 0} for host in concrete}
+    unassigned: dict[str, Any] = {
+        "intents": 0, "tool_calls": 0, "checks": 0,
+        "findings": 0, "effort": 0}
+
+    def bucket_for(host: str) -> dict[str, Any]:
+        if not host or host.startswith("*."):
+            return unassigned
+        if host not in counts and scope.allows(host):
+            counts[host] = {"intents": 0, "tool_calls": 0, "checks": 0,
+                            "findings": 0, "effort": 0}
+        return counts.get(host) or unassigned
+
     for event in events or ():
         payload = getattr(event, "payload", None) or {}
         if not isinstance(payload, dict):
@@ -104,12 +116,12 @@ def build_attention_ledger(events: Any, scope: HuntScope,
             host = host_of_text(
                 " ".join(str(payload.get(key) or "") for key in
                          ("title", "instruction", "reason")), scope)
-            bucket = counts.get(host) or unassigned
+            bucket = bucket_for(host)
             bucket["intents"] += 1
             bucket["effort"] += 1
         elif etype == "hunt.tool_call":
             host = host_of_arguments(payload.get("arguments"), scope)
-            bucket = counts.get(host) or unassigned
+            bucket = bucket_for(host)
             bucket["tool_calls"] += 1
             bucket["checks"] += 1
             bucket["effort"] += 1
@@ -117,16 +129,16 @@ def build_attention_ledger(events: Any, scope: HuntScope,
             host = host_of_text(
                 " ".join(str(payload.get(key) or "") for key in
                          ("title", "description", "endpoint", "url")), scope)
-            bucket = counts.get(host) or unassigned
+            bucket = bucket_for(host)
             bucket["findings"] += 1
-    total = sum(item["effort"] for item in counts.values()) + unassigned["effort"]
+    total = sum(int(item["effort"]) for item in counts.values()) + int(unassigned["effort"])
     for item in list(counts.values()) + [unassigned]:
-        item["share"] = round(item["effort"] / total, 4) if total else 0.0
+        item["share"] = round(float(item["effort"]) / total, 4) if total else 0.0
     return {
         "hosts": counts,
         "unassigned": unassigned,
         "total_effort": total,
-        "concrete_hosts": concrete,
+        "concrete_hosts": sorted(counts),
         "wildcard_patterns": [h for h in scope.allowed_hosts
                               if h.startswith("*.")],
     }

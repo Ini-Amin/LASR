@@ -463,7 +463,7 @@ class CodemodeToolsMixin(ToolExecutorState):
                             stdout_eof = True
                             status = "error"
                             tail = stderr_bytes.decode("utf-8", "replace")[-500:]
-                            error = (f"codemode child exited without a result"
+                            error = ("codemode child exited without a result"
                                      + (f": {tail}" if tail else ""))
                             break
                         buffer += chunk

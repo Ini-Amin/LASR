@@ -211,7 +211,7 @@ def migration_status(path: str | Path, migrations: Iterable[Migration], *,
                     "SELECT version, name, applied_at, " + checksum_expr
                     + " FROM schema_migrations ORDER BY version").fetchall()
                 applied = []
-                mismatches: list[int] = []
+                mismatches = []
                 by_version = {item.version: item for item in ordered}
                 for row in rows:
                     version = int(row[0])

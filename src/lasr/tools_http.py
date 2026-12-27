@@ -502,6 +502,16 @@ class HttpToolsMixin(ToolExecutorState):
                 pacer.sleep(delay)
                 continue
             break
+        if opener is not None:
+            try:
+                opener.close()
+                opener_handlers = getattr(opener, "handlers", None)
+                if isinstance(opener_handlers, list):
+                    for handler in list(opener_handlers):
+                        setattr(handler, "parent", None)
+                    opener_handlers.clear()
+            except Exception:
+                pass
         waf_decision = None
         if self.waf is not None:
             waf_decision = self.waf.observe(
@@ -1149,7 +1159,7 @@ class HttpToolsMixin(ToolExecutorState):
             max_discovery = 8
         max_discovery = max(0, min(max_discovery, 12))
         if not budget_stopped and max_discovery > 0 \
-                and not args.get("active_recon") is False:
+                and args.get("active_recon") is not False:
             root_path = parsed.path or "/"
             root_url = f"{parsed.scheme}://{parsed.netloc}{root_path}"
             if parsed.query:
@@ -1219,15 +1229,15 @@ class HttpToolsMixin(ToolExecutorState):
                     and not budget_stopped:
                 asset = js_candidates.pop(0)
                 js_fetched += 1
-                result, body, inventory = discover("js_bundle", asset)
-                if inventory is not None:
-                    inventories.append(inventory)
-                if result is None:
+                js_result, body, js_inventory = discover("js_bundle", asset)
+                if js_inventory is not None:
+                    inventories.append(js_inventory)
+                if js_result is None:
                     continue
                 if body:
                     for extra in extract_js_assets(
-                            str(result.get("url") or asset),
-                            result.get("headers") or {}, body):
+                            str(js_result.get("url") or asset),
+                            js_result.get("headers") or {}, body):
                         extra_host = (urlsplit(extra).hostname or "").lower().rstrip(".")
                         if extra_host and self.scope.allows(extra_host) \
                                 and extra not in js_candidates \
@@ -1267,9 +1277,9 @@ class HttpToolsMixin(ToolExecutorState):
                 if target_url in fetched_urls:
                     continue
                 config_fetched += 1
-                result, body, inventory = discover("config_endpoint", target_url)
-                if inventory is not None:
-                    inventories.append(inventory)
+                _cfg_result, body, cfg_inventory = discover("config_endpoint", target_url)
+                if cfg_inventory is not None:
+                    inventories.append(cfg_inventory)
 
         graph_dict = graph.to_dict()
         self.store.append("surface.inventory", {

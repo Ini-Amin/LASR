@@ -603,7 +603,7 @@ class HttpFetcher:
             request = urllib.request.Request(
                 current, data=body_bytes, method=current_method,
                 headers=headers)
-            if ident is not None and self.identities is not None:
+            if ident is not None and identity is not None and self.identities is not None:
                 self.identities.jar_for(identity).add_cookie_header(request)
             try:
                 with self._opener.open(request,
@@ -611,7 +611,7 @@ class HttpFetcher:
                     status = response.status
                     resp_headers = response.headers
                     raw = response.read(max_bytes)
-                    if ident is not None and self.identities is not None:
+                    if ident is not None and identity is not None and self.identities is not None:
                         try:
                             self.identities.jar_for(
                                 identity).extract_cookies(response, request)
@@ -621,10 +621,10 @@ class HttpFetcher:
                 status = exc.code
                 resp_headers = exc.headers
                 raw = exc.read(max_bytes) if exc.fp else b""
-                if ident is not None and self.identities is not None:
+                if ident is not None and identity is not None and self.identities is not None:
                     try:
                         self.identities.jar_for(
-                            identity).extract_cookies(exc, request)
+                            identity).extract_cookies(exc, request)  # type: ignore[arg-type]
                     except Exception:
                         pass
             except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -2182,12 +2182,13 @@ class BrowserConfirmer:
                     "error": f"{type(exc).__name__}: {exc}"}
         finally:
             self._close_tab(tab_id)
-        landed = isinstance(found, dict) and bool(found.get("tag"))
+        found_dict = found if isinstance(found, dict) else None
+        landed = found_dict is not None and bool(found_dict.get("tag"))
         return {"landed": landed,
-                "context": ({"tag": found.get("tag"),
-                             "id": found.get("id"),
-                             "snippet": found.get("snippet")}
-                            if landed else None),
+                "context": ({"tag": found_dict.get("tag"),
+                             "id": found_dict.get("id"),
+                             "snippet": found_dict.get("snippet")}
+                            if (landed and found_dict is not None) else None),
                 "interaction": interaction,
                 "detail_links": current.get("detail_links") or [],
                 "final_url": current.get("url"),
@@ -3693,7 +3694,7 @@ class XssScanner:
                 else:
                     finding["bypass_attempts"] += 1
                     self._bump("bypass_attempts")
-                if self._plant(form, field, entry["payload"],
+                if self._plant(form, field, str(entry["payload"] or ""),
                                "payload") is None:
                     break
                 self.plants[-1]["token"] = entry["nonce"]
@@ -3703,7 +3704,7 @@ class XssScanner:
                     self.plants[-1]["bypass_technique"] = \
                         entry["technique"]
                 verdict = self._confirm_render(render_url,
-                                               entry["nonce"])
+                                               str(entry["nonce"] or ""))
                 if verdict.get("executed"):
                     executed_entry = (entry, verdict)
                     break
@@ -3715,7 +3716,7 @@ class XssScanner:
                             render_url, identity=self.viewer)
                         observations.append({
                             "payload": " ".join(
-                                e["payload"] for e in entries),
+                                str(e["payload"] or "") for e in entries),
                             "status": rendered.status,
                             "body": rendered.body, "nonce": nonce})
                     except (BudgetExhausted, FetchError):
@@ -3936,18 +3937,18 @@ class XssScanner:
             if not path:
                 continue
             for method in ("POST", "PUT", "PATCH"):
-                kind = classify_api_endpoint(method, path)
-                if kind is None:
+                ep_kind = classify_api_endpoint(method, path)
+                if ep_kind is None:
                     continue
                 # One create method per path from bare discovery;
                 # reviews-style sub-resources are commonly PUT.
-                if kind == "content" and "review" in path:
+                if ep_kind == "content" and "review" in path:
                     if method != "PUT":
                         continue
                 elif method != "POST":
                     continue
                 add(ApiEndpoint(method=method, path=path,
-                                source="bundle/network", kind=kind))
+                                source="bundle/network", kind=ep_kind))
                 break
 
         # Auth heuristic fallbacks, only when discovery found none.
@@ -4447,7 +4448,7 @@ class XssScanner:
                             .max_api_render_interactions,
                             plant_id=plant_id,
                             known_api_paths=known_paths)
-                    else:
+                    elif marker_fn is not None:
                         try:
                             probe = marker_fn(
                                 url, marker, reset_url=url,
@@ -4458,6 +4459,8 @@ class XssScanner:
                             probe = marker_fn(
                                 url, marker, reset_url=url,
                                 wait_ms=self.config.dom_wait_ms)
+                    else:
+                        continue
                 except Exception:
                     continue
                 interaction = probe.get("interaction") or {
@@ -4689,7 +4692,7 @@ class XssScanner:
                     finding["bypass_attempts"] += 1
                     self._bump("bypass_attempts")
                 planted = self._api_plant(endpoint, field,
-                                          entry["payload"],
+                                          str(entry["payload"] or ""),
                                           "payload")
                 if planted is None:
                     break
@@ -4701,9 +4704,9 @@ class XssScanner:
                     self.plants[-1]["bypass_technique"] = \
                         entry["technique"]
                 verdict = self._api_confirm_render(
-                    render, endpoint, entry["nonce"],
+                    render, endpoint, str(entry["nonce"] or ""),
                     plant_id=payload_plant_id,
-                    search_term=entry["nonce"])
+                    search_term=str(entry["nonce"] or ""))
                 if verdict.get("executed"):
                     executed_entry = (entry, verdict)
                     break
@@ -4719,7 +4722,7 @@ class XssScanner:
                         identity=self.viewer)
                     observations = [{
                         "payload": " ".join(
-                            e["payload"] for e in entries),
+                            str(e["payload"] or "") for e in entries),
                         "status": _status, "body": read_body,
                         # Marker text survives sanitizers that strip
                         # payload tags (and their nonce) entirely.
@@ -4950,17 +4953,17 @@ class XssScanner:
         else:
             control_callback = polled.get(control_nonce)
         for plant in self.blind_plants:
-            callback = None
+            plant_cb: dict[str, Any] | None = None
             if self._oob_listener is not None:
-                callback = self._oob_listener.matched(plant["nonce"])
+                plant_cb = self._oob_listener.matched(plant["nonce"])
             else:
-                callback = polled.get(plant["nonce"])
-            plant["callback"] = callback
+                plant_cb = polled.get(plant["nonce"])
+            plant["callback"] = plant_cb
             if plant["kind"] == "control":
-                plant["status"] = "control-callback" if callback \
+                plant["status"] = "control-callback" if plant_cb \
                     else "control-clean"
                 continue
-            if callback:
+            if plant_cb:
                 plant["status"] = "confirmed"
                 self._bump("blind_callbacks")
                 self._bump("blind_confirmed")
@@ -4977,7 +4980,7 @@ class XssScanner:
                     "payload_name": plant["payload_name"],
                     "nonce": plant["nonce"],
                     "signals": {"oob_callback": True},
-                    "callback": callback,
+                    "callback": plant_cb,
                     "screenshot": None, "evidence_sha256": None,
                     "negative_control": {
                         "executed": bool(control_callback),
@@ -5383,7 +5386,10 @@ class XssScanner:
                     {"query": _INTROSPECTION_QUERY,
                      "operationName": "IntrospectionQuery"},
                     identity=self.planter)
-                schema_payload = resp.parsed
+                if resp.status == 200 and resp.body:
+                    parsed_schema = json.loads(resp.body)
+                    if isinstance(parsed_schema, dict):
+                        schema_payload = parsed_schema
             except Exception:
                 schema_payload = None
             findings.extend(ext.run(schema_payload))
@@ -5511,32 +5517,35 @@ class XssScanner:
             self._emit({'kind':'lane','lane':'api','state':'running' if self.config.api_stored else 'skipped'})
             if self.config.api_stored:
                 for finding in self.run_api_lane():
-                    key = (finding["url"], finding["parameter"],
-                           finding["location"],
-                           finding.get("render_url") or "")
-                    if key in seen_findings:
+                    api_key: tuple[Any, ...] = (
+                        finding["url"], finding["parameter"],
+                        finding["location"],
+                        finding.get("render_url") or "")
+                    if api_key in seen_findings:
                         continue
-                    seen_findings.add(key)  # type: ignore[arg-type]
+                    seen_findings.add(api_key)  # type: ignore[arg-type]
                     findings.append(finding)
             self._emit({'kind':'lane','lane':'graphql','state':'running' if self.config.graphql_stored else 'skipped'})
             if self.config.graphql_stored:
                 for finding in self.run_graphql_lane():
-                    key = (finding["url"], finding["parameter"],
-                           finding["location"],
-                           finding.get("render_url") or "")
-                    if key in seen_findings:
+                    gql_key: tuple[Any, ...] = (
+                        finding["url"], finding["parameter"],
+                        finding["location"],
+                        finding.get("render_url") or "")
+                    if gql_key in seen_findings:
                         continue
-                    seen_findings.add(key)  # type: ignore[arg-type]
+                    seen_findings.add(gql_key)  # type: ignore[arg-type]
                     findings.append(finding)
             self._emit({'kind':'lane','lane':'upload','state':'running' if self.config.upload else 'skipped'})
             if self.config.upload:
                 for finding in self.run_upload_lane():
-                    key = (finding["url"], finding["parameter"],
-                           finding["location"],
-                           finding.get("render_url") or "")
-                    if key in seen_findings:
+                    up_key: tuple[Any, ...] = (
+                        finding["url"], finding["parameter"],
+                        finding["location"],
+                        finding.get("render_url") or "")
+                    if up_key in seen_findings:
                         continue
-                    seen_findings.add(key)  # type: ignore[arg-type]
+                    seen_findings.add(up_key)  # type: ignore[arg-type]
                     findings.append(finding)
             # Phase 3 lanes run sequentially after DOM: identity
             # switching mutates the shared browser context.
@@ -5568,12 +5577,13 @@ class XssScanner:
                     finding = self.test_stored_point(form_obj, field_name)
                     if finding is None:
                         continue
-                    key = (finding["url"], finding["parameter"],
-                           finding["location"],
-                           finding.get("render_url") or "")
-                    if key in seen_findings:
+                    stored_key: tuple[Any, ...] = (
+                        finding["url"], finding["parameter"],
+                        finding["location"],
+                        finding.get("render_url") or "")
+                    if stored_key in seen_findings:
                         continue
-                    seen_findings.add(key)  # type: ignore[arg-type]
+                    seen_findings.add(stored_key)  # type: ignore[arg-type]
                     findings.append(finding)
             # Phase 7 postMessage (browser-only) and Phase 8
             # header/cookie lanes, sequential like the identity lanes.
@@ -5587,12 +5597,13 @@ class XssScanner:
                     findings.append(finding)
             if self.config.headers:
                 for finding in self.run_header_lane():
-                    key = (finding["url"], finding["parameter"],
-                           finding["location"],
-                           finding.get("render_url") or "")
-                    if key in seen_findings:
+                    hdr_key: tuple[Any, ...] = (
+                        finding["url"], finding["parameter"],
+                        finding["location"],
+                        finding.get("render_url") or "")
+                    if hdr_key in seen_findings:
                         continue
-                    seen_findings.add(key)  # type: ignore[arg-type]
+                    seen_findings.add(hdr_key)  # type: ignore[arg-type]
                     findings.append(finding)
             # Phase 6 blind lane last: it plants, then waits out the
             # correlation window before correlating callbacks.
@@ -5695,10 +5706,14 @@ class XssScanner:
                 "viewer": self._identity_label(self.viewer),
                 "cookie_names": {
                     label: sorted(
-                        (self.identities.get(label).cookies or {}).keys())
-                    if self.identities and self.identities.get(label)
-                    else []
-                    for label in ("A", "B")},
+                        ((ident_obj.cookies or {}).keys()))
+                    for label in ("A", "B")
+                    for ident_obj in (
+                        [self.identities.get(label)] if self.identities else [None])
+                    if ident_obj is not None} | {
+                    label: []
+                    for label in ("A", "B")
+                    if not (self.identities and self.identities.get(label))},
                 "note": "cookie/header values are credentials and are "
                         "never written to reports",
             },
@@ -6151,17 +6166,17 @@ def cmd_blind_check(path: str, poll_url: str = "",
                   file=sys.stderr)
     matched = 0
     for nonce, plant in plants.items():
-        callback = callbacks.get(nonce)
-        status = "CONFIRMED" if callback else "pending"
-        if callback:
+        matched_cb: dict[str, Any] | None = callbacks.get(nonce)
+        status = "CONFIRMED" if matched_cb else "pending"
+        if matched_cb:
             matched += 1
         print(terminal_safe(f"{status} nonce={nonce} kind={plant.get('kind')} "
                             f"endpoint={plant.get('endpoint')} "
                             f"field={plant.get('field')}"
-                            + (f" callback_location={callback.get('location')} "
-                               f"source_ip={callback.get('source_ip')} "
-                               f"at={callback.get('timestamp')}"
-                               if callback else "")))
+                            + (f" callback_location={matched_cb.get('location')} "
+                               f"source_ip={matched_cb.get('source_ip')} "
+                               f"at={matched_cb.get('timestamp')}"
+                               if matched_cb else "")))
     print(f"blind-check: {matched}/{len(plants)} plants called back")
     return 0
 

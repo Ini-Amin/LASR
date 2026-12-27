@@ -247,11 +247,11 @@ def build_delivery(store: Any, run_id: str | None = None, *,
             if finding_id:
                 if payload.get("verified") is False:
                     verified_ids.discard(finding_id)
-                    record = findings.get(finding_id)
-                    if record is not None:
-                        record["status"] = "held"
-                        record["proof_event_id"] = ""
-                        record["held_reason"] = (
+                    failed_record = findings.get(finding_id)
+                    if failed_record is not None:
+                        failed_record["status"] = "held"
+                        failed_record["proof_event_id"] = ""
+                        failed_record["held_reason"] = (
                             "; ".join(str(reason)
                                        for reason in (payload.get("reasons") or []))
                             or "verification failed")

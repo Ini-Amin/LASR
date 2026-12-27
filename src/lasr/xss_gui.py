@@ -70,8 +70,9 @@ def _screenshot_html(finding: dict[str, Any],
         return (f'<figure><img alt="confirmation screenshot" '
                 f'src="{_esc(shot)}"></figure>')
     if report_dir is not None and not urlsplit(shot).scheme:
-        candidate = (report_dir / shot).resolve()
+        candidate: Path | None = (report_dir / shot).resolve()
         try:
+            assert candidate is not None
             candidate.relative_to(report_dir.resolve())
         except ValueError:
             candidate = None

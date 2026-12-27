@@ -13,7 +13,7 @@ def test_all_items_have_version_stage_prereqs_and_contract():
     lib = PackLibrary.load()
     assert lib.verify()["ok"] is True
     items = lib.items()
-    assert len(items) == 267
+    assert len(items) == 274
     assert all(item.version and item.prerequisites
                and item.verification_contract for item in items)
     assert {item.stage for item in items} == {"starter", "guided", "advanced"}
@@ -25,7 +25,7 @@ def test_all_items_have_version_stage_prereqs_and_contract():
 def test_rules_kind_and_stage_filters():
     lib = PackLibrary.load()
     rules = lib.items(kind="rules")
-    assert len(rules) == 4
+    assert len(rules) == 5
     assert all(item.path.startswith("lasr-rules/rules/") for item in rules)
     hits = lib.search("scope", kind="rules", limit=10)
     assert hits and all(hit["kind"] == "rules" for hit in hits)

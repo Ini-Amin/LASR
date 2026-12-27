@@ -8,7 +8,7 @@ from lasr.attention import (AttentionPolicy, admit_intent,
 from lasr.engine import HuntConfig
 from lasr.host_groups import (build_launch_groups, format_launch_groups,
                               plan_launch_groups)
-from lasr.llm import ScriptedProvider, text_response, tool_call_response
+from lasr.llm import ScriptedProvider
 from lasr.store import EventStore
 from lasr.team import TeamEngine
 from lasr.tools import HuntScope

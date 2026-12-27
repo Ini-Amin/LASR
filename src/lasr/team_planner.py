@@ -535,7 +535,6 @@ class PlannerMixin(TeamEngineState):
         # After search-only turns, disable exploratory tools and nudge it to act.
         max_planner_turns = 8
         search_only_turns = 0
-        exploratory_only = False
         retry_used = False
         retry_only = False
         for turn in range(1, max_planner_turns + 1):
@@ -598,16 +597,6 @@ class PlannerMixin(TeamEngineState):
                             "and research_scrape are disabled this turn.")})
                     continue
                 break
-            call_names = {call.name for call in response.tool_calls}
-            exploratory_tools = {
-                "search_trace", "read_pack", "search_packs", "list_playbooks",
-                "payload_lookup", "compose_payload", "research_search",
-                "research_scrape"}
-            if call_names and call_names <= exploratory_tools:
-                exploratory_only = True
-            elif any(name not in exploratory_tools
-                     for name in call_names):
-                exploratory_only = False
             acted = False
             for call in response.tool_calls:
                 if call.name in ("add_intent", "conclude"):

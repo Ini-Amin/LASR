@@ -304,9 +304,11 @@ class TeamEngine(PlannerMixin, SchedulerMixin, WorkerMixin):
         self.repair_provider = self._wrap_provider(
             repair_provider if repair_provider is not None else reviewer_provider,
             "repair")
-        self.policy = (PolicyGate.load(config.policy_path)
-                       if config.policy_path else None)
-        self.roe = RoE.load(config.roe_path) if config.roe_path else None
+        from .bundles import resolve_policy_and_roe
+        self.policy, self.roe = resolve_policy_and_roe(
+            policy_bundle_path=getattr(config, "policy_bundle_path", None),
+            policy_path=config.policy_path,
+            roe_path=config.roe_path)
         self.opplan: OPPlan | None = None
         self._opplan_runtime: dict[str, Any] = {}
         opplan_path = getattr(config, "opplan_path", None)

@@ -344,7 +344,7 @@ def _sanitize_profile(profile: Mapping[str, Any]) -> dict[str, Any]:
         if key in profile:
             items = profile[key]
             if isinstance(items, (list, tuple, set)):
-                cleaned = []
+                cleaned: list[int | str] = []
                 for item in list(items)[:24]:
                     if isinstance(item, int):
                         cleaned.append(item)

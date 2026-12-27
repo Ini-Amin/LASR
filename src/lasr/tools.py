@@ -497,9 +497,7 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
         arguments = decision.effective_arguments
         escalation = getattr(self, "escalation", None)
         escalation_context = {**context, **attribution}
-        escalation_active = bool(escalation is not None
-                                 and context.get("intent_id"))
-        if escalation_active:
+        if escalation is not None and context.get("intent_id"):
             # A blocked host whose WAF ladder is about to trigger an automatic
             # browser handoff satisfies escalation inside this probe.
             allow_waf_handoff = False
@@ -543,7 +541,7 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
             if name in {"search_trace", "trace_search"}:
                 self.duplicate_actions.note_search_trace_event_position(
                     self.store.latest_event_position()[0])
-            if escalation_active:
+            if escalation is not None and context.get("intent_id"):
                 cached = escalation.post_check(
                     name, arguments, cached, context.get("intent_id"),
                     duplicate=True, context=escalation_context)
@@ -618,7 +616,7 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
                 result = handler(arguments or {}, handler_context)
             except Exception as exc:  # tool errors go back to the model, loop continues
                 result = {"error": "tool_error", "tool": name, "message": str(exc)}
-        if escalation_active:
+        if escalation is not None and context.get("intent_id"):
             result = escalation.post_check(
                 name, arguments, result, context.get("intent_id"),
                 context=escalation_context)

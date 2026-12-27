@@ -44,7 +44,12 @@ PROVIDER_ENV_TO_STRIP = frozenset({
     "LASR_PLANNER_MODEL", "LASR_WORKER_MODEL", "LASR_REVIEWER_MODEL",
     "LASR_FALLBACK_API_KEY", "LASR_FALLBACK_BASE_URL",
     "LASR_FALLBACK_MODEL",
+    "LASR_BUNDLE_HMAC_KEY", "LASR_BUNDLE_ED25519_PUBKEY",
+    "LASR_EVIDENCE_KEY",
 })
+
+# Keep single argv strings safely below Linux MAX_ARG_STRLEN (128 KiB).
+MAX_ARGV_PROMPT_BYTES = 60_000
 
 _ANSI_RE = re.compile(
     r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -109,7 +114,7 @@ def _agent_specs() -> dict[str, dict[str, Any]]:
         },
         "hermes": {
             "binary": "hermes",
-            "env": {},
+            "env": {"HERMES_NO_TOOLS": "1"},
             "argv": lambda prompt, model: (
                 ["hermes", "-z", prompt]
                 + (["-m", model] if model else [])),
@@ -165,8 +170,40 @@ def build_agent_command(agent: str, prompt: str,
                          model: str = "") -> tuple[list[str], str | None]:
     name = resolve_agent_name(agent)
     spec = AGENT_SPECS[name]
+    prompt_bytes = len(prompt.encode("utf-8", "replace"))
+    if spec.get("stdin"):
+        return spec["argv"](prompt, str(model or "")), prompt
+    if prompt_bytes > MAX_ARGV_PROMPT_BYTES:
+        if name == "claude":
+            argv = ["claude", "-p", "--bare", "--strict-mcp-config",
+                    "--output-format", "json", "--tools", ""]
+            if model:
+                argv.extend(["--model", str(model)])
+            return argv, prompt
+        if name == "opencode":
+            argv = ["opencode", "run", "--standalone", "--format", "json",
+                    "--agent", "plan"]
+            if model:
+                argv.extend(["--model", str(model)])
+            return argv, prompt
+        if name == "omp":
+            argv = ["omp", "--print", "--no-tools", "--no-session",
+                    "--mode=json"]
+            if model:
+                argv.extend(["--model", str(model)])
+            return argv, prompt
+        # CLIs without a stdin prompt mode: bound argv below MAX_ARG_STRLEN
+        # by keeping head (tool schemas/system) + tail (latest turns).
+        head_budget = MAX_ARGV_PROMPT_BYTES // 3
+        tail_budget = MAX_ARGV_PROMPT_BYTES - head_budget - 128
+        bounded = (
+            prompt[:head_budget]
+            + "\n\n[prompt trimmed to stay below OS ARG_MAX limit]\n\n"
+            + prompt[-tail_budget:]
+        )
+        return spec["argv"](bounded, str(model or "")), None
     argv = spec["argv"](prompt, str(model or ""))
-    return argv, (prompt if spec.get("stdin") else None)
+    return argv, None
 
 
 def _omp_assistant_text(cleaned: str) -> tuple[str, str]:
@@ -370,9 +407,10 @@ def parse_agent_reply(text: str, *, model: str = "",
             for index, item in enumerate(raw_calls):
                 if not isinstance(item, Mapping):
                     continue
-                function = (item.get("function")
-                            if isinstance(item.get("function"), Mapping)
-                            else item)
+                raw_function = item.get("function")
+                function: Mapping[str, Any] = (
+                    raw_function if isinstance(raw_function, Mapping)
+                    else item)
                 name = str(function.get("name") or item.get("tool")
                            or item.get("name") or "").strip()
                 if not name:

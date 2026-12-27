@@ -1433,7 +1433,7 @@ def graph_context_items(graph: CodeGraphProjection, seed_node_ids: list[str] | t
         file_attrs = file_node.attributes
         file_revisions[(str(file_attrs.get("repository_root") or ""),
                         str(file_attrs.get("path") or ""))] = \
-            file_node.source_revision
+            str(file_node.source_revision or "")
     items: list[ContextItem] = []
     for distance, node_id in ordered:
         node = graph.get_node(node_id)

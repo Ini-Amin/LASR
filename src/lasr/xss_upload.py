@@ -758,6 +758,7 @@ class UploadXssLane:
         self.stats["upload_browser_confirms"] += 1
         if self.prepare_viewer is not None:
             self.prepare_viewer(url)
+        params: Any
         try:
             params = inspect.signature(self.confirm).parameters
         except (TypeError, ValueError):
@@ -1053,7 +1054,7 @@ class UploadXssLane:
             attempt["executed"] = executed
 
             if rendered or uploaded_url:
-                finding = {
+                finding: dict[str, Any] = {
                     "type": "upload", "url": form.action,
                     "page_url": form.page_url,
                     "render_url": render_url

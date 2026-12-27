@@ -388,7 +388,10 @@ def _audit(event):
 
 def project_insights(events: list[Any], findings: list[dict]) -> dict:
     """Events have already been filtered by exact run ID in project_workspace."""
-    summary, delivery, disk, checks = {}, {}, {}, {}
+    summary: dict[str, Any] = {}
+    delivery: dict[str, Any] = {}
+    disk: dict[str, Any] = {}
+    checks: dict[str, Any] = {}
     calls = []
     audit: deque[dict[str, Any]] = deque(maxlen=AUDIT_LIMIT)
     totals = {"policy": 0, "approval": 0, "review": 0, "health": 0}

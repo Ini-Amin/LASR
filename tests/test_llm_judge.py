@@ -1,12 +1,11 @@
 import json
 
-import pytest
 
 from lasr.engine import HuntConfig
 from lasr.gate import ApprovalGate
 from lasr.llm_judge import (LLMJudgeApprover, parse_judge_reply,
-                            render_judge_prompt, resolve_approval_approver)
-from lasr.llm import ScriptedProvider, text_response
+                            resolve_approval_approver)
+from lasr.llm import text_response
 from lasr.store import EventStore
 
 

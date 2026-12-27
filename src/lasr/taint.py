@@ -244,9 +244,9 @@ class PythonDataFlowAdapter:
             seen.add(key)
             flow_vars: set[str] = set()
             for argument in arguments:
-                for name in ast.walk(argument):
-                    if isinstance(name, ast.Name) and name.id in tainted:
-                        flow_vars.add(name.id)
+                for node in ast.walk(argument):
+                    if isinstance(node, ast.Name) and node.id in tainted:
+                        flow_vars.add(node.id)
             confidence = "medium" if tracked_flow else "low"
             owner = ".".join(prefix) if prefix else None
             findings.append({

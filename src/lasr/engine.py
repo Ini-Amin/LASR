@@ -43,8 +43,6 @@ from .output import (compact_framed, frame_overhead, frame_untrusted,
                      truncate_text)
 from .pacing import HostPacer, resolve_guidelines
 from .packs import default_prompt_block
-from .policy import PolicyGate
-from .roe import RoE
 from .proxy import RecordingProxy
 from .runtime_context import (COMPILED_STATE_PREFIX, compile_state_buckets,
                               graph_context_block, history_digest,
@@ -938,29 +936,11 @@ class HuntEngine:
         (self.extra_headers, self.credential_broker, self.imap_client,
          self.identities, self._owns_broker) = resolve_runtime_broker_and_identities(
              config, workspace)
-        if config.policy_bundle_path is not None:
-            from .bundles import (load_bundle, verify_bundle,
-                                  verify_bundle_payload)
-            bundle = load_bundle(config.policy_bundle_path)
-            pubkey = os.environ.get("LASR_BUNDLE_ED25519_PUBKEY") or None
-            hmac_key = os.environ.get("LASR_BUNDLE_HMAC_KEY") or None
-            verified = verify_bundle(
-                bundle, ed25519_public_key=pubkey, hmac_key=hmac_key)
-            if not verified["valid"]:
-                raise ValueError(
-                    "invalid policy_bundle: "
-                    + ", ".join(verified["reasons"]))
-            bundle_policy, bundle_roe = verify_bundle_payload(
-                verified["payload"])
-            self.policy = bundle_policy or (
-                PolicyGate.load(config.policy_path)
-                if config.policy_path else None)
-            self.roe = bundle_roe or (
-                RoE.load(config.roe_path) if config.roe_path else None)
-        else:
-            self.policy = (PolicyGate.load(config.policy_path)
-                           if config.policy_path else None)
-            self.roe = RoE.load(config.roe_path) if config.roe_path else None
+        from .bundles import resolve_policy_and_roe
+        self.policy, self.roe = resolve_policy_and_roe(
+            policy_bundle_path=config.policy_bundle_path,
+            policy_path=config.policy_path,
+            roe_path=config.roe_path)
         self.guidelines = resolve_guidelines(config, self.policy)
         self.alerts: list[str] = []
         self.pacer = HostPacer(self.guidelines, store=store,
@@ -1170,6 +1150,11 @@ class HuntEngine:
         if getattr(self, "_owns_broker", False) and self.credential_broker is not None:
             try:
                 self.credential_broker.close()
+            except Exception:
+                pass
+        if getattr(self, "identities", None) is not None and hasattr(self.identities, "close"):
+            try:
+                self.identities.close()
             except Exception:
                 pass
 

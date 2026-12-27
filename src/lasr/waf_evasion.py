@@ -190,7 +190,8 @@ def response_signature(result: dict[str, Any]) -> dict[str, Any]:
     signals = sorted({
         str(item.get("signal") or "")
         for item in canary if isinstance(item, dict) and item.get("signal")})
-    waf = result.get("_waf") if isinstance(result.get("_waf"), dict) else {}
+    raw_waf = result.get("_waf")
+    waf: dict[str, Any] = raw_waf if isinstance(raw_waf, dict) else {}
     status = result.get("status")
     try:
         status_int = int(status) if status is not None else None

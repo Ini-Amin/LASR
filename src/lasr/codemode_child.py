@@ -18,9 +18,11 @@ from __future__ import annotations
 import ast
 import builtins
 import json
+import re
 import sys
 import traceback
 import types
+from typing import Any
 
 ALLOWED_IMPORTS = {
     "math", "json", "re", "collections", "itertools", "statistics",
@@ -41,8 +43,9 @@ BANNED_ATTRIBUTE_NAMES = frozenset({
     "sys", "os", "builtins", "modules", "globals", "func_globals",
     "subclasses", "mro", "gi_frame", "cr_frame", "ag_frame", "tb_frame",
     "f_builtins", "f_globals", "f_locals", "f_back", "f_code", "f_lasti",
-    "f_trace", "f_lineno",
+    "f_trace", "f_lineno", "format_map",
 })
+_FORMAT_ATTR_TRAVERSAL_RE = re.compile(r"\{[^{}]*(?:\._|\.__|\[['\"]?__)")
 EXPOSED_TOOL_NAMES = frozenset({
     "http_request", "identity_diff", "auth_diff", "http_burst",
     "recon_surface", "list_playbooks", "run_playbook", "attack_chain",
@@ -87,6 +90,22 @@ def check_script(code: str) -> str | None:
                 return f"attribute_not_allowed: {node.attr}"
             if node.attr.startswith("_"):
                 return f"private_attribute_not_allowed: {node.attr}"
+        elif isinstance(node, ast.MatchClass):
+            for kwd in node.kwd_attrs:
+                if kwd.startswith("__"):
+                    return f"dunder_access_not_allowed: {kwd}"
+                if kwd in BANNED_ATTRIBUTE_NAMES:
+                    return f"attribute_not_allowed: {kwd}"
+                if kwd.startswith("_"):
+                    return f"private_attribute_not_allowed: {kwd}"
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute) and func.attr == "format":
+                if isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
+                    if _FORMAT_ATTR_TRAVERSAL_RE.search(func.value.value):
+                        return "format_attribute_traversal_not_allowed"
+                else:
+                    return "dynamic_format_not_allowed"
     return None
 
 
@@ -450,7 +469,7 @@ def main() -> None:
                 continue
             if isinstance(val, types.ModuleType):
                 if fullname == "urllib" and attr == "parse":
-                    proxy.parse = _wrap_safe_module(val, "urllib.parse")
+                    setattr(proxy, "parse", _wrap_safe_module(val, "urllib.parse"))
                 continue
             setattr(proxy, attr, val)
         return proxy

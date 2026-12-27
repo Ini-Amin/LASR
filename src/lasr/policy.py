@@ -127,10 +127,17 @@ class PolicyGate:
             url = str(args.get("url") or "")
             if not url.strip():
                 return []
-            return [(str(args.get("method") or "GET").upper(), url)]
+            raw_method = str(args.get("method") or "").strip().upper()
+            if not raw_method:
+                raw_method = ("POST" if tool == "sqlmap"
+                              and str(args.get("data") or "").strip()
+                              else "GET")
+            return [(raw_method, url)]
         if tool == "browser" and _browser_action(args) in _BROWSER_NAV_ACTIONS \
                 and str(args.get("url") or "").strip():
-            return [("GET", str(args.get("url") or ""))]
+            method = ("POST" if _browser_action(args) == "xss_post_probe"
+                      else "GET")
+            return [(method, str(args.get("url") or ""))]
         if tool == "shell":
             command = str(args.get("command") or "")
             method = _shell_command_method(command)
@@ -204,9 +211,11 @@ class PolicyGate:
         if self.tool_allow and tool not in self.tool_allow:
             reasons.append(f"tool {tool!r} is not in the policy allow list")
         targets = self._http_targets(tool, args)
-        counted_tool = tool in {"http_request", "shell"} or (
-            tool == "browser" and _browser_action(args) in _BROWSER_NAV_ACTIONS
-            and str(args.get("url") or "").strip()
+        counted_tool = bool(
+            tool in {"http_request", "shell", "ffuf", "sqlmap"} or (
+                tool == "browser" and _browser_action(args) in _BROWSER_NAV_ACTIONS
+                and str(args.get("url") or "").strip()
+            )
         )
         keys: list[tuple[str, str]] = []
         pending_host: dict[str, int] = {}
@@ -242,9 +251,11 @@ class PolicyGate:
                 "oob_poll", "recon_surface", "run_playbook"}:
             return  # inner http_request calls are counted individually
         targets = self._http_targets(tool, args)
-        counted_tool = tool in {"http_request", "shell"} or (
-            tool == "browser" and _browser_action(args) in _BROWSER_NAV_ACTIONS
-            and str(args.get("url") or "").strip()
+        counted_tool = bool(
+            tool in {"http_request", "shell", "ffuf", "sqlmap"} or (
+                tool == "browser" and _browser_action(args) in _BROWSER_NAV_ACTIONS
+                and str(args.get("url") or "").strip()
+            )
         )
         if not targets or not counted_tool:
             return

@@ -548,7 +548,7 @@ class KnowledgeToolsMixin(ToolExecutorState):
                         "message": f"{type(exc).__name__}: {exc}"}
         query = str(args.get("query") or "")
         regex = str(args.get("regex") or "")
-        matches: list[dict[str, Any]] = []
+        text_matches: list[dict[str, Any]] = []
         offset = start
         if regex or query:
             try:
@@ -558,9 +558,9 @@ class KnowledgeToolsMixin(ToolExecutorState):
                 return {"error": "invalid_regex", "tool": "inspect_evidence",
                         "message": str(exc)}
             spans = [match for _, match in zip(range(20), pattern.finditer(text))]
-            matches = [{"offset": match.start(),
-                        "excerpt": redact_text_for_model(
-                            match.group(0)[:200])} for match in spans]
+            text_matches = [{"offset": match.start(),
+                             "excerpt": redact_text_for_model(
+                                 match.group(0)[:200])} for match in spans]
             offset = spans[0].start() if spans else start
         content = redact_text_for_model(text[offset:offset + raw_limit])
         remaining = len(text) > offset + len(content)
@@ -580,8 +580,8 @@ class KnowledgeToolsMixin(ToolExecutorState):
         if json_path:
             payload["json_path"] = json_path
         if query or regex:
-            payload["matches"] = matches
-            payload["match_count"] = len(matches)
+            payload["matches"] = text_matches
+            payload["match_count"] = len(text_matches)
         if origin:
             payload["origin"] = origin
             if origin.get("tool"):

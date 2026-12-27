@@ -13,14 +13,17 @@ import hmac
 import json
 import os
 import uuid
-from os import PathLike
 from datetime import datetime, timezone
-from typing import Any
+from os import PathLike
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .policy import PolicyGate
+    from .roe import RoE
 
 SCHEMA_VERSION = 1
 BUNDLE_KIND = "lasr.policy-bundle"
 try:
-    from cryptography.exceptions import InvalidSignature as _InvalidSignature
     from cryptography.hazmat.primitives import serialization as _serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import (
         Ed25519PrivateKey as _Ed25519PrivateKey,
@@ -146,6 +149,7 @@ def sign_bundle(payload: dict[str, Any], *, ed25519_private_key: Any = None,
             "value": signature,
         }
     else:
+        assert hmac_key is not None
         secret = hmac_key.encode("utf-8") if isinstance(hmac_key, str) else bytes(hmac_key)
         if not secret:
             raise BundleError("hmac_key must be non-empty")
@@ -292,4 +296,37 @@ def verify_bundle_payload(payload: dict[str, Any]) -> tuple[PolicyGate | None, R
         raise BundleError("bundle contains neither policy nor RoE")
     policy = PolicyGate(policy_raw) if policy_raw is not None else None
     roe = RoE(roe_raw) if roe_raw is not None else None
+    return policy, roe
+
+
+def resolve_policy_and_roe(
+    *, policy_bundle_path: str | PathLike[str] | None = None,
+    policy_path: str | PathLike[str] | None = None,
+    roe_path: str | PathLike[str] | None = None,
+) -> tuple[PolicyGate | None, RoE | None]:
+    """Load policy and RoE, verifying any signed bundle fail-closed first.
+
+    Shared by both single-agent (HuntEngine) and multi-agent (TeamEngine)
+    runtimes so signed bundles are never silently ignored in team mode.
+    """
+    from pathlib import Path
+    from .policy import PolicyGate
+    from .roe import RoE
+    if policy_bundle_path is not None:
+        bundle = load_bundle(policy_bundle_path)
+        pubkey = os.environ.get("LASR_BUNDLE_ED25519_PUBKEY") or None
+        hmac_key = os.environ.get("LASR_BUNDLE_HMAC_KEY") or None
+        verified = verify_bundle(
+            bundle, ed25519_public_key=pubkey, hmac_key=hmac_key)
+        if not verified["valid"]:
+            raise ValueError(
+                "invalid policy_bundle: "
+                + ", ".join(verified["reasons"]))
+        bundle_policy, bundle_roe = verify_bundle_payload(verified["payload"])
+        policy = bundle_policy or (
+            PolicyGate.load(Path(policy_path)) if policy_path else None)
+        roe = bundle_roe or (RoE.load(Path(roe_path)) if roe_path else None)
+        return policy, roe
+    policy = PolicyGate.load(Path(policy_path)) if policy_path else None
+    roe = RoE.load(Path(roe_path)) if roe_path else None
     return policy, roe

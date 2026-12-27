@@ -172,13 +172,19 @@ def contains_operator_secret(text: str, env: Mapping[str, str] | None = None) ->
     return None
 
 
+def _redact_text_with_values(text: str, values: tuple[str, ...]) -> str:
+    if not text or not values:
+        return text
+    for value in values:
+        text, _count = replace_secret_in_text(text, value)
+    return text
+
+
 def redact_secrets(text: str, env: Mapping[str, str] | None = None) -> str:
     """Replace any operator secret value in text with [REDACTED]."""
     if not text:
         return text
-    for value in redaction_values(env):
-        text, _count = replace_secret_in_text(text, value)
-    return text
+    return _redact_text_with_values(text, tuple(redaction_values(env)))
 
 
 def redaction_values(env: Mapping[str, str] | None = None) -> list[str]:
@@ -189,16 +195,23 @@ def redaction_values(env: Mapping[str, str] | None = None) -> list[str]:
     return sorted(set(values), key=len, reverse=True)
 
 
-def redact_value(value: Any, env: Mapping[str, str] | None = None) -> Any:
+def _redact_value_with_values(value: Any, values: tuple[str, ...]) -> Any:
     if isinstance(value, str):
-        return redact_secrets(value, env)
+        return _redact_text_with_values(value, values)
     if isinstance(value, dict):
         return {
-            redact_secrets(k, env) if isinstance(k, str) else k:
-                redact_value(v, env)
+            _redact_text_with_values(k, values) if isinstance(k, str) else k:
+                _redact_value_with_values(v, values)
             for k, v in value.items()}
     if isinstance(value, list):
-        return [redact_value(v, env) for v in value]
+        return [_redact_value_with_values(v, values) for v in value]
     if isinstance(value, tuple):
-        return tuple(redact_value(v, env) for v in value)
+        return tuple(_redact_value_with_values(v, values) for v in value)
     return value
+
+
+def redact_value(value: Any, env: Mapping[str, str] | None = None) -> Any:
+    values = tuple(redaction_values(env))
+    if not values:
+        return value
+    return _redact_value_with_values(value, values)

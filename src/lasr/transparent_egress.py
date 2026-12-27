@@ -12,6 +12,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import shutil
 import subprocess
 from typing import Any, Iterable
@@ -19,6 +20,7 @@ from typing import Any, Iterable
 from .egress_proxy import EgressAllowlist
 
 TABLE_NAME = "lasr_egress"
+_UID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 
 def _valid_ip(raw: str) -> str | None:
@@ -46,6 +48,10 @@ def plan_transparent_egress(allow_ips: Iterable[str], proxy_port: int,
                   if ip is not None})
     if not ips:
         raise ValueError("at least one concrete allow IP is required")
+    owner_uid = str(uid or "lasr").strip()
+    if not _UID_RE.fullmatch(owner_uid):
+        raise ValueError(
+            "owner uid must match [A-Za-z0-9_.-]{1,64} (no quotes or newlines)")
     dns = sorted({ip for ip in (_valid_ip(item) for item in dns_servers or ())
                   if ip is not None})
     documented_hosts = EgressAllowlist(allow_hosts).to_dict()
@@ -53,7 +59,7 @@ def plan_transparent_egress(allow_ips: Iterable[str], proxy_port: int,
         "schema_version": 1,
         "table": TABLE_NAME,
         "proxy_port": port,
-        "owner_uid": str(uid or "lasr"),
+        "owner_uid": owner_uid,
         "allow_ips": ips,
         "documented_hosts": documented_hosts,
         "dns_servers": dns,
@@ -66,16 +72,28 @@ def plan_transparent_egress(allow_ips: Iterable[str], proxy_port: int,
         "# Review before applying. Requires root and nftables.",
         f"table inet {TABLE_NAME} {{",
         "  chain output {",
-        "    type route hook output priority 0; policy drop;",
+        "    type filter hook output priority 0; policy drop;",
+        "    ct state established,related accept",
         "    oifname \"lo\" accept",
-        f"    meta skuid \"{plan_body['owner_uid']}\" accept",
+        f"    meta skuid \"{owner_uid}\" accept",
     ]
     for server in dns:
-        lines.append(f"    ip daddr {server} udp dport 53 accept")
-        lines.append(f"    ip6 daddr {server} udp dport 53 accept")
+        family = "ip6" if ":" in server else "ip"
+        lines.append(f"    {family} daddr {server} udp dport 53 accept")
+        lines.append(f"    {family} daddr {server} tcp dport 53 accept")
     for ip in ips:
         family = "ip6" if ":" in ip else "ip"
         lines.append(f"    {family} daddr {ip} tcp dport {{80, 443}} accept")
+    lines.extend([
+        "  }",
+        "  chain nat_output {",
+        "    type nat hook output priority -100; policy accept;",
+        "    oifname \"lo\" return",
+        f"    meta skuid \"{owner_uid}\" return",
+    ])
+    for ip in ips:
+        family = "ip6" if ":" in ip else "ip"
+        lines.append(f"    {family} daddr {ip} tcp dport {{80, 443}} return")
     lines.extend([
         "    tcp dport {80, 443} redirect to :" + str(port),
         "  }",

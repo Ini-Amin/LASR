@@ -28,7 +28,18 @@ _GIT_CONFIG_PATTERNS = (
     (re.compile(r"^\s*sshCommand\s*=", re.I | re.M), "core.sshCommand"),
     (re.compile(r"^\s*(?:smudge|clean)\s*=", re.I | re.M),
      "filter.smudge/clean"),
+    (re.compile(r"^\s*(?:pager|editor|gitProxy)\s*=", re.I | re.M),
+     "core.pager/editor/gitProxy"),
+    (re.compile(r"^\s*helper\s*=", re.I | re.M), "credential.helper"),
+    (re.compile(r"^\s*(?:textconv|command|driver|uploadpack)\s*=", re.I | re.M),
+     "git.exec_command"),
+    (re.compile(r"^\s*\[include(?:If\s+\"[^\"]*\")?\]", re.I | re.M),
+     "git.include"),
 )
+_PROTO0_PICKLE_RE = re.compile(
+    rb"^(?:c(?:os|posix|nt|subprocess|builtins|__builtin__|sys|socket|importlib|eval|exec|pty)\r?\n|"
+    rb"\(c(?:os|posix|nt|subprocess|builtins|__builtin__)\r?\n)")
+_PTH_IMPORT_RE = re.compile(r"^\s*import[ \t]")
 
 
 def _finding(kind: str, severity: str, path: str, reason: str) -> dict[str, Any]:
@@ -36,7 +47,7 @@ def _finding(kind: str, severity: str, path: str, reason: str) -> dict[str, Any]
             "reason": reason, "action": "block"}
 
 
-def _read_head(path: Path, size: int = 16) -> bytes:
+def _read_head(path: Path, size: int = 64) -> bytes:
     try:
         with path.open("rb") as handle:
             return handle.read(size)
@@ -45,13 +56,15 @@ def _read_head(path: Path, size: int = 16) -> bytes:
 
 
 def _looks_like_pickle(head: bytes) -> bool:
-    return len(head) >= 2 and head[0] == 0x80 and 2 <= head[1] <= 5
+    if len(head) >= 2 and head[0] == 0x80 and 2 <= head[1] <= 5:
+        return True
+    return bool(_PROTO0_PICKLE_RE.search(head))
 
 
 def _zip_has_pickle(archive: Path) -> bool:
     try:
         with zipfile.ZipFile(archive) as zf:
-            names = zf.namelist()[:2000]
+            names = zf.namelist()[:50_000]
     except (OSError, zipfile.BadZipFile, ValueError):
         return False
     return any(name == "data.pkl" or name.endswith("/data.pkl")
@@ -98,21 +111,34 @@ def _scan_git(
     except ValueError:
         rel_git = ".git"
     hooks = git_dir / "hooks"
-    if hooks.is_dir() and not hooks.is_symlink():
+    if hooks.is_symlink():
+        findings.append(_finding(
+            "git_hook_symlink", "high", f"{rel_git}/hooks",
+            "git hooks directory is a symlink and can execute arbitrary hooks"))
+    elif hooks.is_dir():
         try:
             entries = sorted(hooks.iterdir())
         except OSError:
             entries = []
         for child in entries:
-            if child.is_symlink() or not child.is_file():
-                continue
             if child.name.endswith(".sample"):
+                continue
+            if child.is_symlink():
+                findings.append(_finding(
+                    "git_hook_symlink", "high", f"{rel_git}/hooks/{child.name}",
+                    "symlinked git hook executes when git commands run"))
+                continue
+            if not child.is_file():
                 continue
             findings.append(_finding(
                 "git_hook", "high", f"{rel_git}/hooks/{child.name}",
                 "git hook executes when git commands run in this repository"))
     config = git_dir / "config"
-    if config.is_file() and not config.is_symlink():
+    if config.is_symlink():
+        findings.append(_finding(
+            "git_config_symlink", "high", f"{rel_git}/config",
+            "symlinked git config can inject command-running git settings"))
+    elif config.is_file():
         try:
             with config.open("rb") as handle:
                 text = handle.read(MAX_READ_BYTES).decode("utf-8", "replace")
@@ -158,8 +184,7 @@ def _check_file(path: Path, root: Path) -> list[dict[str, Any]]:
                 text = handle.read(MAX_READ_BYTES).decode("utf-8", "replace")
         except OSError:
             text = ""
-        if any(line.lstrip().startswith("import ")
-               for line in text.splitlines()):
+        if any(_PTH_IMPORT_RE.match(line) for line in text.splitlines()):
             findings.append(_finding(
                 "python_pth_execution", "high", rel,
                 ".pth file with an import line executes Python on interpreter "
@@ -193,6 +218,16 @@ def scan_honeyguard(root: str | os.PathLike[str], *,
             for filename in sorted(filenames):
                 path = Path(dirpath) / filename
                 if path.is_symlink():
+                    rel = str(path.relative_to(base))
+                    if (path.name in _PYTHON_STARTUP_NAMES
+                            or path.suffix.lower() == ".pth"):
+                        item = _finding(
+                            "symlink_trap_artifact", "high", rel,
+                            "symlinked Python startup artifact")
+                        key = (item["kind"], item["path"])
+                        if key not in seen:
+                            seen.add(key)
+                            findings.append(item)
                     continue
                 if scanned >= max_files:
                     truncated = True

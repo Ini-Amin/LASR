@@ -320,7 +320,6 @@ def analyze_hunt(store: Any, run_id: str | None = None,
     asset = GraphView("asset")
     exploration = GraphView("exploration")
     links: list[dict[str, Any]] = []
-    link_keys: set[tuple[str, str, str]] = set()
     matrix = CoverageMatrix()
     link_index: dict[tuple[str, str, str], dict[str, Any]] = {}
 
@@ -754,11 +753,11 @@ def analyze_hunt(store: Any, run_id: str | None = None,
         elif etype == "honeypot.findings_quarantined":
             intent_id = str(payload.get("intent_id") or "")
             if intent_id:
-                for finding_node in asset.nodes.values():
-                    if (finding_node.get("type") == "finding"
-                            and str((finding_node.get("attributes") or {}).get(
+                for q_node in asset.nodes.values():
+                    if (q_node.get("type") == "finding"
+                            and str((q_node.get("attributes") or {}).get(
                                 "intent_id") or "") == intent_id):
-                        finding_node.setdefault("attributes", {})["status"] = (
+                        q_node.setdefault("attributes", {})["status"] = (
                             "suspected_decoy")
         elif etype == "surface.inventory":
             for host in payload.get("hosts") or []:

@@ -18,6 +18,7 @@ from typing import Any
 
 from .secret_hygiene import sanitized_shell_env
 from .tools_base import ToolExecutorState
+from .tools_shell import _bounded_communicate
 from .url_policy import AmbiguousURLError, parse_strict_url
 
 MAX_FFUF_THREADS = 50
@@ -25,6 +26,7 @@ MAX_FFUF_TIME = 300
 MAX_SQLMAP_LEVEL = 5
 MAX_SQLMAP_RISK = 3
 MAX_TOOL_OUTPUT_CHARS = 4000
+MAX_EXTERNAL_OUTPUT_BYTES = 1_000_000
 MAX_SQLMAP_DATA_CHARS = 4000
 
 _HEADER_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
@@ -89,8 +91,9 @@ def parse_ffuf_output(stdout: str) -> list[dict[str, Any]]:
             continue
         if not isinstance(record, dict):
             continue
-        raw_input = (record.get("input")
-                      if isinstance(record.get("input"), dict) else {})
+        raw_input_obj = record.get("input")
+        raw_input: dict[str, Any] = (
+            raw_input_obj if isinstance(raw_input_obj, dict) else {})
         decoded: dict[str, Any] = {}
         for key, value in raw_input.items():
             if isinstance(value, str):
@@ -125,7 +128,8 @@ def build_sqlmap_command(binary: str, url: str, *, output_dir: str | Path,
                          tamper: str = "", level: int = 1,
                          risk: int = 1, technique: str = "",
                          timeout: float = 15.0,
-                         data: str = "") -> list[str]:
+                         data: str = "",
+                         headers: dict[str, str] | None = None) -> list[str]:
     """Build a fixed sqlmap argv (no shell).
 
     Only a bounded subset of sqlmap options is exposed; there is no
@@ -139,6 +143,10 @@ def build_sqlmap_command(binary: str, url: str, *, output_dir: str | Path,
         "--level", str(int(level)), "--risk", str(int(risk)),
         "--answers=follow=N,redirect=N",
     ]
+    if headers:
+        formatted = "\\n".join(
+            f"{name}: {value}" for name, value in headers.items())
+        command.append(f"--headers={formatted}")
     if tamper:
         command.append(f"--tamper={tamper}")
     if technique:
@@ -189,6 +197,62 @@ class ExternalToolsMixin(ToolExecutorState):
                     "denied": True, "url": url, "host": parsed.host,
                     "allowed_hosts": list(self.scope.allowed_hosts),
                     "message": "host is outside the hunt scope allowlist"}
+        guard = getattr(self, "network_guard", None)
+        if guard is not None:
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            allowed, reason = guard.check(parsed.host, port, scope=self.scope)
+            if not allowed:
+                return {"error": "network_blocked", "tool": tool,
+                        "denied": True, "url": url, "host": parsed.host,
+                        "message": reason or "destination blocked by network guard"}
+        return None
+
+    def _external_protected_headers(self) -> dict[str, str]:
+        protected: dict[str, str] = {}
+        for h_name, h_val in (getattr(self, "extra_headers", None) or {}).items():
+            if str(h_name).strip() and str(h_val).strip():
+                protected[str(h_name).strip()] = str(h_val).strip()
+        identify = getattr(self, "identify", None)
+        if isinstance(identify, tuple) and len(identify) == 2:
+            h_name, h_val = str(identify[0]).strip(), str(identify[1]).strip()
+            if h_name and h_val:
+                protected[h_name] = h_val
+        return protected
+
+    def _validate_ffuf_wordlist_paths(
+        self, url: str, method: str, wordlist: Path,
+    ) -> dict[str, Any] | None:
+        """Reject wordlist entries that violate PolicyGate or RoE path rules."""
+        policy = getattr(self, "policy", None) or getattr(
+            getattr(self, "gate", None), "policy", None)
+        roe = getattr(self, "roe", None) or getattr(
+            getattr(self, "gate", None), "roe", None)
+        if policy is None and roe is None:
+            return None
+        try:
+            lines = wordlist.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            return {"error": "wordlist_unreadable", "tool": "ffuf",
+                    "message": str(exc)}
+        for raw_entry in lines[:5000]:
+            entry = raw_entry.strip()
+            if not entry or entry.startswith("#"):
+                continue
+            candidate_url = url.replace("FUZZ", entry)
+            if policy is not None:
+                ok, reason, _ = policy.check(
+                    "http_request", {"method": method, "url": candidate_url})
+                if not ok:
+                    return {"error": "policy_denied", "tool": "ffuf",
+                            "denied": True, "entry": entry[:120],
+                            "message": f"wordlist entry {entry!r} blocked by policy: {reason}"}
+            if roe is not None:
+                dec = roe.evaluate(
+                    "http_request", {"method": method, "url": candidate_url})
+                if not dec.allowed:
+                    return {"error": "roe_denied", "tool": "ffuf",
+                            "denied": True, "entry": entry[:120],
+                            "message": f"wordlist entry {entry!r} blocked by RoE: {dec.reason}"}
         return None
 
     def _external_wordlist(self, raw: Any) -> tuple[Path | None, dict[str, Any] | None]:
@@ -212,37 +276,33 @@ class ExternalToolsMixin(ToolExecutorState):
                       timeout: float,
                       context: dict[str, Any] | None) -> dict[str, Any]:
         try:
-            proc = subprocess.run(
-                command, capture_output=True, text=True, timeout=timeout,
-                cwd=str(self.workspace), env=sanitized_shell_env(),
-                shell=False)
+            proc = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, cwd=str(self.workspace), env=sanitized_shell_env(),
+                shell=False, start_new_session=True)
         except FileNotFoundError:
             return {"error": "tool_unavailable", "tool": name,
                     "message": f"{name} binary was not found on PATH"}
-        except subprocess.TimeoutExpired as exc:
-            partial_stdout = exc.stdout or ""
-            if isinstance(partial_stdout, bytes):
-                partial_stdout = partial_stdout.decode("utf-8", "replace")
-            partial_stderr = exc.stderr or ""
-            if isinstance(partial_stderr, bytes):
-                partial_stderr = partial_stderr.decode("utf-8", "replace")
-            digest = self._put_evidence(
-                (partial_stdout + "\n--- stderr ---\n" + partial_stderr)
-                .encode("utf-8", "replace"), "text/plain", name, context)
-            return {"error": "timeout", "tool": name,
-                    "timeout_seconds": float(timeout),
-                    "stdout_tail": _tail(partial_stdout),
-                    "stderr_tail": _tail(partial_stderr),
-                    "evidence_sha256": digest}
         except OSError as exc:
             return {"error": "tool_failed", "tool": name,
                     "message": str(exc)}
-        stdout = proc.stdout or ""
-        stderr = proc.stderr or ""
+        cap = min(
+            MAX_EXTERNAL_OUTPUT_BYTES,
+            int(getattr(getattr(self, "sandbox_limits", None),
+                        "max_output_bytes", MAX_EXTERNAL_OUTPUT_BYTES)))
+        stdout, stderr, timed_out, exit_code = _bounded_communicate(
+            proc, timeout, cap)
         digest = self._put_evidence(
             (stdout + "\n--- stderr ---\n" + stderr).encode(
                 "utf-8", "replace"), "text/plain", name, context)
-        return {"exit_code": proc.returncode, "stdout": stdout,
+        if timed_out:
+            return {"error": "timeout", "tool": name,
+                    "timeout_seconds": float(timeout),
+                    "stdout_tail": _tail(stdout),
+                    "stderr_tail": _tail(stderr),
+                    "evidence_sha256": digest}
+        return {"exit_code": exit_code, "stdout": stdout,
                 "stderr": stderr, "evidence_sha256": digest}
 
     def _ffuf(self, args: dict[str, Any],
@@ -268,6 +328,8 @@ class ExternalToolsMixin(ToolExecutorState):
         if not re.fullmatch(r"[A-Z]{1,10}", method):
             return {"error": "invalid_method", "tool": "ffuf"}
         raw_headers = args.get("headers") or {}
+        protected = self._external_protected_headers()
+        protected_lower = {key.lower() for key in protected}
         headers: dict[str, str] = {}
         if isinstance(raw_headers, dict):
             for key, value in raw_headers.items():
@@ -275,11 +337,17 @@ class ExternalToolsMixin(ToolExecutorState):
                 if not _HEADER_TOKEN_RE.fullmatch(name):
                     return {"error": "invalid_header_name", "tool": "ffuf",
                             "header": name[:100]}
+                if name.lower() in protected_lower:
+                    continue
                 text = str(value)
                 if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
                     return {"error": "invalid_header_value", "tool": "ffuf",
                             "header": name[:100]}
                 headers[name] = text
+        headers.update(protected)
+        path_denial = self._validate_ffuf_wordlist_paths(url, method, wordlist)
+        if path_denial is not None:
+            return path_denial
         match_codes = str(args.get("match_codes") or "").strip()
         if match_codes and not _MATCH_CODES_RE.fullmatch(match_codes):
             return {"error": "invalid_match_codes", "tool": "ffuf"}
@@ -349,10 +417,14 @@ class ExternalToolsMixin(ToolExecutorState):
             return {"error": "data_too_large", "tool": "sqlmap",
                     "max_chars": MAX_SQLMAP_DATA_CHARS}
         output_dir = self.workspace / "sqlmap-output"
+        if output_dir.is_symlink():
+            return {"error": "invalid_output_dir", "tool": "sqlmap",
+                    "message": "sqlmap output directory must not be a symlink"}
         output_dir.mkdir(parents=True, exist_ok=True)
         command = build_sqlmap_command(
             binary, url, output_dir=output_dir, tamper=tamper, level=level,
-            risk=risk, technique=technique, timeout=timeout, data=data)
+            risk=risk, technique=technique, timeout=timeout, data=data,
+            headers=self._external_protected_headers())
         raw = self._run_external(
             "sqlmap", command, timeout=proc_timeout, context=context)
         if raw.get("error"):

@@ -628,9 +628,9 @@ class ForcedProxyHandler(urllib.request.ProxyHandler):
 
     def proxy_open(self, req: Any, proxy: str, type: str) -> Any:
         import base64
-        from urllib.request import _parse_proxy
+        parse_proxy = getattr(urllib.request, "_parse_proxy")
         orig_type = req.type
-        proxy_type, user, password, hostport = _parse_proxy(proxy)
+        proxy_type, user, password, hostport = parse_proxy(proxy)
         if proxy_type is None:
             proxy_type = orig_type
         if user and password:

@@ -28,10 +28,10 @@ The `artex` pack contains LASR-authored taxonomy quick maps only.
 | `artex` | LASR issue taxonomy quick maps | 4 | `c2=false`, `soc=false`, `dfir=false`, `taxonomy=true` |
 | `payloads` | LASR offline payload cards | 14 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
 | `lasr-web3` | LASR Web3 contract audit pack | 7 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
-| `lasr-specialists` | LASR Specialist Extension Pack | 9 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
-| `lasr-rules` | LASR Deterministic Rules Pack | 5 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
+| `lasr-specialists` | LASR Specialist Extension Pack | 15 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
+| `lasr-rules` | LASR Deterministic Rules Pack | 6 | `c2=false`, `soc=false`, `dfir=false`, `offensive_audit=true` |
 
-Current bundled total: 267 manifest-listed items across 9 packs. Every item
+Current bundled total: 274 manifest-listed items across 9 packs. Every item
 carries `version`, `stage` (`starter`, `guided`, `advanced`), `prerequisites`,
 and `verification_contract`.
 

@@ -985,7 +985,7 @@ def _cmd_host_attention(args: argparse.Namespace) -> None:
     for host, data in sorted(ledger["hosts"].items()):
         print(f"  {host:36} intents={data['intents']:>3} "
               f"checks={data['checks']:>3} share={data['share']:.2f}")
-    star = report["starvation"]
+    star: dict[str, Any] = report["starvation"]  # type: ignore[assignment]
     print("dominant: " + (", ".join(star["dominant"]) or "(none)"))
     print("starving: " + (", ".join(star["starving"]) or "(none)"))
 
@@ -1038,10 +1038,8 @@ def _cmd_coldgraph(args: argparse.Namespace) -> None:
     store = EventStore(args.db)
     try:
         report = build_coldgraph(store, args.run_id, max_events=args.max_events)
-        if args.expand:
-            result = expand_digest(store, report, args.expand)
-        else:
-            result = report
+        result: Any = (expand_digest(store, report, args.expand)
+                       if args.expand else report)
     except (OSError, ValueError) as exc:
         print(f"lasr coldgraph: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
@@ -1554,12 +1552,15 @@ def _add_dashboard(sub: argparse._SubParsersAction) -> None:
     dash.add_argument("--run-id", help="run id (default: latest hunt run in the database)")
     dash.add_argument("--poll-interval", type=float, default=0.5,
                       help="SSE ledger poll interval seconds")
+    dash.add_argument("--auth-token", default=None,
+                      help="require Bearer / X-LASR-Token on API calls (or set LASR_DASHBOARD_TOKEN)")
 
 def _cmd_dashboard(args: argparse.Namespace) -> None:
     try:
         serve_dashboard(args.db, host=args.host, port=args.port,
                         control_dir=args.control_dir, run_id=args.run_id,
-                        poll_interval=args.poll_interval)
+                        poll_interval=args.poll_interval,
+                        auth_token=args.auth_token)
     except (ValueError, OSError) as exc:
         print(f"lasr dashboard: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
@@ -2050,26 +2051,26 @@ def main() -> None:
             print("lasr evaluate: pass --db and/or --retrieval-cases/--ablation-cases",
                   file=sys.stderr)
             raise SystemExit(2)
-        report: dict[str, object] = {"run_id": args.run_id or ""}
+        eval_report: dict[str, object] = {"run_id": args.run_id or ""}
         if args.db:
             store = EventStore(args.db)
             try:
-                report["knowledge_evaluation"] = citation_metrics(
+                eval_report["knowledge_evaluation"] = citation_metrics(
                     store, args.run_id)
-                report["model_evaluation"] = calibration_report(
+                eval_report["model_evaluation"] = calibration_report(
                     store, args.run_id)
-                report["abstention"] = abstention_summary(store, args.run_id)
+                eval_report["abstention"] = abstention_summary(store, args.run_id)
             finally:
                 store.close()
         if args.retrieval_cases:
             cases = json.loads(Path(args.retrieval_cases).read_text(encoding="utf-8"))
-            report["retrieval"] = retrieval_metrics(
+            eval_report["retrieval"] = retrieval_metrics(
                 SourceIndex.load_curated(), cases, k=args.k)
         if args.ablation_cases:
             cases = json.loads(Path(args.ablation_cases).read_text(encoding="utf-8"))
-            report["ablation"] = knowledge_ablation(
+            eval_report["ablation"] = knowledge_ablation(
                 cases, index=SourceIndex.load_curated())
-        payload = json.dumps(report, indent=2, sort_keys=True)
+        payload = json.dumps(eval_report, indent=2, sort_keys=True)
         if args.out:
             Path(args.out).write_text(payload + "\n", encoding="utf-8")
         print(payload)

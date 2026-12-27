@@ -1,9 +1,5 @@
 import base64
-import hashlib
-import hmac
 import json
-import os
-import subprocess
 import sys
 
 import pytest
@@ -59,7 +55,7 @@ def test_verify_fails_closed_without_key_or_wrong_key():
 
 
 def test_ed25519_sign_verify_roundtrip_and_pinned_pubkey():
-    cryptography = pytest.importorskip("cryptography")
+    pytest.importorskip("cryptography")
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from cryptography.hazmat.primitives import serialization
     private = Ed25519PrivateKey.generate()

@@ -19,6 +19,7 @@ different process can share it without a broker:
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -1052,13 +1053,17 @@ class DashboardServer:
                  providers_path: str | Path | None = None,
                  evidence_key: str | bytes | None = None,
                  provider_factory: Callable[[str, Any, float], Any] | None = None,
-                 action_timeout: float | None = None):
+                 action_timeout: float | None = None,
+                 auth_token: str | None = None):
         if host not in LOOPBACK_HOSTS:
             raise ValueError("dashboard binds loopback only (127.0.0.1, localhost, or ::1)")
         self.db_path = Path(db_path)
         self.host = "127.0.0.1" if host == "localhost" else host
         self.port = int(port)
         self.run_id = run_id
+        raw_token = (auth_token if auth_token is not None
+                     else os.environ.get("LASR_DASHBOARD_TOKEN", ""))
+        self.auth_token = str(raw_token or "").strip() or None
         self.control = ControlPlane(self.db_path, control_dir)
         self.providers_path = (Path(providers_path)
                                if providers_path is not None else None)
@@ -1221,6 +1226,21 @@ class _Handler(BaseHTTPRequestHandler):
         effective_port = port if port is not None else 80
         return effective_port == self.dashboard.port
 
+    def _check_auth(self, *, required: bool = False) -> bool:
+        expected = self.dashboard.auth_token
+        if not expected or not required:
+            return True
+        bearer = (self.headers.get("Authorization") or "").strip()
+        presented = ""
+        if bearer.lower().startswith("bearer "):
+            presented = bearer[7:].strip()
+        if not presented:
+            presented = (self.headers.get("X-LASR-Token") or "").strip()
+        if not presented or not hmac.compare_digest(presented, expected):
+            self._reject(401, {"error": "dashboard auth token required"})
+            return False
+        return True
+
     def _check_origin(self, *, mutating: bool = False) -> bool:
         host_header = self.headers.get("Host", "")
         try:
@@ -1250,6 +1270,8 @@ class _Handler(BaseHTTPRequestHandler):
             if not origin and referer and not self._same_dashboard_origin(referer):
                 self._reject(403, {"error": "same-origin loopback Referer required"})
                 return False
+        if not self._check_auth(required=mutating):
+            return False
         return True
 
     def _reject(self, status: int, payload: dict[str, Any]) -> None:
@@ -1454,6 +1476,9 @@ class _Handler(BaseHTTPRequestHandler):
                     and "/" not in path[len(prefix):-len("/models")])
         if not self._check_origin(mutating=mutating):
             return
+        if path.startswith("/api/") and path != "/api/health":
+            if not self._check_auth(required=True):
+                return
         if path == "/":
             csp = (
                 "default-src 'self'; script-src 'self'; style-src 'self'; "
@@ -1661,11 +1686,13 @@ def serve_dashboard(db_path: str | Path, *, host: str = "127.0.0.1",
                     port: int = 8787, control_dir: str | Path | None = None,
                     run_id: str | None = None,
                     poll_interval: float = 0.5,
-                    providers_path: str | Path | None = None) -> None:
+                    providers_path: str | Path | None = None,
+                    auth_token: str | None = None) -> None:
     server = DashboardServer(db_path, host=host, port=port,
                              control_dir=control_dir, run_id=run_id,
                              poll_interval=poll_interval,
-                             providers_path=providers_path)
+                             providers_path=providers_path,
+                             auth_token=auth_token)
     print(f"LASR dashboard listening on {server.base_url}")
     print(f"Ledger: {server.db_path}  Control: {server.control.dir}")
     try:

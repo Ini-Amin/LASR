@@ -225,9 +225,9 @@ class WebSocketClient:
         header_map: dict[str, str] = {}
         for line in head.split(b"\r\n")[1:]:
             if b":" in line:
-                name, value = line.split(b":", 1)
-                header_map[name.strip().lower().decode("latin-1")] = \
-                    value.strip().decode("latin-1")
+                raw_name, raw_value = line.split(b":", 1)
+                header_map[raw_name.strip().lower().decode("latin-1")] = \
+                    raw_value.strip().decode("latin-1")
         accept = header_map.get("sec-websocket-accept", "")
         if accept and accept != expected:
             raise WebSocketError("websocket accept key mismatch")
@@ -542,8 +542,8 @@ def build_graphql_upload_body(mutation: str, file_path: tuple[str, ...],
     boundary = "lasr" + secrets.token_hex(12)
     chunks: list[bytes] = []
 
-    def part(name: str, value: bytes, filename_: str = "",
-             ctype: str = "") -> None:
+    def add_part(name: str, value: bytes, filename_: str = "",
+                 ctype: str = "") -> None:
         disposition = f'form-data; name="{name}"'
         if filename_:
             disposition += f'; filename="{filename_}"'
@@ -552,11 +552,11 @@ def build_graphql_upload_body(mutation: str, file_path: tuple[str, ...],
             head += f"Content-Type: {ctype}\r\n"
         chunks.append(head.encode() + b"\r\n" + value + b"\r\n")
 
-    part("operations", json.dumps(operations).encode(),
-         ctype="application/json")
-    part("map", json.dumps(file_map).encode(),
-         ctype="application/json")
-    part("0", content, filename_=filename, ctype=content_type)
+    add_part("operations", json.dumps(operations).encode(),
+             ctype="application/json")
+    add_part("map", json.dumps(file_map).encode(),
+             ctype="application/json")
+    add_part("0", content, filename_=filename, ctype=content_type)
     chunks.append(f"--{boundary}--\r\n".encode())
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
@@ -811,7 +811,7 @@ class GraphQLExtLane:
                          schema: Any = None) -> dict[str, Any] | None:
         """One subscription field: marker, payload, negative control."""
         self.stats["graphql_subscriptions_tried"] += 1
-        headers = {}
+        headers: dict[str, str] = {}
         if self.headers_provider is not None:
             headers = self.headers_provider(self.config.viewer) or {}
         try:
@@ -1029,17 +1029,18 @@ class GraphQLExtLane:
                             "uploaded_url": uploaded_url,
                             "filename": filename},
             }
+            finding_signals: dict[str, Any] = finding["signals"]  # type: ignore[assignment]
             if self.fetch_page is not None:
                 fetched = self._call(self.fetch_page, uploaded_url,
                                      self.config.viewer)
                 if fetched is not None:
-                    finding["signals"]["served_content_type"] = getattr(
+                    finding_signals["served_content_type"] = getattr(
                         fetched, "content_type", "")
-                    finding["signals"]["nonce_served"] = nonce in (
+                    finding_signals["nonce_served"] = nonce in (
                         getattr(fetched, "body", "") or "")
             if self.confirm is not None:
                 verdict = self._confirm(uploaded_url, nonce)
-                finding["signals"].update(verdict.get("signals") or {})
+                finding_signals.update(verdict.get("signals") or {})
                 finding["screenshot"] = verdict.get("screenshot")
                 if verdict.get("executed"):
                     control = self._upload_negative_control(

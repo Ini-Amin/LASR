@@ -296,8 +296,10 @@ def perform_observation(*, method: str, url: str,
         except urllib.error.HTTPError as exc:
             status = int(exc.code)
             response_headers = dict(exc.headers.items()) if exc.headers else {}
-            raw = exc.read(max_bytes + 1) if exc.fp else b""
-            truncated = len(raw) > max_bytes
+            if exc.fp is not None:
+                raw, truncated = _read_bounded(exc.fp, max_bytes, deadline)
+            else:
+                raw, truncated = b"", False
         except (urllib.error.URLError, TimeoutError, OSError,
                 http.client.HTTPException, ssl.SSLError) as exc:
             blocked = getattr(exc, "reason", None)

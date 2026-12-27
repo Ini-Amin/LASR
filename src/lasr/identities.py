@@ -13,12 +13,14 @@ import http.cookiejar
 import json
 import os
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from .secret_hygiene import register_redaction_secrets
+from .secret_hygiene import (register_redaction_secrets,
+                             unregister_redaction_secrets)
 
 SECRET_HEADERS = frozenset({
     "authorization", "proxy-authorization", "cookie", "set-cookie",
@@ -171,6 +173,8 @@ class IdentityJar:
         self.jar_path = Path(jar_path) if jar_path else None
         self._jars = {name: http.cookiejar.CookieJar()
                       for name in self._identities}
+        self._registered_redaction: dict[str, str] = {}
+        self._redaction_finalizer: weakref.finalize | None = None
         self._load_jars()
 
     @classmethod
@@ -226,10 +230,24 @@ class IdentityJar:
         jar = cls(identities, jar_path=jar_path)
         # Register file-sourced identity secrets globally so echoed values are
         # masked in results, events, evidence and reports even without a broker.
-        register_redaction_secrets({
-            f"identity:{name}:{index}": value
-            for index, value in enumerate(jar.secret_values())})
+        # Only high-confidence secrets (>= 8 chars or secret-named fields) are
+        # registered globally so short preference cookies cannot corrupt
+        # unrelated concurrent runs; per-jar redaction still masks all cookies.
+        registered = {
+            f"identity:{index}": value
+            for index, value in enumerate(jar.global_secret_values())}
+        jar._registered_redaction = registered
+        register_redaction_secrets(registered)
+        jar._redaction_finalizer = weakref.finalize(
+            jar, unregister_redaction_secrets, registered)
         return jar
+
+    def close(self) -> None:
+        """Unregister identity secrets from global redaction state."""
+        finalizer = getattr(self, "_redaction_finalizer", None)
+        if finalizer is not None and finalizer.alive:
+            finalizer()
+        self._registered_redaction = {}
 
     def names(self) -> list[str]:
         return sorted(self._identities)
@@ -346,6 +364,34 @@ class IdentityJar:
                 domain_initial_dot=False, path="/", path_specified=True,
                 secure=False, expires=None, discard=True, comment=None,
                 comment_url=None, rest={}, rfc2109=False))
+
+    def global_secret_values(self) -> list[str]:
+        """Secret values safe to register in process-wide redaction."""
+        values: set[str] = set()
+        markers = ("token", "secret", "password", "passwd", "auth",
+                   "api_key", "apikey", "cookie", "session", "sid",
+                   "jwt", "csrf", "credential", "key")
+        for identity in self._identities.values():
+            for key, value in identity.headers.items():
+                lowered = key.lower()
+                if value and (lowered in SECRET_HEADERS
+                              or any(marker in lowered for marker in markers)):
+                    values.add(value)
+            for key, value in identity.cookies.items():
+                lowered = key.lower()
+                if value and (len(value) >= 8
+                              or any(marker in lowered for marker in markers)):
+                    values.add(value)
+            try:
+                for cookie in self.jar_for(identity.name):
+                    cval = str(cookie.value or "")
+                    cname = str(cookie.name or "").lower()
+                    if cval and (len(cval) >= 8
+                                 or any(marker in cname for marker in markers)):
+                        values.add(cval)
+            except Exception:
+                pass
+        return sorted(values, key=len, reverse=True)
 
     def secret_values(self) -> list[str]:
         values: set[str] = set()

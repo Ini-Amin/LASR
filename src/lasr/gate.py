@@ -286,7 +286,8 @@ _CURL_DANGEROUS = {"-K", "--config", "-x", "--proxy", "--proxy1.0",
                    "--interface", "--socks4", "--socks5",
                    "--socks5-hostname", "--socks4a", "-L", "--location",
                    "--location-trusted", "--follow", "--next", "-:",
-                   "--netrc", "--netrc-file", "--url-query", "--doh-url",
+                   "-n", "--netrc", "--netrc-optional", "--netrc-file",
+                   "--url-query", "--doh-url",
                    "--doh-insecure", "--preproxy", "--haproxy-protocol",
                    "--request-target", "--proto", "--proto-redir"}
 _WGET_DANGEROUS = {"-e", "--execute", "--config", "-i", "--input-file",
@@ -376,8 +377,52 @@ _PY_NETWORK_MODULES = frozenset({
     "socket", "ssl", "urllib", "urllib2", "urllib3", "http", "httplib",
     "requests", "httpx", "aiohttp", "websockets", "ftplib", "smtplib",
     "poplib", "imaplib", "telnetlib", "xmlrpc", "webbrowser", "paramiko",
-    "dns", "asyncio",
+    "dns", "asyncio", "importlib", "pty", "ctypes", "cffi",
 })
+_PY_DANGEROUS_ATTRS = frozenset({
+    "urlopen", "urlretrieve", "create_connection", "getaddrinfo", "socketpair",
+    "import_module", "system", "popen", "execv", "execve", "execl", "execle",
+    "execlp", "execlpe", "execvp", "execvpe", "spawnv", "spawnve", "spawnl",
+    "spawnle", "spawnlp", "spawnlpe", "spawnvp", "spawnvpe", "posix_spawn",
+    "posix_spawnp", "fork", "forkpty",
+})
+_SUBPROCESS_EXEC_FUNCS = frozenset({
+    "Popen", "run", "call", "check_call", "check_output",
+})
+_SUBPROCESS_SAFE_ATTRS = frozenset({
+    "PIPE", "STDOUT", "DEVNULL", "TimeoutExpired",
+    "CalledProcessError", "CompletedProcess",
+})
+_SAFE_SUBPROCESS_BINS = frozenset({
+    "sleep", "echo", "printf", "pwd", "ls", "cat", "head", "tail", "wc",
+    "grep", "uniq", "cut", "tr", "true", "false", "test", "jq", "date",
+    "sha256sum", "base64", "xxd", "strings", "basename", "dirname",
+    "realpath", "stat", "file",
+})
+
+
+def _is_safe_subprocess_call(node: ast.Call) -> bool:
+    """Allow subprocess only for constant argv invoking a safe local binary."""
+    args_node: ast.AST | None = node.args[0] if node.args else None
+    for kw in node.keywords:
+        if kw.arg is None:
+            return False
+        if kw.arg == "executable":
+            return False
+        if kw.arg == "shell":
+            if not (isinstance(kw.value, ast.Constant) and kw.value.value is False):
+                return False
+        elif kw.arg == "args":
+            args_node = kw.value
+    if not isinstance(args_node, (ast.List, ast.Tuple)) or not args_node.elts:
+        return False
+    argv: list[str] = []
+    for element in args_node.elts:
+        text = _const_str(element)
+        if text is None or _SHELL_NETWORK_INDICATORS.search(text):
+            return False
+        argv.append(text)
+    return argv[0] in _SAFE_SUBPROCESS_BINS
 
 
 def _const_str(node: Any) -> str | None:
@@ -413,37 +458,93 @@ def _python_source_has_network(source: str, *, base_dir: Path | None = None,
     except SyntaxError:
         return False
     local_modules: set[str] = set()
+    subproc_mods: set[str] = set()
+    subproc_funcs: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.split(".")[0].lower() in _PY_NETWORK_MODULES:
+                root = alias.name.split(".")[0].lower()
+                if root in _PY_NETWORK_MODULES:
                     return True
+                if root == "subprocess":
+                    subproc_mods.add(alias.asname or alias.name)
+                    continue
                 local_modules.add(alias.name)
         elif isinstance(node, ast.ImportFrom):
             module = node.module or ""
-            if module.split(".")[0].lower() in _PY_NETWORK_MODULES:
+            root = module.split(".")[0].lower()
+            if root in _PY_NETWORK_MODULES:
                 return True
+            if root == "subprocess":
+                for alias in node.names:
+                    if alias.name == "*":
+                        return True
+                    if alias.name in _SUBPROCESS_EXEC_FUNCS:
+                        subproc_funcs.add(alias.asname or alias.name)
+                    elif alias.name not in _SUBPROCESS_SAFE_ATTRS:
+                        return True
+                continue
             if module and not node.level:
                 local_modules.add(module)
             for alias in node.names:
                 if alias.name.lower() in _PY_NETWORK_MODULES:
                     return True
-        elif isinstance(node, ast.Call):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Name) and func.id == "__import__":
                 if not node.args:
                     continue
                 name = _const_str(node.args[0])
-                if name is None or name.split(".")[0].lower() in _PY_NETWORK_MODULES:
+                if name is None:
+                    return True
+                imp_root = name.split(".")[0].lower()
+                if imp_root in _PY_NETWORK_MODULES or imp_root == "subprocess":
                     return True
             elif isinstance(func, ast.Attribute):
-                if func.attr.lower() in {
-                        "urlopen", "urlretrieve", "create_connection",
-                        "getaddrinfo", "socketpair"}:
+                is_subproc_popen = (
+                    func.attr == "Popen"
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id in subproc_mods
+                )
+                if not is_subproc_popen and func.attr.lower() in _PY_DANGEROUS_ATTRS:
                     return True
         elif isinstance(node, (ast.BinOp, ast.JoinedStr)):
             folded = _const_str(node)
             if folded and _SHELL_NETWORK_INDICATORS.search(folded):
+                return True
+    if subproc_mods or subproc_funcs:
+        validated_call_funcs: set[int] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id in {
+                    "getattr", "globals", "locals", "vars", "eval", "exec",
+                }:
+                    return True
+                if (isinstance(func, ast.Attribute)
+                        and isinstance(func.value, ast.Name)
+                        and func.value.id in subproc_mods):
+                    if func.attr not in _SUBPROCESS_EXEC_FUNCS:
+                        return True
+                    if not _is_safe_subprocess_call(node):
+                        return True
+                    validated_call_funcs.add(id(func))
+                elif isinstance(func, ast.Name) and func.id in subproc_funcs:
+                    if not _is_safe_subprocess_call(node):
+                        return True
+                    validated_call_funcs.add(id(func))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id in subproc_mods):
+                if (id(node) not in validated_call_funcs
+                        and node.attr not in _SUBPROCESS_SAFE_ATTRS):
+                    return True
+            elif (isinstance(node, ast.Name)
+                  and node.id in subproc_funcs
+                  and isinstance(node.ctx, ast.Load)
+                  and id(node) not in validated_call_funcs):
                 return True
     if base_dir is not None and depth < 3:
         for module in sorted(local_modules):
@@ -728,6 +829,12 @@ class ShellPolicy:
             if executable == "find" and any(a in {"-exec", "-execdir", "-ok", "-okdir"} for a in args):
                 return ShellPolicyResult(False, reason="shell_find_exec_not_verifiable",
                                          error="shell_find_exec_not_verifiable")
+            if executable == "sort" and any(
+                    a == "--compress-program"
+                    or a.startswith("--compress-program=") for a in args):
+                return ShellPolicyResult(
+                    False, reason="shell_sort_compress_program_not_verifiable",
+                    error="sort --compress-program executes arbitrary programs; blocked")
             if executable in {"python", "python3"}:
                 joined = " ".join(segment)
                 if _SHELL_NETWORK_INDICATORS.search(joined):
@@ -796,8 +903,15 @@ class ShellPolicy:
         index = 0
 
         def _is_protected_header_arg(val: str) -> bool:
-            lowered = val.lstrip().lower()
-            return any(lowered.startswith(name + ":") for name in protected_lower)
+            stripped = val.strip().lower()
+            for name in protected_lower:
+                if stripped == name:
+                    return True
+                if stripped.startswith(name):
+                    rest = stripped[len(name):].lstrip()
+                    if rest.startswith((":", ";")):
+                        return True
+            return False
 
         def _header_value_safe(val: str) -> bool:
             if any(ord(c) < 32 or ord(c) == 127 for c in val):
@@ -876,7 +990,7 @@ class ShellPolicy:
                     drop_next = False
                     while pos < len(token):
                         ch = token[pos]
-                        if ch in {"K", "L", "x", ":"}:
+                        if ch in {"K", "L", "x", ":", "n"}:
                             return bad_flag("-" + ch)
                         if ch in _CURL_VALUE_SHORT:
                             rest = token[pos + 1:]
@@ -1248,8 +1362,7 @@ class ExecutionGate:
                     ["adjust the call to satisfy the Rules of Engagement"],
                     effective, error="roe_denied", message=roe_decision.reason,
                     taint_labels=active_taint)
-            roe_requires_approval = (bool(roe_decision.requires_approval)
-                                     or setup_roe_requires_approval)
+            roe_requires_approval = bool(roe_decision.requires_approval)
             if roe_requires_approval:
                 signals.append({"signal": "roe_approval_required",
                                 "weight": 0.9,
@@ -1670,12 +1783,28 @@ class ExecutionGate:
             signals.append({"signal": "policy_allowed", "weight": 0.4,
                             "detail": "operator policy passed"})
 
+        roe_requires_approval = roe_requires_approval or setup_roe_requires_approval
+        taint_escalated = bool(
+            active_taint
+            and risk in {"medium", "high"}
+            and tool in {"shell", "execute_code", "run_script", "write_file",
+                         "ffuf", "sqlmap", "mcp_call"}
+            and any(
+                float(item.get("confidence") or 0.0) >= 0.75
+                and str(item.get("reason") or "") in {
+                    "deception_signal", "honeypot_suspected"}
+                for item in active_taint))
+        if taint_escalated:
+            signals.append({
+                "signal": "taint_escalated", "weight": 0.85,
+                "detail": "active deception/honeypot taint elevates approval requirement"})
         disposition = "restrict" if tool == "shell" else "allow"
         reason = "shell_restricted_verifiable" if tool == "shell" else "gate_allow"
         if self.approval_mode == "risk":
             needs_approval = (
                 self._risk_requires_approval(tool, effective, risk)
-                or roe_requires_approval)
+                or roe_requires_approval
+                or taint_escalated)
             if not needs_approval:
                 signals.append({
                     "signal": "risk_mode_auto_approved", "weight": 0.4,

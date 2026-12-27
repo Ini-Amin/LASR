@@ -18,8 +18,12 @@ CHALLENGE_MARKERS = (
     "waf", "incapsula", "akamai", "imperva", "sucuri", "cloudflare",
     "ddos protection", "bot protection", "are you a human",
 )
-_HEADER_BLOCK_MARKERS = (
-    "x-blocked-by", "x-waf", "x-sucuri-id", "x-cdn", "cf-ray",
+_EXPLICIT_BLOCK_HEADERS = (
+    "x-blocked-by", "x-waf-action", "x-sucuri-block", "cf-mitigated",
+    "x-denied-reason", "x-firewall-block",
+)
+_HEADER_VENDOR_MARKERS = (
+    "x-waf", "x-sucuri-id", "x-cdn", "cf-ray",
     "x-akamai-transformed", "server",
 )
 _HEADER_WAF_VENDORS = (
@@ -49,17 +53,30 @@ def classify_waf_response(status: int | str | None,
         indicators.append(f"status:{code}")
     if _CHALLENGE_RE.search(text[:16_384]):
         indicators.append("challenge_body")
-    for key in _HEADER_BLOCK_MARKERS:
-        value = safe_headers.get(key, "")
-        if value and any(name in value.lower() for name in _HEADER_WAF_VENDORS):
+    for key in _EXPLICIT_BLOCK_HEADERS:
+        if safe_headers.get(key, "").strip():
             indicators.append(f"header:{key}")
             break
+    vendor_detected = ""
+    for key in _HEADER_VENDOR_MARKERS:
+        value = safe_headers.get(key, "")
+        if value:
+            matched = next(
+                (name for name in _HEADER_WAF_VENDORS if name in value.lower()),
+                "")
+            if matched:
+                vendor_detected = matched
+                if indicators:
+                    indicators.append(f"header:{key}")
+                break
     declared = str(vendor or "").strip().lower()
     if declared and declared not in {"unknown", "none"}:
+        vendor_detected = vendor_detected or declared
         indicators.append(f"vendor:{declared}")
     blocked = bool(indicators)
     return {
         "blocked_by_waf": blocked,
+        "vendor_detected": vendor_detected,
         "indicator": ",".join(indicators),
         "verdict": "BLOCKED_BY_WAF" if blocked else "UNDETERMINED",
         "safe": False,

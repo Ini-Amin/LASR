@@ -13,6 +13,7 @@ order. Candidate order is a hint, not proof that a profile passes a challenge.
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 from typing import Any, cast, Callable
 from urllib.parse import urljoin, urlsplit
@@ -175,6 +176,9 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
             "curl_cffi is not installed; install the 'fingerprint' extra") from exc
     session: Any = curl_requests.Session()
     session.trust_env = False
+    ca_bundle = (
+        os.environ.get("CURL_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE") or ""
+    ).strip()
     if cookie_jar is not None:
         session.cookies.jar = cookie_jar
     current_method = method.upper()
@@ -216,6 +220,8 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                 kwargs["data"] = payload
             if proxy_url:
                 kwargs["proxy"] = proxy_url
+            if ca_bundle:
+                kwargs["verify"] = ca_bundle
             try:
                 response = session.request(
                     cast(Any, current_method), current_url, **kwargs)

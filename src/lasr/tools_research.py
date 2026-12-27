@@ -390,10 +390,10 @@ class ResearchToolsMixin(ToolExecutorState):
                     "tool": "research_scrape", "provider": "firecrawl",
                     "detail": response.get("detail") or response.get("message")
                     or response.get("error"), "status": response.get("statusCode")}
-        data = response.get("data") if isinstance(response.get("data"), dict) \
-            else {}
-        metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) \
-            else {}
+        raw_data = response.get("data")
+        data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+        raw_meta = data.get("metadata")
+        metadata: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
         try:
             status = int(metadata.get("statusCode")
                          or response.get("statusCode") or 200)

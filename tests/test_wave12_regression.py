@@ -1,22 +1,15 @@
 """Regression tests for wave 1 (A6-A8) and wave 2 hardening."""
 from __future__ import annotations
 
-import hashlib
-import json
 import sqlite3
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from lasr.budget import BudgetExceeded, BudgetLedger, ReservationError
+from lasr.budget import BudgetExceeded, BudgetLedger
 from lasr.dashboard import DashboardServer
-from lasr.engine import HuntConfig, HuntEngine
 from lasr.evidence_crypto import EvidenceDecryptionError
 from lasr.frontier import build_frontier
 from lasr.graph import GraphProjection
-from lasr.llm import ScriptedProvider, text_response, tool_call_response
-from lasr.redaction import finalize_report_draft
 from lasr.sessions import load_run_state
 from lasr.store import EventStore
 from lasr.target_memory import load_target_memory

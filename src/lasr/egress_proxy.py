@@ -7,7 +7,6 @@ decision is recorded in the event ledger.
 """
 from __future__ import annotations
 
-import errno
 import http.client
 import json
 import socket
@@ -17,6 +16,10 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .network_guard import NetworkBlockedError, NetworkGuard
+
+
+class _IPv6ThreadingHTTPServer(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
 
 MAX_TUNNEL_BYTES = 8 * 1024 * 1024
 MAX_RESPONSE_BYTES = 1_000_000
@@ -130,9 +133,12 @@ class EgressProxy:
                 try:
                     target = urlsplit("http://" + self.path)
                     host = _normalize_host(target.hostname)
-                    port = target.port or 443
+                    port = 443 if target.port is None else target.port
                 except ValueError:
                     self._deny(400, "invalid_connect_target", "", None, "CONNECT")
+                    return
+                if not host or not (1 <= port <= 65535):
+                    self._deny(400, "invalid_connect_target", host, port, "CONNECT")
                     return
                 allowed, reason = owner.authorize(host, port)
                 if not allowed:
@@ -163,7 +169,11 @@ class EgressProxy:
                     self._deny(400, "absolute_form_required", "", None, method)
                     return
                 host = _normalize_host(parsed.hostname)
-                port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                default_port = 443 if parsed.scheme == "https" else 80
+                port = default_port if parsed.port is None else parsed.port
+                if not (1 <= port <= 65535):
+                    self._deny(400, "invalid_port", host, port, method)
+                    return
                 allowed, reason = owner.authorize(host, port)
                 if not allowed:
                     self._deny(403, reason, host, port, method)
@@ -190,8 +200,10 @@ class EgressProxy:
                 try:
                     def pinned_connect(_address, _timeout=None, *_args, **_kwargs):
                         return owner.connect_pinned(host, port)
-                    conn._create_connection = pinned_connect
-                    conn.request(method, parsed.path or "/",
+                    setattr(conn, "_create_connection", pinned_connect)
+                    target_path = (parsed.path or "/") + (
+                        f"?{parsed.query}" if parsed.query else "")
+                    conn.request(method, target_path,
                                  body=request_body or None, headers=headers)
                     response = conn.getresponse()
                     body = response.read(owner.max_response_bytes + 1)
@@ -231,7 +243,18 @@ class EgressProxy:
             def do_OPTIONS(self):
                 self._forward("OPTIONS")
 
-        self._server = ThreadingHTTPServer((host, port), Handler)
+            def do_PUT(self):
+                self._forward("PUT")
+
+            def do_DELETE(self):
+                self._forward("DELETE")
+
+            def do_PATCH(self):
+                self._forward("PATCH")
+
+        server_cls = (_IPv6ThreadingHTTPServer if ":" in host
+                      else ThreadingHTTPServer)
+        self._server = server_cls((host, port), Handler)
         self._thread = threading.Thread(target=self._server.serve_forever,
                                         daemon=True)
         self._thread.start()
@@ -241,8 +264,10 @@ class EgressProxy:
     def proxy_url(self) -> str:
         if self._server is None:
             raise RuntimeError("egress proxy is not started")
-        host, port = self._server.server_address[:2]
-        return f"http://{host}:{port}"
+        raw_host, port = self._server.server_address[:2]
+        host = raw_host.decode("ascii") if isinstance(raw_host, bytes) else str(raw_host)
+        formatted = f"[{host}]" if ":" in host else host
+        return f"http://{formatted}:{port}"
 
     def close(self) -> None:
         if self._server is not None:

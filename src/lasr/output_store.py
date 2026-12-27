@@ -27,7 +27,7 @@ def bound_text(text: str, *, head: int = 2000, tail: int = 1000) -> dict[str, An
                 "tail_chars": 0}
     view = (content[:head]
             + f"\n[truncated in context: {total} chars total; "
-            + f"full output spilled to file]\n"
+            + "full output spilled to file]\n"
             + content[-tail:] if tail else content[:head])
     return {"text": view, "truncated": True, "total_chars": total,
             "head_chars": head, "tail_chars": tail}
@@ -43,10 +43,20 @@ def bound_and_store(text: str, spill_dir: str | Path, *,
     if not view["truncated"]:
         return {**view, "spill_path": "", "sha256": digest}
     root = Path(spill_dir)
+    if root.is_symlink():
+        raise ValueError("spill_dir must not be a symlink")
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not root.is_dir() or root.is_symlink():
+        raise ValueError("spill_dir must be a real directory")
+    try:
+        root.chmod(0o700)
+    except OSError:
+        pass
     label = hashlib.sha256(
         f"{key}:{digest}".encode("utf-8")).hexdigest()[:16]
     destination = root / f"spill-{label}-{digest[:12]}.txt"
+    if destination.is_symlink():
+        raise ValueError("spill destination must not be a symlink")
     if not destination.exists():
         temporary = destination.with_name(
             destination.name + "." + uuid.uuid4().hex + ".tmp")
@@ -54,12 +64,14 @@ def bound_and_store(text: str, spill_dir: str | Path, *,
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(content)
-            os.link(temporary, destination)
-        finally:
+            os.replace(temporary, destination)
+            os.chmod(destination, 0o600)
+        except BaseException:
             try:
                 temporary.unlink()
             except OSError:
                 pass
+            raise
     return {
         **view,
         "text": view["text"].replace(

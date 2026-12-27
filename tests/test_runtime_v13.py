@@ -7,7 +7,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import pytest
 
 from lasr.codemode_child import EXPOSED_TOOL_NAMES
 from lasr.engine import HuntConfig, HuntEngine

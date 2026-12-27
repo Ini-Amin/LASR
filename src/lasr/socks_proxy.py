@@ -230,7 +230,7 @@ class Socks5HTTPHandler(urllib.request.HTTPHandler):
         self.proxy = parse_socks_url(proxy_url)
 
     def http_open(self, req: urllib.request.Request) -> Any:
-        connection_class = _socks_connection_class(
+        connection_class: Any = _socks_connection_class(
             http.client.HTTPConnection, self.proxy)
         return self.do_open(connection_class, req)
 
@@ -243,7 +243,7 @@ class Socks5HTTPSHandler(urllib.request.HTTPSHandler):
         self.proxy = parse_socks_url(proxy_url)
 
     def https_open(self, req: urllib.request.Request) -> Any:
-        connection_class = _socks_connection_class(
+        connection_class: Any = _socks_connection_class(
             http.client.HTTPSConnection, self.proxy)
         return self.do_open(connection_class, req,
                             context=getattr(self, "_context", None))

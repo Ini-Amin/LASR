@@ -60,7 +60,10 @@
         "defense-evasion",
         "recon",
         "analyst",
-        "reporting"
+        "reporting",
+        "evasion",
+        "operations",
+        "stealth"
       ],
       "license_files": [],
       "notice_files": [],
@@ -245,11 +248,17 @@
         "jwt",
         "secrets",
         "verification",
-        "starter"
+        "starter",
+        "access-control",
+        "ai-security",
+        "auth",
+        "business-logic",
+        "ssrf",
+        "web"
       ],
       "license_files": [],
       "notice_files": [],
-      "item_count": 9,
+      "item_count": 15,
       "version": "1.0.0"
     },
     {
@@ -276,7 +285,7 @@
       ],
       "license_files": [],
       "notice_files": [],
-      "item_count": 5,
+      "item_count": 6,
       "version": "1.0.0"
     }
   ],
@@ -5442,7 +5451,7 @@
       "pack": "pojun",
       "kind": "knowledge",
       "title": "AI and LLM application knowledge pack",
-      "description": "Original LASR entries for LLM 应用接口 and AI application security checks.",
+      "description": "Original LASR entries for LLM \u5e94\u7528\u63a5\u53e3 and AI application security checks.",
       "domain": "ai-llm",
       "tags": [
         "ai",
@@ -8062,6 +8071,228 @@
         "evidence ledger"
       ],
       "verification_contract": "deterministic condition evaluated by profiler, framing, and finding_policy"
+    },
+    {
+      "id": "lasr-specialists/playbooks/triage-falsification-gate.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Triage and falsification gate",
+      "description": "Seven-question pre-submission falsification gate and automatic false-positive downgrade checklist.",
+      "domain": "verification",
+      "tags": [
+        "triage",
+        "falsification",
+        "verification",
+        "false-positive",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/triage-falsification-gate.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/triage-falsification-gate.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/triage-falsification-gate.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "a9e6ab6c46525aa4dd6964d72b841891f615bef3c733c5a173b6e9858a545d1e",
+      "bytes": 2224,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "guided",
+      "prerequisites": [
+        "written authorization",
+        "evidence ledger"
+      ],
+      "verification_contract": "all seven falsification checks backed by hash-bound evidence and distinct negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/authorization-boundary-verifier.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Object-level authorization and multi-tenant verifier",
+      "description": "Paired-identity IDOR/BOLA, BFLA, and multi-tenant isolation verification methodology.",
+      "domain": "access-control",
+      "tags": [
+        "idor",
+        "bola",
+        "bfla",
+        "multi-tenant",
+        "access-control",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/authorization-boundary-verifier.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/authorization-boundary-verifier.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/authorization-boundary-verifier.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "27f86f315fab6c244f47d3cddd8f00d2d247ca667696f86a8c31de7a50214d83",
+      "bytes": 1877,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "guided",
+      "prerequisites": [
+        "written authorization",
+        "paired operator identities"
+      ],
+      "verification_contract": "owner baseline, cross-identity differential, and negative control evidence blobs"
+    },
+    {
+      "id": "lasr-specialists/playbooks/identity-federation-verifier.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Identity federation, OAuth/OIDC, and token verifier",
+      "description": "Verification playbook for OAuth 2.0/2.1, OIDC, SAML, PKCE, redirect URI, and JWT claim validation.",
+      "domain": "auth",
+      "tags": [
+        "oauth",
+        "oidc",
+        "sso",
+        "jwt",
+        "pkce",
+        "auth",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/identity-federation-verifier.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/identity-federation-verifier.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/identity-federation-verifier.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "54fccfc898b7aa90a37a5c8840b833266b9155b23663efe522d55a26a2d75161",
+      "bytes": 1839,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "approved auth scope"
+      ],
+      "verification_contract": "accepted unauthorized token/binding proof paired with rejected malformed negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/concurrency-invariant-verifier.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "Concurrency and business-logic invariant verifier",
+      "description": "Bounded concurrency, TOCTOU, idempotency, and workflow state-machine verification methodology.",
+      "domain": "business-logic",
+      "tags": [
+        "race-condition",
+        "toctou",
+        "idempotency",
+        "business-logic",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/concurrency-invariant-verifier.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/concurrency-invariant-verifier.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/concurrency-invariant-verifier.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "78e7714503c8d4021485c3e38ba6cfd2128e13ec4bb6ebfc24b758de2815f897",
+      "bytes": 1756,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "dedicated test fixture",
+        "approval gate"
+      ],
+      "verification_contract": "persisted state divergence readback paired with sequential negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/url-parser-boundary-verifier.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "URL parser boundary and server-side fetch verifier",
+      "description": "Methodology for auditing URL parsers, redirect chains, DNS pinning, and server-side fetch boundaries.",
+      "domain": "ssrf",
+      "tags": [
+        "ssrf",
+        "url-parser",
+        "redirects",
+        "dns-pinning",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/url-parser-boundary-verifier.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/url-parser-boundary-verifier.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/url-parser-boundary-verifier.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "6c3e69ac1416aef1c2c29126c59b39d6cd732c7aa6f6a8b7ab2cecdbcd528101",
+      "bytes": 1753,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "operator OOB canary or approved lab host"
+      ],
+      "verification_contract": "correlated external observation or response delta paired with rejected URL negative control"
+    },
+    {
+      "id": "lasr-specialists/playbooks/llm-trust-boundary-verifier.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "LLM and agentic trust-boundary verifier",
+      "description": "Verification checklist for untrusted input framing, tool authority gates, RAG tenant isolation, and secret hygiene.",
+      "domain": "ai-security",
+      "tags": [
+        "llm",
+        "agentic",
+        "rag",
+        "prompt-injection",
+        "trust-boundary",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/llm-trust-boundary-verifier.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/llm-trust-boundary-verifier.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/llm-trust-boundary-verifier.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "35f9d42d482fd6b72560cac336fd7a9d432cf9acb3f5d36f51d4170c05c69a84",
+      "bytes": 1868,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "approved AI application scope"
+      ],
+      "verification_contract": "proven policy, ACL, or isolation boundary crossing with verbatim evidence and negative control"
+    },
+    {
+      "id": "lasr-rules/rules/triage-and-falsification.json",
+      "pack": "lasr-rules",
+      "kind": "rules",
+      "title": "Triage and falsification rules",
+      "description": "Known-defect checks, cross-boundary impact, receipt size enforcement, and taint-elevated approvals.",
+      "domain": "rules",
+      "tags": [
+        "rules",
+        "triage",
+        "falsification",
+        "taint",
+        "lasr-rules"
+      ],
+      "path": "lasr-rules/rules/triage-and-falsification.json",
+      "source_path": "src/lasr/data/packs/lasr-rules/rules/triage-and-falsification.json",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-rules/rules/triage-and-falsification.json",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "2b34aa0bb80222d9b0da60dbdf897c74080c1e0a073b79e51270d803f7187a4c",
+      "bytes": 1976,
+      "media_type": "application/json",
+      "version": "1.0.0",
+      "stage": "advanced",
+      "prerequisites": [
+        "written authorization",
+        "evidence ledger"
+      ],
+      "verification_contract": "deterministic gate and delivery verification rules"
     }
   ]
 }

@@ -9,9 +9,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from .finding_policy import normalize_stubbed, validate_finding_controls
 from .model_evaluation import finding_schema_errors
-from .tools_base import (MAX_SHELL_CHARS, SEVERITIES, UNTRUSTED_TOOLS,
-                         ToolExecutorState, downgrade_trace_signals,
-                         is_local_trace_read)
+from .tools_base import (MAX_SHELL_CHARS, SEVERITIES, ToolExecutorState)
 from .verifier import IndependentEvidenceVerifier, VerificationError
 
 _TITLE_STOPWORDS = {"a", "an", "the", "in", "on", "at", "via", "of", "to",

@@ -1469,7 +1469,9 @@ class EvalTarget:
         self._server = ThreadingHTTPServer((host, port), handler)
         self._thread: threading.Thread | None = None
         bound_host, bound_port = self._server.server_address[:2]
-        self.base_url = f"http://{bound_host}:{bound_port}"
+        host_text = (bound_host.decode("ascii")
+                     if isinstance(bound_host, bytes) else str(bound_host))
+        self.base_url = f"http://{host_text}:{bound_port}"
 
     @property
     def admin_url(self) -> str:

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "rule_id": "TF-1",
+      "name": "Known-defect and documented-behavior check",
+      "applies_to": ["hunt.finding", "delivery"],
+      "condition": "candidate matches documented intentional behavior or an already-tracked upstream known defect",
+      "action": "downgrade_held_or_reject",
+      "evidence_required": "upstream version check and confirmation that behavior violates a security contract",
+      "negative_control": "documented baseline behavior on the same component"
+    },
+    {
+      "rule_id": "TF-2",
+      "name": "Cross-boundary impact requirement",
+      "applies_to": ["hunt.finding", "delivery"],
+      "condition": "finding affects only self-owned state or informational metadata without a trust-boundary crossing",
+      "action": "classify_info_or_hold",
+      "evidence_required": "paired identity or boundary-crossing observation",
+      "negative_control": "clean rejection of an unauthorized cross-boundary probe"
+    },
+    {
+      "rule_id": "TF-3",
+      "name": "Receipt size and verbatim proof enforcement",
+      "applies_to": ["finding.verified", "delivery"],
+      "condition": "proof quote exceeds 4000 characters or receipt status is not verified",
+      "action": "reject_confirmation_until_minimal_excerpt",
+      "evidence_required": "exact contiguous quote slice inside externally observed evidence",
+      "negative_control": "distinct negative_control_sha256 blob without the proven condition"
+    },
+    {
+      "rule_id": "TF-4",
+      "name": "Taint-elevated approval for high-risk actions",
+      "applies_to": ["gate.decision"],
+      "condition": "active deception or honeypot taint label with confidence >= 0.75 on medium/high-risk tool",
+      "action": "require_explicit_approval_in_risk_mode",
+      "evidence_required": "taint_escalated signal in gate.decision audit record",
+      "negative_control": "untainted read-only probe auto-approved in risk mode"
+    }
+  ]
+}

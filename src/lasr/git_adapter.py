@@ -20,10 +20,12 @@ class GitSnapshot:
 class GitRevisionAdapter:
     """Read-only Git working-tree snapshotter. It never fetches, checks out, or writes to Git."""
 
-    def __init__(self, max_file_bytes: int = 2_000_000):
+    def __init__(self, max_file_bytes: int = 2_000_000, *,
+                 check_honeyguard: bool = True):
         if max_file_bytes < 1:
             raise ValueError("max_file_bytes must be positive")
         self.max_file_bytes = max_file_bytes
+        self.check_honeyguard = bool(check_honeyguard)
 
     @staticmethod
     def _git(root: Path, *args: str) -> bytes:
@@ -50,6 +52,15 @@ class GitRevisionAdapter:
         root = Path(repository).expanduser().resolve(strict=True)
         if not root.is_dir():
             raise ValueError("repository path must be a directory")
+        if self.check_honeyguard:
+            from .honeyguard import scan_honeyguard
+            guard = scan_honeyguard(root)
+            if guard.get("blocked"):
+                summary = ", ".join(
+                    f"{item.get('kind')}@{item.get('path')}"
+                    for item in (guard.get("findings") or [])[:5])
+                raise ValueError(
+                    f"honeyguard blocked untrusted repository: {summary}")
         try:
             commit = self._git(root, "rev-parse", "--verify", "HEAD").decode().strip()
             listed = self._git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z")

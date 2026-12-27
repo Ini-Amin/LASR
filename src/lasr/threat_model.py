@@ -40,7 +40,7 @@ def _in_run(event: Any, run_id: str) -> bool:
     payload = getattr(event, "payload", None) or {}
     if not isinstance(payload, dict):
         return False
-    return run_id and str(payload.get("run_id") or "") == run_id
+    return bool(run_id) and str(payload.get("run_id") or "") == run_id
 
 
 def _normalize_objects(objects: Any) -> list[dict[str, Any]]:

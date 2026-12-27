@@ -63,17 +63,19 @@ def build_launch_groups(hosts: Any, *, group_size: int = 4,
     if not clean:
         return []
     # Group related hosts (same parent domain) together, then balance group
-    # sizes so no undersized tail group is left behind.
+    # sizes so no host is ever dropped and groups stay in [min_size, max_size]
+    # whenever count >= min_size.
     ordered = sorted(clean, key=lambda host: (_parent_domain(host), host))
     count = len(ordered)
+    if count <= max_size:
+        return [ordered]
+    if count <= MAX_GROUP_SIZE and count < min_size * 2:
+        return [ordered]
     group_count = max(1, (count + max_size - 1) // max_size)
     if group_count * min_size > count:
-        group_count = count // min_size
+        group_count = max(1, count // min_size)
     sizes = [count // group_count + (1 if i < count % group_count else 0)
              for i in range(group_count)]
-    if any(not min_size <= s <= max_size for s in sizes):
-        # Very small scopes (1-2 hosts) cannot satisfy the 3-5 target.
-        sizes = [min(max_size, count)]
     groups: list[list[str]] = []
     offset = 0
     for group_size_i in sizes:

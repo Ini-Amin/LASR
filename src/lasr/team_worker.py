@@ -311,6 +311,16 @@ class WorkerMixin(TeamEngineState):
                 self.proxy.close()
             except Exception:
                 pass
+        if getattr(self, "_owns_broker", False) and getattr(self, "credential_broker", None) is not None:
+            try:
+                self.credential_broker.close()
+            except Exception:
+                pass
+        if getattr(self, "identities", None) is not None and hasattr(self.identities, "close"):
+            try:
+                self.identities.close()
+            except Exception:
+                pass
 
     def _on_provider_event(self, event: str, payload: dict[str, Any]) -> None:
         try:

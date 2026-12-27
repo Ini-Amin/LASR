@@ -95,6 +95,10 @@ class IndependentEvidenceVerifier:
                 receipts.append(receipt)
         if missing:
             raise VerificationError("one or more proof quotes do not occur verbatim in the evidence")
+        if any(r.get("status") != "verified" for r in receipts):
+            raise VerificationError(
+                "proof quote exceeds maximum receipt length and was downgraded "
+                "to progress; quote a minimal verbatim excerpt")
         if not provenance or all(
                 str(row.get("tool") or "") in AGENT_CONTROLLED_TOOLS
                 for row in provenance):
