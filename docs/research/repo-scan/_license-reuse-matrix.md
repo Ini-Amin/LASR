@@ -95,6 +95,18 @@ repo code executed), license files read at the scanned commit SHA
 - Coverage provenance split (`src/lasr/coverage.py`): `agent_reported` vs
   `machine_observed` cell provenance; concept from the Strix coverage scan
   notes (Apache-2.0), independently implemented.
+- Threat model and test-object registry (`src/lasr/threat_model.py`,
+  `lasr threat-model`): deterministic STRIDE/OWASP/CWE projection from the
+  event ledger plus operator-declared test objects; concept from the Strix
+  threat-model/test-object scan notes (Apache-2.0), independently implemented.
+- Signed policy/RoE bundles (`src/lasr/bundles.py`, `lasr bundle`): canonical
+  Ed25519/HMAC-SHA256 signing and pinned-key verification; concept from the
+  ARTEX-Ultra signed policy bundle scan notes (AGPL-3.0), clean-room rewrite
+  with stdlib HMAC fallback and optional `cryptography`.
+- Opt-in tool RAG (`skills.rank_tool_schemas`): BM25 re-ranking of worker tool
+  schemas per intent with mandatory-tool retention; concept from the BaaRai
+  tool RAG scan notes (AGPL-3.0), clean-room implementation reusing LASR's
+  existing `BM25Index`.
 
 ## Ingestion checklist for future work
 

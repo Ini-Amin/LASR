@@ -1110,6 +1110,29 @@ Additional operator surfaces:
   one worker's ids, and frames `observe_http` target content in the MCP text
   channel with a fresh nonce.
 
+### Threat model, signed bundles, and opt-in tool RAG
+
+- `lasr threat-model --db <db> [--run-id <run>] [--objects <json>] [--json]`
+  projects a deterministic STRIDE threat model and a test-object registry
+  from recorded events only (no network, no LLM, no new tool schemas). Each
+  threat entry carries `owasp`/`cwe`/`wstg` from `taxonomy.py`, status from
+  the coverage matrix, and provenance (`machine_observed` vs
+  `agent_reported`). Operator-supplied test objects are merged as
+  `agent_reported`.
+- `lasr bundle sign --policy <json> --roe <json> --out <bundle.json>
+  [--ed25519-key <pem> | --hmac-key-env <ENV>]` and
+  `lasr bundle verify <bundle.json> [--ed25519-pubkey <pem>
+  | --hmac-key-env <ENV>]` sign and check canonical policy/RoE bundles.
+  Ed25519 is used when the optional `cryptography` package is installed;
+  HMAC-SHA256 is the stdlib fallback. Verification is fail-closed and
+  requires a pinned key. `lasr hunt --policy-bundle <bundle.json>` verifies
+  the bundle with `LASR_BUNDLE_ED25519_PUBKEY` or `LASR_BUNDLE_HMAC_KEY`
+  before any tool call. Bundles are written atomically with mode 600.
+- `--tool-rag` (or `LASR_TOOL_RAG=on`, default off) enables BM25 re-ranking
+  of worker tool schemas per intent, capped by `--tool-rag-limit` (default 16).
+  Write-back tools, `abstain`, `execute_code`, and custom adapter tools are
+  always retained; selections are recorded as `hunt.tool_rag` events.
+
 ### Layer-2 defensive pack (`lasr defensive-pack`)
 
 Confirmed findings with a `replay_request` become candidate detection
