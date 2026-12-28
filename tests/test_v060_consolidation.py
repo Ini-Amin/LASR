@@ -170,12 +170,12 @@ def test_v060_version_doctor_and_grouped_help():
     assert report["version"] == "0.6.0"
     by_id = {c["id"]: c for c in report["checks"]}
     assert "harness_mcp" in by_id
-    assert "35 tools" in by_id["harness_mcp"]["detail"]
+    assert "38 tools" in by_id["harness_mcp"]["detail"]
     if "hunter_skill" in by_id:
         assert by_id["hunter_skill"]["status"] == "ok"
 
     parser = build_parser()
     help_text = format_grouped_root_help(parser, color=False)
-    for cmd in ("graphql-audit", "cache-audit"):
+    for cmd in ("graphql-audit", "cache-audit", "js-audit", "probe-recipe", "correlate-leads"):
         assert cmd in help_text
     assert "\nOther:\n" not in help_text

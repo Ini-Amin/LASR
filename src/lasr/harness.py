@@ -4147,3 +4147,272 @@ class HarnessAdapter:
                 include_python_poc=bool(include_python_poc),
             ),
         }
+
+    def analyze_js(
+        self, *,
+        run_id: str | None = None,
+        intent_id: str | None = None,
+        worker_id: str | None = None,
+        claim_token: str | None = None,
+        source: str | None = None,
+        source_name: str = "inline.js",
+        url: str | None = None,
+        headers: dict[str, str] | None = None,
+        session_id: str | None = None,
+        timeout: float = 10.0,
+        max_findings: int = 100,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Analyze JS/HTML source statically or fetch an in-scope bundle for analysis."""
+        from .js_analyzer import (
+            JsAnalysisError,
+            analyze_js_source,
+            analyze_js_url,
+        )
+        from .network_guard import NetworkGuard
+
+        if source is not None and url is not None:
+            raise HarnessError("provide either source or url, not both")
+        if source is None and not url:
+            raise HarnessError("analyze_js requires either source or url")
+        if not isinstance(max_findings, int) or isinstance(max_findings, bool) or max_findings < 1:
+            raise HarnessError("max_findings must be a positive integer")
+
+        if source is not None:
+            if run_id is not None and str(run_id).strip():
+                run_id = _require_id(run_id, "run_id")
+                self._require_run(run_id)
+            try:
+                report = analyze_js_source(
+                    str(source),
+                    source_name=str(source_name or "inline.js"),
+                    max_findings=min(max_findings, 250),
+                )
+            except JsAnalysisError as exc:
+                raise HarnessError(str(exc)) from exc
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "mode": "offline",
+                **report,
+            }
+
+        # Online in-scope bundle fetch + analysis with EventStore evidence.
+        req_run_id = _require_id(run_id, "run_id")
+        req_intent_id = _require_id(intent_id, "intent_id")
+        req_worker_id = _require_text(worker_id, "worker_id")
+        req_claim_token = _require_text(claim_token, "claim_token")
+        req_url = _require_text(url, "url")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
+            raise HarnessError("timeout must be a number")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"jsaudit-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:js_analysis:{key}"
+        projection, intent = self._assert_claim(
+            req_run_id, req_intent_id, req_worker_id, req_claim_token)
+        try:
+            clean_headers = validate_headers(headers)
+        except ObservationError as exc:
+            raise HarnessError(str(exc)) from exc
+        effective_headers = dict(clean_headers)
+        clean_session = (
+            _require_id(session_id, "session_id")
+            if session_id is not None and str(session_id).strip() else None
+        )
+        if clean_session:
+            prof_headers = self._hydrate_persisted_session(req_run_id, clean_session)
+            if prof_headers:
+                lower_existing = {k.lower() for k in effective_headers}
+                for pk, pv in prof_headers.items():
+                    if pk.lower() not in lower_existing:
+                        effective_headers[pk] = pv
+        try:
+            report = analyze_js_url(
+                url=req_url,
+                run_scope=projection["run"]["scope"],
+                intent_scope=intent["packet"]["scope"],
+                headers=effective_headers or None,
+                parse_scope_entry=_parse_scope_entry,
+                normalize_scope_path=_normalize_scope_path,
+                network_guard=NetworkGuard(),
+                timeout=float(timeout),
+            )
+        except ObservationScopeError as exc:
+            raise HarnessScopeError(str(exc)) from exc
+        except (JsAnalysisError, ObservationError) as exc:
+            raise HarnessError(str(exc)) from exc
+
+        _, intent = self._assert_claim(
+            req_run_id, req_intent_id, req_worker_id, req_claim_token)
+        tool_name = "harness_js_analysis"
+        safe_url = _redact_url(str(report.get("url") or req_url))
+        safe_report = {**report, "url": safe_url}
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "http_observation",
+             "tool": tool_name, "run_id": req_run_id,
+             "intent_id": req_intent_id, "kind": kind, **safe_report},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=req_run_id,
+            tool=tool_name, tool_call_id=req_intent_id)
+        self.store.append("harness.evidence_recorded", {
+            "run_id": req_run_id, "intent_id": req_intent_id,
+            "worker_id": req_worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "http_observation", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "url": safe_url,
+            "finding_count": safe_report["finding_count"],
+        }, idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "mode": "online",
+            "run_id": req_run_id, "intent_id": req_intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **safe_report,
+        }
+
+    def run_probe_recipe(
+        self, *, run_id: str, intent_id: str, worker_id: str,
+        claim_token: str,
+        steps: list[dict[str, Any]],
+        comparisons: list[dict[str, Any]] | None = None,
+        initial_vars: dict[str, Any] | None = None,
+        timeout: float = 10.0,
+        max_bytes: int = 65536,
+        proxy_url: str | None = None,
+        include_lasr_headers: bool = True,
+        stop_on_assertion_failure: bool = False,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Run a declarative multi-step HTTP QA recipe via observe_http inside frozen scope."""
+        from .probe_recipe import ProbeRecipeError, run_probe_recipe as _run_recipe
+
+        run_id = _require_id(run_id, "run_id")
+        intent_id = _require_id(intent_id, "intent_id")
+        worker_id = _require_text(worker_id, "worker_id")
+        claim_token = _require_text(claim_token, "claim_token")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"recipe-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:probe_recipe:{key}"
+        projection, intent = self._assert_claim(
+            run_id, intent_id, worker_id, claim_token)
+        step_counter = [0]
+
+        def _observe_step(**kw: Any) -> dict[str, Any]:
+            step_counter[0] += 1
+            step_key = f"{key}-s{step_counter[0]}-{secrets.token_hex(4)}"
+            step_kind = str(kw.get("kind") or kind)
+            if step_kind not in EVIDENCE_KINDS:
+                step_kind = kind
+            return self.observe_http(
+                run_id=run_id,
+                intent_id=intent_id,
+                worker_id=worker_id,
+                claim_token=claim_token,
+                url=str(kw["url"]),
+                method=str(kw["method"]),
+                headers=kw.get("headers") or None,
+                body=kw.get("body"),
+                json_body=kw.get("json_body"),
+                body_base64=kw.get("body_base64"),
+                session_id=kw.get("session_id"),
+                identity_label=kw.get("identity_label"),
+                follow_redirects=bool(kw.get("follow_redirects", True)),
+                include_lasr_headers=bool(kw.get("include_lasr_headers", True)),
+                proxy_url=kw.get("proxy_url"),
+                tls_impersonate=kw.get("tls_impersonate"),
+                timeout=float(kw.get("timeout") or timeout),
+                max_bytes=int(kw.get("max_bytes") or max_bytes),
+                kind=step_kind,
+                idempotency_key=step_key,
+            )
+
+        try:
+            report = _run_recipe(
+                steps=steps,
+                comparisons=comparisons or (),
+                initial_vars=initial_vars,
+                run_scope=projection["run"]["scope"],
+                intent_scope=intent["packet"]["scope"],
+                parse_scope_entry=_parse_scope_entry,
+                normalize_scope_path=_normalize_scope_path,
+                session_store=self.sessions,
+                run_id=run_id,
+                timeout=float(timeout),
+                max_bytes=int(max_bytes),
+                proxy_url=proxy_url,
+                include_lasr_headers=bool(include_lasr_headers),
+                stop_on_assertion_failure=bool(stop_on_assertion_failure),
+                observer=_observe_step,
+            )
+        except ObservationScopeError as exc:
+            raise HarnessScopeError(str(exc)) from exc
+        except (ProbeRecipeError, ObservationError) as exc:
+            raise HarnessError(str(exc)) from exc
+
+        _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        tool_name = "harness_probe_recipe"
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "http_observation",
+             "tool": tool_name, "run_id": run_id,
+             "intent_id": intent_id, "kind": kind, **report},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=run_id,
+            tool=tool_name, tool_call_id=intent_id)
+        self.store.append("harness.evidence_recorded", {
+            "run_id": run_id, "intent_id": intent_id, "worker_id": worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "http_observation", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "steps_executed": report["steps_executed"],
+            "all_assertions_passed": report["all_assertions_passed"],
+        }, idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id, "intent_id": intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "step_evidence_refs": report["evidence_refs"],
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **report,
+            "_untrusted": True,
+        }
+
+    def correlate_leads(self, *, run_id: str) -> dict[str, Any]:
+        """Correlate recorded leads, findings, and coverage signals into audit checklists."""
+        from .lead_correlator import LeadCorrelationError, correlate_run_signals
+
+        run_id = _require_id(run_id, "run_id")
+        st = self.status(run_id)
+        cov = self.coverage(run_id)
+        try:
+            report = correlate_run_signals(st, coverage_data=cov)
+        except LeadCorrelationError as exc:
+            raise HarnessError(str(exc)) from exc
+        return {
+            "schema_version": SCHEMA_VERSION,
+            **report,
+        }

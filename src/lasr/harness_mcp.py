@@ -496,6 +496,46 @@ TOOLS = [
           {"run_id": _STR, "finding_id": _STR, "cvss_vector": _STR,
            "include_python_poc": {**_BOOL, "default": True}},
           ["run_id"]),
+    _tool("analyze_js",
+          "Static JS/HTML code-hygiene analyzer (dynamic fetch path templates, "
+          "postMessage origin checks, unsafe DOM sinks, client redirects, API/header "
+          "inventory). Accepts raw source offline or fetches an in-scope bundle URL.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "source": _STR,
+           "source_name": {"type": "string", "default": "inline.js"},
+           "url": _STR,
+           "headers": _OBJ,
+           "session_id": _STR,
+           "timeout": {"type": "number", "default": 10.0},
+           "max_findings": {"type": "integer", "minimum": 1, "maximum": 250, "default": 100},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          []),
+    _tool("run_probe_recipe",
+          "Run a declarative multi-step HTTP QA recipe (1..20 steps) inside frozen "
+          "scope via observe_http with variable extraction (json/header/regex/status), "
+          "per-step assertions, cross-step differential comparisons, and EventStore "
+          "evidence refs for every step.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "steps": {"type": "array", "items": _OBJ},
+           "comparisons": {"type": "array", "items": _OBJ},
+           "initial_vars": _OBJ,
+           "timeout": {"type": "number", "default": 10.0},
+           "max_bytes": {"type": "integer", "default": 65536},
+           "proxy_url": _STR,
+           "include_lasr_headers": {**_BOOL, "default": True},
+           "stop_on_assertion_failure": {**_BOOL, "default": False},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "steps"]),
+    _tool("correlate_leads",
+          "Offline deterministic correlator over a run's recorded leads, findings, "
+          "and coverage signals, returning multi-signal risk compositions, "
+          "unexplored leads, and prioritized follow-up audit intent recommendations.",
+          {"run_id": _STR},
+          ["run_id"]),
 ]
 
 
@@ -513,6 +553,7 @@ _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "import_session", "replay_matrix", "diff_evidence", "race_check",
     "verify_workflow", "auth_audit", "audit_graphql", "audit_cache",
     "surface_diff", "track_marker", "get_evidence", "export_poc",
+    "analyze_js", "run_probe_recipe", "correlate_leads",
 })
 _FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
 TOOLSET_PROFILES: dict[str, frozenset[str]] = {
@@ -570,6 +611,8 @@ class HarnessMCPServer:
             return None
         if name == "auth_audit" and not arguments.get("cors_url") and not arguments.get("run_id"):
             return None
+        if name == "analyze_js" and not arguments.get("url") and not arguments.get("run_id"):
+            return None
         run_id = arguments.get("run_id")
         intent_id = arguments.get("intent_id")
         worker_id = arguments.get("worker_id")
@@ -585,14 +628,17 @@ class HarnessMCPServer:
             "record_evidence", "observe_http", "race_check",
             "verify_workflow", "replay_matrix", "audit_graphql",
             "audit_cache", "observe_websocket",
-            "observe_browser", "submit_result",
+            "observe_browser", "run_probe_recipe", "submit_result",
             "complete_intent", "reopen", "record_finding"}
         worker_tools = {
             "claim", "release_claim", "heartbeat", "record_evidence",
             "observe_http", "race_check", "verify_workflow",
             "replay_matrix", "audit_graphql", "audit_cache",
-            "observe_websocket", "observe_browser",
+            "observe_websocket", "observe_browser", "run_probe_recipe",
             "submit_result", "complete_intent"}
+        if name == "analyze_js" and arguments.get("url"):
+            intent_tools = intent_tools | {"analyze_js"}
+            worker_tools = worker_tools | {"analyze_js"}
         if self.bound_intent and name in intent_tools \
                 and str(intent_id or "") != self.bound_intent:
             return f"this server is bound to intent {self.bound_intent!r}"
@@ -1083,6 +1129,52 @@ class HarnessMCPServer:
                 cvss_vector=args.get("cvss_vector"),
                 include_python_poc=bool(args.get("include_python_poc", True)),
             )
+        if name == "analyze_js":
+            return adapter.analyze_js(
+                run_id=args.get("run_id"),
+                intent_id=args.get("intent_id"),
+                worker_id=args.get("worker_id"),
+                claim_token=args.get("claim_token"),
+                source=args.get("source"),
+                source_name=str(args.get("source_name") or "inline.js"),
+                url=args.get("url"),
+                headers=args.get("headers"),
+                session_id=args.get("session_id"),
+                timeout=(
+                    float(args["timeout"])
+                    if args.get("timeout") is not None else 10.0
+                ),
+                max_findings=(
+                    int(args["max_findings"])
+                    if args.get("max_findings") is not None else 100
+                ),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "run_probe_recipe":
+            return adapter.run_probe_recipe(
+                run_id=args["run_id"],
+                intent_id=args["intent_id"],
+                worker_id=args["worker_id"],
+                claim_token=args["claim_token"],
+                steps=args["steps"],
+                comparisons=args.get("comparisons"),
+                initial_vars=args.get("initial_vars"),
+                timeout=(
+                    float(args["timeout"])
+                    if args.get("timeout") is not None else 10.0
+                ),
+                max_bytes=int(args.get("max_bytes") or 65536),
+                proxy_url=args.get("proxy_url"),
+                include_lasr_headers=bool(
+                    args.get("include_lasr_headers", True)),
+                stop_on_assertion_failure=bool(
+                    args.get("stop_on_assertion_failure", False)),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "correlate_leads":
+            return adapter.correlate_leads(run_id=args["run_id"])
         raise HarnessError(f"unknown tool: {name}")
 
     def serve(self, stdin: TextIO, stdout: TextIO) -> None:
