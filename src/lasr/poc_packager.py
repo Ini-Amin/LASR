@@ -33,6 +33,7 @@ _AUTH_HEADER_ENV_SUFFIX = {
     "x-auth-token": "AUTH_TOKEN",
     "x-csrf-token": "CSRF_TOKEN",
 }
+SUPPORTED_PLATFORMS = ("generic", "hackerone", "bugcrowd", "intigriti")
 
 
 def _env_var_name(actor_prefix: str, header_name: str) -> str:
@@ -173,8 +174,15 @@ def package_triager_submission(
     finding_id: str | None = None,
     cvss_vector: str | None = None,
     include_python_poc: bool = True,
+    platform: str = "generic",
 ) -> dict[str, Any]:
     """Assemble a triager-ready submission bundle for verified run findings."""
+    norm_platform = str(platform or "generic").strip().lower()
+    if norm_platform not in SUPPORTED_PLATFORMS:
+        raise ValueError(
+            f"unsupported platform {platform!r}; expected one of "
+            + ", ".join(SUPPORTED_PLATFORMS)
+        )
     all_findings = _collect_run_findings(store, run_id)
     if finding_id:
         selected = [
@@ -185,12 +193,19 @@ def package_triager_submission(
         selected = all_findings
 
     packages: list[dict[str, Any]] = []
-    md_sections: list[str] = [f"# LASR Triager-Ready Submission Package — `{run_id}`", ""]
+    header_label = {
+        "generic": "LASR Triager-Ready Submission Package",
+        "hackerone": "HackerOne Submission Draft (LASR Evidence-Verified)",
+        "bugcrowd": "Bugcrowd Submission Draft (LASR Evidence-Verified)",
+        "intigriti": "Intigriti Submission Draft (LASR Evidence-Verified)",
+    }[norm_platform]
+    md_sections: list[str] = [f"# {header_label} — `{run_id}`", ""]
 
     if not selected:
         md_sections.append("_No recorded findings matched the selection criteria._")
         return {
             "run_id": run_id,
+            "platform": norm_platform,
             "finding_count": 0,
             "packages": [],
             "markdown": "\n".join(md_sections) + "\n",
@@ -303,6 +318,31 @@ def package_triager_submission(
             )
         if finding.get("description"):
             md_sections.extend(["", "### Summary", "", str(redact_value(finding["description"]))])
+        if norm_platform != "generic":
+            md_sections.extend([
+                "",
+                "### Evidence & Negative Control Provenance",
+                "",
+                "| Artifact | SHA-256 Reference |",
+                "|---|---|",
+                f"| Primary Observation | `{pkg['evidence_ref'] or 'n/a'}` |",
+                f"| Negative Control | `{pkg['negative_control_ref'] or 'n/a'}` |",
+                "",
+                "### Impact",
+                "",
+                str(redact_value(
+                    finding.get("impact")
+                    or finding.get("description")
+                    or f"Verified {severity} severity issue backed by LASR proof level {finding.get('proof_level')}."
+                )),
+                "",
+                "### Remediation",
+                "",
+                str(redact_value(
+                    finding.get("remediation")
+                    or "Enforce server-side validation and least-privilege checks on the affected endpoint and verify against the negative control."
+                )),
+            ])
         if diff_summary:
             md_sections.extend([
                 "",
@@ -342,6 +382,7 @@ def package_triager_submission(
     markdown = "\n".join(md_sections) + "\n"
     return {
         "run_id": run_id,
+        "platform": norm_platform,
         "finding_count": len(packages),
         "packages": packages,
         "markdown": markdown,
@@ -359,6 +400,10 @@ def add_poc_packager_parser(sub: argparse._SubParsersAction[Any]) -> None:
     p.add_argument("--run-id", required=True, help="harness or hunt run id")
     p.add_argument("--finding-id", default=None, help="optional single finding id")
     p.add_argument("--cvss", default=None, help="optional CVSS 3.1 vector string")
+    p.add_argument(
+        "--platform", choices=list(SUPPORTED_PLATFORMS), default="generic",
+        help="report template format (generic, hackerone, bugcrowd, intigriti)",
+    )
     p.add_argument("--out", default=None, help="write Markdown + Python PoC files into directory")
     p.add_argument("--json", action="store_true", help="emit structured JSON")
 
@@ -371,6 +416,7 @@ def cmd_poc_package(args: argparse.Namespace) -> None:
             args.run_id,
             finding_id=args.finding_id,
             cvss_vector=args.cvss,
+            platform=getattr(args, "platform", "generic"),
         )
     finally:
         store.close()

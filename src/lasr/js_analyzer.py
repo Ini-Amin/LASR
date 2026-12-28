@@ -1016,6 +1016,67 @@ def _extract_inventory_from_js(
         script_sources.add(m.group(1))
 
 
+_SOURCE_MAP_RE = re.compile(
+    r"(?://[#@]\s*sourceMappingURL=([^\s]+)|/\*[#@]\s*sourceMappingURL=([^\s*]+)\s*\*/)"
+)
+_NEXT_ACTION_ID_RE = re.compile(
+    r"""(?:createServerReference|Next-Action['"]?\s*[:=])\s*\(?\s*["']([0-9a-f]{40,42})["']""",
+    re.I,
+)
+_BRACKET_MERGE_RE = re.compile(
+    r"\b([A-Za-z_$][A-Za-z0-9_$]{0,24})\s*\[\s*([A-Za-z_$][A-Za-z0-9_$]{0,20})\s*\]"
+    r"\s*=\s*([A-Za-z_$][A-Za-z0-9_$]{0,24})\s*\[\s*\2\s*\]"
+)
+_PROTO_GUARD_RE = re.compile(
+    r"(?:__proto__|prototype|constructor|Object\.prototype\.hasOwnProperty|hasOwn\s*\()"
+)
+_LOOP_CONTEXT_RE = re.compile(
+    r"(?:\bfor\s*\([^)]*\bin\b|\bObject\.(?:keys|entries)\s*\()"
+)
+
+
+def _check_unsafe_object_merge(
+    code: str,
+    base_offset: int,
+    str_starts: list[int],
+    str_ends: list[int],
+    raw_source: str,
+    line_starts: list[int],
+    findings: list[dict[str, Any]],
+) -> None:
+    """Flag dynamic bracket-copy loops lacking __proto__/constructor guards."""
+    for match in _BRACKET_MERGE_RE.finditer(code):
+        if _in_string_span(match.start(), str_starts, str_ends):
+            continue
+        lookback = code[max(0, match.start() - 320):match.end() + 120]
+        if not _LOOP_CONTEXT_RE.search(lookback):
+            continue
+        if _PROTO_GUARD_RE.search(lookback):
+            continue
+        abs_offset = base_offset + match.start()
+        line_no = _offset_to_line(abs_offset, line_starts)
+        findings.append({
+            "check": "unsafe_object_merge",
+            "severity": "medium",
+            "line": line_no,
+            "snippet": _extract_line_snippet(raw_source, abs_offset, line_starts),
+            "detail": (
+                f"Dynamic property copy ({match.group(1)}[{match.group(2)}] = "
+                f"{match.group(3)}[{match.group(2)}]) inside loop lacks "
+                "__proto__/constructor/prototype guard"
+            ),
+        })
+
+
+def _extract_sourcemap_urls(source: str) -> list[str]:
+    out: list[str] = []
+    for match in _SOURCE_MAP_RE.finditer(source):
+        target = (match.group(1) or match.group(2) or "").strip()
+        if target and target not in out:
+            out.append(target)
+    return out
+
+
 def analyze_js_source(
     source: str,
     *,
@@ -1034,6 +1095,8 @@ def analyze_js_source(
     api_paths: set[str] = set()
     custom_headers: set[str] = set()
     graphql_ops: set[str] = set()
+    next_actions: set[str] = set()
+    source_maps: list[str] = _extract_sourcemap_urls(source)
 
     if _is_html_document(source, clean_name):
         segments, html_script_srcs = _extract_html_scripts(source)
@@ -1060,6 +1123,12 @@ def analyze_js_source(
             clean_code, base_offset, str_starts, str_ends,
             source, line_starts, raw_findings,
         )
+        _check_unsafe_object_merge(
+            clean_code, base_offset, str_starts, str_ends,
+            source, line_starts, raw_findings,
+        )
+        for na_match in _NEXT_ACTION_ID_RE.finditer(clean_code):
+            next_actions.add(na_match.group(1).lower())
         _extract_inventory_from_js(
             clean_code, str_starts, str_ends,
             api_paths, custom_headers, graphql_ops, script_sources,
@@ -1112,6 +1181,8 @@ def analyze_js_source(
             "custom_headers": _clean_inventory(custom_headers),
             "graphql_operations": _clean_inventory(graphql_ops),
             "script_sources": _clean_inventory(script_sources),
+            "next_actions": _clean_inventory(next_actions),
+            "source_maps": [str(redact_value(u)) for u in source_maps[:20]],
         },
         "summary_by_check": dict(sorted(summary_by_check.items())),
     }
@@ -1177,6 +1248,214 @@ def analyze_js_url(
     return report
 
 
+def _inspect_sourcemap_body(
+    map_text: str,
+    *,
+    map_url: str,
+    max_sources_analyzed: int = 8,
+) -> dict[str, Any]:
+    try:
+        parsed = json.loads(map_text)
+    except json.JSONDecodeError:
+        return {"url": map_url, "valid": False, "sources": [], "findings": []}
+    if not isinstance(parsed, dict):
+        return {"url": map_url, "valid": False, "sources": [], "findings": []}
+    sources = [str(s) for s in (parsed.get("sources") or ()) if str(s).strip()][:200]
+    contents = parsed.get("sourcesContent")
+    sub_findings: list[dict[str, Any]] = []
+    analyzed = 0
+    if isinstance(contents, list):
+        for idx, body in enumerate(contents):
+            if analyzed >= max_sources_analyzed:
+                break
+            if not isinstance(body, str) or not body.strip():
+                continue
+            src_name = sources[idx] if idx < len(sources) else f"{map_url}#src{idx}"
+            analyzed += 1
+            sub = analyze_js_source(body, source_name=src_name, max_findings=25)
+            for item in sub["findings"]:
+                sub_findings.append({**item, "source_file": src_name})
+    return {
+        "url": map_url,
+        "valid": True,
+        "source_count": len(sources),
+        "sources": [str(redact_value(s)) for s in sources[:50]],
+        "sources_content_analyzed": analyzed,
+        "findings": sub_findings,
+    }
+
+
+def analyze_js_chunks(
+    *,
+    url: str,
+    run_scope: Sequence[str],
+    intent_scope: Sequence[str] | None = None,
+    headers: Mapping[str, str] | None = None,
+    max_chunks: int = 8,
+    inspect_sourcemaps: bool = True,
+    parse_scope_entry: Any = None,
+    normalize_scope_path: Any = None,
+    network_guard: NetworkGuard | None = None,
+    timeout: float = 10.0,
+    max_bytes: int = 262_144,
+) -> dict[str, Any]:
+    """Fetch a seed HTML/JS URL, follow bounded in-scope JS chunks, and inspect .map files."""
+    cap = max(1, min(int(max_chunks), 15))
+    p_entry, n_path = _resolve_scope_helpers(parse_scope_entry, normalize_scope_path)
+    r_scope = list(run_scope)
+    i_scope = list(intent_scope) if intent_scope is not None else r_scope
+    base_hdrs = {str(k): str(v) for k, v in (headers or {}).items()}
+
+    seed_report = analyze_js_url(
+        url=url,
+        run_scope=r_scope,
+        intent_scope=i_scope,
+        headers=base_hdrs,
+        parse_scope_entry=p_entry,
+        normalize_scope_path=n_path,
+        network_guard=network_guard,
+        timeout=timeout,
+        max_bytes=max_bytes,
+    )
+    seed_url = str(seed_report.get("url") or url)
+    visited: set[str] = {seed_url}
+    queue: list[str] = []
+    for raw_src in seed_report["inventory"].get("script_sources") or ():
+        resolved = urllib.parse.urljoin(seed_url, str(raw_src))
+        if resolved.startswith(("http://", "https://")) and resolved not in visited:
+            queue.append(resolved)
+
+    chunk_reports: list[dict[str, Any]] = [seed_report]
+    chunk_errors: list[dict[str, str]] = []
+    while queue and len(chunk_reports) < cap:
+        next_url = queue.pop(0)
+        if next_url in visited:
+            continue
+        visited.add(next_url)
+        try:
+            rep = analyze_js_url(
+                url=next_url,
+                run_scope=r_scope,
+                intent_scope=i_scope,
+                headers=base_hdrs,
+                parse_scope_entry=p_entry,
+                normalize_scope_path=n_path,
+                network_guard=network_guard,
+                timeout=timeout,
+                max_bytes=max_bytes,
+            )
+        except Exception as exc:
+            chunk_errors.append({"url": str(redact_value(next_url)), "error": str(exc)[:160]})
+            continue
+        chunk_reports.append(rep)
+        for raw_src in rep["inventory"].get("script_sources") or ():
+            resolved = urllib.parse.urljoin(str(rep.get("url") or next_url), str(raw_src))
+            if resolved.startswith(("http://", "https://")) and resolved not in visited:
+                queue.append(resolved)
+
+    merged_findings: list[dict[str, Any]] = []
+    merged_inv: dict[str, set[str]] = {
+        "api_paths": set(),
+        "custom_headers": set(),
+        "graphql_operations": set(),
+        "script_sources": set(),
+        "next_actions": set(),
+        "source_maps": set(),
+    }
+    sourcemaps_found: list[dict[str, Any]] = []
+    seen_maps: set[str] = set()
+
+    for rep in chunk_reports:
+        rep_url = str(rep.get("url") or rep.get("source_name") or "")
+        for item in rep.get("findings") or ():
+            merged_findings.append({**item, "source_url": rep_url})
+        inv = rep.get("inventory") or {}
+        for k in merged_inv:
+            merged_inv[k].update(str(v) for v in (inv.get(k) or ()))
+
+        if inspect_sourcemaps:
+            for map_ref in inv.get("source_maps") or ():
+                if str(map_ref).startswith("data:"):
+                    if ";base64," in str(map_ref):
+                        try:
+                            b64_part = str(map_ref).split(";base64,", 1)[1]
+                            decoded = base64.b64decode(b64_part).decode("utf-8", errors="replace")
+                            sm = _inspect_sourcemap_body(decoded, map_url=f"{rep_url}#inline.map")
+                            if sm["valid"]:
+                                sourcemaps_found.append(sm)
+                                merged_findings.append({
+                                    "check": "exposed_source_map",
+                                    "severity": "low",
+                                    "line": 1,
+                                    "snippet": "inline data: sourceMappingURL",
+                                    "detail": (
+                                        f"Inline source map exposes {sm['source_count']} original source path(s)"
+                                    ),
+                                    "source_url": rep_url,
+                                })
+                                merged_findings.extend(sm["findings"])
+                        except Exception:
+                            pass
+                    continue
+                map_url = urllib.parse.urljoin(rep_url, str(map_ref))
+                if map_url in seen_maps or not map_url.startswith(("http://", "https://")):
+                    continue
+                seen_maps.add(map_url)
+                try:
+                    map_obs = perform_observation(
+                        method="GET",
+                        url=map_url,
+                        headers=base_hdrs,
+                        run_scope=r_scope,
+                        intent_scope=i_scope,
+                        parse_scope_entry=p_entry,
+                        normalize_scope_path=n_path,
+                        network_guard=network_guard,
+                        timeout=timeout,
+                        max_bytes=524_288,
+                    )
+                    if 200 <= int(map_obs.get("status") or 0) < 300 and map_obs.get("body"):
+                        sm = _inspect_sourcemap_body(str(map_obs["body"]), map_url=map_url)
+                        if sm["valid"]:
+                            sourcemaps_found.append(sm)
+                            merged_findings.append({
+                                "check": "exposed_source_map",
+                                "severity": "low",
+                                "line": 1,
+                                "snippet": str(redact_value(map_url))[:MAX_SNIPPET_CHARS],
+                                "detail": (
+                                    f"Accessible source map {map_url} exposes "
+                                    f"{sm['source_count']} original source file(s)"
+                                ),
+                                "source_url": map_url,
+                            })
+                            merged_findings.extend(sm["findings"])
+                except Exception:
+                    continue
+
+    summary_by_check: dict[str, int] = {}
+    for finding in merged_findings:
+        chk = str(finding.get("check") or "")
+        summary_by_check[chk] = summary_by_check.get(chk, 0) + 1
+
+    return {
+        "url": seed_url,
+        "status": seed_report.get("status", 0),
+        "chunks_analyzed": len(chunk_reports),
+        "chunk_urls": [str(r.get("url") or "") for r in chunk_reports],
+        "chunk_errors": chunk_errors,
+        "sourcemaps": sourcemaps_found,
+        "sourcemap_count": len(sourcemaps_found),
+        "findings": merged_findings[:250],
+        "finding_count": len(merged_findings[:250]),
+        "inventory": {
+            k: sorted(v)[:MAX_INVENTORY_ITEMS] for k, v in merged_inv.items()
+        },
+        "summary_by_check": dict(sorted(summary_by_check.items())),
+        "_untrusted": True,
+    }
+
+
 def _parse_cli_headers(raw_headers: Sequence[str] | None) -> dict[str, str]:
     parsed: dict[str, str] = {}
     for item in raw_headers or ():
@@ -1207,6 +1486,9 @@ def add_js_audit_parser(sub: argparse._SubParsersAction[Any]) -> None:
         help="request header for --url in 'Name: Value' format (repeatable)",
     )
     p.add_argument("--allow-private", action="store_true", help="allow loopback targets for local labs")
+    p.add_argument("--discover-chunks", action="store_true", help="follow in-scope JS chunks and inspect source maps")
+    p.add_argument("--max-chunks", type=int, default=8, help="max JS chunks to fetch with --discover-chunks (1..15)")
+    p.add_argument("--no-sourcemaps", action="store_true", help="skip fetching .map files during chunk discovery")
     p.add_argument("--timeout", type=float, default=10.0, help="HTTP request timeout seconds")
     p.add_argument("--json", action="store_true", help="emit structured JSON")
 
@@ -1228,13 +1510,24 @@ def cmd_js_audit(args: argparse.Namespace) -> None:
     else:
         url = str(args.url)
         headers = _parse_cli_headers(getattr(args, "header", None))
-        report = analyze_js_url(
-            url=url,
-            run_scope=_default_scope(url, getattr(args, "scope", None) or []),
-            headers=headers or None,
-            network_guard=NetworkGuard(allow_private=bool(getattr(args, "allow_private", False))),
-            timeout=float(getattr(args, "timeout", 10.0)),
-        )
+        if getattr(args, "discover_chunks", False):
+            report = analyze_js_chunks(
+                url=url,
+                run_scope=_default_scope(url, getattr(args, "scope", None) or []),
+                headers=headers or None,
+                max_chunks=int(getattr(args, "max_chunks", 8)),
+                inspect_sourcemaps=not bool(getattr(args, "no_sourcemaps", False)),
+                network_guard=NetworkGuard(allow_private=bool(getattr(args, "allow_private", False))),
+                timeout=float(getattr(args, "timeout", 10.0)),
+            )
+        else:
+            report = analyze_js_url(
+                url=url,
+                run_scope=_default_scope(url, getattr(args, "scope", None) or []),
+                headers=headers or None,
+                network_guard=NetworkGuard(allow_private=bool(getattr(args, "allow_private", False))),
+                timeout=float(getattr(args, "timeout", 10.0)),
+            )
 
     if getattr(args, "json", False):
         print(json.dumps(report, indent=2, sort_keys=True))

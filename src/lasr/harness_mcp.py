@@ -492,14 +492,21 @@ TOOLS = [
     _tool("export_poc",
           "Generate a triager-ready submission package: sanitized dual-actor curl, "
           "stdlib Python replay script, side-by-side differential summary, Triage "
-          "Gate verdict, and CVSS 3.1 check.",
+          "Gate verdict, CVSS 3.1 check, and optional platform report format "
+          "(generic|hackerone|bugcrowd|intigriti).",
           {"run_id": _STR, "finding_id": _STR, "cvss_vector": _STR,
-           "include_python_poc": {**_BOOL, "default": True}},
+           "include_python_poc": {**_BOOL, "default": True},
+           "platform": {
+               "type": "string",
+               "enum": ["generic", "hackerone", "bugcrowd", "intigriti"],
+               "default": "generic",
+           }},
           ["run_id"]),
     _tool("analyze_js",
           "Static JS/HTML code-hygiene analyzer (dynamic fetch path templates, "
-          "postMessage origin checks, unsafe DOM sinks, client redirects, API/header "
-          "inventory). Accepts raw source offline or fetches an in-scope bundle URL.",
+          "postMessage origin checks, unsafe DOM/merge sinks, client redirects, "
+          "Next.js Server Actions, API/header inventory). Supports offline source "
+          "or in-scope URL with optional bounded multi-chunk & source-map discovery.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR,
            "source": _STR,
@@ -507,6 +514,9 @@ TOOLS = [
            "url": _STR,
            "headers": _OBJ,
            "session_id": _STR,
+           "discover_chunks": {**_BOOL, "default": False},
+           "max_chunks": {"type": "integer", "minimum": 1, "maximum": 15, "default": 8},
+           "inspect_sourcemaps": {**_BOOL, "default": True},
            "timeout": {"type": "number", "default": 10.0},
            "max_findings": {"type": "integer", "minimum": 1, "maximum": 250, "default": 100},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
@@ -536,6 +546,49 @@ TOOLS = [
           "unexplored leads, and prioritized follow-up audit intent recommendations.",
           {"run_id": _STR},
           ["run_id"]),
+    _tool("audit_schema",
+          "Parse an OpenAPI 3.x / Swagger 2.0 specification (offline JSON or in-scope URL), "
+          "compute coverage gaps and undocumented shadow endpoints against run "
+          "measured_coverage, and auto-generate ready-to-run probe_recipe batches.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "spec": {"description": "OpenAPI/Swagger JSON object or string"},
+           "url": _STR,
+           "headers": _OBJ,
+           "base_url": _STR,
+           "generate_recipes": {**_BOOL, "default": True},
+           "max_recipe_steps": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20},
+           "session_id": _STR,
+           "timeout": {"type": "number", "default": 10.0},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          []),
+    _tool("audit_compliance",
+          "Run defensive web security-control compliance verification inside frozen scope: "
+          "mode='csrf' (token omission, cross-actor swap, untrusted Origin, Content-Type "
+          "downgrade) or mode='cspt' (SPA client-side path prefix resolution hygiene).",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "mode": {"type": "string", "enum": ["csrf", "cspt"], "default": "csrf"},
+           "url": _STR,
+           "method": {"type": "string", "default": "POST"},
+           "headers": _OBJ,
+           "json_body": {"description": "Optional JSON body for csrf mode"},
+           "body": _STR,
+           "csrf_header": _STR,
+           "csrf_field": _STR,
+           "actor_b_csrf_token": _STR,
+           "untrusted_origin": {"type": "string", "default": "https://untrusted-audit.invalid"},
+           "test_content_type_downgrade": {**_BOOL, "default": True},
+           "session_id": _STR,
+           "param_name": _STR,
+           "expected_api_prefix": _STR,
+           "control_records": {"type": "array", "items": _OBJ},
+           "probe_records": {"type": "array", "items": _OBJ},
+           "timeout": {"type": "number", "default": 10.0},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
 ]
 
 
@@ -554,6 +607,7 @@ _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "verify_workflow", "auth_audit", "audit_graphql", "audit_cache",
     "surface_diff", "track_marker", "get_evidence", "export_poc",
     "analyze_js", "run_probe_recipe", "correlate_leads",
+    "audit_schema", "audit_compliance",
 })
 _FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
 TOOLSET_PROFILES: dict[str, frozenset[str]] = {
@@ -613,6 +667,8 @@ class HarnessMCPServer:
             return None
         if name == "analyze_js" and not arguments.get("url") and not arguments.get("run_id"):
             return None
+        if name == "audit_schema" and not arguments.get("url") and not arguments.get("run_id"):
+            return None
         run_id = arguments.get("run_id")
         intent_id = arguments.get("intent_id")
         worker_id = arguments.get("worker_id")
@@ -628,17 +684,17 @@ class HarnessMCPServer:
             "record_evidence", "observe_http", "race_check",
             "verify_workflow", "replay_matrix", "audit_graphql",
             "audit_cache", "observe_websocket",
-            "observe_browser", "run_probe_recipe", "submit_result",
-            "complete_intent", "reopen", "record_finding"}
+            "observe_browser", "run_probe_recipe", "audit_compliance",
+            "submit_result", "complete_intent", "reopen", "record_finding"}
         worker_tools = {
             "claim", "release_claim", "heartbeat", "record_evidence",
             "observe_http", "race_check", "verify_workflow",
             "replay_matrix", "audit_graphql", "audit_cache",
             "observe_websocket", "observe_browser", "run_probe_recipe",
-            "submit_result", "complete_intent"}
-        if name == "analyze_js" and arguments.get("url"):
-            intent_tools = intent_tools | {"analyze_js"}
-            worker_tools = worker_tools | {"analyze_js"}
+            "audit_compliance", "submit_result", "complete_intent"}
+        if name in {"analyze_js", "audit_schema"} and arguments.get("url"):
+            intent_tools = intent_tools | {name}
+            worker_tools = worker_tools | {name}
         if self.bound_intent and name in intent_tools \
                 and str(intent_id or "") != self.bound_intent:
             return f"this server is bound to intent {self.bound_intent!r}"
@@ -1128,6 +1184,7 @@ class HarnessMCPServer:
                 finding_id=args.get("finding_id"),
                 cvss_vector=args.get("cvss_vector"),
                 include_python_poc=bool(args.get("include_python_poc", True)),
+                platform=str(args.get("platform") or "generic"),
             )
         if name == "analyze_js":
             return adapter.analyze_js(
@@ -1140,6 +1197,12 @@ class HarnessMCPServer:
                 url=args.get("url"),
                 headers=args.get("headers"),
                 session_id=args.get("session_id"),
+                discover_chunks=bool(args.get("discover_chunks", False)),
+                max_chunks=(
+                    int(args["max_chunks"])
+                    if args.get("max_chunks") is not None else 8
+                ),
+                inspect_sourcemaps=bool(args.get("inspect_sourcemaps", True)),
                 timeout=(
                     float(args["timeout"])
                     if args.get("timeout") is not None else 10.0
@@ -1175,6 +1238,62 @@ class HarnessMCPServer:
             )
         if name == "correlate_leads":
             return adapter.correlate_leads(run_id=args["run_id"])
+        if name == "audit_schema":
+            return adapter.audit_schema(
+                run_id=args.get("run_id"),
+                intent_id=args.get("intent_id"),
+                worker_id=args.get("worker_id"),
+                claim_token=args.get("claim_token"),
+                spec=args.get("spec"),
+                url=args.get("url"),
+                headers=args.get("headers"),
+                base_url=str(args.get("base_url") or ""),
+                generate_recipes=bool(args.get("generate_recipes", True)),
+                max_recipe_steps=(
+                    int(args["max_recipe_steps"])
+                    if args.get("max_recipe_steps") is not None else 20
+                ),
+                session_id=args.get("session_id"),
+                timeout=(
+                    float(args["timeout"])
+                    if args.get("timeout") is not None else 10.0
+                ),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "audit_compliance":
+            return adapter.audit_compliance(
+                run_id=args["run_id"],
+                intent_id=args["intent_id"],
+                worker_id=args["worker_id"],
+                claim_token=args["claim_token"],
+                mode=str(args.get("mode") or "csrf"),
+                url=args["url"],
+                method=str(args.get("method") or "POST"),
+                headers=args.get("headers"),
+                json_body=args.get("json_body"),
+                body=args.get("body"),
+                csrf_header=str(args.get("csrf_header") or ""),
+                csrf_field=str(args.get("csrf_field") or ""),
+                actor_b_csrf_token=str(args.get("actor_b_csrf_token") or ""),
+                untrusted_origin=str(
+                    args.get("untrusted_origin") or "https://untrusted-audit.invalid"
+                ),
+                test_content_type_downgrade=bool(
+                    args.get("test_content_type_downgrade", True)
+                ),
+                session_id=args.get("session_id"),
+                param_name=str(args.get("param_name") or ""),
+                expected_api_prefix=str(args.get("expected_api_prefix") or ""),
+                control_records=args.get("control_records"),
+                probe_records=args.get("probe_records"),
+                timeout=(
+                    float(args["timeout"])
+                    if args.get("timeout") is not None else 10.0
+                ),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
         raise HarnessError(f"unknown tool: {name}")
 
     def serve(self, stdin: TextIO, stdout: TextIO) -> None:

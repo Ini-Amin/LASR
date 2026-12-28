@@ -1,6 +1,6 @@
 ---
 name: lasr-harness-driver
-description: Drive LASR v0.6.0 from an external agent host with coordinator and subagent workers, frozen scope, claim leases, mutating HTTP/multipart/TLS observation, persistent sessions with auto-refresh, 38 MCP verification/replay/protocol/analysis tools (--toolset core|web|full), coverage, budgets, and the deterministic coordinator finding gate. Use when running a LASR harness hunt, orchestrating campaigns, delegating intents to subagents, recording evidence, or verifying and packaging findings.
+description: Drive LASR v0.6.0 from an external agent host with coordinator and subagent workers, frozen scope, claim leases, mutating HTTP/multipart/TLS observation, persistent sessions with auto-refresh, 40 MCP verification/replay/protocol/analysis tools (--toolset core|web|full), coverage, budgets, and the deterministic coordinator finding gate. Use when running a LASR harness hunt, orchestrating campaigns, delegating intents to subagents, recording evidence, or verifying and packaging findings.
 ---
 
 # LASR Harness Driver (v0.6.0)
@@ -8,7 +8,7 @@ description: Drive LASR v0.6.0 from an external agent host with coordinator and 
 LASR is the durable state, observation, verification, and finding gate.
 The host agent is the brain and loop. Do not rebuild planner, scope,
 evidence, session, coverage, budget, or verifier state in chat. Every
-state change goes through the LASR harness CLI or the 38-tool MCP server
+state change goes through the LASR harness CLI or the 40-tool MCP server
 over the same `HarnessAdapter` service.
 
 ## Roles
@@ -76,7 +76,7 @@ lasr harness export-report --db lasr.db --run-id run-1 --format markdown --out r
 lasr harness export-bundle --db lasr.db --run-id run-1 --out bundle.json
 ```
 
-### MCP stdio JSON-RPC (38 tools, `--toolset core|web|full`)
+### MCP stdio JSON-RPC (40 tools, `--toolset core|web|full`)
 
 ```bash
 lasr harness mcp --db lasr.db [--toolset core|web|full] \
@@ -89,13 +89,13 @@ Toolset profiles (also configurable via `LASR_HARNESS_TOOLSET`):
 - `web`: `core` plus web/API verification, session/replay, auth,
   GraphQL, cache, concurrency, workflow, OOB, WebSocket, browser, and
   PoC packaging tools.
-- `full` (default): all **38 MCP tools**, adding multi-host campaign
+- `full` (default): all **40 MCP tools**, adding multi-host campaign
   orchestration and local-first knowledge research.
 
 Prefer MCP when the host has an MCP client; otherwise use CLI JSON.
 Never mix a second state store.
 
-#### Full 38-tool inventory
+#### Full 40-tool inventory
 
 - **Coordinator (5, require `coordinator_token` from `<db>.coordinator_token`)**:
   `create_run`, `add_intent`, `reopen` (`force=True` releases stuck running
@@ -106,15 +106,16 @@ Never mix a second state store.
 - **Projections, evidence & export (7)**:
   `status`, `coverage`, `list_runs`, `get_evidence`, `export_report`
   (`markdown|json|sarif`), `export_bundle`, `campaign_status`.
-- **Knowledge, static analysis & surface intelligence (5)**:
-  `research_knowledge`, `surface_diff`, `track_marker`, `analyze_js`,
-  `correlate_leads`.
-- **Phase 4 & 5 verification, replay, recipes, protocol & packaging engines (14)**:
+- **Knowledge, static analysis & surface intelligence (6)**:
+  `research_knowledge`, `surface_diff`, `track_marker`, `analyze_js`
+  (+ multi-chunk & source-map discovery), `audit_schema` (OpenAPI/Swagger
+  coverage-gap + recipe generator), `correlate_leads`.
+- **Phase 4 & 5 verification, compliance, replay, recipes, protocol & packaging engines (15)**:
   `import_session`, `replay_matrix`, `diff_evidence`, `race_check`
   (HTTP/1.1 & HTTP/2 single-packet), `verify_workflow`,
-  `run_probe_recipe`, `auth_audit`, `audit_graphql`, `audit_cache`,
-  `observe_websocket`, `oob_issue`, `oob_poll`, `observe_browser`,
-  `export_poc`.
+  `run_probe_recipe`, `auth_audit`, `audit_compliance` (`csrf` / `cspt`),
+  `audit_graphql`, `audit_cache`, `observe_websocket`, `oob_issue`,
+  `oob_poll`, `observe_browser`, `export_poc` (`generic|hackerone|bugcrowd|intigriti`).
 
 ## Coordinator workflow
 
