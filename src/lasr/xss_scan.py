@@ -52,15 +52,16 @@ limit. Browser confirmation navigations are counted separately.
 from __future__ import annotations
 
 import argparse
+import bisect
+import email.message
 import http.server
 import json
 import os
-import bisect
 import re
 import secrets
 import ssl
-import threading
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -74,26 +75,34 @@ from typing import Any, Callable
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 from .browser import xss_canary_js
-from .xss_eval import (compare_evals, compare_exit_code, run_eval,
-                       write_eval_reports)
+from .identities import Identity, IdentityJar
+from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
+                            NetworkGuard)
+from .output import terminal_safe
+from .proxy import ForcedProxyHandler
+from .socks_proxy import (Socks5HTTPHandler, Socks5HTTPSHandler,
+                          is_socks_proxy_url, normalize_socks_url,
+                          parse_socks_url)
+from .tls_fingerprint import (NetworkBlockedTransportError, TransportError,
+                              is_available as tls_is_available,
+                              normalize_impersonate, send_curl_cffi)
+from .tools_base import HuntScope, parse_identify_header
+from .traffic_replay import PersistentSessionStore, import_storage_state
+from .url_policy import AmbiguousURLError, parse_strict_url
 from .xss_ai import (XssAiClient, XssAiConfig, XssPointContext,
                      run_ai_fallback)
+from .xss_alerts import (add_alert_arguments, alert_config_from_args,
+                         send_confirmed_alerts)
+from .xss_eval import (compare_evals, compare_exit_code, run_eval,
+                       write_eval_reports)
 from .xss_graphql import GraphQLLaneConfig, GraphQLXssLane
 from .xss_graphql_ext import GraphQLExtConfig, GraphQLExtLane
 from .xss_katana import (KatanaNotFoundError, add_katana_arguments,
                          katana_config_from_args, run_katana)
-from .xss_alerts import (add_alert_arguments, alert_config_from_args,
-                         send_confirmed_alerts)
-from .xss_ux import expand_preset, summary_card
-from .xss_tui import TuiState, run_tui
 from .xss_oob import OobPollClient, OobPollConfig
+from .xss_tui import TuiState, run_tui
 from .xss_upload import UploadLaneConfig, UploadXssLane
-from .identities import Identity, IdentityJar
-from .output import terminal_safe
-from .network_guard import (GuardedHTTPHandler, GuardedHTTPSHandler,
-                            NetworkGuard)
-from .tools_base import HuntScope, parse_identify_header
-from .url_policy import AmbiguousURLError, parse_strict_url
+from .xss_ux import expand_preset, summary_card
 
 STATIC_EXTENSIONS = {
     ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".svg",
@@ -125,6 +134,35 @@ _ENCODED_FORMS = {
 
 MAX_BODY_BYTES = 512_000
 MAX_REDIRECTS = 5
+DEFAULT_USER_AGENT = "LASR-xss-scan/1.0"
+
+
+def _normalize_proxy_url(proxy_url: str | None) -> str:
+    text = str(proxy_url or "").strip()
+    if not text:
+        return ""
+    if text.lower() == "tor" or is_socks_proxy_url(text):
+        normalized = normalize_socks_url(text)
+        parse_socks_url(normalized)
+        return normalized
+    parsed = urlsplit(text)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(
+            f"unsupported proxy scheme {parsed.scheme!r}; "
+            "expected http, https, socks5, socks5h, or tor")
+    if not parsed.hostname:
+        raise ValueError("proxy URL requires a hostname")
+    return text
+
+
+def _validate_user_agent(user_agent: str | None) -> str:
+    text = str(user_agent or "").strip()
+    if not text:
+        return ""
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        raise ValueError("user_agent must not contain control characters")
+    return text
 
 
 class BudgetExhausted(RuntimeError):
@@ -245,10 +283,16 @@ class XssScanConfig:
             raise ValueError(
                 "--blind requires --oob-url <base> or "
                 "--oob-listen <port>")
+        self.proxy_url = _normalize_proxy_url(self.proxy_url)
+        self.tls_impersonate = normalize_impersonate(self.tls_impersonate) or ""
+        self.user_agent = _validate_user_agent(self.user_agent)
     progress_callback: Any = None
     identify: tuple[str, str] = ("X-Bug-Bounty", "Ini-Amin")
     timeout: float = 10.0
     max_payloads_per_point: int = 8
+    proxy_url: str = ""
+    tls_impersonate: str = ""
+    user_agent: str = ""
 
     def scope(self) -> HuntScope:
         hosts = list(self.scope_hosts)
@@ -295,17 +339,147 @@ class InjectionPoint:
                            urlencode(params), ""))
 
 
+def _fold_cookie_header(value: str, cookies: dict[str, str]) -> None:
+    for pair in value.split(";"):
+        if "=" in pair:
+            cname, cvalue = pair.split("=", 1)
+            if cname.strip():
+                cookies[cname.strip()] = cvalue.strip()
+
+
+def _identity_from_profile_dict(prof: dict[str, Any], name: str) -> Identity:
+    headers: dict[str, str] = {}
+    cookies: dict[str, str] = {}
+    raw_headers = prof.get("headers")
+    if isinstance(raw_headers, dict):
+        for key, value in raw_headers.items():
+            k = str(key).strip()
+            v = str(value).strip()
+            if not k:
+                continue
+            if k.lower() == "cookie":
+                _fold_cookie_header(v, cookies)
+            else:
+                headers[k] = v
+    raw_cookies = prof.get("cookies")
+    if isinstance(raw_cookies, list):
+        for item in raw_cookies:
+            if isinstance(item, dict) and item.get("name"):
+                cname = str(item["name"]).strip()
+                if cname:
+                    cookies[cname] = str(item.get("value") or "")
+    elif isinstance(raw_cookies, dict):
+        for cname, cvalue in raw_cookies.items():
+            clean_name = str(cname).strip()
+            if clean_name:
+                cookies[clean_name] = str(cvalue)
+    return Identity(name=name, headers=headers, cookies=cookies)
+
+
+def _extract_identity_local_storage(spec: str) -> dict[str, dict[str, str]]:
+    """Extract per-origin localStorage pairs from a Playwright storageState file.
+
+    Values stay strictly in memory for same-origin browser seeding and are
+    never logged or written to reports.
+    """
+    text = (spec or "").strip()
+    if not text or not os.path.isfile(text):
+        return {}
+    try:
+        raw = Path(text).read_text(encoding="utf-8").strip()
+        if not raw.startswith("{"):
+            return {}
+        parsed = json.loads(raw)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("origins"), list):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for entry in parsed["origins"]:
+        if not isinstance(entry, dict):
+            continue
+        origin = str(entry.get("origin") or "").strip()
+        parts = urlsplit(origin)
+        if not (parts.scheme and parts.netloc):
+            continue
+        origin_key = f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+        items = entry.get("localStorage")
+        if not isinstance(items, list):
+            continue
+        bucket = out.setdefault(origin_key, {})
+        for item in items:
+            if isinstance(item, dict) and item.get("name"):
+                bucket[str(item["name"])] = str(item.get("value") or "")
+    return {k: v for k, v in out.items() if v}
+
+
 def parse_identity_spec(spec: str, name: str) -> Identity:
     """Parse an identity spec into an Identity without echoing secrets.
 
-    Accepted shapes: a cookie string (``a=b; c=d``), one or more
-    header lines (``Authorization: Bearer ...``), or a path to a file
-    containing header lines / a cookie string. A ``Cookie:`` header
-    line is folded into the cookie dict so browser seeding works.
+    Accepted shapes:
+    - a cookie string (``a=b; c=d``)
+    - one or more header lines (``Authorization: Bearer ...``)
+    - a path to a header/cookie file
+    - a Playwright ``storageState.json`` file (cookies + derived Bearer auth)
+    - a LASR ``PersistentSessionStore`` reference (``<sessions.json>:<actor>``
+      or a single-profile store file)
+
+    A ``Cookie:`` header line is folded into the cookie dict so browser
+    seeding works.
     """
     text = (spec or "").strip()
-    if text and os.path.isfile(text):
-        text = Path(text).read_text(encoding="utf-8").strip()
+    if not text:
+        return Identity(name=name)
+    if ":" in text and "\n" not in text and not os.path.isfile(text):
+        raw_path, _sep, actor = text.rpartition(":")
+        actor_name = actor.strip()
+        if raw_path and actor_name and os.path.isfile(raw_path):
+            store = PersistentSessionStore(raw_path)
+            prof = store.get_profile(actor_name)
+            if prof is None:
+                available = [p["name"] for p in store.list_profiles()]
+                suffix = (f" (available: {', '.join(available)})"
+                          if available else "")
+                raise ValueError(
+                    f"unknown session profile {actor_name!r} in "
+                    f"{raw_path}{suffix}")
+            return _identity_from_profile_dict(prof, name)
+    if os.path.isfile(text):
+        file_text = Path(text).read_text(encoding="utf-8").strip()
+        if file_text.startswith("{"):
+            try:
+                parsed_obj = json.loads(file_text)
+            except ValueError:
+                parsed_obj = None
+            if isinstance(parsed_obj, dict):
+                if isinstance(parsed_obj.get("origins"), list) or (
+                    isinstance(parsed_obj.get("cookies"), list)
+                    and "headers" not in parsed_obj
+                ):
+                    imported = import_storage_state(parsed_obj, label=name)
+                    merged_headers = dict(imported.get("headers") or {})
+                    if isinstance(parsed_obj.get("headers"), dict):
+                        for hk, hv in parsed_obj["headers"].items():
+                            merged_headers[str(hk)] = str(hv)
+                    return _identity_from_profile_dict(
+                        {"headers": merged_headers,
+                         "cookies": imported.get("cookies") or []},
+                        name)
+                if "headers" in parsed_obj or "cookies" in parsed_obj:
+                    return _identity_from_profile_dict(parsed_obj, name)
+                if parsed_obj and all(
+                    isinstance(v, dict)
+                    and ("headers" in v or "cookies" in v)
+                    for v in parsed_obj.values()
+                ):
+                    if len(parsed_obj) == 1:
+                        only_prof = next(iter(parsed_obj.values()))
+                        return _identity_from_profile_dict(only_prof, name)
+                    names = ", ".join(sorted(str(k) for k in parsed_obj))
+                    raise ValueError(
+                        f"session store {text} contains multiple profiles "
+                        f"({names}); specify '{text}:<profile>'")
+        text = file_text
     headers: dict[str, str] = {}
     cookies: dict[str, str] = {}
     if not text:
@@ -319,18 +493,11 @@ def parse_identity_spec(spec: str, name: str) -> Identity:
             key, value = line.split(":", 1)
             key, value = key.strip(), value.strip()
             if key.lower() == "cookie":
-                for pair in value.split(";"):
-                    if "=" in pair:
-                        cname, cvalue = pair.split("=", 1)
-                        cookies[cname.strip()] = cvalue.strip()
+                _fold_cookie_header(value, cookies)
             else:
                 headers[key] = value
     else:
-        for pair in text.replace("\n", ";").split(";"):
-            if "=" in pair:
-                cname, cvalue = pair.split("=", 1)
-                if cname.strip():
-                    cookies[cname.strip()] = cvalue.strip()
+        _fold_cookie_header(text.replace("\n", ";"), cookies)
     return Identity(name=name, headers=headers, cookies=cookies)
 
 
@@ -460,7 +627,10 @@ class HttpFetcher:
                  rate: float = 5.0, max_requests: int = 500,
                  timeout: float = 10.0,
                  identities: IdentityJar | None = None,
-                 network_guard: NetworkGuard | None = None):
+                 network_guard: NetworkGuard | None = None,
+                 proxy_url: str = "",
+                 tls_impersonate: str = "",
+                 user_agent: str = ""):
         self.scope = scope
         self.network_guard = (
             network_guard if network_guard is not None else NetworkGuard())
@@ -469,15 +639,48 @@ class HttpFetcher:
         self.max_requests = max_requests
         self.timeout = timeout
         self.identities = identities
+        self.proxy_url = _normalize_proxy_url(proxy_url)
+        self.user_agent = _validate_user_agent(user_agent)
+        self.tls_impersonate_requested = (
+            normalize_impersonate(tls_impersonate) or "")
+        self.tls_impersonate: str | None = (
+            self.tls_impersonate_requested
+            if (self.tls_impersonate_requested and tls_is_available())
+            else None
+        )
+        self.tls_fallback: str | None = (
+            "curl_cffi_not_installed"
+            if (self.tls_impersonate_requested and self.tls_impersonate is None)
+            else None
+        )
         self.requests = 0
         self._last_by_host: dict[str, float] = {}
         self._cooldown_until: dict[str, float] = {}
-        self._opener = urllib.request.build_opener(
-            _NoRedirect(),
-            urllib.request.HTTPSHandler(context=ssl.create_default_context()),
-            urllib.request.ProxyHandler({}),
-            GuardedHTTPHandler(self.network_guard, scope),
-            GuardedHTTPSHandler(self.network_guard, scope))
+        opener_handlers: list[Any] = [_NoRedirect()]
+        if self.proxy_url:
+            if is_socks_proxy_url(self.proxy_url):
+                opener_handlers.extend([
+                    urllib.request.ProxyHandler({}),
+                    Socks5HTTPHandler(self.proxy_url),
+                    Socks5HTTPSHandler(
+                        self.proxy_url,
+                        context=ssl.create_default_context()),
+                ])
+            else:
+                opener_handlers.extend([
+                    ForcedProxyHandler(self.proxy_url),
+                    urllib.request.HTTPSHandler(
+                        context=ssl.create_default_context()),
+                ])
+        else:
+            opener_handlers.extend([
+                urllib.request.HTTPSHandler(
+                    context=ssl.create_default_context()),
+                urllib.request.ProxyHandler({}),
+                GuardedHTTPHandler(self.network_guard, scope),
+                GuardedHTTPSHandler(self.network_guard, scope),
+            ])
+        self._opener = urllib.request.build_opener(*opener_handlers)
 
     def _pace(self, host: str) -> None:
         # Retry-After cooldown applies even when rate pacing is off:
@@ -569,9 +772,12 @@ class HttpFetcher:
             self.requests += 1
             headers = {
                 self.identify[0]: self.identify[1],
-                "User-Agent": "LASR-xss-scan/1.0",
                 "Accept": "text/html,application/xhtml+xml,*/*;q=0.5",
             }
+            if self.user_agent:
+                headers["User-Agent"] = self.user_agent
+            elif self.tls_impersonate is None:
+                headers["User-Agent"] = DEFAULT_USER_AGENT
             body_bytes = None
             if current_raw is not None:
                 body_bytes = current_raw
@@ -600,35 +806,65 @@ class HttpFetcher:
                 existing = headers.get("Cookie")
                 headers["Cookie"] = (existing + "; " + probe) \
                     if existing else probe
-            request = urllib.request.Request(
-                current, data=body_bytes, method=current_method,
-                headers=headers)
-            if ident is not None and identity is not None and self.identities is not None:
-                self.identities.jar_for(identity).add_cookie_header(request)
-            try:
-                with self._opener.open(request,
-                                       timeout=self.timeout) as response:
-                    status = response.status
-                    resp_headers = response.headers
-                    raw = response.read(max_bytes)
-                    if ident is not None and identity is not None and self.identities is not None:
+            jar = (
+                self.identities.jar_for(identity)
+                if (ident is not None and identity is not None
+                    and self.identities is not None)
+                else None
+            )
+            if self.tls_impersonate is not None:
+                try:
+                    cffi_res = send_curl_cffi(
+                        method=current_method,
+                        url=current,
+                        headers=headers,
+                        body=body_bytes,
+                        timeout=self.timeout,
+                        max_bytes=max_bytes,
+                        follow_redirects=False,
+                        profile=self.tls_impersonate,
+                        proxy_url=self.proxy_url or None,
+                        cookie_jar=jar,
+                        host_allowed=self.scope.allows,
+                        network_guard=self.network_guard,
+                        scope=self.scope,
+                    )
+                except (NetworkBlockedTransportError, TransportError) as exc:
+                    raise FetchError(str(exc)) from exc
+                status = int(cffi_res["status"])
+                msg = email.message.Message()
+                for hk, hv in (cffi_res.get("headers") or {}).items():
+                    msg[str(hk)] = str(hv)
+                resp_headers: Any = msg
+                raw = bytes(cffi_res.get("body") or b"")
+            else:
+                request = urllib.request.Request(
+                    current, data=body_bytes, method=current_method,
+                    headers=headers)
+                if jar is not None:
+                    jar.add_cookie_header(request)
+                try:
+                    with self._opener.open(request,
+                                           timeout=self.timeout) as response:
+                        status = response.status
+                        resp_headers = response.headers
+                        raw = response.read(max_bytes)
+                        if jar is not None:
+                            try:
+                                jar.extract_cookies(response, request)
+                            except Exception:
+                                pass
+                except urllib.error.HTTPError as exc:
+                    status = exc.code
+                    resp_headers = exc.headers
+                    raw = exc.read(max_bytes) if exc.fp else b""
+                    if jar is not None:
                         try:
-                            self.identities.jar_for(
-                                identity).extract_cookies(response, request)
+                            jar.extract_cookies(exc, request)  # type: ignore[arg-type]
                         except Exception:
                             pass
-            except urllib.error.HTTPError as exc:
-                status = exc.code
-                resp_headers = exc.headers
-                raw = exc.read(max_bytes) if exc.fp else b""
-                if ident is not None and identity is not None and self.identities is not None:
-                    try:
-                        self.identities.jar_for(
-                            identity).extract_cookies(exc, request)  # type: ignore[arg-type]
-                    except Exception:
-                        pass
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                raise FetchError(f"{type(exc).__name__}: {exc}") from exc
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    raise FetchError(f"{type(exc).__name__}: {exc}") from exc
             self._note_retry_after(parsed.host, status, resp_headers)
             location = resp_headers.get("Location") if resp_headers else None
             if status in (301, 302, 303, 307, 308) and location:
@@ -1998,7 +2234,8 @@ class BrowserConfirmer:
 
     def __init__(self, *, scope: HuntScope, workspace: Path,
                  identify: tuple[str, str] = ("X-Bug-Bounty", "Ini-Amin"),
-                 allow_private: bool = False):
+                 allow_private: bool = False,
+                 proxy_url: str = ""):
         from .browser import BrowserTool
         from .network_guard import NetworkGuard
         from .store import EventStore
@@ -2009,6 +2246,7 @@ class BrowserConfirmer:
         self._tool = BrowserTool(
             store=self._store, run_id="xss-scan", workspace=workspace,
             scope=scope, identify=identify,
+            proxy_url=proxy_url or None,
             network_guard=NetworkGuard(allow_private=allow_private))
 
     _CTX = {"role": "xss-scan", "intent_id": "xss-scan"}
@@ -2434,10 +2672,17 @@ class XssScanner:
         self.config = config
         self.scope = config.scope()
         identities: dict[str, Identity] = {}
+        self._identity_local_storage: dict[str, dict[str, dict[str, str]]] = {}
         if config.identity_a:
             identities["A"] = parse_identity_spec(config.identity_a, "A")
+            ls_a = _extract_identity_local_storage(config.identity_a)
+            if ls_a:
+                self._identity_local_storage["A"] = ls_a
         if config.identity_b:
             identities["B"] = parse_identity_spec(config.identity_b, "B")
+            ls_b = _extract_identity_local_storage(config.identity_b)
+            if ls_b:
+                self._identity_local_storage["B"] = ls_b
         if config.register:
             identities.setdefault("A", Identity(name="A"))
             identities.setdefault("B", Identity(name="B"))
@@ -2466,7 +2711,10 @@ class XssScanner:
         self.fetcher = fetcher or HttpFetcher(
             scope=self.scope, identify=config.identify, rate=config.rate,
             max_requests=config.max_requests, timeout=config.timeout,
-            identities=self.identities)
+            identities=self.identities,
+            proxy_url=config.proxy_url,
+            tls_impersonate=config.tls_impersonate,
+            user_agent=config.user_agent)
         if fetcher is not None and getattr(fetcher, "identities", None) \
                 is None:
             fetcher.identities = self.identities
@@ -2708,7 +2956,8 @@ class XssScanner:
             self._own_confirmer = BrowserConfirmer(
                 scope=self.scope, workspace=self.config.out_dir,
                 identify=self.config.identify,
-                allow_private=allow_private)
+                allow_private=allow_private,
+                proxy_url=self.config.proxy_url)
         return self._own_confirmer
 
     def _confirm(self, url: str, nonce: str,
@@ -3333,6 +3582,17 @@ class XssScanner:
             self._browser_identity = label or "anonymous"
             return
         local_storage: dict[str, str] = {}
+        origin_parts = urlsplit(origin_url)
+        if origin_parts.scheme and origin_parts.netloc:
+            origin_key = (
+                f"{origin_parts.scheme.lower()}://"
+                f"{origin_parts.netloc.lower()}")
+            origin_entries = (
+                self._identity_local_storage.get(label or "", {})
+                .get(origin_key)
+            )
+            if origin_entries:
+                local_storage.update(origin_entries)
         token = self._api_tokens.get(label or "")
         if token:
             key = str(self._api_config_data.get("token_storage_key")
@@ -6058,13 +6318,31 @@ def add_xss_scan_parser(sub: argparse._SubParsersAction) -> None:
                            "replayed for confirmation")
     scan.add_argument("--identity-a", default="",
                       help="planter identity: cookie string, header "
-                           "line, or path to a header file (values "
-                           "are credentials, never printed)")
+                           "line/file, Playwright storageState.json, or "
+                           "<sessions.json>:<actor> (values are "
+                           "credentials, never printed)")
     scan.add_argument("--identity-b", default="",
-                      help="viewer identity for stored confirmation "
+                      help="viewer identity for stored confirmation: "
+                           "cookie string, header line/file, Playwright "
+                           "storageState.json, or <sessions.json>:<actor> "
                            "(default: fresh anonymous session)")
-    scan.add_argument("--identify", default="X-Bug-Bounty: Ini-Amin",
+    scan.add_argument("--identify",
+                      default=os.environ.get("LASR_XSS_IDENTIFY")
+                      or "X-Bug-Bounty: Ini-Amin",
                       help="identification header always sent, 'Name: value'")
+    scan.add_argument("--proxy", default="",
+                      help="HTTP/HTTPS/SOCKS5 proxy URL for HTTP "
+                           "requests and Camoufox (e.g. "
+                           "http://127.0.0.1:8080 or "
+                           "socks5h://127.0.0.1:1080)")
+    scan.add_argument("--tls-impersonate", default="",
+                      help="optional curl_cffi browser TLS profile "
+                           "(e.g. chrome, firefox, safari; falls back "
+                           "to urllib if curl_cffi is not installed)")
+    scan.add_argument("--user-agent", default="",
+                      help="custom HTTP User-Agent header (default: "
+                           "LASR-xss-scan/1.0, or browser profile UA "
+                           "when --tls-impersonate is set)")
     scan.add_argument("--timeout", type=float, default=10.0)
     scan.add_argument("--max-payloads", type=int, default=8,
                       help="max payload attempts per injection point")
@@ -6255,7 +6533,10 @@ def cmd_xss_scan(args: argparse.Namespace) -> int:
             ai_max_calls=args.ai_max_calls,
             ai_max_attempts=args.ai_max_attempts,
             identify=identify, timeout=args.timeout,
-            max_payloads_per_point=max(1, args.max_payloads))
+            max_payloads_per_point=max(1, args.max_payloads),
+            proxy_url=args.proxy,
+            tls_impersonate=args.tls_impersonate,
+            user_agent=args.user_agent)
         config.scope()  # validate early with a clean error
         tui_state = None
         if getattr(args, "tui", False):
