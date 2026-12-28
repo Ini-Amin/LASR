@@ -632,6 +632,70 @@ TOOLS = [
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "log"},
            "idempotency_key": _STR},
           []),
+    _tool("exploit_payloads",
+          "Offline active exploit payload generator (no target traffic): "
+          "bug_class in sqli, nosqli, cmdi, xxe, ssti, deserialization, "
+          "smuggling. Returns payload packages for SQLi/NoSQLi dump, command "
+          "injection, XXE file read, SSTI RCE, deserialization gadget chains, "
+          "and CL.TE/TE.CL request smuggling timing probes.",
+          {"bug_class": {"type": "string",
+                         "enum": ["sqli", "nosqli", "cmdi", "xxe", "ssti",
+                                  "deserialization", "smuggling"]},
+           "dbms": {"type": "string", "default": "mysql"},
+           "columns": {"type": "integer", "minimum": 1, "maximum": 50, "default": 4},
+           "union_query": _STR,
+           "delay": {"type": "number", "default": 3.0},
+           "command": _STR,
+           "marker": _STR,
+           "target_file": {"type": "string", "default": "/etc/passwd"},
+           "oob_url": _STR,
+           "engine": {"type": "string", "default": "auto"},
+           "serializer": {"type": "string", "default": "python_pickle"},
+           "gadget_chain": _STR,
+           "technique": {"type": "string", "default": "both"},
+           "host": {"type": "string", "default": "vulnerable-website.com"},
+           "path": {"type": "string", "default": "/"}},
+          ["bug_class"]),
+    _tool("exploit_verify",
+          "Active scope-checked exploit verification inside frozen run/intent "
+          "scope. mode in sqli, nosqli, cmdi, xxe, ssti, deserialization, "
+          "smuggling. Sends generated payloads through LASR observation gates "
+          "and reports deterministic confirmed signals (error/boolean/time, "
+          "marker, file read, timing) plus stored evidence.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "mode": {"type": "string",
+                    "enum": ["sqli", "nosqli", "cmdi", "xxe", "ssti",
+                             "deserialization", "smuggling"]},
+           "url": _STR,
+           "parameter": _STR,
+           "inject_in": {"type": "string",
+                         "enum": ["query", "form", "json", "body", "body_base64"]},
+           "method": _STR,
+           "headers": _OBJ,
+           "body": _STR,
+           "json_body": {"description": "Optional base JSON body"},
+           "body_template": _STR,
+           "content_type": _STR,
+           "dbms": {"type": "string", "default": "mysql"},
+           "columns": {"type": "integer", "minimum": 1, "maximum": 50, "default": 4},
+           "union_query": _STR,
+           "delay": {"type": "number", "default": 2.5},
+           "command": _STR,
+           "target_file": {"type": "string", "default": "/etc/passwd"},
+           "expect_regex": _STR,
+           "oob_url": _STR,
+           "engine": {"type": "string", "default": "auto"},
+           "serializer": {"type": "string", "default": "python_pickle"},
+           "gadget_chain": _STR,
+           "technique": {"type": "string", "default": "cl_te"},
+           "success_marker": _STR,
+           "max_payloads": {"type": "integer", "minimum": 1, "maximum": 16, "default": 16},
+           "session_id": _STR,
+           "timeout": {"type": "number", "default": 10.0},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "mode", "url"]),
 ]
 
 
@@ -651,7 +715,8 @@ _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "surface_diff", "track_marker", "get_evidence", "export_poc",
     "analyze_js", "run_probe_recipe", "correlate_leads",
     "audit_schema", "audit_compliance",
-    "audit_web_hygiene", "analyze_source",
+    "audit_web_hygiene", "analyze_source", "exploit_payloads",
+    "exploit_verify",
 })
 _FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
 TOOLSET_PROFILES: dict[str, frozenset[str]] = {
@@ -715,6 +780,8 @@ class HarnessMCPServer:
             return None
         if name == "analyze_source" and not arguments.get("run_id"):
             return None
+        if name == "exploit_payloads":
+            return None
         run_id = arguments.get("run_id")
         intent_id = arguments.get("intent_id")
         worker_id = arguments.get("worker_id")
@@ -731,14 +798,14 @@ class HarnessMCPServer:
             "verify_workflow", "replay_matrix", "audit_graphql",
             "audit_cache", "observe_websocket",
             "observe_browser", "run_probe_recipe", "audit_compliance",
-            "audit_web_hygiene",
+            "audit_web_hygiene", "exploit_verify",
             "submit_result", "complete_intent", "reopen", "record_finding"}
         worker_tools = {
             "claim", "release_claim", "heartbeat", "record_evidence",
             "observe_http", "race_check", "verify_workflow",
             "replay_matrix", "audit_graphql", "audit_cache",
             "observe_websocket", "observe_browser", "run_probe_recipe",
-            "audit_compliance", "audit_web_hygiene",
+            "audit_compliance", "audit_web_hygiene", "exploit_verify",
             "submit_result", "complete_intent"}
         if name in {"analyze_js", "audit_schema"} and arguments.get("url"):
             intent_tools = intent_tools | {name}
@@ -1394,6 +1461,77 @@ class HarnessMCPServer:
                 worker_id=args.get("worker_id"),
                 claim_token=args.get("claim_token"),
                 kind=args.get("kind") or "log",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "exploit_payloads":
+            return adapter.exploit_payloads(
+                bug_class=str(args.get("bug_class") or "sqli"),
+                dbms=str(args.get("dbms") or "mysql"),
+                columns=(
+                    int(args["columns"])
+                    if args.get("columns") is not None else 4
+                ),
+                union_query=str(args.get("union_query") or ""),
+                delay=(
+                    float(args["delay"])
+                    if args.get("delay") is not None else 3.0
+                ),
+                command=str(args.get("command") or ""),
+                marker=str(args.get("marker") or ""),
+                target_file=str(args.get("target_file") or "/etc/passwd"),
+                oob_url=str(args.get("oob_url") or ""),
+                engine=str(args.get("engine") or "auto"),
+                serializer=str(args.get("serializer") or "python_pickle"),
+                gadget_chain=str(args.get("gadget_chain") or ""),
+                technique=str(args.get("technique") or "both"),
+                host=str(args.get("host") or "vulnerable-website.com"),
+                path=str(args.get("path") or "/"),
+            )
+        if name == "exploit_verify":
+            return adapter.exploit_verify(
+                run_id=args["run_id"],
+                intent_id=args["intent_id"],
+                worker_id=args["worker_id"],
+                claim_token=args["claim_token"],
+                mode=str(args.get("mode") or ""),
+                url=args["url"],
+                parameter=str(args.get("parameter") or ""),
+                inject_in=str(args.get("inject_in") or ""),
+                method=str(args.get("method") or ""),
+                headers=args.get("headers"),
+                body=args.get("body"),
+                json_body=args.get("json_body"),
+                body_template=str(args.get("body_template") or ""),
+                content_type=str(args.get("content_type") or ""),
+                dbms=str(args.get("dbms") or "mysql"),
+                columns=(
+                    int(args["columns"])
+                    if args.get("columns") is not None else 4
+                ),
+                union_query=str(args.get("union_query") or ""),
+                delay=(
+                    float(args["delay"])
+                    if args.get("delay") is not None else 2.5
+                ),
+                command=str(args.get("command") or ""),
+                target_file=str(args.get("target_file") or "/etc/passwd"),
+                expect_regex=str(args.get("expect_regex") or ""),
+                oob_url=str(args.get("oob_url") or ""),
+                engine=str(args.get("engine") or "auto"),
+                serializer=str(args.get("serializer") or "python_pickle"),
+                gadget_chain=str(args.get("gadget_chain") or ""),
+                technique=str(args.get("technique") or "cl_te"),
+                success_marker=str(args.get("success_marker") or ""),
+                max_payloads=(
+                    int(args["max_payloads"])
+                    if args.get("max_payloads") is not None else 16
+                ),
+                session_id=args.get("session_id"),
+                timeout=(
+                    float(args["timeout"])
+                    if args.get("timeout") is not None else 10.0
+                ),
+                kind=args.get("kind") or "response",
                 idempotency_key=args.get("idempotency_key"),
             )
         raise HarnessError(f"unknown tool: {name}")

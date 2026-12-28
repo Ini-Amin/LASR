@@ -4907,6 +4907,211 @@ class HarnessAdapter:
             "_untrusted": True,
         }
 
+    def exploit_payloads(
+        self, *,
+        bug_class: str = "sqli",
+        dbms: str = "mysql",
+        columns: int = 4,
+        union_query: str = "",
+        delay: float = 3.0,
+        command: str = "",
+        marker: str = "",
+        target_file: str = "/etc/passwd",
+        oob_url: str = "",
+        engine: str = "auto",
+        serializer: str = "python_pickle",
+        gadget_chain: str = "",
+        technique: str = "both",
+        host: str = "vulnerable-website.com",
+        path: str = "/",
+    ) -> dict[str, Any]:
+        """Generate an offline exploit payload package (no target traffic)."""
+        from .exploit_payloads import ExploitPayloadError, generate_payloads
+        try:
+            return generate_payloads(
+                bug_class=bug_class, dbms=dbms, columns=int(columns),
+                union_query=union_query, delay=float(delay), command=command,
+                marker=marker, target_file=target_file, oob_url=oob_url,
+                engine=engine, serializer=serializer,
+                gadget_chain=gadget_chain, technique=technique, host=host,
+                path=path)
+        except ExploitPayloadError as exc:
+            raise HarnessError(str(exc)) from exc
+
+    def exploit_verify(
+        self, *,
+        run_id: str, intent_id: str, worker_id: str, claim_token: str,
+        mode: str, url: str,
+        parameter: str = "",
+        inject_in: str = "",
+        method: str = "",
+        headers: dict[str, Any] | None = None,
+        body: str | None = None,
+        json_body: Any = None,
+        body_template: str = "",
+        content_type: str = "",
+        dbms: str = "mysql",
+        columns: int = 4,
+        union_query: str = "",
+        delay: float = 2.5,
+        command: str = "",
+        target_file: str = "/etc/passwd",
+        expect_regex: str = "",
+        oob_url: str = "",
+        engine: str = "auto",
+        serializer: str = "python_pickle",
+        gadget_chain: str = "",
+        technique: str = "cl_te",
+        success_marker: str = "",
+        max_payloads: int = 16,
+        session_id: str | None = None,
+        timeout: float = 10.0,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Run one scoped active exploit verifier and store LASR evidence."""
+        from .exploit_verifier import ExploitVerifyError, verify_exploit
+        from .network_guard import NetworkGuard
+
+        run_id = _require_id(run_id, "run_id")
+        intent_id = _require_id(intent_id, "intent_id")
+        worker_id = _require_text(worker_id, "worker_id")
+        claim_token = _require_text(claim_token, "claim_token")
+        url = _require_text(url, "url")
+        mode_aliases = {
+            "sqli": "sqli", "nosqli": "nosqli", "cmdi": "cmdi",
+            "xxe": "xxe", "ssti": "ssti",
+            "deserialization": "deserialization", "deserial": "deserialization",
+            "smuggling": "smuggling",
+        }
+        canon = mode_aliases.get(str(mode or "").strip().lower())
+        if canon is None:
+            raise HarnessError(
+                "mode must be one of sqli, nosqli, cmdi, xxe, ssti, "
+                "deserialization, smuggling")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
+            raise HarnessError("timeout must be a number")
+        if isinstance(max_payloads, bool) or not (1 <= int(max_payloads) <= 16):
+            raise HarnessError("max_payloads must be between 1 and 16")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"exp-{canon}-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:exploit:{key}"
+        projection, intent = self._assert_claim(
+            run_id, intent_id, worker_id, claim_token)
+
+        try:
+            clean_headers = validate_headers(headers)
+            effective_headers = dict(clean_headers)
+            clean_session = (
+                _require_id(session_id, "session_id")
+                if session_id is not None and str(session_id).strip() else None
+            )
+            if clean_session:
+                prof_headers = self._hydrate_persisted_session(run_id, clean_session)
+                if prof_headers:
+                    lower_existing = {k.lower() for k in effective_headers}
+                    for pk, pv in prof_headers.items():
+                        if pk.lower() not in lower_existing:
+                            effective_headers[pk] = pv
+
+            common: dict[str, Any] = {
+                "url": url,
+                "run_scope": projection["run"]["scope"],
+                "intent_scope": intent["packet"]["scope"],
+                "headers": effective_headers or None,
+                "parse_scope_entry": _parse_scope_entry,
+                "normalize_scope_path": _normalize_scope_path,
+                "network_guard": NetworkGuard(),
+                "timeout": float(timeout),
+            }
+            inject_common: dict[str, Any] = {
+                "parameter": str(parameter or ""),
+                "method": str(method or ""),
+                "body": body, "json_body": json_body,
+                "body_template": str(body_template or ""),
+                "content_type": str(content_type or ""),
+                "max_payloads": int(max_payloads),
+            }
+            extras: dict[str, Any] = {
+                "sqli": lambda: {
+                    **inject_common, "inject_in": inject_in or "query",
+                    "dbms": dbms, "columns": int(columns),
+                    "union_query": union_query, "delay": float(delay)},
+                "nosqli": lambda: {
+                    **inject_common, "inject_in": inject_in or "json",
+                    "delay": float(delay), "success_marker": success_marker},
+                "cmdi": lambda: {
+                    **inject_common, "inject_in": inject_in or "query",
+                    "command": command, "oob_url": oob_url},
+                "xxe": lambda: {
+                    "parameter": str(parameter or ""),
+                    "method": str(method or "POST"),
+                    "inject_in": inject_in or "body",
+                    "body": body, "json_body": json_body,
+                    "body_template": str(body_template or ""),
+                    "content_type": str(content_type or "application/xml"),
+                    "target_file": target_file, "expect_regex": expect_regex,
+                    "oob_url": oob_url, "max_payloads": int(max_payloads)},
+                "ssti": lambda: {
+                    **inject_common, "inject_in": inject_in or "query",
+                    "engine": engine, "command": command},
+                "deserialization": lambda: {
+                    "parameter": str(parameter or ""),
+                    "method": str(method or "POST"),
+                    "inject_in": inject_in or "body_base64",
+                    "body": body, "json_body": json_body,
+                    "body_template": str(body_template or ""),
+                    "content_type": str(content_type or ""),
+                    "serializer": serializer, "gadget_chain": gadget_chain,
+                    "command": command, "delay": float(delay),
+                    "oob_url": oob_url, "max_payloads": int(max_payloads)},
+                "smuggling": lambda: {"technique": technique},
+            }
+            report = verify_exploit(canon, **common, **extras[canon]())
+        except ObservationScopeError as exc:
+            raise HarnessScopeError(str(exc)) from exc
+        except (ExploitVerifyError, ObservationError) as exc:
+            raise HarnessError(str(exc)) from exc
+
+        _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        tool_name = f"harness_exploit_{canon}"
+        safe_url = _redact_url(str(report.get("url") or url))
+        safe_report = {**report, "url": safe_url}
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "http_observation",
+             "tool": tool_name, "run_id": run_id,
+             "intent_id": intent_id, "kind": kind, **safe_report},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=run_id,
+            tool=tool_name, tool_call_id=intent_id)
+        self.store.append("harness.evidence_recorded", {
+            "run_id": run_id, "intent_id": intent_id, "worker_id": worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "http_observation", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "url": safe_url,
+            "finding_count": safe_report["finding_count"],
+        }, idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id, "intent_id": intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **safe_report,
+            "_untrusted": True,
+        }
+
     def analyze_source(
         self, *,
         source: str | None = None,

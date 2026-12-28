@@ -69,6 +69,7 @@ from .schema_auditor import add_schema_audit_parser, cmd_schema_audit
 from .source_auditor import add_source_audit_parser, cmd_source_audit
 from .web_compliance import add_compliance_audit_parser, cmd_compliance_audit
 from .web_hygiene import add_hygiene_audit_parser, cmd_hygiene_audit
+from .exploit_verifier import add_exploit_parser, cmd_exploit
 from .protocol_transport import add_ws_observe_parser, cmd_ws_observe
 from .research_scraper import add_research_parser, cmd_research
 from .surface_diff import add_surface_diff_parser, cmd_surface_diff
@@ -2283,6 +2284,7 @@ def build_parser() -> LasrArgumentParser:
     add_schema_audit_parser(sub)
     add_compliance_audit_parser(sub)
     add_hygiene_audit_parser(sub)
+    add_exploit_parser(sub)
     add_source_audit_parser(sub)
 
     captcha = sub.add_parser(
@@ -2392,6 +2394,8 @@ def main() -> None:
         cmd_compliance_audit(args)
     elif args.command == "hygiene-audit":
         cmd_hygiene_audit(args)
+    elif args.command == "exploit":
+        cmd_exploit(args)
     elif args.command == "source-audit":
         cmd_source_audit(args)
     elif args.command == "demo":

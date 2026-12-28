@@ -170,7 +170,7 @@ def test_v060_version_doctor_and_grouped_help():
     assert report["version"] == "0.6.0"
     by_id = {c["id"]: c for c in report["checks"]}
     assert "harness_mcp" in by_id
-    assert "42 tools" in by_id["harness_mcp"]["detail"]
+    assert "44 tools" in by_id["harness_mcp"]["detail"]
     if "hunter_skill" in by_id:
         assert by_id["hunter_skill"]["status"] == "ok"
 
