@@ -32,6 +32,38 @@ _HEADER_TOKEN_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
 
 
 class HttpToolsMixin(ToolExecutorState):
+    def _inject_captcha_token(
+            self, field: str, body: Any, host: str,
+            ctx: dict[str, Any]) -> tuple[str, str] | dict[str, Any]:
+        """Inject the vaulted reCAPTCHA token for ``host`` into the body.
+
+        Explicit opt-in: without ``captcha_field`` no token is ever sent.
+        Returns ``(body, mode)`` on success or an error dict.
+        """
+        from .captcha import CaptchaError, inject_token
+
+        vault = getattr(self.browser, "captcha_vault", None)
+        if vault is None:
+            return {"error": "captcha_token_missing", "host": host,
+                    "message": ("no captcha vault on the browser; mint a token "
+                                "first with browser(action='captcha', op='mint')")}
+        token = vault.get(host)
+        if not token:
+            meta = vault.metadata(host)
+            return {"error": "captcha_token_missing", "host": host,
+                    "expired": meta is not None,
+                    "message": ("mint a fresh token with "
+                                "browser(action='captcha', op='mint')")}
+        try:
+            new_body, mode = inject_token(
+                body.decode("utf-8", "replace")
+                if isinstance(body, (bytes, bytearray)) else str(body or ""),
+                field, token)
+        except CaptchaError as exc:
+            return {"error": "captcha_injection_failed", "host": host,
+                    "field": field, "message": str(exc)}
+        return new_body, mode
+
     def _browser(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         if self.browser is None:
             return {"error": "browser_unavailable",
@@ -210,6 +242,16 @@ class HttpToolsMixin(ToolExecutorState):
             headers["User-Agent"] = (
                 "LASR-hunt/0.6 (autonomous security research)")
         body = args.get("body")
+        captcha_field = str(args.get("captcha_field") or "").strip()
+        if captcha_field:
+            injected = self._inject_captcha_token(captcha_field, body, host, ctx)
+            if isinstance(injected, dict):
+                return injected
+            body, mode = injected
+            self.store.append("http.captcha_injected", {
+                "run_id": self.run_id, "host": host, "field": captcha_field,
+                "mode": mode, "url": url,
+                "role": ctx.get("role"), "intent_id": ctx.get("intent_id")})
         data = body.encode() if isinstance(body, str) and body else None
         timeout = max(1.0, min(float(args.get("timeout") or 30), 120.0))
         max_bytes = max(1024, min(int(args.get("max_bytes") or 65536), MAX_HTTP_BYTES))

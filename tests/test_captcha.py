@@ -1,0 +1,429 @@
+"""Tests for the reCAPTCHA lane: detection, vault, enforcement, audio flow."""
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from lasr.captcha import (CaptchaError, CaptchaVault, classify_submission,
+                          detect_from_html, enforcement_verdicts, inject_token,
+                          mask_token, token_metadata)
+from lasr.captcha_audio import (CaptchaAudioUnavailable, convert_audio,
+                                parse_anchor, parse_payload, solve_recaptcha_audio)
+from lasr.captcha_probe import probe_endpoint
+from lasr.store import EventStore
+from lasr.tools import HuntScope
+from test_team import FakeBrowserBackend
+
+ENTERPRISE_MARKUP = """
+<div class="g-recaptcha"
+     data-sitekey="6LcExampleSiteKey_abcdefghijklmnop"
+     data-action="newsletter"></div>
+<script src="https://www.google.com/recaptcha/enterprise.js?render=6LcExampleSiteKey_abcdefghijklmnop"></script>
+<script>grecaptcha.enterprise.execute('6LcExampleSiteKey_abcdefghijklmnop', {action: 'newsletter'});</script>
+"""
+
+V2_MARKUP = """
+<form>
+  <div class="g-recaptcha" data-sitekey="6LcAnotherSiteKey_zyxwvutsrqponmlk"></div>
+  <script src="https://www.google.com/recaptcha/api.js" async defer></script>
+</form>
+"""
+
+
+def _browser(tmp_path, backend=None):
+    from lasr.browser import BrowserTool
+    store = EventStore(tmp_path / "lasr.db")
+    tool = BrowserTool(store=store, run_id="captcha",
+                       workspace=tmp_path / "ws",
+                       scope=HuntScope.build("http://127.0.0.1:9999"),
+                       identify=("X-Bug-Bounty", "Ini-Amin"),
+                       backend=backend or FakeBrowserBackend())
+    return tool, store
+
+
+class _ScriptedBackend(FakeBrowserBackend):
+    """Backend whose eval returns a page with a widget and a minted token."""
+
+    def __init__(self, markup: str = ENTERPRISE_MARKUP, token: str = "0cAFcWeA-token-value-0123456789"):
+        super().__init__()
+        self.markup = markup
+        self.token = token
+        self.evaluated: list[str] = []
+
+    def eval(self, page, js):
+        self.evaluated.append(js)
+        if "outerHTML" in js:
+            return self.markup
+        if "grecaptcha" in js:
+            return {"token": self.token}
+        return {"js": js}
+
+
+# --- detection --------------------------------------------------------------
+
+def test_detects_enterprise_widget_with_action():
+    result = detect_from_html(ENTERPRISE_MARKUP, url="https://app.example.test/x")
+    assert result["found"] is True
+    assert result["version"] == "enterprise"
+    assert result["sitekey"] == "6LcExampleSiteKey_abcdefghijklmnop"
+    assert result["action"] == "newsletter"
+    assert result["host"] == "app.example.test"
+
+
+def test_detects_v2_checkbox():
+    result = detect_from_html(V2_MARKUP)
+    assert result["version"] in {"v2", "unknown"}
+    assert result["sitekey"] == "6LcAnotherSiteKey_zyxwvutsrqponmlk"
+    assert result["enterprise"] is False
+
+
+def test_plain_text_mention_is_not_detection():
+    result = detect_from_html("<p>we use recaptcha on the login page</p>")
+    assert result["found"] is False and result["vendor"] == ""
+
+
+# --- vault ------------------------------------------------------------------
+
+def test_vault_returns_metadata_only_and_expires():
+    now = [1000.0]
+    vault = CaptchaVault(ttl_seconds=60, clock=lambda: now[0])
+    meta = vault.store("app.example.test", "0cAFcWeA" + "x" * 40,
+                       sitekey="6LcKey", action="login", version="enterprise")
+    assert "token" not in meta
+    assert meta["token_length"] == len("0cAFcWeA" + "x" * 40)
+    assert vault.get("app.example.test").startswith("0cAFcWeA")
+    now[0] += 61
+    assert vault.get("app.example.test") == ""
+    assert vault.metadata("app.example.test") is None
+    assert vault.get("app.example.test", allow_expired=True).startswith("0cAFcWeA")
+
+
+def test_vault_rejects_short_token():
+    vault = CaptchaVault()
+    with pytest.raises(CaptchaError):
+        vault.store("h.test", "short")
+
+
+def test_mask_token_is_not_reversible():
+    masked = mask_token("0cAFcWeA-token-value-0123456789")
+    assert "0cAFcWeA" not in masked
+    assert masked.startswith("len=")
+
+
+def test_token_metadata_shape():
+    meta = token_metadata("a" * 32, host="h.test", sitekey="6Lc", action="a")
+    assert meta["token_length"] == 32
+    assert len(meta["token_sha256"]) == 64
+    assert "token" not in meta
+
+
+# --- injection --------------------------------------------------------------
+
+def test_inject_token_into_json_body():
+    body, mode = inject_token('{"username":"bob"}', "g-recaptcha-response", "tok-1234567890")
+    assert mode == "json"
+    assert json.loads(body)["g-recaptcha-response"] == "tok-1234567890"
+    assert json.loads(body)["username"] == "bob"
+
+
+def test_inject_token_replaces_existing_form_value():
+    body, mode = inject_token("user=bob&g-recaptcha-response=",
+                              "g-recaptcha-response", "tok")
+    assert mode == "form"
+    assert body.count("g-recaptcha-response=tok") == 1
+
+
+def test_inject_token_rejects_non_body():
+    with pytest.raises(CaptchaError):
+        inject_token("not a form", "g-recaptcha-response", "tok")
+
+# --- classification and verdicts -------------------------------------------
+
+def test_classify_accepted_and_rejected():
+    assert classify_submission(200, "captcha verification failed")["accepted"] is False
+    assert classify_submission(200, "message sent")["accepted"] is None
+    assert classify_submission(200, "ok", success_markers=["ok"])["accepted"] is True
+    assert classify_submission(500, "")["accepted"] is False
+
+
+def test_verdict_enforced_requires_rejected_control():
+    submissions = [
+        {"name": "control", "accepted": False},
+        {"name": "no_token", "accepted": False},
+        {"name": "token", "accepted": True},
+    ]
+    verdict = enforcement_verdicts(submissions)
+    assert verdict["verdict"] == "enforced"
+    assert verdict["confidence"] == "strong"
+
+
+def test_verdict_flags_accepting_no_token():
+    submissions = [
+        {"name": "control", "accepted": None},
+        {"name": "no_token", "accepted": True},
+    ]
+    verdict = enforcement_verdicts(submissions)
+    assert verdict["verdict"] == "no_token_accepted"
+    assert verdict["confidence"] == "weak"
+
+
+def test_verdict_token_reuse():
+    submissions = [
+        {"name": "control", "accepted": False},
+        {"name": "no_token", "accepted": False},
+        {"name": "token", "accepted": True},
+        {"name": "token_reuse", "accepted": True},
+    ]
+    verdict = enforcement_verdicts(submissions)
+    assert verdict["verdict"] == "token_reuse_accepted"
+    assert set(verdict["all_fired"]) == {"token_reuse_accepted"}
+
+
+# --- browser action ---------------------------------------------------------
+
+def test_browser_captcha_detect_and_mint(tmp_path):
+    backend = _ScriptedBackend()
+    tool, store = _browser(tmp_path, backend)
+    ctx = {"role": "worker"}
+    detected = tool.execute({"action": "captcha", "op": "detect",
+                             "url": "http://127.0.0.1:9999/page"}, ctx)
+    assert detected["found"] is True
+    assert detected["sitekey"] == "6LcExampleSiteKey_abcdefghijklmnop"
+
+    minted = tool.execute({"action": "captcha", "op": "mint",
+                           "url": "http://127.0.0.1:9999/page"}, ctx)
+    assert minted["minted"] is True
+    assert minted["revealed"] is False
+    assert "token" not in minted
+    assert tool.captcha_vault.get("127.0.0.1") == backend.token
+    events = [event.event_type for event in store.list_events(limit=100)]
+    assert "browser.captcha_detected" in events
+    assert "browser.captcha_minted" in events
+    tool.close()
+    store.close()
+
+
+def test_browser_captcha_out_of_scope(tmp_path):
+    tool, store = _browser(tmp_path)
+    result = tool.execute({"action": "captcha", "op": "detect",
+                           "url": "http://evil.example.test/"}, {"role": "worker"})
+    assert result["error"] == "out_of_scope"
+    tool.close()
+    store.close()
+
+
+# --- audio challenge --------------------------------------------------------
+
+class _GoogleFixture(BaseHTTPRequestHandler):
+    """Loopback stand-in for the reCAPTCHA audio challenge endpoints."""
+
+    challenge_id = "challenge-abc"
+    token = "0cAFcWeAaudiotoken0123456789"
+    audio = b"ID3fakeaudio"
+    last_form: dict[str, str] = {}
+
+    def log_message(self, *args):  # silence the server
+        pass
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path.endswith("/anchor"):
+            body = ('<html><input type="hidden" id="recaptcha-token" '
+                    'value="anchor-token-xyz"></html>').encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path.endswith("/payload"):
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Length", str(len(self.audio)))
+            self.end_headers()
+            self.wfile.write(self.audio)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        if path.endswith("/reload"):
+            payload = {"rresp": [None, self.challenge_id, None, None, None, None, ""]}
+            body = (")]}'\n" + json.dumps(payload)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path.endswith("/userverify"):
+            length = int(self.headers.get("Content-Length") or 0)
+            form = self.rfile.read(length).decode() if length else ""
+            _GoogleFixture.last_form = dict(
+                pair.split("=", 1) for pair in form.split("&") if "=" in pair)
+            accepted = "response=" in form and "c=challenge-abc" in form
+            payload = {"rresp": [None, None, None,
+                                 self.token if accepted else "",
+                                 None, None,
+                                 "" if accepted else "invalid answer"]}
+            body = (")]}'" + json.dumps(payload)).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+
+@pytest.fixture()
+def google_fixture():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _GoogleFixture)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_solve_audio_end_to_end(google_fixture):
+    result = solve_recaptcha_audio(
+        "6LcExampleSiteKey_abcdefghijklmnop",
+        rel=google_fixture,
+        host_allowed=lambda host: host in {"127.0.0.1"},
+        stt=lambda wav: "hello world",
+        max_attempts=1)
+    assert result.get("error") is None, result
+    assert result["token"] == _GoogleFixture.token
+    assert result["steps"][0].startswith("anchor:200")
+    assert any(step.startswith("userverify:200") for step in result["steps"])
+
+
+def test_solve_audio_honours_host_gate(google_fixture):
+    result = solve_recaptcha_audio(
+        "6LcExampleSiteKey_abcdefghijklmnop", rel=google_fixture,
+        host_allowed=lambda host: False, stt=lambda wav: "x")
+    assert result["error"] in {"challenge_failed", "host_not_allowed"}
+
+
+def test_solve_audio_missing_stt_reports_unavailable(google_fixture):
+    def no_stt(model=""):
+        raise CaptchaAudioUnavailable("no backend installed")
+
+    result = solve_recaptcha_audio(
+        "6LcExampleSiteKey_abcdefghijklmnop", rel=google_fixture,
+        host_allowed=lambda host: True, stt=None, max_attempts=1)
+    assert result["error"] in {"stt_unavailable", "challenge_failed",
+                               "payload_unavailable", "challenge_unavailable"}
+
+
+def test_parse_payload_and_anchor():
+    raw = (")]}'\n" + json.dumps({"rresp": [None, "cid", None, "tok", None, None, "m"]}))
+    parsed = parse_payload(json.loads(raw.split("\n", 1)[1]))
+    assert parsed["challenge_id"] == "cid" and parsed["result_token"] == "tok"
+    assert parse_anchor('value="abc" id="recaptcha-token"') == "abc"
+
+
+def test_convert_audio_without_ffmpeg(monkeypatch):
+    monkeypatch.setattr("lasr.captcha_audio.shutil.which", lambda name: None)
+    assert convert_audio(b"rawbytes") == b"rawbytes"
+
+
+# --- digit normalisation ----------------------------------------------------
+
+def test_normalize_digits_words_numerals_and_homophones():
+    from lasr.captcha import normalize_digits
+
+    assert normalize_digits("four two nine") == "429"
+    assert normalize_digits("4 2 9") == "429"
+    assert normalize_digits("for 2 9") == "429"
+    assert normalize_digits("Seven-three-one") == "731"
+    assert normalize_digits("") == ""
+    assert normalize_digits("no digits here") == ""
+
+
+def test_normalize_digits_ignores_stray_homophones_when_answer_is_clear():
+    from lasr.captcha import normalize_digits
+
+    # "to" and "for" are homophones, but the four unambiguous digits are the
+    # answer: a garbled transcript must not inject phantom digits.
+    assert normalize_digits("four two nine one for you") == "4291"
+    assert normalize_digits("oh eight five three") == "853"
+
+
+def test_solve_audio_normalizes_transcript_before_verify(google_fixture):
+    result = solve_recaptcha_audio(
+        "6LcExampleSiteKey_abcdefghijklmnop", rel=google_fixture,
+        host_allowed=lambda host: host == "127.0.0.1",
+        stt=lambda wav: "five oh seven", max_attempts=1)
+    assert result.get("error") is None, result
+    assert _GoogleFixture.last_form.get("response") == "507"
+    assert result["transcript_length"] == len("five oh seven")
+    assert result["answer_length"] == 3
+
+
+# --- probe ------------------------------------------------------------------
+
+def test_probe_endpoint_matrix_with_loopback(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    from lasr.tools import ToolExecutor
+    scope = HuntScope.build("http://127.0.0.1:9999")
+    tools = ToolExecutor(store=store, run_id="probe", workspace=tmp_path / "ws",
+                         scope=scope)
+
+    calls: list[str] = []
+    used: set[str] = set()
+
+    def http(**kwargs):
+        body = str(kwargs.get("body") or "")
+        token = ""
+        try:
+            token = json.loads(body).get("g-recaptcha-response", "")
+        except json.JSONDecodeError:
+            token = ""
+        calls.append(token)
+        # A real siteverify rejects a replayed token: single use.
+        if token == "good-token-value-1234567890" and token not in used:
+            used.add(token)
+            return {"status": 200, "body": "thanks, message sent"}
+        return {"status": 403, "body": "captcha verification failed"}
+
+    vault = CaptchaVault()
+    vault.store("127.0.0.1", "good-token-value-1234567890")
+    result = probe_endpoint(
+        "http://127.0.0.1:9999/submit", vault=vault, http=http,
+        success_markers=["message sent"])
+    assert result["verdict"] == "enforced", result
+    assert result["confidence"] == "strong"
+    names = [item["name"] for item in result["submissions"]]
+    assert names[:4] == ["control", "no_token", "token", "garbage_token"]
+    assert result["submissions"][2]["accepted"] is True
+    assert result["submissions"][1]["accepted"] is False
+    assert all("good-token" not in item["body_sha256"]
+               for item in result["requests"])
+    store.close()
+
+
+def test_probe_flags_endpoint_that_ignores_tokens(tmp_path):
+    store = EventStore(tmp_path / "lasr.db")
+    from lasr.tools import ToolExecutor
+    scope = HuntScope.build("http://127.0.0.1:9999")
+    tools = ToolExecutor(store=store, run_id="probe2", workspace=tmp_path / "ws",
+                         scope=scope)
+
+    def http(**kwargs):
+        return {"status": 200, "body": "message sent"}
+
+    result = probe_endpoint("http://127.0.0.1:9999/contact", http=http,
+                            success_markers=["message sent"])
+    assert result["verdict"] == "no_token_accepted"
+    assert result["confidence"] == "weak"
+    store.close()

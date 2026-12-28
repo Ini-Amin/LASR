@@ -2270,6 +2270,53 @@ def build_parser() -> LasrArgumentParser:
     add_ws_observe_parser(sub)
     add_poc_packager_parser(sub)
     add_edge_audit_parsers(sub)
+
+    captcha = sub.add_parser(
+        "captcha",
+        help="reCAPTCHA lane: detect, mint a token, probe enforcement, "
+             "or solve an audio challenge offline")
+    csub = captcha.add_subparsers(dest="captcha_command", required=True)
+    cdetect = csub.add_parser(
+        "detect", help="fetch one URL and report reCAPTCHA shape")
+    cdetect.add_argument("--url", required=True, help="absolute http(s) URL")
+    cdetect.add_argument("--timeout", type=float, default=30.0,
+                         help="per-request timeout in seconds")
+    cmint = csub.add_parser(
+        "mint", help="mint a token in Camoufox and store it in the vault")
+    cmint.add_argument("--url", required=True, help="page URL holding the widget")
+    cmint.add_argument("--sitekey", help="sitekey; detected from the page when omitted")
+    cmint.add_argument("--action-name", help="reCAPTCHA action (enterprise/v3)")
+    cmint.add_argument("--version", choices=["", "v2", "v3", "enterprise"],
+                       default="", help="widget version override")
+    cmint.add_argument("--wait-seconds", type=float, default=5.0,
+                       help="wait after navigation before minting")
+    cprobe = csub.add_parser(
+        "probe", help="run the enforcement matrix and print only hashes")
+    cprobe.add_argument("--url", required=True, help="protected endpoint URL")
+    cprobe.add_argument("--method", default="POST", help="HTTP method for submissions")
+    cprobe.add_argument("--body-template",
+                        help="JSON or form body with {{token}}; default is a JSON field")
+    cprobe.add_argument("--field", default="g-recaptcha-response",
+                        help="body field that carries the token")
+    cprobe.add_argument("--success-marker", action="append", default=[],
+                        help="body marker that means accepted (repeatable)")
+    cprobe.add_argument("--identity", help="operator identity name")
+    cprobe.add_argument("--mismatch-token", help="token minted for a different action")
+    cprobe.add_argument("--expired-token", help="token past its TTL")
+    cprobe.add_argument("--no-mint", action="store_true",
+                        help="skip the Camoufox mint step and use the vault only")
+    caudio = csub.add_parser(
+        "solve-audio", help="solve an audio challenge with a local STT model")
+    caudio.add_argument("--sitekey", required=True, help="reCAPTCHA sitekey")
+    caudio.add_argument("--version", choices=["", "v2", "enterprise"],
+                        default="", help="widget version")
+    caudio.add_argument("--model", default="",
+                        help="STT model name (default LASR_STT_MODEL or 'small.en')")
+    caudio.add_argument("--attempts", type=int, default=3,
+                        help="challenge reload attempts")
+    caudio.add_argument("--reveal", action="store_true",
+                        help="print the token (off by default; it is a credential)")
+
     return parser
 
 
@@ -2382,6 +2429,9 @@ def main() -> None:
             print(f"honeyguard: clean ({report['scanned_files']} files scanned)")
         if report["blocked"]:
             raise SystemExit(1)
+    elif args.command == "captcha":
+        from .captcha_cli import run_captcha_command
+        run_captcha_command(args)
     elif args.command == "evaluate":
         from .knowledge import SourceIndex
         from .knowledge_evaluation import (citation_metrics, knowledge_ablation,

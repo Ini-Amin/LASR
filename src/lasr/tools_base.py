@@ -170,7 +170,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
              "identity": {"type": "string",
                           "description": "Operator-configured identity name (headers and session cookies applied); omit or use 'anonymous' for unauthenticated requests"},
              "tls_impersonate": {"type": "string",
-                          "description": "Optional curl_cffi TLS/HTTP2 fingerprint profile (e.g. chrome, firefox, safari); requires the fingerprint extra and keeps the operator identification header"}},
+                          "description": "Optional curl_cffi TLS/HTTP2 fingerprint profile (e.g. chrome, firefox, safari); requires the fingerprint extra and keeps the operator identification header"},
+             "captcha_field": {"type": "string",
+                          "description": "Opt-in: name of the body field (e.g. g-recaptcha-response) that receives the reCAPTCHA token minted for this host by browser(action='captcha', op='mint'). The token is never returned to the model."}},
             ["method", "url"]),
     _schema("identity_diff",
             "Send the same request as two or more operator-configured identities "
@@ -722,9 +724,13 @@ BROWSER_SCHEMA = _schema(
     "text(), links(), forms(), eval(js), screenshot(), new_tab(url?), "
     "close_tab(tab_id?), list_tabs(), network(limit?), solve(wait_seconds?), "
     "xss_probe(url, nonce, wait_ms?, screenshot_always?). "
+    "captcha(op='detect'|'mint', sitekey?, action_name?, version?). "
     "One shared browser for all workers; you reuse your current tab by "
     "default, pass tab_id to act on another tab. Use action='solve' when a "
-    "Cloudflare/challenge interstitial blocks the page. Navigation out of "
+    "Cloudflare/challenge interstitial blocks the page, and action='captcha' "
+    "for a reCAPTCHA widget: 'detect' reads the markup, 'mint' executes the "
+    "widget in-session and caches the token (metadata only; the raw token is "
+    "injected later with http_request(captcha_field=...)). Navigation out of "
     "scope is blocked; the identification header is set on the browser "
     "context. Request/response metadata is recorded via page events (no TLS "
     "MITM), bounded and redacted, and stored as evidence. Dialog, console, "
@@ -743,7 +749,16 @@ BROWSER_SCHEMA = _schema(
                 "enum": ["goto", "click", "fill", "press", "text", "links",
                          "forms", "eval", "screenshot", "new_tab",
                          "close_tab", "list_tabs", "network", "solve",
-                         "xss_probe"]},
+                         "xss_probe", "captcha"]},
+     "op": {"type": "string", "enum": ["detect", "mint"],
+            "description": "captcha operation (default: detect)"},
+     "sitekey": {"type": "string",
+                 "description": "reCAPTCHA sitekey; detected from the page when omitted"},
+     "action_name": {"type": "string",
+                     "description": "reCAPTCHA action for enterprise/v3 tokens (for example 'login')"},
+     "version": {"type": "string",
+                 "enum": ["", "v2", "v3", "enterprise"],
+                 "description": "widget version override; detected from the page when omitted"},
      "tab_id": {"type": "string", "description": "Tab to act on (default: your current tab)"},
      "url": {"type": "string"},
      "nonce": {"type": "string",

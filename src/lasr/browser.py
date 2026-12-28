@@ -43,6 +43,7 @@ from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 
 from .canary import detect_canary, public_canary_signals
+from .captcha import CaptchaVault, detect_from_html, token_metadata
 from .network_guard import NetworkGuard, connect_pinned_addresses
 from .url_policy import AmbiguousURLError, StrictURL, parse_strict_url
 from .identities import REDACTED, SECRET_HEADERS
@@ -851,7 +852,8 @@ class BrowserTool:
                  waf: Any = None,
                  never_list: Any = None,
                  roe: Any = None,
-                 extra_headers: dict[str, str] | None = None):
+                 extra_headers: dict[str, str] | None = None,
+                 captcha_vault: CaptchaVault | None = None):
         self.store = store
         self.run_id = run_id
         self.workspace = Path(workspace)
@@ -864,6 +866,7 @@ class BrowserTool:
         self.never_list = never_list
         self.roe = roe
         self.extra_headers: dict[str, str] = dict(extra_headers or {})
+        self.captcha_vault: CaptchaVault = captcha_vault or CaptchaVault()
         self.pacer: Any = None
         self._backend = backend
         self.proxy_url = proxy_url
@@ -988,6 +991,7 @@ class BrowserTool:
             "xss_header_probe": self._xss_header_probe,
             "xss_postmessage_probe": self._xss_postmessage_probe,
             "set_identity": self._set_identity,
+            "captcha": self._captcha,
         }.get(action)
         if handler is None:
             return {"error": "unknown_browser_action", "action": action,
@@ -997,7 +1001,7 @@ class BrowserTool:
                                 "network", "solve", "xss_probe",
                                 "xss_post_probe", "xss_header_probe",
                                 "xss_postmessage_probe",
-                                "set_identity"]}
+                                "set_identity", "captcha"]}
         if action == "network":
             self._drain_network(action, context)
         try:
@@ -1562,6 +1566,127 @@ class BrowserTool:
             "waf": (waf_decision if waf_decision is not None else None),
             "tab_id": tab_id,
         }
+
+    def _captcha(self, args: dict[str, Any],
+                 context: dict[str, Any]) -> dict[str, Any]:
+        """Detect or mint a reCAPTCHA token inside the authorised session.
+
+        Tokens are credentials: this method publishes metadata only. The raw
+        value stays in ``self.captcha_vault`` for explicit injection through
+        ``http_request(captcha_field=...)``.
+        """
+        op = str(args.get("op") or "detect").strip().lower()
+        if op not in {"detect", "mint"}:
+            return {"error": "unknown_captcha_op", "op": op,
+                    "allowed": ["detect", "mint"]}
+        url = str(args.get("url") or "")
+        if url:
+            parsed, denial = self._check_navigation_url(url)
+            if denial is not None or parsed is None:
+                return denial or {"error": "invalid_url", "url": url}
+        sitekey = str(args.get("sitekey") or "").strip()
+        action_name = str(args.get("action_name") or "").strip()
+        version = str(args.get("version") or "").strip().lower()
+        detection: dict[str, Any] = {}
+
+        if op == "detect":
+            html = str(self._call("eval", context, args,
+                                  "() => document.documentElement.outerHTML") or "")
+            detection = detect_from_html(html, url=url or str(
+                self._call("current_url", context, args) or ""))
+            self.store.append("browser.captcha_detected", {
+                "run_id": self.run_id, "url": detection.get("url"),
+                "found": detection.get("found"),
+                "vendor": detection.get("vendor"),
+                "version": detection.get("version"),
+                "sitekey": detection.get("sitekey"),
+                "action": detection.get("action"),
+                "role": context.get("role"),
+                "intent_id": context.get("intent_id")})
+            return {"action": "captcha", "op": "detect", **detection}
+
+        if not sitekey:
+            html = str(self._call("eval", context, args,
+                                  "() => document.documentElement.outerHTML") or "")
+            detection = detect_from_html(html, url=url)
+            sitekey = str(detection.get("sitekey") or "")
+            action_name = action_name or str(detection.get("action") or "")
+            version = version or str(detection.get("version") or "")
+        if not sitekey:
+            return {"error": "sitekey_missing",
+                    "message": "no sitekey in args and none found on the page",
+                    "detection": detection}
+
+        mode = "enterprise" if version == "enterprise" else "render"
+        action_js = json.dumps(action_name) if action_name else '""'
+        sitekey_js = json.dumps(sitekey)
+        if mode == "enterprise":
+            mint_js = (
+                "async () => {"
+                " if (!(window.grecaptcha && window.grecaptcha.enterprise))"
+                "  return {error: 'grecaptcha_enterprise_missing'};"
+                " const token = await window.grecaptcha.enterprise.execute("
+                f" {sitekey_js}, {{action: {action_js}}});"
+                " return {token: token};"
+                "}")
+        else:
+            mint_js = (
+                "async () => {"
+                " if (!window.grecaptcha) return {error: 'grecaptcha_missing'};"
+                " await new Promise((resolve) => {"
+                "   if (window.grecaptcha.ready) grecaptcha.ready(resolve);"
+                "   else resolve();"
+                " });"
+                " const token = await new Promise((resolve, reject) => {"
+                "   try {"
+                f"    grecaptcha.execute({sitekey_js}, {{action: {action_js}}})"
+                "      .then(resolve, reject);"
+                "   } catch (e) {"
+                f"    grecaptcha.render(document.createElement('div'),"
+                f" {{sitekey: {sitekey_js}, size: 'invisible',"
+                "   callback: resolve});"
+                "   }"
+                " });"
+                " return {token: token};"
+                "}")
+        outcome = self._call("eval", context, args, mint_js)
+        token = ""
+        if isinstance(outcome, dict):
+            token = str(outcome.get("token") or "")
+            if not token and outcome.get("error"):
+                self.store.append("browser.captcha_minted", {
+                    "run_id": self.run_id, "url": url, "sitekey": sitekey,
+                    "action": action_name, "minted": False,
+                    "error": str(outcome.get("error")),
+                    "role": context.get("role"),
+                    "intent_id": context.get("intent_id")})
+                return {"action": "captcha", "op": "mint", "minted": False,
+                        "error": str(outcome.get("error")), "sitekey": sitekey}
+        if not token:
+            return {"action": "captcha", "op": "mint", "minted": False,
+                    "error": "no_token_returned", "sitekey": sitekey}
+        host = (urlsplit(url).hostname if url else "") or str(
+            self._call("current_url", context, args) or "")
+        vault = getattr(self, "captcha_vault", None)
+        if vault is None:
+            vault = CaptchaVault()
+            self.captcha_vault = vault
+        try:
+            meta = vault.store(host, token, sitekey=sitekey,
+                               action=action_name, version=version)
+        except Exception as exc:
+            return {"action": "captcha", "op": "mint", "minted": False,
+                    "error": "vault_rejected", "message": str(exc),
+                    "sitekey": sitekey}
+        self.store.append("browser.captcha_minted", {
+            "run_id": self.run_id, "url": url, "sitekey": sitekey,
+            "action": action_name, "version": version, "minted": True,
+            "token_sha256": meta["token_sha256"],
+            "token_length": meta["token_length"],
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id")})
+        return {"action": "captcha", "op": "mint", "minted": True,
+                "revealed": False, **meta}
 
     def _network(self, args: dict[str, Any],
                  context: dict[str, Any]) -> dict[str, Any]:
