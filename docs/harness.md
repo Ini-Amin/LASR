@@ -1,4 +1,4 @@
-# LASR harness (external agent hosts — v0.6.0)
+# LASR harness (external agent hosts — v0.7.0)
 
 The harness lets an external host agent (for example OpenCode, Claude Code,
 Antigravity, or Muse with subagents) drive LASR state without LASR

@@ -165,9 +165,9 @@ def test_graphql_and_cache_auditors_direct_and_cli(edge_lab, capsys):
 
 
 def test_v060_version_doctor_and_grouped_help():
-    assert __version__ == "0.6.0"
+    assert __version__ == "0.7.0"
     report = collect_doctor_report()
-    assert report["version"] == "0.6.0"
+    assert report["version"] == "0.7.0"
     by_id = {c["id"]: c for c in report["checks"]}
     assert "harness_mcp" in by_id
     assert "44 tools" in by_id["harness_mcp"]["detail"]

@@ -1,9 +1,9 @@
 ---
 name: lasr-harness-driver
-description: Drive LASR v0.6.0 from an external agent host with coordinator and subagent workers, frozen scope, claim leases, mutating HTTP/multipart/TLS observation, persistent sessions with auto-refresh, 42 MCP verification/replay/protocol/analysis tools (--toolset core|web|full), coverage, budgets, and the deterministic coordinator finding gate. Use when running a LASR harness hunt, orchestrating campaigns, delegating intents to subagents, recording evidence, or verifying and packaging findings.
+description: Drive LASR v0.7.0 from an external agent host with coordinator and subagent workers, frozen scope, claim leases, mutating HTTP/multipart/TLS observation, persistent sessions with auto-refresh, 44 MCP verification/replay/protocol/analysis tools (--toolset core|web|full), coverage, budgets, and the deterministic coordinator finding gate. Use when running a LASR harness hunt, orchestrating campaigns, delegating intents to subagents, recording evidence, or verifying and packaging findings.
 ---
 
-# LASR Harness Driver (v0.6.0)
+# LASR Harness Driver (v0.7.0)
 
 LASR is the durable state, observation, verification, and finding gate.
 The host agent is the brain and loop. Do not rebuild planner, scope,
@@ -76,7 +76,7 @@ lasr harness export-report --db lasr.db --run-id run-1 --format markdown --out r
 lasr harness export-bundle --db lasr.db --run-id run-1 --out bundle.json
 ```
 
-### MCP stdio JSON-RPC (42 tools, `--toolset core|web|full`)
+### MCP stdio JSON-RPC (44 tools, `--toolset core|web|full`)
 
 ```bash
 lasr harness mcp --db lasr.db [--toolset core|web|full] \
@@ -89,7 +89,7 @@ Toolset profiles (also configurable via `LASR_HARNESS_TOOLSET`):
 - `web`: `core` plus web/API verification, session/replay, auth,
   GraphQL, cache, concurrency, workflow, OOB, WebSocket, browser, and
   PoC packaging tools.
-- `full` (default): all **42 MCP tools**, adding multi-host campaign
+- `full` (default): all **44 MCP tools**, adding multi-host campaign
   orchestration and local-first knowledge research.
 
 Prefer MCP when the host has an MCP client; otherwise use CLI JSON.

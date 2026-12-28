@@ -14,7 +14,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 
 | Version | Runtime | Delivery |
 |---|---|---|
-| 0.6.0 prototype | Python 3.11+ · SQLite | P0–P8 shipped + v0.6.0 harness & verification engines; P8 initial GHSA integration with later families partial |
+| 0.7.0 prototype | Python 3.11+ · SQLite | P0–P8 shipped + v0.7.0 harness & verification engines (44 MCP tools, exploit lanes); P8 initial GHSA integration with later families partial |
 
 | Phase | Status | Focus |
 |---|---|---|
@@ -1314,7 +1314,7 @@ a 381 char summary, a 99.2 percent context reduction with identical
 tool-call spend. Script quality decides real-world savings; a script
 that errors repeatedly can waste the turns it saves.
 
-### v0.6.0 harness MCP & deterministic verification engines
+### v0.7.0 harness MCP & deterministic verification engines
 
 External MCP hosts (OpenCode, Claude Code, Antigravity, Muse) can drive
 LASR directly via `lasr harness mcp --db lasr.db [--toolset core|web|full]`
@@ -1328,7 +1328,7 @@ sessions with optional auto-refresh (`refresh_spec`), cryptographic
 `record_finding` computes `proof_level` deterministically from EventStore
 provenance.
 
-Standalone CLI commands for the v0.6.0 verification and workflow engines:
+Standalone CLI commands for the v0.7.0 verification and workflow engines:
 
 - `lasr harness ...` — external-agent harness CLI & 35-tool MCP server
   (`create-run`, `add-intent`, `claim`, `release-claim`, `heartbeat`,
