@@ -170,7 +170,7 @@ def test_v060_version_doctor_and_grouped_help():
     assert report["version"] == "0.6.0"
     by_id = {c["id"]: c for c in report["checks"]}
     assert "harness_mcp" in by_id
-    assert "40 tools" in by_id["harness_mcp"]["detail"]
+    assert "42 tools" in by_id["harness_mcp"]["detail"]
     if "hunter_skill" in by_id:
         assert by_id["hunter_skill"]["status"] == "ok"
 
@@ -179,6 +179,7 @@ def test_v060_version_doctor_and_grouped_help():
     for cmd in (
         "graphql-audit", "cache-audit", "js-audit", "probe-recipe",
         "correlate-leads", "schema-audit", "compliance-audit",
+        "hygiene-audit", "source-audit",
     ):
         assert cmd in help_text
     assert "\nOther:\n" not in help_text

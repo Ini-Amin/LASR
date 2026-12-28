@@ -2321,6 +2321,12 @@ class HarnessAdapter:
             "harness_browser_observation",
             "harness_graphql_audit",
             "harness_cache_audit",
+            "harness_compliance_csrf",
+            "harness_compliance_cspt",
+            "harness_hygiene_headers",
+            "harness_hygiene_cache_isolation",
+            "harness_hygiene_redirect_host",
+            "harness_hygiene_upload_isolation",
         }
         ev_is_obs = bool(ev_tools & lasr_obs_tools)
         neg_is_obs = bool(neg_tools & lasr_obs_tools)
@@ -4762,4 +4768,237 @@ class HarnessAdapter:
             "tool": tool_name,
             **safe_report,
             "_untrusted": True,
+        }
+
+    def audit_web_hygiene(
+        self, *,
+        run_id: str,
+        intent_id: str,
+        worker_id: str,
+        claim_token: str,
+        mode: str = "headers",
+        url: str,
+        headers: dict[str, str] | None = None,
+        session_id: str | None = None,
+        check_metadata_paths: bool = False,
+        main_app_origin: str = "",
+        redirect_params: list[str] | None = None,
+        audit_host: str = "untrusted-audit.invalid",
+        check_forwarding_headers: bool = True,
+        suffixes: list[str] | None = None,
+        timeout: float = 10.0,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Run HTTP response-header, cache-isolation, redirect/host, or upload-isolation audit."""
+        from .network_guard import NetworkGuard
+        from .web_hygiene import (
+            WebHygieneError,
+            audit_cache_isolation,
+            audit_redirect_and_host,
+            audit_security_headers,
+            audit_upload_isolation,
+        )
+
+        run_id = _require_id(run_id, "run_id")
+        intent_id = _require_id(intent_id, "intent_id")
+        worker_id = _require_text(worker_id, "worker_id")
+        claim_token = _require_text(claim_token, "claim_token")
+        url = _require_text(url, "url")
+        norm_mode = str(mode or "headers").strip().lower()
+        if norm_mode not in ("headers", "cache_isolation", "redirect_host", "upload_isolation"):
+            raise HarnessError(
+                "mode must be 'headers', 'cache_isolation', 'redirect_host', or 'upload_isolation'"
+            )
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"hyg-{norm_mode}-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:web_hygiene:{key}"
+        projection, intent = self._assert_claim(
+            run_id, intent_id, worker_id, claim_token)
+
+        try:
+            clean_headers = validate_headers(headers)
+            effective_headers = dict(clean_headers)
+            clean_session = (
+                _require_id(session_id, "session_id")
+                if session_id is not None and str(session_id).strip() else None
+            )
+            if clean_session:
+                prof_headers = self._hydrate_persisted_session(run_id, clean_session)
+                if prof_headers:
+                    lower_existing = {k.lower() for k in effective_headers}
+                    for pk, pv in prof_headers.items():
+                        if pk.lower() not in lower_existing:
+                            effective_headers[pk] = pv
+
+            common: dict[str, Any] = {
+                "url": url,
+                "run_scope": projection["run"]["scope"],
+                "intent_scope": intent["packet"]["scope"],
+                "headers": effective_headers or None,
+                "parse_scope_entry": _parse_scope_entry,
+                "normalize_scope_path": _normalize_scope_path,
+                "network_guard": NetworkGuard(),
+                "session_store": self.sessions,
+                "run_id": run_id,
+                "session_id": clean_session,
+                "timeout": float(timeout),
+            }
+            if norm_mode == "headers":
+                report = audit_security_headers(
+                    check_metadata_paths=bool(check_metadata_paths), **common
+                )
+            elif norm_mode == "cache_isolation":
+                report = audit_cache_isolation(
+                    suffixes=suffixes, **common
+                )
+            elif norm_mode == "redirect_host":
+                report = audit_redirect_and_host(
+                    redirect_params=redirect_params,
+                    audit_host=str(audit_host or "untrusted-audit.invalid"),
+                    check_forwarding_headers=bool(check_forwarding_headers),
+                    **common,
+                )
+            else:
+                report = audit_upload_isolation(
+                    main_app_origin=str(main_app_origin or ""), **common
+                )
+        except ObservationScopeError as exc:
+            raise HarnessScopeError(str(exc)) from exc
+        except (WebHygieneError, ObservationError) as exc:
+            raise HarnessError(str(exc)) from exc
+
+        _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        tool_name = f"harness_hygiene_{norm_mode}"
+        safe_url = _redact_url(str(report.get("url") or url))
+        safe_report = {**report, "url": safe_url}
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "http_observation",
+             "tool": tool_name, "run_id": run_id,
+             "intent_id": intent_id, "kind": kind, **safe_report},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=run_id,
+            tool=tool_name, tool_call_id=intent_id)
+        self.store.append("harness.evidence_recorded", {
+            "run_id": run_id, "intent_id": intent_id, "worker_id": worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "http_observation", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "url": safe_url,
+            "finding_count": safe_report["finding_count"],
+        }, idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id, "intent_id": intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **safe_report,
+            "_untrusted": True,
+        }
+
+    def analyze_source(
+        self, *,
+        source: str | None = None,
+        filename: str = "snippet.py",
+        language: str = "",
+        path: str | None = None,
+        languages: list[str] | None = None,
+        max_files: int = 200,
+        max_file_bytes: int = 262_144,
+        max_findings: int = 200,
+        run_id: str | None = None,
+        intent_id: str | None = None,
+        worker_id: str | None = None,
+        claim_token: str | None = None,
+        kind: str = "log",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Run offline multi-language static security hygiene checks on source text or path."""
+        from .source_auditor import (
+            SourceAuditError,
+            analyze_source_path,
+            analyze_source_text,
+        )
+
+        if source is None and (path is None or not str(path).strip()):
+            raise HarnessError("analyze_source requires either 'source' or 'path'")
+        try:
+            if source is not None:
+                report = analyze_source_text(
+                    str(source),
+                    filename=str(filename or "snippet.py"),
+                    language=str(language or ""),
+                    max_findings=int(max_findings),
+                )
+            else:
+                report = analyze_source_path(
+                    str(path),
+                    languages=languages,
+                    max_files=int(max_files),
+                    max_file_bytes=int(max_file_bytes),
+                    max_findings=int(max_findings),
+                )
+        except SourceAuditError as exc:
+            raise HarnessError(str(exc)) from exc
+
+        if not (run_id and str(run_id).strip()):
+            return {
+                "schema_version": SCHEMA_VERSION,
+                **report,
+            }
+
+        req_run_id = _require_id(run_id, "run_id")
+        req_intent_id = _require_id(intent_id, "intent_id")
+        req_worker_id = _require_text(worker_id, "worker_id")
+        req_claim_token = _require_text(claim_token, "claim_token")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"src-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:source_audit:{key}"
+        _, intent = self._assert_claim(
+            req_run_id, req_intent_id, req_worker_id, req_claim_token)
+        tool_name = "harness_source_audit"
+        content = json.dumps(
+            {"schema_version": SCHEMA_VERSION, "source": "static_analysis",
+             "tool": tool_name, "run_id": req_run_id,
+             "intent_id": req_intent_id, "kind": kind, **report},
+            sort_keys=True, ensure_ascii=False).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=req_run_id,
+            tool=tool_name, tool_call_id=req_intent_id)
+        self.store.append("harness.evidence_recorded", {
+            "run_id": req_run_id, "intent_id": req_intent_id,
+            "worker_id": req_worker_id,
+            "kind": kind, "media_type": "application/json",
+            "source": "static_analysis", "tool": tool_name,
+            "sha256": stored_sha,
+            "source_sha256": hashlib.sha256(content).hexdigest(),
+            "byte_length": len(content),
+            "attempt": int(intent["attempt"]),
+            "finding_count": report["finding_count"],
+        }, idempotency_key=derived)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": req_run_id,
+            "intent_id": req_intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **report,
         }

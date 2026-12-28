@@ -66,7 +66,9 @@ from .lead_correlator import add_lead_correlator_parser, cmd_correlate_leads
 from .poc_packager import add_poc_packager_parser, cmd_poc_package
 from .probe_recipe import add_probe_recipe_parser, cmd_probe_recipe
 from .schema_auditor import add_schema_audit_parser, cmd_schema_audit
+from .source_auditor import add_source_audit_parser, cmd_source_audit
 from .web_compliance import add_compliance_audit_parser, cmd_compliance_audit
+from .web_hygiene import add_hygiene_audit_parser, cmd_hygiene_audit
 from .protocol_transport import add_ws_observe_parser, cmd_ws_observe
 from .research_scraper import add_research_parser, cmd_research
 from .surface_diff import add_surface_diff_parser, cmd_surface_diff
@@ -2280,6 +2282,8 @@ def build_parser() -> LasrArgumentParser:
     add_lead_correlator_parser(sub)
     add_schema_audit_parser(sub)
     add_compliance_audit_parser(sub)
+    add_hygiene_audit_parser(sub)
+    add_source_audit_parser(sub)
 
     captcha = sub.add_parser(
         "captcha",
@@ -2386,6 +2390,10 @@ def main() -> None:
         cmd_schema_audit(args)
     elif args.command == "compliance-audit":
         cmd_compliance_audit(args)
+    elif args.command == "hygiene-audit":
+        cmd_hygiene_audit(args)
+    elif args.command == "source-audit":
+        cmd_source_audit(args)
     elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":

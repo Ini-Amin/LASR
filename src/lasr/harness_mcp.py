@@ -589,6 +589,49 @@ TOOLS = [
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
           ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+    _tool("audit_web_hygiene",
+          "Run defensive HTTP configuration hygiene audits inside frozen scope: "
+          "mode='headers' (CSP/framing/HSTS/nosniff/banners/diagnostics/metadata), "
+          "mode='cache_isolation' (authenticated vs anonymous caching on static suffixes), "
+          "mode='redirect_host' (RFC 2606 .invalid redirect allowlist & forwarding headers), "
+          "or mode='upload_isolation' (served asset Content-Disposition/nosniff/origin).",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "mode": {
+               "type": "string",
+               "enum": ["headers", "cache_isolation", "redirect_host", "upload_isolation"],
+               "default": "headers",
+           },
+           "url": _STR,
+           "headers": _OBJ,
+           "session_id": _STR,
+           "check_metadata_paths": {**_BOOL, "default": False},
+           "main_app_origin": _STR,
+           "redirect_params": {"type": "array", "items": _STR},
+           "audit_host": {"type": "string", "default": "untrusted-audit.invalid"},
+           "check_forwarding_headers": {**_BOOL, "default": True},
+           "suffixes": {"type": "array", "items": _STR},
+           "timeout": {"type": "number", "default": 10.0},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+    _tool("analyze_source",
+          "Offline multi-language static security hygiene linter (Python, JavaScript, "
+          "TypeScript, Go, Java, PHP) over inline source text or a local file/directory. "
+          "Optionally stores findings in EventStore when run_id/intent_id/claim_token are passed.",
+          {"source": _STR,
+           "filename": {"type": "string", "default": "snippet.py"},
+           "language": _STR,
+           "path": _STR,
+           "languages": {"type": "array", "items": _STR},
+           "max_files": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 200},
+           "max_file_bytes": {"type": "integer", "minimum": 1024, "maximum": 2097152, "default": 262144},
+           "max_findings": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 200},
+           "run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "log"},
+           "idempotency_key": _STR},
+          []),
 ]
 
 
@@ -608,6 +651,7 @@ _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "surface_diff", "track_marker", "get_evidence", "export_poc",
     "analyze_js", "run_probe_recipe", "correlate_leads",
     "audit_schema", "audit_compliance",
+    "audit_web_hygiene", "analyze_source",
 })
 _FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
 TOOLSET_PROFILES: dict[str, frozenset[str]] = {
@@ -669,6 +713,8 @@ class HarnessMCPServer:
             return None
         if name == "audit_schema" and not arguments.get("url") and not arguments.get("run_id"):
             return None
+        if name == "analyze_source" and not arguments.get("run_id"):
+            return None
         run_id = arguments.get("run_id")
         intent_id = arguments.get("intent_id")
         worker_id = arguments.get("worker_id")
@@ -685,14 +731,19 @@ class HarnessMCPServer:
             "verify_workflow", "replay_matrix", "audit_graphql",
             "audit_cache", "observe_websocket",
             "observe_browser", "run_probe_recipe", "audit_compliance",
+            "audit_web_hygiene",
             "submit_result", "complete_intent", "reopen", "record_finding"}
         worker_tools = {
             "claim", "release_claim", "heartbeat", "record_evidence",
             "observe_http", "race_check", "verify_workflow",
             "replay_matrix", "audit_graphql", "audit_cache",
             "observe_websocket", "observe_browser", "run_probe_recipe",
-            "audit_compliance", "submit_result", "complete_intent"}
+            "audit_compliance", "audit_web_hygiene",
+            "submit_result", "complete_intent"}
         if name in {"analyze_js", "audit_schema"} and arguments.get("url"):
+            intent_tools = intent_tools | {name}
+            worker_tools = worker_tools | {name}
+        if name == "analyze_source" and arguments.get("run_id"):
             intent_tools = intent_tools | {name}
             worker_tools = worker_tools | {name}
         if self.bound_intent and name in intent_tools \
@@ -1292,6 +1343,57 @@ class HarnessMCPServer:
                     if args.get("timeout") is not None else 10.0
                 ),
                 kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "audit_web_hygiene":
+            return adapter.audit_web_hygiene(
+                run_id=args["run_id"],
+                intent_id=args["intent_id"],
+                worker_id=args["worker_id"],
+                claim_token=args["claim_token"],
+                mode=str(args.get("mode") or "headers"),
+                url=args["url"],
+                headers=args.get("headers"),
+                session_id=args.get("session_id"),
+                check_metadata_paths=bool(args.get("check_metadata_paths", False)),
+                main_app_origin=str(args.get("main_app_origin") or ""),
+                redirect_params=args.get("redirect_params"),
+                audit_host=str(args.get("audit_host") or "untrusted-audit.invalid"),
+                check_forwarding_headers=bool(
+                    args.get("check_forwarding_headers", True)
+                ),
+                suffixes=args.get("suffixes"),
+                timeout=(
+                    float(args["timeout"])
+                    if args.get("timeout") is not None else 10.0
+                ),
+                kind=args.get("kind") or "response",
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "analyze_source":
+            return adapter.analyze_source(
+                source=args.get("source"),
+                filename=str(args.get("filename") or "snippet.py"),
+                language=str(args.get("language") or ""),
+                path=args.get("path"),
+                languages=args.get("languages"),
+                max_files=(
+                    int(args["max_files"])
+                    if args.get("max_files") is not None else 200
+                ),
+                max_file_bytes=(
+                    int(args["max_file_bytes"])
+                    if args.get("max_file_bytes") is not None else 262_144
+                ),
+                max_findings=(
+                    int(args["max_findings"])
+                    if args.get("max_findings") is not None else 200
+                ),
+                run_id=args.get("run_id"),
+                intent_id=args.get("intent_id"),
+                worker_id=args.get("worker_id"),
+                claim_token=args.get("claim_token"),
+                kind=args.get("kind") or "log",
                 idempotency_key=args.get("idempotency_key"),
             )
         raise HarnessError(f"unknown tool: {name}")
