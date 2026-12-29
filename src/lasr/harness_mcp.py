@@ -57,8 +57,10 @@ INSTRUCTIONS = (
     "tls_impersonate='chrome' + include_lasr_headers=false, or run authenticated / "
     "TLS-bound multi-step flows directly inside LASR's shared Camoufox via "
     "observe_browser (actions: run_flow, fetch, select, wait_for, cookies, "
-    "sync_session, isolated actor='alice'/'bob') so response bodies & evidence "
-    "land in EventStore, search_evidence, export_har, and sitemap. "
+    "sync_session {direction:'export'|'import', session_id, actor?, headers?}, "
+    "isolated actor='alice'/'bob') and immediately export the live session to "
+    "HTTP verifiers via sync_session so response bodies & evidence land in "
+    "EventStore, search_evidence, export_har, and sitemap. "
     "(4) Use follow_redirects=false on observe_http when inspecting endpoints "
     "that redirect to out-of-scope hosts (e.g. SSO/registration). "
     "(5) Prefer built-in verifiers (replay_matrix, diff_evidence, verify_workflow, "
@@ -529,8 +531,10 @@ TOOLS = [
           ["run_id"]),
     _tool("observe_browser",
           "Execute a scope-checked LASR BrowserTool action on the shared per-run "
-          "Camoufox context (goto, click, fill, select, press, wait_for, fetch, "
-          "run_flow, cookies, sync_session, set_identity, text, links, forms, eval, "
+          "Camoufox context (goto, click, fill, select, press, wait_for, fetch "
+          "[same-origin Firefox TLS + automatic cross-origin context fallback], "
+          "run_flow, cookies, sync_session [action_args: {direction:'export'|'import', "
+          "session_id, actor?, headers?}], set_identity, text, links, forms, eval, "
           "screenshot, network, new_tab, close_tab, list_tabs, xss_probe, "
           "xss_post_probe, xss_header_probe, xss_postmessage_probe) with EventStore "
           "evidence recording.",

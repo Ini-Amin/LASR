@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import socket
+import time
 import urllib.request
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -37,12 +38,37 @@ class NetworkBlockedError(OSError):
 def connect_pinned_addresses(addresses: list[str], port: int | None, *,
                              timeout: float | None = None,
                              source_address: tuple[str, int] | None = None) -> socket.socket:
-    """Connect only to already validated numeric addresses, trying each in order."""
+    """Connect only to already validated numeric addresses, preferring IPv4.
+
+    Trying IPv4 before IPv6 avoids multi-second stalls on hosts that publish
+    AAAA records when the local network lacks a routable IPv6 path, while
+    keeping a shared monotonic deadline across all candidate addresses.
+    """
+    ipv4 = [a for a in addresses if ":" not in a]
+    ipv6 = [a for a in addresses if ":" in a]
+    ordered = ipv4 + ipv6
+    deadline: float | None = None
+    if (isinstance(timeout, (int, float))
+            and not isinstance(timeout, bool)
+            and timeout > 0):
+        deadline = time.monotonic() + float(timeout)
     last_error: OSError | None = None
-    for address in addresses:
+    total = len(ordered)
+    for idx, address in enumerate(ordered):
+        attempt_timeout: float | None = timeout
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                last_error = TimeoutError("pinned connect deadline exceeded")
+                break
+            left = total - idx
+            if left > 1:
+                attempt_timeout = min(remaining, max(2.0, remaining / left))
+            else:
+                attempt_timeout = remaining
         try:
-            return socket.create_connection((address, port or 0), timeout,
-                                            source_address)
+            return socket.create_connection((address, port or 0),
+                                            attempt_timeout, source_address)
         except OSError as exc:
             last_error = exc
     if last_error is not None:

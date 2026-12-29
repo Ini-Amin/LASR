@@ -134,6 +134,35 @@ def _ensure_b85_compat() -> None:
 class BrowserPageLimit(RuntimeError):
     pass
 
+_BROWSER_CHALLENGE_HOSTS: frozenset[str] = frozenset({
+    "www.google.com",
+    "www.gstatic.com",
+    "www.recaptcha.net",
+    "recaptcha.net",
+    "challenges.cloudflare.com",
+    "hcaptcha.com",
+    "js.hcaptcha.com",
+    "newassets.hcaptcha.com",
+    "api.hcaptcha.com",
+    "imgs.hcaptcha.com",
+    "geo.captcha-delivery.com",
+    "ct.captcha-delivery.com",
+    "js.datadome.co",
+    "api-js.datadome.co",
+})
+
+
+def _extra_browser_asset_hosts() -> frozenset[str]:
+    raw = os.environ.get("LASR_BROWSER_ASSET_HOSTS", "").strip()
+    if not raw:
+        return frozenset()
+    return frozenset(
+        h.strip().lower().rstrip(".")
+        for h in raw.split(",")
+        if h.strip()
+    )
+
+
 class _PinningProxy:
     """Loopback HTTP/CONNECT proxy that connects only to guard-validated IPs.
 
@@ -145,10 +174,21 @@ class _PinningProxy:
 
     MAX_HEAD = 64 * 1024
 
-    def __init__(self, guard: Any, scope: Any, never_list: Any = None):
+    def __init__(self, guard: Any, scope: Any, never_list: Any = None, *,
+                 allow_challenge_hosts: bool = True,
+                 extra_subresource_hosts: set[str] | frozenset[str] | None = None):
         self.guard = guard
         self.scope = scope
         self.never_list = never_list
+        self.allow_challenge_hosts = bool(allow_challenge_hosts)
+        extra = set(_extra_browser_asset_hosts())
+        if extra_subresource_hosts:
+            extra.update(
+                str(h).strip().lower().rstrip(".")
+                for h in extra_subresource_hosts
+                if str(h).strip()
+            )
+        self.extra_subresource_hosts: frozenset[str] = frozenset(extra)
         proxy = self
 
         class _Handler(socketserver.BaseRequestHandler):
@@ -265,8 +305,18 @@ class _PinningProxy:
             return
         # Enforce the scope and never-list at the network layer: Playwright's
         # route callback is not invoked for redirects, service-worker fetches
-        # or WebSocket handshakes.
-        if self.scope is not None and not self.scope.allows(host):
+        # or WebSocket handshakes. Standard anti-bot/CAPTCHA widget hosts
+        # (and optional LASR_BROWSER_ASSET_HOSTS) are allowed as read-only
+        # subresources so login/signup forms render cleanly, while main-frame
+        # navigations remain strictly bounded by Playwright's _guard and
+        # never_list / NetworkGuard still apply to every destination.
+        norm_host = host.lower().rstrip(".")
+        allowed_subresource = (
+            (self.allow_challenge_hosts and norm_host in _BROWSER_CHALLENGE_HOSTS)
+            or norm_host in self.extra_subresource_hosts
+        )
+        if self.scope is not None and not self.scope.allows(host) \
+                and not allowed_subresource:
             self._deny(client, 403, "Forbidden")
             return
         if self.never_list is not None \
@@ -434,6 +484,7 @@ class CamoufoxBackend:
         self._contexts: dict[str, Any] = {}
         self._page_context: dict[int, str] = {}
         self._route_guard: Callable[[Any], None] | None = None
+        self._scope: Any = None
         self._pinning_proxy: _PinningProxy | None = None
         # Per-page buffers keyed by id(page): concurrent tabs must never
         # drain each other's dialog/console/network records.
@@ -563,6 +614,7 @@ class CamoufoxBackend:
             route.continue_()
 
         self._route_guard = _guard
+        self._scope = scope
         self._contexts = {"default": self._context}
         self._page_context = {}
         self._context.route("**/*", _guard)
@@ -876,6 +928,139 @@ class CamoufoxBackend:
         except Exception:
             pass
         return page.evaluate(js)
+
+    @staticmethod
+    def _origin_tuple(url: str) -> tuple[str, str, int] | None:
+        parts = urlsplit(str(url or ""))
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            return None
+        try:
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+        except ValueError:
+            return None
+        return (parts.scheme.lower(), parts.hostname.lower(), port)
+
+    def browser_fetch(
+        self,
+        page: Any,
+        url: str,
+        method: str = "GET",
+        headers: dict[str, str] | None = None,
+        body: str | None = None,
+        credentials: str = "include",
+    ) -> dict[str, Any]:
+        """Fetch an in-scope URL with same-origin Firefox TLS and CORS-safe fallback.
+
+        When the active page shares the target origin, runs ``window.fetch()``
+        inside the page so anti-detect Firefox TLS/HTTP2 fingerprints and
+        clearance cookies are preserved. When the page is ``about:blank`` or on
+        a different in-scope origin (or ``window.fetch`` hits a browser CORS
+        ``NetworkError``), falls back to Playwright's context ``APIRequestContext``
+        bound to the same actor cookie jar, still enforcing ``never_list``,
+        ``NetworkGuard``, and scope checks on the final URL.
+        """
+        req_headers = dict(headers or {})
+        target_origin = self._origin_tuple(url)
+        page_origin = self._origin_tuple(getattr(page, "url", "") or "")
+        same_origin = (
+            target_origin is not None
+            and page_origin is not None
+            and target_origin == page_origin
+        )
+        fetch_error = ""
+        if same_origin or credentials == "omit":
+            opts: dict[str, Any] = {
+                "method": method,
+                "credentials": credentials,
+                "headers": req_headers,
+            }
+            if body is not None and method not in ("GET", "HEAD"):
+                opts["body"] = body
+            fetch_js = (
+                "async () => {"
+                " try {"
+                f"  const res = await fetch({json.dumps(url)}, {json.dumps(opts)});"
+                "  const hdrs = {};"
+                "  res.headers.forEach((v, k) => { hdrs[k] = v; });"
+                "  const txt = await res.text();"
+                "  return {status: res.status, ok: res.ok, final_url: res.url,"
+                "   headers: hdrs, body: txt, transport: 'in_page'};"
+                " } catch (err) {"
+                "  return {__fetch_error: String(err && err.message ? err.message : err)};"
+                " }"
+                "}"
+            )
+            try:
+                raw = self.eval(page, fetch_js)
+                if isinstance(raw, dict) and not raw.get("__fetch_error"):
+                    return raw
+                if isinstance(raw, dict):
+                    fetch_error = str(raw.get("__fetch_error") or "")
+            except Exception as exc:
+                fetch_error = f"{type(exc).__name__}: {exc}"
+            if credentials == "omit" and not same_origin:
+                return {
+                    "error": "browser_fetch_failed",
+                    "message": fetch_error or "in-page fetch failed",
+                }
+
+        # Cross-origin or about:blank fallback via actor context.request
+        # (shares the actor's cookie jar without CORS restriction).
+        if target_origin is None:
+            return {"error": "invalid_url", "message": "invalid fetch URL"}
+        _scheme, host, port = target_origin
+        if self.never_list is not None \
+                and self.never_list.check_host(host) is not None:
+            return {"error": "never_listed", "denied": True, "url": url}
+        if self.network_guard is not None:
+            allowed, reason = self.network_guard.check(
+                host, port, scope=self._scope)
+            if not allowed:
+                return {"error": "network_blocked", "denied": True,
+                        "reason": reason, "url": url}
+        ctx = getattr(page, "context", None) or self._context
+        api_req = getattr(ctx, "request", None) if ctx is not None else None
+        if api_req is None or not hasattr(api_req, "fetch"):
+            return {
+                "error": "browser_fetch_failed",
+                "message": fetch_error or "context request API unavailable",
+            }
+        fetch_kwargs: dict[str, Any] = {
+            "method": method,
+            "headers": req_headers,
+            "timeout": 30_000,
+        }
+        if body is not None and method not in ("GET", "HEAD"):
+            fetch_kwargs["data"] = body
+        try:
+            resp = api_req.fetch(url, **fetch_kwargs)
+            resp_headers = {
+                str(k): str(v) for k, v in (getattr(resp, "headers", None) or {}).items()
+            }
+            resp_body = resp.text()
+            final_url = str(getattr(resp, "url", None) or url)
+            if self._scope is not None:
+                final_parts = self._origin_tuple(final_url)
+                if final_parts is None or not self._scope.allows(final_parts[1]):
+                    return {
+                        "error": "out_of_scope",
+                        "denied": True,
+                        "url": final_url,
+                        "message": "fetch redirected outside hunt scope",
+                    }
+            return {
+                "status": int(getattr(resp, "status", 0) or 0),
+                "ok": bool(getattr(resp, "ok", False)),
+                "final_url": final_url,
+                "headers": resp_headers,
+                "body": resp_body,
+                "transport": "context_request",
+            }
+        except Exception as exc:
+            return {
+                "error": "browser_fetch_failed",
+                "message": f"{type(exc).__name__}: {exc}"[:400],
+            }
 
     def title(self, page: Any) -> str:
         return page.title()
@@ -2558,6 +2743,8 @@ class BrowserTool:
 
         if not isinstance(raw, dict):
             return {"error": "browser_fetch_failed", "action": "fetch", "url": url}
+        if raw.get("error"):
+            return {"action": "fetch", "url": url, **raw}
         final_url = str(raw.get("final_url") or url)
         if final_url:
             _fp, f_denial = self._check_navigation_url(final_url)
@@ -2576,7 +2763,7 @@ class BrowserTool:
             else:
                 resp_hdrs[name] = redact_secrets(str(hv))[:MAX_NETWORK_HEADER_CHARS]
         body_sha = hashlib.sha256(safe_body.encode("utf-8")).hexdigest()
-        record = {
+        record: dict[str, Any] = {
             "action": "fetch",
             "method": method,
             "url": redact_secrets(url)[:MAX_NETWORK_URL_CHARS],
@@ -2590,6 +2777,8 @@ class BrowserTool:
             "truncated": truncated,
             "tab_id": raw.get("tab_id") or args.get("tab_id"),
         }
+        if raw.get("transport"):
+            record["transport"] = str(raw["transport"])
         digest = self.store.put_evidence(
             json.dumps(record, sort_keys=True).encode("utf-8"),
             "application/json",

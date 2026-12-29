@@ -254,3 +254,171 @@ def test_shell_command_needs_net_checks_command_position_only() -> None:
     assert _shell_command_needs_net("curl --version") is True
     assert _shell_command_needs_net("FOO=1 timeout -s KILL 5 /usr/bin/curl -s http://x") is True
     assert _shell_command_needs_net('echo "$(wget -qO- http://x)"') is True
+
+
+def test_connect_pinned_addresses_prefers_ipv4_and_respects_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import lasr.network_guard as ng
+
+    tried: list[tuple[str, float | None]] = []
+
+    def fake_create(addr: tuple[str, int], timeout: float | None = None,
+                    source_address: Any = None) -> Any:
+        tried.append((addr[0], timeout))
+        if addr[0] == "198.51.100.10":
+            return "ok-socket"
+        raise OSError("unreachable")
+
+    monkeypatch.setattr(ng.socket, "create_connection", fake_create)
+    sock = ng.connect_pinned_addresses(
+        ["2606:4700:3035::1", "2606:4700:3035::2", "198.51.100.10"],
+        443,
+        timeout=6.0,
+    )
+    assert sock == "ok-socket"
+    assert tried[0][0] == "198.51.100.10"
+    assert tried[0][1] is not None and tried[0][1] <= 6.0
+
+
+def test_pinning_proxy_allows_challenge_hosts_and_blocks_arbitrary_hosts() -> None:
+    import socket as _socket
+    from lasr.browser import _PinningProxy
+
+    seen_hosts: list[str] = []
+
+    class _Guard:
+        def resolve_checked(self, host: str, port: int | None, scope: Any = None):
+            seen_hosts.append(host)
+            return False, "guard_reached", []
+
+    scope = HuntScope.build("https://app.example.test")
+    proxy = _PinningProxy(_Guard(), scope=scope).start()
+    try:
+        # Arbitrary out-of-scope host is rejected before DNS resolution.
+        with _socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as s:
+            s.sendall(
+                b"CONNECT evil.example.test:443 HTTP/1.1\r\n"
+                b"Host: evil.example.test:443\r\n\r\n")
+            resp = s.recv(1024)
+        assert b"403 Forbidden" in resp
+        assert "evil.example.test" not in seen_hosts
+
+        # Challenge widget subresource passes scope gate into NetworkGuard.
+        with _socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as s:
+            s.sendall(
+                b"CONNECT www.google.com:443 HTTP/1.1\r\n"
+                b"Host: www.google.com:443\r\n\r\n")
+            resp2 = s.recv(1024)
+        assert b"403 Forbidden" in resp2  # blocked by stub _Guard
+        assert "www.google.com" in seen_hosts
+    finally:
+        proxy.close()
+
+
+def test_camoufox_browser_fetch_falls_back_to_context_request_cross_origin() -> None:
+    calls: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        status = 200
+        ok = True
+        url = "https://api.example.test/v1/me"
+        headers = {"Content-Type": "application/json"}
+
+        @staticmethod
+        def text() -> str:
+            return '{"user":"alice"}'
+
+    class _FakeRequestAPI:
+        def fetch(self, url: str, **kwargs: Any) -> _FakeResp:
+            calls.append({"url": url, **kwargs})
+            return _FakeResp()
+
+    class _FakeCtx:
+        request = _FakeRequestAPI()
+
+    class _FakePage:
+        url = "https://app.example.test/dashboard"
+        context = _FakeCtx()
+
+        def wait_for_load_state(self, *args: Any, **kwargs: Any) -> None:
+            return
+
+        def evaluate(self, _js: str) -> Any:
+            raise AssertionError("cross-origin fetch should not fail in-page")
+
+    backend = CamoufoxBackend(
+        network_guard=NetworkGuard(resolver=lambda _h, _p: ["93.184.216.34"]),
+    )
+    backend._scope = HuntScope.build(
+        "https://app.example.test", ["https://api.example.test"])
+    out = backend.browser_fetch(
+        _FakePage(),
+        "https://api.example.test/v1/me",
+        method="GET",
+        headers={"X-Test": "1"},
+    )
+    assert out["status"] == 200
+    assert out["transport"] == "context_request"
+    assert '"alice"' in out["body"]
+    assert calls and calls[0]["url"] == "https://api.example.test/v1/me"
+
+
+def test_sync_session_exports_spa_headers_into_session_profile(tmp_path: Path) -> None:
+    store, adapter = _make_adapter(tmp_path)
+
+    class _CookieBackend:
+        def start(self, *args: Any, **kwargs: Any) -> None:
+            return
+
+        def new_page(self, worker_key: str, actor: str = "default") -> Any:
+            return object()
+
+        def page_alive(self, _page: Any) -> bool:
+            return True
+
+        def cookies(self, _page: Any = None, actor: str = "default") -> list[dict[str, Any]]:
+            return [{"name": "sid", "value": "cookie-val", "domain": "lab.invalid", "path": "/"}]
+
+        def current_url(self, _page: Any) -> str:
+            return "https://lab.invalid/"
+
+        def drain_network(self, _page: Any = None) -> list[dict[str, Any]]:
+            return []
+
+        def close(self) -> None:
+            return
+
+    adapter._browser_backend_factory = lambda: _CookieBackend()
+    try:
+        tok = adapter.claim(
+            run_id="run-1",
+            intent_id="intent-1",
+            worker_id="w1",
+            idempotency_key="claim-sync-1",
+        )["claim_token"]
+        # Trigger browser initialization first via cookies action.
+        adapter.observe_browser(
+            run_id="run-1", intent_id="intent-1", worker_id="w1",
+            claim_token=tok, action="cookies", idempotency_key="b-cook-1",
+        )
+        synced = adapter.observe_browser(
+            run_id="run-1", intent_id="intent-1", worker_id="w1",
+            claim_token=tok, action="sync_session",
+            action_args={
+                "direction": "export",
+                "session_id": "actorA",
+                "headers": {"X-API-KEY": "spa-secret-token-123"},
+            },
+            idempotency_key="b-sync-1",
+        )
+        assert synced["result"]["header_names"] == ["X-API-KEY"]
+        assert "spa-secret-token-123" not in str(synced)
+        pstore = adapter._session_profile_store("run-1")
+        assert pstore is not None
+        prof = pstore.get_profile("actorA")
+        assert prof is not None
+        assert prof["headers"]["X-API-KEY"] == "spa-secret-token-123"
+    finally:
+        adapter.close()
+        store.close()

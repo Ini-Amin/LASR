@@ -1,53 +1,134 @@
 ---
 name: lasr-hunter
-description: Drive a LASR harness hunt through the lasr MCP server: frozen scope, intents, claim leases, evidence, HTTP observation, coverage, budgets, and the finding gate.
+description: Drive a LASR v0.7.0 harness hunt through the 50-tool lasr MCP server (--toolset core|recon|authz|browser|web|full): frozen scope, campaigns, intents & closed-loop batch seeding, claim leases, mutating HTTP/multipart/TLS observation with WAF diagnostics, persistent sessions with auto-refresh & interactive capture, read-only IMAP/vault mailbox polling, multi-actor browser flows with HTTPS body capture, unified EventStore sitemap with TTDA quarantine, full-text evidence search, sanitized HAR export, component/CVE matching, Phase 4/5 verification, compliance & web hygiene engines, cross-file Python AST & multi-language static source linter, OpenAPI schema auditing with recipe execution, declarative probe recipes, multi-chunk JS/SFCC analysis, offline lead correlation, auto OWASP/CWE/WSTG taxonomy, coverage, budgets, and the deterministic finding gate.
 ---
 
-# LASR hunter skill
+# LASR hunter skill (v0.7.0)
 
 The host agent (and its model) is the brain; LASR is the durable state,
-scope, evidence and verification gate. Never rebuild LASR state in chat.
+scope, observation, verification, and finding gate. Never rebuild LASR
+state in chat.
 
-## Tools
+Start the MCP server with optional toolset scoping (`--toolset core|recon|authz|browser|web|full`,
+default `full` = all 50 tools; or `LASR_HARNESS_TOOLSET`):
 
-| Tool | Role | Needs |
-|---|---|---|
-| `create_run` | Freeze target + scope | coordinator_token |
-| `add_intent` | Add an intent from a task packet | coordinator_token |
-| `claim` | Claim an intent, returns claim token | run_id, intent_id, worker_id, idempotency_key |
-| `heartbeat` | Renew lease, report usage/coverage | claim_token |
-| `record_evidence` | Store worker evidence bytes | claim_token |
-| `observe_http` | LASR performs a bounded GET/HEAD in frozen scope | claim_token |
-| `submit_result` | Submit the intent result packet | claim_token |
-| `reopen` | Reopen a held/blocked intent | coordinator_token |
-| `record_finding` | Finding gate for a confirmed intent | coordinator_token |
-| `status` / `coverage` | Projections for a run | run_id |
+```bash
+lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full] \
+  [--bound-run <run-id>] [--bound-intent <intent-id>] [--bound-worker <worker-id>]
+```
 
 The coordinator token is the content of `<db>.coordinator_token` next to
 the `--db` database (mode 600).
 
+## Tools (50 total)
+
+### Coordinator (6 — require `coordinator_token`)
+
+| Tool | Role |
+|---|---|
+| `create_run` | Create a run and freeze target + scope |
+| `create_campaign` | Multi-host ROI ranking, launch grouping, frozen runs & template intents |
+| `add_intent` | Add an intent from a task packet (narrows run scope only) |
+| `add_intents_batch` | Atomically create up to 25 task packets, or auto-seed from `from_sitemap_untested=True` / `from_correlate_leads=True` (skipping TTDA-quarantined hosts) |
+| `reopen` | Reopen a held/blocked intent, or stuck running intent with `force=True` |
+| `record_finding` | Deterministic finding gate (EventStore `proof_level`, auto OWASP/CWE/WSTG & CVSS, controls, quote & duplicate check) |
+
+### Worker core & lifecycle (7 — require `claim_token` except `claim`)
+
+| Tool | Role |
+|---|---|
+| `claim` | Claim an intent; returns private fencing `claim_token` |
+| `heartbeat` | Renew lease; report current-attempt `usage` (or incremental `usage_delta`) and `coverage_delta` (accepts entries inside frozen `run_scope`) |
+| `observe_http` | Bounded HTTP (`GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS`), `body`/`json_body`/`body_base64`/`multipart`, `session_id` + auto-refresh, `identity_label`/`auth_fingerprints`, opt-in `tls_impersonate`, proxy & retries |
+| `record_evidence` | Store worker-supplied bytes (`harness_worker_evidence`, cannot confirm alone) |
+| `release_claim` | Cleanly release an active lease back to `pending` for handoff |
+| `complete_intent` | Atomically validate, store inline `evidence_items`, submit result & release lease |
+| `submit_result` | Submit one result packet (`confirmed|held|rejected|blocked`) with `leads`, `usage`/`usage_delta`, and optional `allow_over_budget: true` on `held`/`blocked` handoff |
+
+### Phase 4 & 5 verification, compliance, replay, recipes, protocol & packaging (16)
+
+| Tool | Role |
+|---|---|
+| `import_session` | Persist mode-0600 actor profiles (Playwright `storageState`/headers/cookies + optional `refresh_spec` auto-refresh) & ingest HAR / Burp XML / cURL with object-ID harvesting |
+| `replay_matrix` | Autorize-in-LASR cross-actor replay (+ `stripped_anon` & `method_overrides`) with soft-200/SPA noise filtering |
+| `diff_evidence` | Normalize UUIDs/timestamps/tokens/volatile headers and semantically diff stored observations |
+| `race_check` | Synchronized HTTP/1.1 last-byte barrier (`http11`) or HTTP/2 single-packet burst (`h2`), 2..20 requests |
+| `verify_workflow` | Multi-step state-machine workflow checks (`normal|skip_step|replay_step|reorder_steps|cross_actor_step`) + invariants |
+| `run_probe_recipe` | Declarative multi-step HTTP QA recipe (1..20 steps) via `observe_http` with variable extraction, assertions, diffs & per-step EventStore `evidence_refs` |
+| `auth_audit` | Deterministic JWT, OAuth2/OIDC authorize URL, `Set-Cookie`, CSRF entropy/binding & live in-scope CORS check |
+| `audit_compliance` | Live defensive compliance checks: `mode="csrf"` (missing/swapped token, untrusted `Origin`, `text/plain` downgrade) & `mode="cspt"` (SPA client path prefix hygiene) |
+| `audit_web_hygiene` | Defensive HTTP hygiene checks: `headers` (CSP/framing/HSTS/nosniff/banners/diagnostics/metadata), `cache_isolation`, `redirect_host` (`.invalid` allowlist & forwarding headers), `upload_isolation` |
+| `audit_graphql` | In-scope GraphQL audit: introspection, field suggestions, array batching, aliases, GET queries |
+| `audit_cache` | In-scope cache header audit (`Cache-Control`/`Vary`/`Age`/`X-Cache`) & unkeyed forwarding-header persistence |
+| `observe_websocket` | Scope-checked RFC 6455 `ws://`/`wss://` handshake and bounded frame exchange |
+| `oob_issue` / `oob_poll` | Mint EventStore-tracked OOB callback tokens/URLs and correlate interactions from feed text, evidence ref, or feed URL |
+| `observe_browser` | Scope-checked shared per-run Camoufox `BrowserTool` with isolated `actor` contexts (`goto`, `click`, `fill`, `select`, `press`, `wait_for`, `fetch`, `run_flow`, `cookies`, `sync_session`, `set_identity`, `text`, `links`, `forms`, `eval`, `screenshot`, `network`, `xss_probe`, `xss_postmessage_probe`) |
+| `export_poc` | Triager-ready package (`generic|hackerone|bugcrowd|intigriti`): sanitized dual-actor curl, stdlib Python replay script, diff summary, Triage Gate & CVSS 3.1 |
+
+### Projections, surface, static analysis, knowledge & export (15)
+
+| Tool | Role |
+|---|---|
+| `status` / `coverage` / `sitemap` / `list_runs` | Run projections (measured + `rate_limited_count`, `attempt_usage`/`prior_attempts_usage`, unified `sitemap` with TTDA `quarantined` status, `leads`, `blockers_summary`) |
+| `poll_mailbox` | Strictly read-only IMAP/vault mailbox poll (INBOX + Spam by default) for OTP codes, in-scope activation links & plus-address aliases |
+| `campaign_status` | Multi-run campaign progress, confirmed findings, promoted leads & starved hosts |
+| `get_evidence` / `search_evidence` | Read back SHA-256 verified evidence slices (`unwrap_body=True`) or full-text/regex search across all run & browser-network blobs (nonce-framed) |
+| `export_har` / `export_report` / `export_bundle` | Sanitized HAR 1.2 export (HTTP + browser responses), redacted report (`markdown|json|sarif`), and portable self-verifying audit bundle |
+| `analyze_js` | Static JS/HTML hygiene analyzer (+ multi-chunk, `.map` source maps, minified column/offset, SFCC/Demandware routes, unsafe object merge, Next.js Server Actions) |
+| `analyze_source` | Offline multi-language static security hygiene linter (+ cross-function & cross-file Python AST taint, NoSQLi/SSTI/XXE/Deserialization, `--git-diff`, SARIF 2.1.0) |
+| `audit_schema` | OpenAPI 3.x / Swagger 2.0 spec parser, coverage-gap & shadow-endpoint diff, auto `probe_recipe` generator & optional `execute_recipes=True` safe runner |
+| `match_components` | Fingerprint software components/versions from EventStore observations & manifests (`package.json`, `requirements.txt`, `go.mod`, `composer.json`, `Cargo.toml`) and match offline/OSV CVEs + KEV/EPSS |
+| `correlate_leads` | Deterministic offline correlator over run leads, findings & coverage returning multi-signal checklists & recommended intents |
+| `surface_diff` | Compare runs or surface snapshots to prioritize new routes, params, GraphQL ops, JS chunks & Server Actions |
+| `track_marker` | `issue`/`scan`/`summary` benign `lasrmk_<hex>` markers for second-order & cross-actor propagation |
+| `research_knowledge` | Local-first research over bundled 288-item packs (incl. SFCC/e-commerce) + optional SSRF-safe live advisory fallback (`allow_online=True` / `urls`) |
+
 ## Loop
 
-1. `create_run` with the exact program scope; scope is frozen.
-2. `add_intent` per testable hypothesis, then `claim` it. Keep the claim
-   token private.
-3. Do the testing inside intent scope; `heartbeat` usage and coverage.
-4. Use `observe_http` for external-observation evidence (GET/HEAD, GET/HEAD
-   only, redirects rechecked, private addresses blocked unless explicitly
-   scoped loopback).
-5. Submit one result packet (`confirmed|held|rejected|blocked`).
-   A confirmed outcome needs evidence refs plus a distinct negative
-   control, both already linked to the intent.
-6. As coordinator, `record_finding` only after the intent outcome is
-   confirmed. The verifier checks the verbatim quote in external evidence.
-7. Read `status` and `coverage` from LASR, never from worker narrative.
-   Reopen held/blocked intents with a recorded reason that removes the
-   blocker; terminal intents cannot reopen.
+1. **Scope & plan**: run `create_run` (or `create_campaign` for multi-host
+   swarms) with exact authorized scope; add testable intents via
+   `add_intent`.
+2. **Claim & bootstrap**: `claim` one intent (keep `claim_token`
+   private). Use `import_session` to load actor profiles (with optional
+   `refresh_spec` auto-refresh) and HAR/Burp/cURL traffic; use
+   `research_knowledge` and `surface_diff` to prioritize attack surface.
+3. **Observe & verify**: test strictly inside intent scope using
+   `observe_http` (all 7 HTTP methods, JSON/raw/base64/multipart bodies,
+   `session_id`, `identity_label`, opt-in `tls_impersonate`) and the
+   specialized verifiers (`replay_matrix`, `diff_evidence`, `race_check`
+   H1/H2, `verify_workflow`, `auth_audit`, `audit_graphql`,
+   `audit_cache`, `observe_websocket`, `oob_issue`/`oob_poll`,
+   `observe_browser`, `track_marker`). Inspect stored payloads with
+   `get_evidence` before quoting; `heartbeat` usage and coverage.
+4. **Complete or hand off**: finish atomically with `complete_intent`
+   (or `submit_result`), preserving structured `leads` even when
+   `blocked`/`held`, or call `release_claim` for clean handoff. A
+   `confirmed` outcome needs linked `evidence_refs`, a distinct
+   `negative_control_ref` (kind `negative_control`), and all
+   `evidence_required` kinds.
+5. **Gate & package**: as coordinator, run `record_finding` after a
+   confirmed intent outcome — LASR computes `proof_level`
+   deterministically from EventStore provenance and verifies the verbatim
+   quote in external observation evidence. Read `status`, `coverage`, and
+   `campaign_status` from LASR; use `reopen` (`force=True` for stuck
+   leases) when blockers clear. Export verified findings via
+   `export_poc`, `export_report`, and `export_bundle`.
+
+## Field Playbook (avoid common friction)
+
+- **Mandatory verification order (don't stop at raw `observe_http`):**
+  1. Map surface cheaply first: `research_knowledge` (`allow_online=True` or `urls`), `analyze_js(discover_chunks=True)`, `match_components`, `audit_schema(execute_recipes=True)`, `auth_audit`, and `sitemap`.
+  2. Export authenticated browser sessions directly into HTTP verifiers via `observe_browser(action="sync_session", action_args={"direction": "export", "session_id": "actorA", "actor": "alice", "headers": {...}})`.
+  3. Exercise the built-in active verifiers (`replay_matrix`, `audit_compliance` CSRF/CSPT, `verify_workflow`, `race_check`, `audit_web_hygiene`) instead of dropping to ad-hoc `/tmp/*.py` scripts.
+- **Split intents per hypothesis & stop-loss:** Create focused intents via `add_intent` / `add_intents_batch(from_sitemap_untested=True)` instead of reopening one intent repeatedly; send `usage_delta` and set `allow_over_budget: true` on `held`/`blocked` handoffs. Pivot after 2 consecutive zero-evidence rounds on a business wall.
+- **WAF block != application negative:** When `observe_http` returns `waf_blocked: true` (DataDome/Cloudflare/Akamai), retry with `tls_impersonate="chrome"` + `include_lasr_headers=False`, or run authenticated / TLS-bound multi-step flows directly inside LASR's shared Camoufox via `observe_browser` (`run_flow`, `fetch`, `select`, `wait_for`, `sync_session`, isolated `actor="alice"`/`"bob"`).
+- **Out-of-scope redirects:** Pass `follow_redirects: false` to `observe_http` to record `302` + `Location` safely without leaving frozen scope.
+- **Keep `sitemap` truthful:** Ingest any externally captured HAR/Burp/cURL or browser `storageState` via `import_session` so endpoints enter `sitemap` and `replay_matrix`.
 
 ## Hard stops
 
-- Never widen the frozen scope; a denied URL is a stop signal, not a prompt
-  to try a synonym or direct socket.
+- Never widen the frozen scope; a denied URL, port, or redirect is a
+  stop signal, never a prompt to try a synonym or direct socket.
 - Never submit to a program or spend money: human-only.
-- Never paste secrets, claim tokens, or raw credentials into packets, chat,
-  or evidence.
+- Never paste secrets, `claim_token`, `coordinator_token`, or raw
+  credentials into packets, chat, or worker-uploaded evidence.

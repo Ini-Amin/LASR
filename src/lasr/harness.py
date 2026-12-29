@@ -4917,11 +4917,24 @@ class HarnessAdapter:
                     tab_id=str(params.get("tab_id") or "") or None,
                     actor=actor_name,
                 )
+                extra_sync_headers: dict[str, str] = {}
+                if params.get("headers") is not None:
+                    try:
+                        extra_sync_headers = validate_headers(params.get("headers"))
+                    except ObservationError as exc:
+                        raise HarnessError(str(exc)) from exc
                 existing_hdrs: dict[str, str] = {}
                 if pstore is not None:
                     existing_prof = pstore.get_profile(sid)
                     if existing_prof:
                         existing_hdrs.update(existing_prof.get("headers") or {})
+                    if extra_sync_headers:
+                        lower_new = {k.lower() for k in extra_sync_headers}
+                        existing_hdrs = {
+                            k: v for k, v in existing_hdrs.items()
+                            if k.lower() not in lower_new
+                        }
+                        existing_hdrs.update(extra_sync_headers)
                     pstore.save_profile(sid, headers=existing_hdrs, cookies=raw_cookies)
                     pstore.hydrate_jar(self.sessions, run_id, sid, sid)
                     self._hydrated_sessions.add((run_id, sid))
@@ -4952,6 +4965,7 @@ class HarnessAdapter:
                     "cookie_names": sorted({
                         str(c.get("name") or "") for c in raw_cookies if c.get("name")
                     }),
+                    "header_names": sorted(existing_hdrs.keys()),
                     "synced_to_http_jar": True,
                 }
             else:
