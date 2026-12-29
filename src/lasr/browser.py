@@ -47,7 +47,7 @@ import socketserver
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, cast
+from typing import Any, Callable, Iterator, Mapping, cast
 import urllib.request
 from urllib.parse import urlsplit
 
