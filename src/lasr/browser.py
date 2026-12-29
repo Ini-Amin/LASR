@@ -1834,7 +1834,7 @@ class BrowserTool:
 
     def _captcha(self, args: dict[str, Any],
                  context: dict[str, Any]) -> dict[str, Any]:
-        """Detect or mint a reCAPTCHA token inside the authorised session.
+        """Self-Complete Captcha: detect or mint a reCAPTCHA token inside the authorised session.
 
         Tokens are credentials: this method publishes metadata only. The raw
         value stays in ``self.captcha_vault`` for explicit injection through

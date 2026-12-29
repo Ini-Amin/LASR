@@ -1,4 +1,4 @@
-"""Tests for the reCAPTCHA lane: detection, vault, enforcement, audio flow."""
+"""Tests for the Self-Complete Captcha lane: detection, vault, enforcement, audio flow."""
 from __future__ import annotations
 
 import json
@@ -376,7 +376,7 @@ def test_probe_endpoint_matrix_with_loopback(tmp_path):
     store = EventStore(tmp_path / "lasr.db")
     from lasr.tools import ToolExecutor
     scope = HuntScope.build("http://127.0.0.1:9999")
-    tools = ToolExecutor(store=store, run_id="probe", workspace=tmp_path / "ws",
+    ToolExecutor(store=store, run_id="probe", workspace=tmp_path / "ws",
                          scope=scope)
 
     calls: list[str] = []
@@ -416,7 +416,7 @@ def test_probe_flags_endpoint_that_ignores_tokens(tmp_path):
     store = EventStore(tmp_path / "lasr.db")
     from lasr.tools import ToolExecutor
     scope = HuntScope.build("http://127.0.0.1:9999")
-    tools = ToolExecutor(store=store, run_id="probe2", workspace=tmp_path / "ws",
+    ToolExecutor(store=store, run_id="probe2", workspace=tmp_path / "ws",
                          scope=scope)
 
     def http(**kwargs):

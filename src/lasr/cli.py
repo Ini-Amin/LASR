@@ -2377,8 +2377,8 @@ def build_parser() -> LasrArgumentParser:
 
     captcha = sub.add_parser(
         "captcha",
-        help="reCAPTCHA lane: detect, mint a token, probe enforcement, "
-             "or solve an audio challenge offline")
+        help="Self-Complete Captcha lane (reCAPTCHA): detect, mint a token, "
+             "probe enforcement, or solve an audio challenge offline")
     csub = captcha.add_subparsers(dest="captcha_command", required=True)
     cdetect = csub.add_parser(
         "detect", help="fetch one URL and report reCAPTCHA shape")

@@ -1,4 +1,4 @@
-"""CLI lane for the reCAPTCHA modules (``lasr captcha ...``).
+"""CLI lane for the Self-Complete Captcha modules (``lasr captcha ...``).
 
 Every subcommand runs in-process against the same runtime the hunt uses:
 scope-checked requests, evidence digests, and masked tokens. Nothing here

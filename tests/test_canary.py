@@ -50,7 +50,7 @@ def test_rate_limit_429_without_vendor_is_still_blocking():
 
 
 def test_ordinary_200_page_mentions_do_not_trigger_canary():
-    body = ("<html><title>CAPTCHA Bypass</title><body>"
+    body = ("<html><title>Self-Complete Captcha</title><body>"
             "Learn how Cloudflare captcha challenges work. "
             "A challenge required field is shown in the UI.</body></html>")
     assert _signals(status=200, headers={"Content-Type": "text/html"},
