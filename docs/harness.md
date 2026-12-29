@@ -256,6 +256,18 @@ always says "Firefox". Keep one identity consistent per session:
   names, stage). Submit tokens promptly (TTL ~2 min) from the same
   profile/IP context that minted them.
 
+Captcha widget handling branches on detected widget type before any
+click: visible checkbox widgets are clicked through the anchor frame
+with real mouse movement; invisible/execute widgets skip the anchor
+entirely and mint via `execute()` (bridge, headed, or MITM recovery).
+Anchor geometry absence is a routing signal, not a failure. Mint
+completion waits for the response-field/callback token; only then
+may a submit click follow, and a missing token is reported as
+`captcha_token_missing` — distinct from submit/POST or validation
+errors in later steps. After a successful POST the headed/main
+profile storage state can be saved (`captcha-sessions/…-storage.json`)
+to resume the session instead of re-registering.
+
 Lab and smoke success proves mechanics only. Real-target hit rates
 still depend on the target's bot management (Cloudflare, DataDome,
 reCAPTCHA Enterprise risk scoring), egress IP reputation, TLS/session

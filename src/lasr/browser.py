@@ -440,6 +440,23 @@ _RECAPTCHA_HOSTS = (
 )
 
 
+_WIDGET_DETECT_JS = (
+    "() => { const iframes = Array.from(document.querySelectorAll('iframe'));"
+    " const anchor = iframes.find(f => (f.src || '')"
+    ".includes('/api2/anchor')"
+    " || (f.src || '').includes('/recaptcha/enterprise/anchor'));"
+    " const el = document.querySelector('.g-recaptcha,[data-sitekey]');"
+    " let box = null;"
+    " if (anchor) { const r = anchor.getBoundingClientRect();"
+    " box = {w: r.width, h: r.height}; }"
+    " return {has_anchor_iframe: !!anchor, anchor_box: box,"
+    " data_size: el ? (el.getAttribute('data-size') || '') : '',"
+    " has_sitekey: !!el,"
+    " data_callback: el ? (el.getAttribute('data-callback') || '') : ''};"
+    " }"
+)
+
+
 def _frame_summary(frame: Mapping[str, Any]) -> dict[str, str]:
     """Host+path only frame record (drops sitekey/origin query data)."""
     raw_url = str(frame.get("url") or "")
@@ -1365,6 +1382,19 @@ class CamoufoxBackend:
             return list(ctx.cookies() or [])
         except Exception:
             return []
+
+    def storage_state(
+        self, page: Any = None, actor: str | None = None,
+    ) -> dict[str, Any]:
+        """Playwright storage state (cookies + origins/localStorage)."""
+        ctx = self._resolve_context(actor=actor, page=page)
+        if ctx is None:
+            return {}
+        try:
+            state = ctx.storage_state()
+            return dict(state) if isinstance(state, dict) else {}
+        except Exception:
+            return {}
 
     def clear_cookies(self, actor: str | None = None) -> None:
         ctx = self._resolve_context(actor=actor)
@@ -2447,19 +2477,31 @@ class BrowserTool:
             _core = (
                 "const t = await new Promise((resolve, reject) => {"
                 " try {"
+                "  const _w = document.querySelector("
+                "   '.g-recaptcha,[data-sitekey]');"
+                "  const _existing = document.querySelector("
+                "   'iframe[src*=\"/api2/anchor\"],'"
+                "iframe[src*=\"/recaptcha/enterprise/anchor\"]');"
+                "  if (_existing && (!_w || _w.getAttribute('data-size')"
+                "      === 'invisible')) {"
+                "   window.grecaptcha.execute().then(resolve, reject);"
+                "   return;"
+                "  }"
                 "  const d = document.createElement('div');"
-                "  d.style.display = 'none';"
+                "  d.style.cssText = 'position:absolute;left:-9999px;"
+                "top:-9999px;width:304px;height:78px;';"
                 "  document.body.appendChild(d);"
                 f"  const wid = window.grecaptcha.render(d,"
                 f"   {{sitekey: {sitekey_js}, size: 'invisible',"
                 "    callback: (tok) => resolve(tok),"
-                "    'error-callback': () =>"
-                "      reject(new Error('render_error')),"
+                "    'error-callback': (e) =>"
+                "      reject(new Error('render_error:' + String(e))),"
                 "    'expired-callback': () =>"
                 "      reject(new Error('render_expired'))});"
                 "  window.grecaptcha.execute(wid);"
                 " } catch (e) { reject(e); }"
-                " });")
+                " });"
+            )
         program = (
             "(async () => { try {"
             + _core
@@ -2498,8 +2540,118 @@ class BrowserTool:
         return {"error": "grecaptcha_bridge_failed",
                 "message": "mint_timeout"}
 
+    def _detect_widget(
+        self, context: dict[str, Any], args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Classify the captcha widget from DOM evidence before clicking.
+
+        checkbox: anchor iframe present with a real box and widget not
+        data-size=invisible -> mouse-click the anchor. invisible: no
+        anchor, zero box, or data-size=invisible -> never click; the
+        token must come from execute() (bridge/headed paths). Returns
+        {} when the probe yields no usable shape (unknown flow).
+        """
+        try:
+            raw = self._call("eval", context, args, _WIDGET_DETECT_JS)
+        except Exception:
+            return {}
+        if not isinstance(raw, dict) or "has_anchor_iframe" not in raw:
+            return {}
+        info = {key: raw.get(key) for key in (
+            "has_anchor_iframe", "anchor_box", "data_size",
+            "has_sitekey", "data_callback")}
+        box = info.get("anchor_box") or {}
+        if info.get("has_anchor_iframe") \
+                and float(box.get("w") or 0) > 0 \
+                and str(info.get("data_size") or "").lower() != "invisible":
+            info["flow"] = "checkbox"
+        else:
+            info["flow"] = "invisible"
+        return info
+
+    def _captcha_submit_after_token(
+        self, context: dict[str, Any], args: dict[str, Any], url: str,
+    ) -> dict[str, Any]:
+        """Click the form submit after a token exists, then verify a POST.
+
+        Order matters: token must be in the textarea/callback first;
+        then a real button click (mouse path via backend click); then
+        confirm an outbound POST in the network drain. On POST, the
+        profile storage state is saved for session resume (step-2)
+        instead of re-signing-up.
+        """
+        info: dict[str, Any] = {}
+        selector = str(args.get("submit_selector") or "")
+        if not selector:
+            try:
+                selector = str(self._call(
+                    "eval", context, args,
+                    "() => { const el = document.querySelector("
+                    "'button[type=\"submit\"],input[type=\"submit\"],"
+                    "form button');"
+                    " if (!el) return '';"
+                    " if (el.id) return '#' + CSS.escape(el.id);"
+                    " const nm = el.getAttribute('name');"
+                    " return nm ? '[name=\"' + nm + '\"]'"
+                    " : 'button[type=\"submit\"]'; }") or "")
+            except Exception:
+                selector = ""
+        if not selector:
+            info["submit_error"] = "submit_selector_not_found"
+            return info
+        try:
+            self._call("click", context, args, selector)
+            info["submit_clicked"] = True
+            info["submit_selector"] = selector
+        except Exception as exc:
+            info["submit_error"] = str(exc)[:200]
+            return info
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                records = self._call("drain_network", context, args) or []
+            except Exception:
+                records = []
+            for rec in records if isinstance(records, list) else []:
+                if not isinstance(rec, dict):
+                    continue
+                rec_method = str(rec.get("method")
+                                 or rec.get("request_method") or "").upper()
+                if rec_method == "POST":
+                    info["submit_post_seen"] = True
+                    rec_url = str(rec.get("url") or "")
+                    parts = urlsplit(rec_url)
+                    info["submit_url"] = parts.path or rec_url[:200]
+                    break
+            if info.get("submit_post_seen"):
+                break
+            time.sleep(0.5)
+        if info.get("submit_post_seen"):
+            try:
+                state = self._call("storage_state", context, args) or {}
+                if isinstance(state, dict) and state:
+                    host = urlsplit(url).hostname or "session"
+                    safe_host = re.sub(r"[^A-Za-z0-9._-]", "_", str(host))
+                    path = (self.workspace / "captcha-sessions"
+                            / f"{safe_host}-storage.json")
+                    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        json.dump(state, fh, indent=2, sort_keys=True)
+                    info["storage_state_path"] = str(
+                        path.relative_to(self.workspace))
+                    self.store.append("browser.captcha_session_saved", {
+                        "run_id": self.run_id, "url": url, "host": host,
+                        "path": info["storage_state_path"],
+                        "role": context.get("role"),
+                        "intent_id": context.get("intent_id")})
+            except Exception:
+                pass
+        return info
+
     def _captcha_anchor_flow(
         self, context: dict[str, Any], args: dict[str, Any], url: str,
+        widget_info: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Dump frames, mouse-click the reCAPTCHA anchor, dump again.
 
@@ -2514,16 +2666,26 @@ class BrowserTool:
             frames_before = []
         info["frames_before"] = [
             _frame_summary(f) for f in frames_before if isinstance(f, dict)]
+        if widget_info:
+            info["widget"] = widget_info
+            if widget_info.get("flow"):
+                info["flow"] = widget_info["flow"]
         info["flow"] = "checkbox" if any(
             "/anchor" in str(f.get("url") or "")
             or str(f.get("name") or "").startswith("a-")
             for f in frames_before if isinstance(f, dict)) else "invisible"
         anchor_result: dict[str, Any] = {"clicked": False}
-        try:
-            anchor_result = self._call("click_anchor", context, args) \
-                or {"clicked": False}
-        except Exception as exc:
-            anchor_result = {"clicked": False, "error": str(exc)[:200]}
+        if info.get("flow") == "invisible":
+            # Invisible/execute flow: there is no checkbox to click;
+            # geometry absence is a routing signal, not a failure.
+            anchor_result = {"clicked": False,
+                             "reason": "skipped_invisible_widget"}
+        else:
+            try:
+                anchor_result = self._call("click_anchor", context, args) \
+                    or {"clicked": False}
+            except Exception as exc:
+                anchor_result = {"clicked": False, "error": str(exc)[:200]}
         info["anchor_clicked"] = bool(anchor_result.get("clicked"))
         _anchor_issue = anchor_result.get("error") or anchor_result.get("reason")
         if _anchor_issue:
@@ -2750,12 +2912,28 @@ class BrowserTool:
                         "/anchor" in str(f.get("url") or "")
                         or str(f.get("name") or "").startswith("a-")
                         for f in _before if isinstance(f, dict)) else "invisible"
-                    anchor_res: dict[str, Any] = {"clicked": False}
                     try:
-                        anchor_res = backend2.click_anchor(page) or {}
-                    except Exception as exc:
+                        _wd = backend2.eval(page, _WIDGET_DETECT_JS)
+                    except Exception:
+                        _wd = None
+                    if isinstance(_wd, dict) and _wd.get("has_anchor_iframe") is not None:
+                        _wbox = _wd.get("anchor_box") or {}
+                        if not _wd.get("has_anchor_iframe") \
+                                or not float(_wbox.get("w") or 0) > 0 \
+                                or str(_wd.get("data_size") or "").lower() == "invisible":
+                            challenge["flow"] = "invisible"
+                    # invisible widgets have no clickable checkbox:
+                    # go straight to execute/injection below
+                    anchor_res: dict[str, Any] = {"clicked": False}
+                    if challenge.get("flow") == "invisible":
                         anchor_res = {"clicked": False,
-                                      "error": str(exc)[:200]}
+                                      "reason": "skipped_invisible_widget"}
+                    else:
+                        try:
+                            anchor_res = backend2.click_anchor(page) or {}
+                        except Exception as exc:
+                            anchor_res = {"clicked": False,
+                                          "error": str(exc)[:200]}
                     challenge["anchor_clicked"] = bool(
                         anchor_res.get("clicked"))
                     _issue = anchor_res.get("error") or anchor_res.get("reason")
@@ -3097,14 +3275,14 @@ class BrowserTool:
                     "const token = await new Promise((resolve, reject) => {"
                     " try {"
                     "  const _div = document.createElement('div');"
-                    "  _div.style.display = 'none';"
+                    "  _div.style.cssText = 'position:absolute;left:-9999px;top:-9999px;width:304px;height:78px;';"
                     "  (document.body || document.documentElement)"
                     "    .appendChild(_div);"
                     f"  const _wid = grecaptcha.render(_div,"
                     f"   {{sitekey: {sitekey_js}, size: 'invisible',"
                     "    callback: (t) => resolve(t),"
-                    "    'error-callback': () =>"
-                    "      reject(new Error('render_error')),"
+                    "    'error-callback': (e) =>"
+                    "      reject(new Error('render_error:' + String(e))),"
                     "    'expired-callback': () =>"
                     "      reject(new Error('render_expired'))});"
                     "  grecaptcha.execute(_wid);"
@@ -3171,7 +3349,9 @@ class BrowserTool:
                 if _headed.get("token"):
                     outcome = _headed
         if outcome is None and version != "v3":
-            challenge_info = self._captcha_anchor_flow(context, args, url)
+            _widget_info = self._detect_widget(context, args)
+            challenge_info = self._captcha_anchor_flow(
+                context, args, url, widget_info=_widget_info or None)
             if challenge_info.get("response_token"):
                 outcome = {"token": challenge_info["response_token"],
                            "_via": "anchor"}
@@ -3255,15 +3435,40 @@ class BrowserTool:
                     "error": str(outcome.get("error")),
                     "role": context.get("role"),
                     "intent_id": context.get("intent_id")})
+                _orig_error = str(outcome.get("error") or "")
+                _display_error = (
+                    "captcha_token_missing"
+                    if challenge_info and _orig_error in {
+                        "grecaptcha_missing",
+                        "grecaptcha_enterprise_missing",
+                        "grecaptcha_bridge_failed",
+                        "grecaptcha_recovery_failed",
+                        "grecaptcha_mitm_recovery_failed",
+                        "grecaptcha_headed_failed",
+                        "mint_eval_failed"}
+                    else _orig_error)
+                _msg = str(outcome.get("message") or "")[:300]
                 return {"action": "captcha", "op": "mint", "minted": False,
-                        "error": str(outcome.get("error")),
-                        "message": str(outcome.get("message") or "")[:300],
+                        "error": _display_error,
+                        "message": (f"{_orig_error}: {_msg}"
+                                    if _display_error != _orig_error and _msg
+                                    else (_orig_error
+                                          if _display_error != _orig_error
+                                          else _msg)),
                         "sitekey": sitekey,
                         **({"challenge": challenge_info}
                            if challenge_info else {})}
+        if token and args.get("submit_after_token"):
+            challenge_info = {
+                **challenge_info,
+                **self._captcha_submit_after_token(context, args, url)}
         if not token:
             return {"action": "captcha", "op": "mint", "minted": False,
-                    "error": "no_token_returned", "sitekey": sitekey}
+                    "error": ("captcha_token_missing" if challenge_info
+                              else "no_token_returned"),
+                    "sitekey": sitekey,
+                    **({"challenge": challenge_info}
+                       if challenge_info else {})}
         host = (urlsplit(url).hostname if url else "") or str(
             self._call("current_url", context, args) or "")
         vault = getattr(self, "captcha_vault", None)

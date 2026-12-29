@@ -520,7 +520,8 @@ def test_mint_mitm_recovery_skipped_for_fake_backend(tmp_path, monkeypatch):
                                "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
                                "version": ""}, {"role": "worker"})
         assert minted["minted"] is False
-        assert minted["error"] == "grecaptcha_missing"
+        assert minted["error"] == "captcha_token_missing"
+        assert "grecaptcha_missing" in minted["message"]
     finally:
         tool.close()
         store.close()
@@ -804,6 +805,107 @@ def test_anchor_textarea_token_adopted_without_mint_eval(tmp_path):
         assert tool.captcha_vault.get("127.0.0.1") == \
             "anchor-token-value-0123456789"
         assert minted["context"]["via"] == "anchor"
+    finally:
+        tool.close()
+        store.close()
+
+
+class _InvisibleBackend(_ScriptedBackend):
+    """Page with an invisible widget: no anchor iframe in DOM probe,
+    but main-world grecaptcha.execute available via bridge setup."""
+
+    def __init__(self):
+        super().__init__()
+        self.anchor_clicks = 0
+        self.injected = False
+
+    def frames(self, page):
+        return []
+
+    def click_anchor(self, page):
+        self.anchor_clicks += 1
+        return {"clicked": True}
+
+    def eval(self, page, js):
+        if "data-lastr-g" in js and "setAttribute" in js:
+            return '{"exec": true, "ent": false}'
+        if "data-lastr-token" in js and "createElement" in js:
+            self.injected = True
+            return True
+        if "getAttribute('data-lastr-token')" in js:
+            return {"token": "invisible-token-0123456789", "error": None}
+        if "querySelectorAll('iframe')" in js and "data-size" in js:
+            return {"has_anchor_iframe": False, "anchor_box": None,
+                    "data_size": "invisible", "has_sitekey": True,
+                    "data_callback": ""}
+        return super().eval(page, js)
+
+
+def test_invisible_widget_skips_anchor_click_uses_bridge(tmp_path):
+    backend = _InvisibleBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        minted = tool.execute({"action": "captcha", "op": "mint",
+                               "url": "http://127.0.0.1:9999/page",
+                               "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                               "version": ""}, {"role": "worker"})
+        assert minted["minted"] is True, minted
+        assert backend.anchor_clicks == 0
+        assert minted["challenge"]["flow"] == "invisible"
+        assert tool.captcha_vault.get("127.0.0.1") == \
+            "invisible-token-0123456789"
+    finally:
+        tool.close()
+        store.close()
+
+
+class _SubmitBackend(_BridgeBackend):
+    def __init__(self):
+        super().__init__()
+        self.posted = False
+        self.clicked_selector = None
+
+    def click(self, page, selector=None, **kwargs):
+        self.clicked_selector = selector
+        self.posted = True
+        return {"url": page.url if hasattr(page, "url") else "",
+                "title": "", "humanized": True}
+
+    def drain_network(self, page=None):
+        if self.posted:
+            return [{"kind": "request", "method": "POST",
+                     "url": "http://127.0.0.1:9999/auth/json/"}]
+        return []
+
+    def storage_state(self, page=None):
+        return {"cookies": [{"name": "session", "value": "abc"}],
+                "origins": []}
+
+    def eval(self, page, js):
+        if 'button[type="submit"]' in js and "querySelector(" in js:
+            return "#signup-btn"
+        return super().eval(page, js)
+
+
+def test_submit_after_token_clicks_and_saves_storage_state(tmp_path):
+    backend = _SubmitBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        minted = tool.execute({"action": "captcha", "op": "mint",
+                               "url": "http://127.0.0.1:9999/signup",
+                               "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                               "version": "v3",
+                               "submit_after_token": True},
+                              {"role": "worker"})
+        assert minted["minted"] is True, minted
+        assert backend.clicked_selector == "#signup-btn"
+        challenge = minted["challenge"]
+        assert challenge["submit_post_seen"] is True
+        assert challenge["submit_url"] == "/auth/json/"
+        saved_path = challenge["storage_state_path"]
+        assert (tool.workspace / saved_path).is_file()
+        events = [e.event_type for e in store.list_events(limit=200)]
+        assert "browser.captcha_session_saved" in events
     finally:
         tool.close()
         store.close()
