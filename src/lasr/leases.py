@@ -56,6 +56,13 @@ class LeaseConflict(RuntimeError):
         self.expires_at = expires_at
 
 class MutationLeaseManager:
+    # Process-wide per-resource ownership registry for _advisory_lock.
+    # Shared across instances so nested acquisition by one thread (e.g.
+    # resource_lock -> _transaction -> renew) reuses the held flock
+    # instead of self-deadlocking on a second fd for the same file.
+    _local_locks: dict[str, dict[str, Any]] = {}
+    _local_locks_guard = threading.Lock()
+
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,21 +138,61 @@ class MutationLeaseManager:
 
     @contextlib.contextmanager
     def _advisory_lock(self, resource: str) -> Iterator[None]:
-        """Serialize local processes for one resource without unlinking inode."""
-        if fcntl is None:
-            with self._lock:
-                yield
-            return
+        """Serialize local processes for one resource without unlinking inode.
+
+        Reentrant within a single thread: nested acquisition (e.g.
+        ``resource_lock`` wrapping a ``_transaction``/``renew`` for the
+        same resource) increments the depth instead of flock()-ing a
+        second fd, which would self-deadlock against the first.
+        """
         digest = hashlib.sha256(str(resource).encode("utf-8")).hexdigest()[:32]
-        lock_path = self._lock_dir / f"{digest}.lock"
-        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        ident = threading.get_ident()
+        with MutationLeaseManager._local_locks_guard:
+            entry = MutationLeaseManager._local_locks.get(digest)
+            if entry is None:
+                entry = {"owner": None, "depth": 0, "fd": None,
+                         "cond": threading.Condition()}
+                MutationLeaseManager._local_locks[digest] = entry
+        cond = entry["cond"]
+        with cond:
+            while entry["owner"] is not None and entry["owner"] != ident:
+                cond.wait()
+            if entry["owner"] == ident:
+                entry["depth"] += 1
+                reentrant = True
+            else:
+                entry["owner"] = ident
+                entry["depth"] = 1
+                reentrant = False
+        if reentrant:
+            try:
+                yield
+            finally:
+                with cond:
+                    entry["depth"] -= 1
+                    if entry["depth"] <= 0:
+                        entry["owner"] = None
+                        entry["cond"].notify_all()
+            return
+        fd = None
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if fcntl is not None:
+                lock_path = self._lock_dir / f"{digest}.lock"
+                fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            with cond:
+                entry["fd"] = fd
             yield
         finally:
-            with contextlib.suppress(OSError):
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
+            with cond:
+                entry["depth"] = 0
+                entry["owner"] = None
+                entry["fd"] = None
+                cond.notify_all()
+            if fd is not None:
+                with contextlib.suppress(OSError):
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
 
     @contextlib.contextmanager
     def resource_lock(self, resource: str) -> Iterator[None]:

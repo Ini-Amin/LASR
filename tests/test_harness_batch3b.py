@@ -252,3 +252,49 @@ def test_waf_trigger_classifies_fingerprint_vs_payload():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_submit_result_nested_lock_no_deadlock(tmp_path):
+    """Regression: lease auto-renew inside _assert_claim re-entered
+    _advisory_lock while submit_result held resource_lock, self-
+    deadlocking on a second flock fd (observed live: MCP process at
+    0% CPU in flock(LOCK_EX) forever). Runs in a thread with a join
+    timeout so a regression fails fast instead of hanging the suite.
+    """
+    import threading as _threading
+    store, adapter, token = _adapter_with_intent(tmp_path)
+    box: dict = {}
+
+    def _run() -> None:
+        try:
+            box["result"] = adapter.submit_result(
+                {
+                    "schema_version": "0.1.0",
+                    "run_id": "run-1",
+                    "intent_id": "intent-1",
+                    "idempotency_key": "submit-deadlock-check-1",
+                    "status": "held",
+                    "summary": "deadlock regression probe",
+                    "evidence_refs": [],
+                    "negative_control_ref": None,
+                    "coverage_delta": [],
+                    "blockers": ["probe"],
+                    "next_intent": None,
+                    "usage": {"tool_calls": 1, "minutes": 0.1},
+                },
+                worker_id="w1",
+                claim_token=token,
+            )
+        except BaseException as exc:  # surfaced via box
+            box["error"] = exc
+
+    try:
+        worker = _threading.Thread(target=_run, daemon=True)
+        worker.start()
+        worker.join(timeout=20)
+        assert not worker.is_alive(), "submit_result deadlocked on nested lock"
+        assert "error" not in box, box.get("error")
+        assert box["result"]["status"] == "held"
+    finally:
+        adapter.close()
+        store.close()
