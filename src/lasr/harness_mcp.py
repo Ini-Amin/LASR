@@ -36,26 +36,28 @@ SERVER_INFO = {
     "pid": _BUILD["pid"],
 }
 INSTRUCTIONS = (
-    "LASR v0.7.0 harness MCP server (49 tools). The host agent is the brain; "
+    "LASR v0.7.0 harness MCP server (50 tools). The host agent is the brain; "
     "LASR owns frozen scope, claim leases, EventStore evidence, verifiers, "
-    "and the deterministic finding gate. Coordinator tools (create_run, "
-    "create_campaign, add_intent, add_intents_batch, reopen, record_finding) "
-    "require coordinator_token from <db>.coordinator_token (mode 600). "
+    "and the deterministic finding gate (with auto OWASP/CWE/WSTG taxonomy). "
+    "Coordinator tools (create_run, create_campaign, add_intent, "
+    "add_intents_batch, reopen, record_finding) require coordinator_token "
+    "from <db>.coordinator_token (mode 600). "
     "Operational rules: "
     "(1) Split hypotheses into focused intents via add_intent / add_intents_batch "
-    "(including from_sitemap_untested=True) instead of repeatedly reopening one "
-    "intent; send incremental usage_delta and set allow_over_budget=true on "
-    "held/blocked handoffs. "
+    "(from_sitemap_untested=true or from_correlate_leads=true, which auto-skip "
+    "TTDA-quarantined hosts) instead of repeatedly reopening one intent; send "
+    "incremental usage_delta and set allow_over_budget=true on held/blocked handoffs. "
     "(2) Map stack & surface first using research_knowledge (set allow_online=true "
-    "or pass urls when local packs lack a stack), analyze_js (discover_chunks=true), "
-    "audit_schema, and sitemap before running targeted verifiers. "
+    "or pass urls when local packs lack a stack), match_components (fingerprint "
+    "EventStore/manifests -> offline/OSV CVEs), analyze_js (discover_chunks=true), "
+    "audit_schema (execute_recipes=true for safe coverage gaps), and sitemap. "
     "(3) If observe_http returns waf_blocked=true (DataDome/Cloudflare/Akamai), "
     "do NOT record it as an application negative: retry with "
     "tls_impersonate='chrome' + include_lasr_headers=false, or run authenticated / "
     "TLS-bound multi-step flows directly inside LASR's shared Camoufox via "
     "observe_browser (actions: run_flow, fetch, select, wait_for, cookies, "
-    "sync_session, isolated actor='alice'/'bob') so evidence lands in EventStore "
-    "and sitemap. "
+    "sync_session, isolated actor='alice'/'bob') so response bodies & evidence "
+    "land in EventStore, search_evidence, export_har, and sitemap. "
     "(4) Use follow_redirects=false on observe_http when inspecting endpoints "
     "that redirect to out-of-scope hosts (e.g. SSO/registration). "
     "(5) Prefer built-in verifiers (replay_matrix, diff_evidence, verify_workflow, "
@@ -174,6 +176,8 @@ _FINDING_OBJ = {
         "caller_privilege": _STR,
         "upstream_verified": _BOOL,
         "stubbed_components": {"type": "array", "items": _STR},
+        "cvss_vector": _STR,
+        "cwe_ids": {"type": "array", "items": _STR},
     },
     "required": ["finding_id", "title", "verification_method", "evidence_ref",
                  "evidence_quote", "negative_control_ref"],
@@ -597,8 +601,11 @@ TOOLS = [
            "headers": _OBJ,
            "base_url": _STR,
            "generate_recipes": {**_BOOL, "default": True},
+           "execute_recipes": {**_BOOL, "default": False},
            "max_recipe_steps": {"type": "integer", "minimum": 1, "maximum": 20, "default": 20},
            "session_id": _STR,
+           "include_lasr_headers": {**_BOOL, "default": True},
+           "tls_impersonate": _STR,
            "timeout": {"type": "number", "default": 10.0},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
@@ -789,15 +796,31 @@ TOOLS = [
           ["run_id"]),
     _tool("add_intents_batch",
           "Coordinator batch intent creation: atomically validate and create up to "
-          "25 task packets, or set from_sitemap_untested=True with run_id to "
-          "auto-seed follow-up intents from untested sitemap endpoints.",
+          "25 task packets, or set from_sitemap_untested=True / "
+          "from_correlate_leads=True with run_id to auto-seed follow-up intents "
+          "(automatically skipping TTDA-quarantined hosts).",
           {"packets": {"type": "array", "items": _OBJ},
            "run_id": _STR,
            "from_sitemap_untested": {**_BOOL, "default": False},
+           "from_correlate_leads": {**_BOOL, "default": False},
            "max_intents": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
            "budget": _OBJ,
            "lease_seconds": {"type": "integer", "minimum": 30, "maximum": 86400, "default": 180},
            "coordinator_token": _STR},
+          []),
+    _tool("match_components",
+          "Fingerprint software components/versions from a run's EventStore "
+          "observations and/or local manifests (package.json, requirements.txt, "
+          "go.mod, composer.json, Cargo.toml) and match against offline curated "
+          "CVEs, local GHSA/KEV/EPSS files, and optional live OSV.dev batch API.",
+          {"run_id": _STR,
+           "manifest_paths": {"type": "array", "items": _STR},
+           "components": {"type": "array", "items": _OBJ},
+           "ghsa_path": _STR,
+           "kev_path": _STR,
+           "epss_path": _STR,
+           "allow_online": {**_BOOL, "default": False},
+           "timeout": {"type": "number", "default": 10.0}},
           []),
 ]
 
@@ -820,7 +843,7 @@ _WORKER_BASE = frozenset({
 })
 _RECON_TOOLSET = _WORKER_BASE | frozenset({
     "surface_diff", "analyze_js", "audit_schema", "audit_web_hygiene",
-    "research_knowledge", "correlate_leads",
+    "research_knowledge", "correlate_leads", "match_components",
 })
 _AUTHZ_TOOLSET = _WORKER_BASE | frozenset({
     "import_session", "poll_mailbox", "replay_matrix", "diff_evidence",
@@ -839,7 +862,7 @@ _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "audit_schema", "audit_compliance",
     "audit_web_hygiene", "analyze_source", "exploit_payloads",
     "exploit_verify", "poll_mailbox", "sitemap",
-    "search_evidence", "export_har",
+    "search_evidence", "export_har", "match_components",
 })
 _FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
 TOOLSET_PROFILES: dict[str, frozenset[str]] = {
@@ -907,6 +930,8 @@ class HarnessMCPServer:
         if name == "analyze_source" and not arguments.get("run_id"):
             return None
         if name == "poll_mailbox" and not arguments.get("run_id"):
+            return None
+        if name == "match_components" and not arguments.get("run_id"):
             return None
         if name == "exploit_payloads":
             return None
@@ -1513,11 +1538,14 @@ class HarnessMCPServer:
                 headers=args.get("headers"),
                 base_url=str(args.get("base_url") or ""),
                 generate_recipes=bool(args.get("generate_recipes", True)),
+                execute_recipes=bool(args.get("execute_recipes", False)),
                 max_recipe_steps=(
                     int(args["max_recipe_steps"])
                     if args.get("max_recipe_steps") is not None else 20
                 ),
                 session_id=args.get("session_id"),
+                include_lasr_headers=bool(args.get("include_lasr_headers", True)),
+                tls_impersonate=args.get("tls_impersonate"),
                 timeout=(
                     float(args["timeout"])
                     if args.get("timeout") is not None else 10.0
@@ -1753,6 +1781,7 @@ class HarnessMCPServer:
                 packets=args.get("packets"),
                 run_id=args.get("run_id"),
                 from_sitemap_untested=bool(args.get("from_sitemap_untested", False)),
+                from_correlate_leads=bool(args.get("from_correlate_leads", False)),
                 max_intents=(
                     int(args["max_intents"])
                     if args.get("max_intents") is not None else 10
@@ -1761,6 +1790,20 @@ class HarnessMCPServer:
                 lease_seconds=(
                     int(args["lease_seconds"])
                     if args.get("lease_seconds") is not None else 180
+                ),
+            )
+        if name == "match_components":
+            return adapter.match_components(
+                run_id=args.get("run_id"),
+                manifest_paths=args.get("manifest_paths"),
+                components=args.get("components"),
+                ghsa_path=args.get("ghsa_path"),
+                kev_path=args.get("kev_path"),
+                epss_path=args.get("epss_path"),
+                allow_online=bool(args.get("allow_online", False)),
+                timeout=(
+                    float(args["timeout"])
+                    if args.get("timeout") is not None else 10.0
                 ),
             )
         raise HarnessError(f"unknown tool: {name}")

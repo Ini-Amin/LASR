@@ -20,6 +20,7 @@ from typing import Any
 
 from .secret_hygiene import redact_value
 from .store import EventStore
+from .ttda_quarantine import evaluate_run_quarantine, is_host_quarantined
 
 _LIVE_SOURCES = frozenset({
     "observe_http", "browser_fetch", "browser_network", "imported_traffic",
@@ -288,6 +289,7 @@ def build_run_sitemap(
     method_filter = str(method or "").strip().upper()
     cap = max(1, min(int(limit), 2000))
 
+    q_report = evaluate_run_quarantine(store, run_id)
     items: list[dict[str, Any]] = []
     hosts_seen: set[str] = set()
     observed_live_count = 0
@@ -313,6 +315,7 @@ def build_run_sitemap(
         if untested_only and observed_live:
             continue
         hosts_seen.add(rec["host"])
+        q_flag, q_reasons = is_host_quarantined(q_report, rec["host"])
         items.append({
             "host": rec["host"],
             "method": rec["method"],
@@ -327,10 +330,15 @@ def build_run_sitemap(
             "requires_auth": rec["requires_auth"],
             "observed_live": observed_live,
             "authz_tested": authz_tested,
+            "quarantined": q_flag,
+            "quarantine_reasons": q_reasons,
         })
 
-    # Prioritize undiscovered-live / authz-untested endpoints first for quick handoff
-    items.sort(key=lambda x: (x["observed_live"], x["authz_tested"], x["host"], x["path"], x["method"]))
+    # Prioritize non-quarantined, undiscovered-live, authz-untested endpoints first
+    items.sort(key=lambda x: (
+        x["quarantined"], x["observed_live"], x["authz_tested"],
+        x["host"], x["path"], x["method"],
+    ))
     truncated = len(items) > cap
     return {
         "run_id": run_id,
@@ -341,6 +349,8 @@ def build_run_sitemap(
         "observed_live_count": observed_live_count,
         "untested_count": untested_count,
         "authz_untested_count": authz_untested_count,
+        "quarantined_hosts": q_report["quarantined_hosts"],
+        "quarantined_count": q_report["quarantined_count"],
         "by_source": dict(sorted(by_source_counts.items())),
         "endpoints": items[:cap],
     }

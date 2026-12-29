@@ -117,21 +117,35 @@ def search_run_evidence(
     truncated = False
 
     for ev in events:
-        if ev.event_type != "harness.evidence_recorded":
-            continue
         p = ev.payload or {}
         if p.get("run_id") != run_id:
             continue
-        sha = str(p.get("sha256") or "")
+        if ev.event_type == "harness.evidence_recorded":
+            sha = str(p.get("sha256") or "")
+            ev_url = str(p.get("url") or "")
+            ev_method = str(p.get("method") or "").upper()
+            ev_status = p.get("http_status")
+            ev_tool = str(p.get("tool") or "")
+            ev_kind = str(p.get("kind") or "")
+        elif ev.event_type == "browser.network":
+            sha = str(p.get("evidence_sha256") or "")
+            recs = p.get("records") or []
+            first_resp = next(
+                (r for r in recs if isinstance(r, dict) and r.get("kind") == "response"),
+                recs[0] if recs and isinstance(recs[0], dict) else {},
+            )
+            ev_url = str(first_resp.get("url") or "")
+            ev_method = str(first_resp.get("request_method") or first_resp.get("method") or "").upper()
+            ev_status = first_resp.get("status")
+            ev_tool = "browser_network"
+            ev_kind = "response"
+        else:
+            continue
         if not sha or sha in seen_sha:
             continue
         seen_sha.add(sha)
 
-        ev_url = str(p.get("url") or "")
         ev_host = (urllib.parse.urlsplit(ev_url).netloc or "").lower()
-        ev_method = str(p.get("method") or "").upper()
-        ev_status = p.get("http_status")
-        ev_tool = str(p.get("tool") or "")
 
         if host_filter and ev_host != host_filter and not ev_host.startswith(host_filter + ":"):
             continue
@@ -182,7 +196,7 @@ def search_run_evidence(
             "evidence_ref": f"sha256:{sha}",
             "sha256": sha,
             "intent_id": str(p.get("intent_id") or ""),
-            "kind": str(p.get("kind") or ""),
+            "kind": ev_kind,
             "tool": ev_tool,
             "url": _redact_url(ev_url) if ev_url else "",
             "method": ev_method or None,
@@ -367,6 +381,37 @@ def export_run_har(
                     resp_body=str(res.get("body") or ""),
                     content_type=str((res.get("headers") or {}).get("Content-Type") or "application/json"),
                     comment=f"intent={p.get('intent_id', '')} tool=browser_fetch ref=sha256:{sha}",
+                )
+        elif ev.event_type == "browser.network":
+            b_sha = str(p.get("evidence_sha256") or "")
+            recs = p.get("records") or []
+            req_by_url: dict[str, dict[str, Any]] = {}
+            for rec in recs:
+                if isinstance(rec, dict) and rec.get("kind") == "request" and rec.get("url"):
+                    req_by_url[str(rec["url"])] = rec
+            for rec in recs:
+                if not isinstance(rec, dict) or rec.get("kind") != "response":
+                    continue
+                r_url = str(rec.get("url") or "")
+                paired = req_by_url.get(r_url, {})
+                resp_hdrs = rec.get("headers") or {}
+                ctype = str(
+                    rec.get("content_type")
+                    or next((v for k, v in resp_hdrs.items() if str(k).lower() == "content-type"), "")
+                    or "application/octet-stream"
+                )
+                _add_entry(
+                    started_iso=ts,
+                    elapsed_ms=0.0,
+                    method=str(rec.get("request_method") or paired.get("method") or "GET"),
+                    url=r_url,
+                    req_headers=paired.get("headers") or {},
+                    req_body=paired.get("post_data"),
+                    status=int(rec.get("status") or 0),
+                    resp_headers=resp_hdrs,
+                    resp_body=str(rec.get("body_preview") or ""),
+                    content_type=ctype,
+                    comment=f"intent={p.get('intent_id', '')} tool=browser_network ref=sha256:{b_sha}",
                 )
 
     har = {

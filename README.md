@@ -4,7 +4,7 @@
 
 *Event-sourced evidence. Graph-based context. Reproducible review.*
 
-[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Discriminator](docs/reviews/quality-gate.md) · [Threat model](docs/threat-model.md) · [Tests](https://github.com/Ini-Amin/LASR/actions)
+[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Claim-to-Evidence Matrix](docs/claim-to-evidence-matrix.md) · [Discriminator](docs/reviews/quality-gate.md) · [Threat model](docs/threat-model.md) · [Tests](https://github.com/Ini-Amin/LASR/actions)
 
 ---
 
@@ -14,7 +14,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 
 | Version | Runtime | Delivery |
 |---|---|---|
-| 0.7.0 prototype | Python 3.11+ · SQLite | P0–P8 shipped + v0.7.0 harness & verification engines (44 MCP tools, exploit lanes); P8 initial GHSA integration with later families partial |
+| 0.7.0 prototype | Python 3.11+ · SQLite | P0–P8 shipped + v0.7.0 harness & verification engines (50 MCP tools across 6 toolsets, 288 verified pack items); P8 initial GHSA integration with later families partial |
 
 | Phase | Status | Focus |
 |---|---|---|
@@ -39,8 +39,8 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Context | BM25, RRF, optional embeddings, dependency-aware context selection and provenance |
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, optional bubblewrap OS sandbox, loopback traffic-recording proxy |
 | Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, bundled offline skill/knowledge packs (`search_packs`, `read_pack`, `lasr packs`), pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
-| Reporting | Explicit finalization redaction, private POSIX JSON/SARIF export, triager-ready PoC packaging (`lasr poc-package`), output-digest inspection |
-| Verification & harness | 35-tool stdio MCP harness (`lasr harness mcp --toolset core\|web\|full`), mutating HTTP/multipart/TLS observation with persistent sessions & auto-refresh, cross-actor replay matrix (`lasr replay-matrix`), differential oracle (`lasr diff-oracle`), HTTP/1.1 & HTTP/2 single-packet concurrency (`lasr race-check`), workflow state-machine verifier (`lasr workflow-check`), auth/GraphQL/cache auditors (`lasr auth-audit`, `lasr graphql-audit`, `lasr cache-audit`), WebSocket (`lasr ws-observe`), OOB & browser bridges, surface diff & marker tracking (`lasr surface-diff`), multi-host campaigns (`lasr campaign`), triage gate (`lasr triage`), access-mode graph (`lasr access-graph`), and local-first research (`lasr research`) |
+| Reporting | Explicit finalization redaction, auto OWASP/CWE/WSTG + CVSS 3.1 taxonomy enrichment, private POSIX JSON/SARIF/HAR 1.2 export, triager-ready PoC packaging (`lasr poc-package`), output-digest inspection |
+| Verification & harness | 50-tool stdio MCP harness (`lasr harness mcp --toolset core\|recon\|authz\|browser\|web\|full`), mutating HTTP/multipart/TLS observation with WAF diagnostics & persistent sessions (`lasr sessions capture`), Camoufox multi-actor browser flows with HTTPS response-body capture, cross-actor replay matrix (`lasr replay-matrix`), differential oracle (`lasr diff-oracle`), HTTP/1.1 & HTTP/2 single-packet concurrency (`lasr race-check`), workflow state-machine verifier (`lasr workflow-check`), declarative probe recipes (`lasr probe-recipe`), auth/GraphQL/cache/compliance/hygiene auditors, WebSocket (`lasr ws-observe`), OOB & IMAP mailbox bridges, unified EventStore SiteMap with correlation-aware TTDA quarantine (`lasr harness quarantine`), full-text evidence search, sanitized HAR 1.2 export, component/CVE matcher (`lasr match-components`), cross-file Python AST taint source auditor (`lasr source-audit`), multi-chunk JS/SFCC analyzer (`lasr js-audit`), closed-loop OpenAPI schema auditor (`lasr schema-audit`), lead correlator & batch intent seeding, multi-host campaigns (`lasr campaign`), live harness dashboard (`/harness`), triage gate (`lasr triage`), access-mode graph (`lasr access-graph`), and local-first research over 288 pack items (`lasr research`) |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), workspace live controls sharing the same queues, and standalone offline finalized-report reader |
 
@@ -89,9 +89,8 @@ validation, and remaining limitations. This UI increment predates the P6-P8 clos
 
 ## 03 / Planned and not yet shipped
 
-- Correlation-aware honeypot quarantine. TTDA detection itself stays passive (no interaction with suspected decoys); the P5 TTDAGuard is attached automatically by the default hunt runtime when TTDA is enabled (disable with `--no-ttda` or `LASR_TTDA=0`) and policy configuration errors fail closed. The opt-in TLS transport profile below is a separate authorized-engagement transport choice and does not change trust assessment.
-- HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only. The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits, optionally wrapped in bubblewrap (`--sandbox-backend`); its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
-- Full type inference and data-flow across languages beyond conservative semantic resolution: import and re-export resolution, relative TS imports, cross-file symbol links, imported constructors and `self.`/`cls.` methods resolve when unambiguous; unknown receivers and ambiguous methods stay explicitly unresolved.
+- HTTPS interception/decryption for the recording proxy: HTTP bodies are recorded as evidence, while HTTPS `CONNECT` tunnels record metadata only (in browser sessions, Camoufox captures redacted XHR/fetch/document response bodies directly without MITM TLS certificates). The browser tool is not routed through the proxy. The shell tool is operator-trusted and runs with the operator's privileges in the per-run workspace under POSIX resource limits, optionally wrapped in bubblewrap (`--sandbox-backend`); its network paths are restricted to allowlisted commands and scope-checked `curl`/`wget` with the operator header, while arbitrary shell scripts are not a sandbox.
+- Full type inference and cross-file CFG across non-Python languages beyond conservative semantic resolution: Python supports cross-function and cross-file AST taint summaries (`lasr source-audit`), while JS/TS/Go/Rust/Java/C/C++/Ruby CodeGraph frontends remain lexical plus unambiguous import/re-export resolution.
 - A full operational web UI or general-purpose autonomous runtime. The loopback hunt dashboard, standalone viewers, and Rust dashboard work on local files.
 - Full Sec-ACE leaderboard scores across Defense, CTF and Exploit, baseline/ablation comparisons, or an independently audited security certification (the initial GHSA integration and two-task smoke are shipped; see docs/benchmarks/sec-ace.md).
 - Advanced multi-agent scheduling and recovery beyond event-store session resume.
@@ -101,9 +100,9 @@ validation, and remaining limitations. This UI increment predates the P6-P8 clos
 - Independent reviewer A/B evaluation on Sec-ACE (the reviewer role itself is implemented).
 - Persistent interactive execution and full workspace replay beyond event-store session resume.
 - Complete operational Web UI.
-- Claim-to-Evidence Matrix across all capabilities.
 - Long-duration soak runs beyond the bounded local harness (`scripts/soak_lasr.py`): CI runs bounded soak tests, not a recorded multi-hour soak.
 - Full harness evaluation across the remaining Sec-ACE families beyond the initial GHSA smoke.
+- See [docs/claim-to-evidence-matrix.md](docs/claim-to-evidence-matrix.md) for the machine-verified capability matrix enforced by `python3 -m lasr.release_gate`.
 
 ## 04 / Hunt engine
 

@@ -272,12 +272,19 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
 
     batch = hsub.add_parser(
         "add-intents-batch",
-        help="create multiple intents atomically from JSON list or untested sitemap endpoints")
+        help="create multiple intents atomically from JSON list, untested sitemap, or correlated leads")
     common(batch)
     batch.add_argument("--packets", default=None, help="JSON list file of task packets")
-    batch.add_argument("--run-id", default=None, help="run id (for --from-sitemap-untested)")
+    batch.add_argument("--run-id", default=None, help="run id (for --from-sitemap-untested / --from-correlate-leads)")
     batch.add_argument("--from-sitemap-untested", action="store_true")
+    batch.add_argument("--from-correlate-leads", action="store_true")
     batch.add_argument("--max-intents", type=int, default=10)
+
+    quar = hsub.add_parser(
+        "quarantine",
+        help="evaluate passive TTDA/honeypot correlation quarantine state for a run")
+    common(quar)
+    quar.add_argument("--run-id", required=True)
 
     list_runs = hsub.add_parser("list-runs", help="list all runs in EventStore")
     common(list_runs)
@@ -459,8 +466,11 @@ def _dispatch(adapter: HarnessAdapter,
             packets=pkts,
             run_id=args.run_id,
             from_sitemap_untested=bool(args.from_sitemap_untested),
+            from_correlate_leads=bool(args.from_correlate_leads),
             max_intents=int(args.max_intents),
         )
+    if command == "quarantine":
+        return adapter.quarantine_status(run_id=args.run_id)
     if command == "list-runs":
         return adapter.list_runs()
     if command == "get-evidence":

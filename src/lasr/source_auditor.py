@@ -510,19 +510,232 @@ def _call_uses_safe_yaml_loader(call: ast.Call) -> bool:
     return False
 
 
+def _classify_py_sink(call: ast.Call) -> tuple[str, str, str, str, str] | None:
+    """Return ``(rule_id, severity, category, sink_label, remediation)`` if ``call`` is a sink."""
+    fn = _dotted_name(call.func)
+    tail = fn.rsplit(".", 1)[-1] if fn else ""
+    first_arg = call.args[0] if call.args else None
+    if tail in ("execute", "executemany", "raw") and first_arg is not None and not isinstance(first_arg, ast.Constant):
+        return (
+            "ast_py_tainted_sql", "high", "sql_query", f"{tail}()",
+            "Pass a static SQL string with bound parameters instead.",
+        )
+    if fn in ("os.system", "os.popen"):
+        return (
+            "ast_py_tainted_command", "high", "subprocess_shell", f"{fn}()",
+            "Use subprocess.run([...], shell=False) with allowlisted arguments.",
+        )
+    if fn.startswith("subprocess.") and _call_has_kw_bool(call, "shell", True):
+        return (
+            "ast_py_tainted_command", "high", "subprocess_shell", f"{fn}(..., shell=True)",
+            "Pass an explicit argv list with shell=False.",
+        )
+    if tail in ("render_template_string", "Template"):
+        return (
+            "ast_py_tainted_template", "high", "template_engine", f"{tail}()",
+            "Use static template files and pass untrusted data via context variables.",
+        )
+    if fn in ("eval", "exec"):
+        return (
+            "ast_py_tainted_eval", "high", "code_eval", f"{fn}()",
+            "Remove dynamic eval/exec on untrusted data.",
+        )
+    if (
+        fn in ("pickle.loads", "pickle.load", "dill.loads", "marshal.loads")
+        or (fn == "yaml.load" and not _call_uses_safe_yaml_loader(call))
+    ):
+        return (
+            "ast_py_tainted_deserialization", "high", "deserialization", f"{fn}()",
+            "Use JSON or yaml.safe_load() for untrusted payloads.",
+        )
+    if fn in ("open", "builtins.open"):
+        return (
+            "ast_py_tainted_path", "medium", "path_handling", "open()",
+            "Canonicalize path and verify Path.is_relative_to(base_dir).",
+        )
+    if fn in (
+        "requests.get", "requests.post", "requests.put",
+        "requests.delete", "requests.head", "requests.request",
+        "httpx.get", "httpx.post", "urllib.request.urlopen",
+    ):
+        return (
+            "ast_py_tainted_outbound_http", "medium", "outbound_http", f"{fn}()",
+            "Enforce scheme/host allowlist and block private IPs after DNS resolution.",
+        )
+    return None
+
+
+def _build_python_function_summaries(
+    py_sources: Mapping[str, str],
+) -> dict[str, dict[str, Any]]:
+    """Pass 1: summarize parameter->sink and parameter->return flows across Python files."""
+    summaries: dict[str, dict[str, Any]] = {}
+    for rel_path, source in py_sources.items():
+        try:
+            tree = ast.parse(source, filename=rel_path)
+        except SyntaxError:
+            continue
+        mod_dotted = rel_path.replace("\\", "/")
+        if mod_dotted.endswith(".py"):
+            mod_dotted = mod_dotted[:-3]
+        mod_dotted = mod_dotted.replace("/", ".").strip(".")
+        if mod_dotted.endswith(".__init__"):
+            mod_dotted = mod_dotted[:-9]
+        leaf_mod = mod_dotted.rsplit(".", 1)[-1] if mod_dotted else ""
+
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            raw_args = [a.arg for a in node.args.args]
+            if raw_args and raw_args[0] in ("self", "cls"):
+                raw_args = raw_args[1:]
+            param_index = {name: idx for idx, name in enumerate(raw_args)}
+            tainted: dict[str, set[str]] = {
+                name: {f"param:{idx}"} for idx, name in enumerate(raw_args)
+            }
+            sink_params: dict[int, list[dict[str, Any]]] = {}
+            returns_from_params: set[int] = set()
+            returns_source = False
+
+            def _expr_labels(expr: ast.AST) -> set[str]:
+                labels: set[str] = set()
+                for sub in ast.walk(expr):
+                    if isinstance(sub, ast.Name) and sub.id in tainted:
+                        labels.update(tainted[sub.id])
+                direct = _expr_taint_vars(expr, {})
+                for d in direct:
+                    labels.add(f"src:{d}")
+                return labels
+
+            for stmt in ast.walk(node):
+                if isinstance(stmt, ast.Assign):
+                    lbls = _expr_labels(stmt.value)
+                    for tgt in stmt.targets:
+                        if isinstance(tgt, ast.Name):
+                            if lbls:
+                                tainted[tgt.id] = set(lbls)
+                            else:
+                                tainted.pop(tgt.id, None)
+                elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                    lbls = _expr_labels(stmt.value)
+                    if isinstance(stmt.target, ast.Name):
+                        if lbls:
+                            tainted[stmt.target.id] = set(lbls)
+                        else:
+                            tainted.pop(stmt.target.id, None)
+                elif isinstance(stmt, ast.Return) and stmt.value is not None:
+                    lbls = _expr_labels(stmt.value)
+                    for lbl in lbls:
+                        if lbl.startswith("param:"):
+                            returns_from_params.add(int(lbl.split(":", 1)[1]))
+                        elif lbl.startswith("src:"):
+                            returns_source = True
+                elif isinstance(stmt, ast.Call):
+                    sink_meta = _classify_py_sink(stmt)
+                    if sink_meta is not None and stmt.args:
+                        arg_lbls = _expr_labels(stmt.args[0])
+                        for lbl in arg_lbls:
+                            if lbl.startswith("param:"):
+                                pidx = int(lbl.split(":", 1)[1])
+                                sink_params.setdefault(pidx, []).append({
+                                    "rule_id": sink_meta[0],
+                                    "severity": sink_meta[1],
+                                    "category": sink_meta[2],
+                                    "sink": sink_meta[3],
+                                    "remediation": sink_meta[4],
+                                    "file": rel_path,
+                                    "line": int(getattr(stmt, "lineno", 1) or 1),
+                                    "func": node.name,
+                                })
+
+            if not (sink_params or returns_from_params or returns_source):
+                continue
+            summary = {
+                "file": rel_path,
+                "func": node.name,
+                "param_names": raw_args,
+                "param_index": param_index,
+                "sink_params": sink_params,
+                "returns_from_params": returns_from_params,
+                "returns_source": returns_source,
+            }
+            summaries[f"{rel_path}::{node.name}"] = summary
+            if mod_dotted:
+                summaries[f"{mod_dotted}.{node.name}"] = summary
+            if leaf_mod:
+                summaries[f"{leaf_mod}.{node.name}"] = summary
+    return summaries
+
+
+def _collect_python_imports(tree: ast.Module) -> tuple[dict[str, str], dict[str, str]]:
+    """Return ``(symbol_map, module_alias_map)`` from import statements."""
+    symbol_map: dict[str, str] = {}
+    mod_map: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name
+                mod_map[local] = alias.name
+        elif isinstance(node, ast.ImportFrom):
+            base = (node.module or "").strip(".")
+            for alias in node.names:
+                local = alias.asname or alias.name
+                if base:
+                    symbol_map[local] = f"{base}.{alias.name}"
+                else:
+                    symbol_map[local] = alias.name
+    return symbol_map, mod_map
+
+
+def _resolve_call_summary(
+    call: ast.Call,
+    *,
+    filename: str,
+    symbol_map: Mapping[str, str],
+    mod_map: Mapping[str, str],
+    fn_summaries: Mapping[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not fn_summaries:
+        return None
+    fn = _dotted_name(call.func)
+    if not fn:
+        return None
+    candidates: list[str] = [f"{filename}::{fn}", fn]
+    if fn in symbol_map:
+        candidates.insert(0, symbol_map[fn])
+    if "." in fn:
+        head, tail = fn.split(".", 1)
+        if head in mod_map:
+            candidates.insert(0, f"{mod_map[head]}.{tail}")
+        leaf = fn.rsplit(".", 2)
+        if len(leaf) >= 2:
+            candidates.append(f"{leaf[-2]}.{leaf[-1]}")
+    for key in candidates:
+        if key in fn_summaries:
+            return fn_summaries[key]
+    return None
+
+
 def _analyze_python_ast(
     source: str,
     *,
     filename: str,
     starts: Sequence[int],
     limit: int,
+    fn_summaries: Mapping[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Intra-procedural Python AST taint tracker (source -> sink inside functions/module)."""
+    """Intra-procedural, cross-function, and cross-file Python AST taint tracker."""
     try:
         tree = ast.parse(source, filename=filename)
     except SyntaxError:
         return []
 
+    effective_summaries: dict[str, dict[str, Any]] = dict(fn_summaries or {})
+    if f"{filename}::__scanned__" not in effective_summaries:
+        local_sum = _build_python_function_summaries({filename: source})
+        for k, v in local_sum.items():
+            effective_summaries.setdefault(k, v)
+    symbol_map, mod_map = _collect_python_imports(tree)
     findings: list[dict[str, Any]] = []
 
     def _emit(
@@ -534,12 +747,14 @@ def _analyze_python_ast(
         message: str,
         remediation: str,
         taint_vars: set[str],
+        engine: str = "python_ast",
+        taint_trace: list[str] | None = None,
     ) -> None:
         if len(findings) >= limit:
             return
         line = int(getattr(node, "lineno", 1) or 1)
         offset = starts[line - 1] if 1 <= line <= len(starts) else 0
-        findings.append({
+        rec: dict[str, Any] = {
             "rule_id": rule_id,
             "language": "python",
             "severity": severity,
@@ -549,16 +764,44 @@ def _analyze_python_ast(
             "snippet": _line_snippet(source, offset, starts),
             "message": message,
             "remediation": remediation,
-            "engine": "python_ast",
+            "engine": engine,
             "taint_vars": sorted(taint_vars),
-        })
+        }
+        if taint_trace:
+            rec["taint_trace"] = taint_trace
+        findings.append(rec)
+
+    def _expr_taint_with_summaries(
+        expr: ast.AST, tainted: Mapping[str, str],
+    ) -> set[str]:
+        found = _expr_taint_vars(expr, tainted)
+        for sub in ast.walk(expr):
+            if not isinstance(sub, ast.Call):
+                continue
+            summ = _resolve_call_summary(
+                sub,
+                filename=filename,
+                symbol_map=symbol_map,
+                mod_map=mod_map,
+                fn_summaries=effective_summaries,
+            )
+            if summ is None:
+                continue
+            if summ.get("returns_source"):
+                found.add(f"{summ['func']}()")
+            for pidx in summ.get("returns_from_params") or ():
+                if pidx < len(sub.args):
+                    arg_t = _expr_taint_vars(sub.args[pidx], tainted)
+                    if arg_t:
+                        found.update(arg_t)
+        return found
 
     def _scan_stmts(stmts: Sequence[ast.stmt], tainted: dict[str, str]) -> None:
         for stmt in stmts:
             if len(findings) >= limit:
                 return
             if isinstance(stmt, ast.Assign):
-                tv = _expr_taint_vars(stmt.value, tainted)
+                tv = _expr_taint_with_summaries(stmt.value, tainted)
                 for tgt in stmt.targets:
                     if isinstance(tgt, ast.Name):
                         if tv:
@@ -566,14 +809,14 @@ def _analyze_python_ast(
                         else:
                             tainted.pop(tgt.id, None)
             elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-                tv = _expr_taint_vars(stmt.value, tainted)
+                tv = _expr_taint_with_summaries(stmt.value, tainted)
                 if isinstance(stmt.target, ast.Name):
                     if tv:
                         tainted[stmt.target.id] = ",".join(sorted(tv))
                     else:
                         tainted.pop(stmt.target.id, None)
             elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
-                tv = _expr_taint_vars(stmt.value, tainted)
+                tv = _expr_taint_with_summaries(stmt.value, tainted)
                 if tv:
                     tainted[stmt.target.id] = ",".join(sorted(tv))
 
@@ -583,106 +826,70 @@ def _analyze_python_ast(
                     continue
                 if not isinstance(sub, ast.Call):
                     continue
-                fn = _dotted_name(sub.func)
-                tail = fn.rsplit(".", 1)[-1] if fn else ""
                 first_arg = sub.args[0] if sub.args else None
-                first_taint = _expr_taint_vars(first_arg, tainted) if first_arg is not None else set()
+                first_taint = (
+                    _expr_taint_with_summaries(first_arg, tainted)
+                    if first_arg is not None else set()
+                )
+                sink_meta = _classify_py_sink(sub)
+                if sink_meta is not None and first_taint:
+                    _emit(
+                        sub,
+                        rule_id=sink_meta[0],
+                        severity=sink_meta[1],
+                        category=sink_meta[2],
+                        message=(
+                            f"Tainted input ({', '.join(sorted(first_taint))}) "
+                            f"reaches {sink_meta[3]}"
+                        ),
+                        remediation=sink_meta[4],
+                        taint_vars=first_taint,
+                    )
+                    continue
 
-                if tail in ("execute", "executemany", "raw") and first_taint:
-                    # Only flag SQL sink when query arg is dynamically composed or tainted variable
-                    if not isinstance(first_arg, ast.Constant):
-                        _emit(
-                            sub,
-                            rule_id="ast_py_tainted_sql",
-                            severity="high",
-                            category="sql_query",
-                            message=(
-                                f"Tainted input ({', '.join(sorted(first_taint))}) "
-                                f"flows into database {tail}() query argument"
-                            ),
-                            remediation="Pass a static SQL string with bound parameters instead.",
-                            taint_vars=first_taint,
-                        )
-                elif fn in ("os.system", "os.popen") and first_taint:
-                    _emit(
-                        sub,
-                        rule_id="ast_py_tainted_command",
-                        severity="high",
-                        category="subprocess_shell",
-                        message=f"Tainted input ({', '.join(sorted(first_taint))}) reaches {fn}()",
-                        remediation="Use subprocess.run([...], shell=False) with allowlisted arguments.",
-                        taint_vars=first_taint,
-                    )
-                elif fn.startswith("subprocess.") and _call_has_kw_bool(sub, "shell", True) and first_taint:
-                    _emit(
-                        sub,
-                        rule_id="ast_py_tainted_command",
-                        severity="high",
-                        category="subprocess_shell",
-                        message=f"Tainted input ({', '.join(sorted(first_taint))}) reaches {fn}(..., shell=True)",
-                        remediation="Pass an explicit argv list with shell=False.",
-                        taint_vars=first_taint,
-                    )
-                elif tail in ("render_template_string", "Template") and first_taint:
-                    _emit(
-                        sub,
-                        rule_id="ast_py_tainted_template",
-                        severity="high",
-                        category="template_engine",
-                        message=f"Tainted input ({', '.join(sorted(first_taint))}) compiled as template in {tail}()",
-                        remediation="Use static template files and pass untrusted data via context variables.",
-                        taint_vars=first_taint,
-                    )
-                elif fn in ("eval", "exec") and first_taint:
-                    _emit(
-                        sub,
-                        rule_id="ast_py_tainted_eval",
-                        severity="high",
-                        category="code_eval",
-                        message=f"Tainted input ({', '.join(sorted(first_taint))}) passed to {fn}()",
-                        remediation="Remove dynamic eval/exec on untrusted data.",
-                        taint_vars=first_taint,
-                    )
-                elif (
-                    fn in ("pickle.loads", "pickle.load", "dill.loads", "marshal.loads")
-                    or (fn == "yaml.load" and not _call_uses_safe_yaml_loader(sub))
-                ) and first_taint:
-                    _emit(
-                        sub,
-                        rule_id="ast_py_tainted_deserialization",
-                        severity="high",
-                        category="deserialization",
-                        message=f"Tainted input ({', '.join(sorted(first_taint))}) deserialized by {fn}()",
-                        remediation="Use JSON or yaml.safe_load() for untrusted payloads.",
-                        taint_vars=first_taint,
-                    )
-                elif fn in ("open", "builtins.open") and first_taint:
-                    _emit(
-                        sub,
-                        rule_id="ast_py_tainted_path",
-                        severity="medium",
-                        category="path_handling",
-                        message=f"Tainted path ({', '.join(sorted(first_taint))}) passed to open()",
-                        remediation="Canonicalize path and verify Path.is_relative_to(base_dir).",
-                        taint_vars=first_taint,
-                    )
-                elif (
-                    fn in (
-                        "requests.get", "requests.post", "requests.put",
-                        "requests.delete", "requests.head", "requests.request",
-                        "httpx.get", "httpx.post", "urllib.request.urlopen",
-                    )
-                    and first_taint
-                ):
-                    _emit(
-                        sub,
-                        rule_id="ast_py_tainted_outbound_http",
-                        severity="medium",
-                        category="outbound_http",
-                        message=f"Tainted URL ({', '.join(sorted(first_taint))}) passed to {fn}()",
-                        remediation="Enforce scheme/host allowlist and block private IPs after DNS resolution.",
-                        taint_vars=first_taint,
-                    )
+                # Cross-function / cross-file helper sink resolution
+                summ = _resolve_call_summary(
+                    sub,
+                    filename=filename,
+                    symbol_map=symbol_map,
+                    mod_map=mod_map,
+                    fn_summaries=effective_summaries,
+                )
+                if summ is not None and summ.get("sink_params"):
+                    call_line = int(getattr(sub, "lineno", 1) or 1)
+                    param_index: Mapping[str, int] = summ.get("param_index") or {}
+                    arg_taints: list[tuple[int, set[str]]] = []
+                    for idx, arg_node in enumerate(sub.args):
+                        at = _expr_taint_with_summaries(arg_node, tainted)
+                        if at:
+                            arg_taints.append((idx, at))
+                    for kw in sub.keywords:
+                        if kw.arg and kw.arg in param_index:
+                            at = _expr_taint_with_summaries(kw.value, tainted)
+                            if at:
+                                arg_taints.append((param_index[kw.arg], at))
+                    for pidx, at in arg_taints:
+                        for sink in summ["sink_params"].get(pidx) or ():
+                            is_cross_file = sink["file"] != filename
+                            scope_tag = "file" if is_cross_file else "func"
+                            _emit(
+                                sub,
+                                rule_id=f"ast_py_cross_{scope_tag}_{sink['category']}",
+                                severity=sink["severity"],
+                                category=sink["category"],
+                                message=(
+                                    f"Tainted input ({', '.join(sorted(at))}) flows into "
+                                    f"{sink['func']}() -> {sink['sink']} at "
+                                    f"{sink['file']}:{sink['line']}"
+                                ),
+                                remediation=sink["remediation"],
+                                taint_vars=at,
+                                engine=f"python_ast_cross_{scope_tag}",
+                                taint_trace=[
+                                    f"{filename}:{call_line} -> {sink['func']}() -> "
+                                    f"{sink['file']}:{sink['line']} ({sink['sink']})"
+                                ],
+                            )
 
             # Recurse into control-flow bodies with a copy of current taint state
             for branch in (
@@ -843,6 +1050,7 @@ def analyze_source_text(
     filename: str = "snippet.py",
     language: str = "",
     max_findings: int = 100,
+    py_fn_summaries: Mapping[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run static security hygiene rules against a single source text buffer."""
     if not isinstance(source, str):
@@ -883,7 +1091,11 @@ def analyze_source_text(
 
     if lang == "python" and not truncated and len(findings) < limit:
         ast_hits = _analyze_python_ast(
-            source, filename=filename, starts=starts, limit=limit - len(findings),
+            source,
+            filename=filename,
+            starts=starts,
+            limit=limit - len(findings),
+            fn_summaries=py_fn_summaries,
         )
         seen_ast = {(f["rule_id"], f["line"]) for f in findings}
         for hit in ast_hits:
@@ -960,15 +1172,11 @@ def analyze_source_path(
                             continue
                     candidates.append(fpath)
 
-    findings: list[dict[str, Any]] = []
-    files_scanned = 0
+    # Pre-read bounded files so Python analysis can build a cross-file function summary map.
+    loaded_files: list[tuple[Path, str, str, str]] = []
     files_skipped = 0
-    languages_seen: set[str] = set()
-    truncated = False
-
     for fpath in candidates:
-        if files_scanned >= file_cap or len(findings) >= finding_cap:
-            truncated = True
+        if len(loaded_files) >= file_cap:
             break
         lang = _EXT_TO_LANG.get(fpath.suffix.lower(), "")
         if not lang or lang not in allowed_langs:
@@ -983,16 +1191,32 @@ def analyze_source_path(
         except OSError:
             files_skipped += 1
             continue
-
         rel_name = (
             str(fpath.relative_to(root)).replace("\\", "/")
             if root.is_dir() else fpath.name
         )
+        loaded_files.append((fpath, rel_name, lang, text))
+
+    py_sources_map = {
+        rel_name: text for _, rel_name, lang, text in loaded_files if lang == "python"
+    }
+    py_summaries = _build_python_function_summaries(py_sources_map) if py_sources_map else {}
+
+    findings: list[dict[str, Any]] = []
+    files_scanned = 0
+    languages_seen: set[str] = set()
+    truncated = len(candidates) > file_cap
+
+    for _fpath, rel_name, lang, text in loaded_files:
+        if len(findings) >= finding_cap:
+            truncated = True
+            break
         res = analyze_source_text(
             text,
             filename=rel_name,
             language=lang,
             max_findings=finding_cap - len(findings),
+            py_fn_summaries=py_summaries if lang == "python" else None,
         )
         files_scanned += 1
         languages_seen.add(lang)

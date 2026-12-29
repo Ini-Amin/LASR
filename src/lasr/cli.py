@@ -67,6 +67,7 @@ from .poc_packager import add_poc_packager_parser, cmd_poc_package
 from .probe_recipe import add_probe_recipe_parser, cmd_probe_recipe
 from .schema_auditor import add_schema_audit_parser, cmd_schema_audit
 from .source_auditor import add_source_audit_parser, cmd_source_audit
+from .component_matcher import add_component_matcher_parser, cmd_match_components
 from .web_compliance import add_compliance_audit_parser, cmd_compliance_audit
 from .web_hygiene import add_hygiene_audit_parser, cmd_hygiene_audit
 from .exploit_verifier import add_exploit_parser, cmd_exploit
@@ -2301,6 +2302,7 @@ def build_parser() -> LasrArgumentParser:
     add_hygiene_audit_parser(sub)
     add_exploit_parser(sub)
     add_source_audit_parser(sub)
+    add_component_matcher_parser(sub)
 
     captcha = sub.add_parser(
         "captcha",
@@ -2413,6 +2415,8 @@ def main() -> None:
         cmd_exploit(args)
     elif args.command == "source-audit":
         cmd_source_audit(args)
+    elif args.command == "match-components":
+        cmd_match_components(args)
     elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":

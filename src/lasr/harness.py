@@ -742,35 +742,50 @@ class HarnessAdapter:
         packets: list[dict[str, Any]] | None = None,
         run_id: str | None = None,
         from_sitemap_untested: bool = False,
+        from_correlate_leads: bool = False,
         max_intents: int = 10,
         budget: dict[str, Any] | None = None,
         lease_seconds: int = 180,
     ) -> dict[str, Any]:
-        """Atomically validate and create multiple intents, or auto-seed from sitemap."""
-        if packets is None and not from_sitemap_untested:
+        """Atomically validate and create intents from packets, sitemap, or correlated leads."""
+        modes = sum(
+            1 for flag in (packets is not None, bool(from_sitemap_untested), bool(from_correlate_leads))
+            if flag
+        )
+        if modes == 0:
             raise HarnessError(
-                "add_intents_batch requires either 'packets' or from_sitemap_untested=True"
+                "add_intents_batch requires one of 'packets', "
+                "from_sitemap_untested=True, or from_correlate_leads=True"
             )
-        if packets is not None and from_sitemap_untested:
+        if modes > 1:
             raise HarnessError(
-                "provide either explicit 'packets' or from_sitemap_untested=True, not both"
+                "provide only one of 'packets', from_sitemap_untested=True, "
+                "or from_correlate_leads=True"
             )
 
         raw_packets: list[dict[str, Any]] = []
+        skipped_quarantined: list[str] = []
         if from_sitemap_untested:
+            from .ttda_quarantine import evaluate_run_quarantine, is_host_quarantined
             clean_run_id = _require_id(run_id, "run_id")
             projection = self._require_run(clean_run_id)
             run_scope = projection["run"]["scope"]
             run_target = projection["run"]["target"]
             smap = self.sitemap(run_id=clean_run_id)
+            q_report = evaluate_run_quarantine(self.store, clean_run_id)
             existing_ids = set(projection["intents"].keys())
             cap = max(1, min(int(max_intents), 25))
-            # Group authz-untested endpoints by (host, first path segment)
+            # Group authz-untested endpoints by (host, first path segment), skipping quarantined hosts
             groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
             for ep in smap.get("endpoints") or ():
                 if ep.get("authz_tested"):
                     continue
                 ep_host = str(ep.get("host") or "")
+                q_flag, _ = is_host_quarantined(q_report, ep_host)
+                if q_flag or ep.get("quarantined"):
+                    if ep_host and ep_host not in skipped_quarantined:
+                        skipped_quarantined.append(ep_host)
+                    continue
                 ep_path = str(ep.get("path") or "/")
                 segs = [s for s in ep_path.split("/") if s]
                 prefix = f"/{segs[0]}" if segs else "/"
@@ -824,6 +839,68 @@ class HarnessAdapter:
                     "created_count": 0,
                     "intents": [],
                     "from_sitemap_untested": True,
+                    "from_correlate_leads": False,
+                    "skipped_quarantined_hosts": sorted(skipped_quarantined),
+                    "skipped_quarantined_count": len(skipped_quarantined),
+                }
+        elif from_correlate_leads:
+            from .ttda_quarantine import evaluate_run_quarantine, is_host_quarantined
+            clean_run_id = _require_id(run_id, "run_id")
+            projection = self._require_run(clean_run_id)
+            run_scope = projection["run"]["scope"]
+            run_target = projection["run"]["target"]
+            q_report = evaluate_run_quarantine(self.store, clean_run_id)
+            corr = self.correlate_leads(run_id=clean_run_id)
+            existing_ids = set(projection["intents"].keys())
+            cap = max(1, min(int(max_intents), 25))
+            default_budget = dict(budget or {
+                "tool_calls": 25, "minutes": 15, "tokens": None,
+            })
+            # Filter out quarantined target host if the whole run target is quarantined
+            t_quarantined, _ = is_host_quarantined(q_report, run_target)
+            if t_quarantined:
+                skipped_quarantined.append(run_target)
+            else:
+                seq = 1
+                for rec in corr.get("recommended_intents") or ():
+                    if len(raw_packets) >= cap:
+                        break
+                    if not isinstance(rec, dict):
+                        continue
+                    obj = str(rec.get("objective") or rec.get("title") or "").strip()
+                    if not obj:
+                        continue
+                    raw_slug = str(rec.get("intent_id") or rec.get("chain_id") or rec.get("category") or "lead")
+                    slug = re.sub(r"[^a-z0-9]+", "-", raw_slug.lower()).strip("-")[:32]
+                    iid = f"lead-{slug or 'chain'}-{seq}"
+                    while iid in existing_ids:
+                        seq += 1
+                        iid = f"lead-{slug or 'chain'}-{seq}"
+                    existing_ids.add(iid)
+                    raw_packets.append({
+                        "schema_version": SCHEMA_VERSION,
+                        "run_id": clean_run_id,
+                        "intent_id": iid,
+                        "idempotency_key": f"lead-seed-{clean_run_id}-{iid}",
+                        "target": run_target,
+                        "scope": list(run_scope),
+                        "objective": obj[:500],
+                        "constraints": ["auto-seeded from correlate_leads"],
+                        "budget": default_budget,
+                        "evidence_required": ["response", "negative_control"],
+                        "lease_seconds": int(lease_seconds),
+                    })
+                    seq += 1
+            if not raw_packets:
+                return {
+                    "schema_version": SCHEMA_VERSION,
+                    "run_id": clean_run_id,
+                    "created_count": 0,
+                    "intents": [],
+                    "from_sitemap_untested": False,
+                    "from_correlate_leads": True,
+                    "skipped_quarantined_hosts": sorted(skipped_quarantined),
+                    "skipped_quarantined_count": len(skipped_quarantined),
                 }
         else:
             if not isinstance(packets, list) or not packets:
@@ -882,6 +959,9 @@ class HarnessAdapter:
             "created_count": len(created),
             "intents": created,
             "from_sitemap_untested": bool(from_sitemap_untested),
+            "from_correlate_leads": bool(from_correlate_leads),
+            "skipped_quarantined_hosts": sorted(skipped_quarantined),
+            "skipped_quarantined_count": len(skipped_quarantined),
         }
 
     @staticmethod
@@ -2684,12 +2764,40 @@ class HarnessAdapter:
                     duplicate_reason = f"semantic_match (similarity={sim:.2f})"
             except Exception:
                 pass
+        from .taxonomy import classify_finding
+        taxonomy_info = classify_finding({
+            "title": normalized["title"],
+            "description": normalized["description"],
+            "evidence": normalized["evidence_quote"],
+            "verification_method": normalized["verification_method"],
+        })
+        cwe_ids = [item["id"] for item in taxonomy_info.get("cwe") or ()]
+        for extra_cwe in normalized.get("cwe_ids") or ():
+            if extra_cwe not in cwe_ids:
+                cwe_ids.append(extra_cwe)
+        owasp_ids = [item["id"] for item in taxonomy_info.get("owasp") or ()]
+        wstg_ids = list(taxonomy_info.get("wstg") or ())
+        cvss_vector = str(normalized.get("cvss_vector") or "").strip()
+        cvss_score: float | None = None
+        if cvss_vector:
+            try:
+                from .triage_gate import parse_and_score_cvss31
+                cvss_parsed = parse_and_score_cvss31(cvss_vector)
+                cvss_score = float(cvss_parsed["base_score"])
+            except Exception:
+                cvss_score = None
         event_payload = {
             "run_id": run_id, "intent_id": intent_id,
             "id": normalized["finding_id"], "title": normalized["title"],
             "severity": normalized["severity"],
             "description": normalized["description"],
             "verification_method": normalized["verification_method"],
+            "taxonomy": taxonomy_info,
+            "cwe_ids": cwe_ids,
+            "owasp_ids": owasp_ids,
+            "wstg_ids": wstg_ids,
+            "cvss_vector": cvss_vector or None,
+            "cvss_score": cvss_score,
             "evidence_sha256": gate_finding["evidence_sha256"],
             "evidence_quote": normalized["evidence_quote"],
             "caller_privilege": normalized["caller_privilege"],
@@ -2721,6 +2829,12 @@ class HarnessAdapter:
             "claimed_proof_level": int(normalized["proof_level"]),
             "computed_proof_level": computed_level,
             "upstream_verification_basis": verification_basis,
+            "taxonomy": taxonomy_info,
+            "cwe_ids": cwe_ids,
+            "owasp_ids": owasp_ids,
+            "wstg_ids": wstg_ids,
+            "cvss_vector": cvss_vector or None,
+            "cvss_score": cvss_score,
         }
         if duplicate_of:
             reply_find["duplicate_of"] = duplicate_of
@@ -2789,6 +2903,13 @@ class HarnessAdapter:
         severity = str(finding.get("severity") or "info").lower()
         if severity not in ("info", "low", "medium", "high", "critical"):
             raise HarnessError(f"invalid severity: {severity}")
+        raw_cwes = finding.get("cwe_ids")
+        cwe_list: list[str] = []
+        if isinstance(raw_cwes, (list, tuple)):
+            for item in raw_cwes:
+                val = str(item or "").strip().upper()
+                if val and val not in cwe_list:
+                    cwe_list.append(val)
         return {
             "finding_id": _require_id(finding.get("finding_id"),
                                       "finding_id"),
@@ -2812,6 +2933,8 @@ class HarnessAdapter:
                 finding.get("negative_control_ref")
                 or finding.get("negative_control_sha256"),
                 "negative_control_ref"),
+            "cvss_vector": str(finding.get("cvss_vector") or "").strip(),
+            "cwe_ids": cwe_list,
         }
 
     def coverage(self, run_id: str) -> dict[str, Any]:
@@ -2982,6 +3105,9 @@ class HarnessAdapter:
                 "computed_proof_level": finding.get("computed_proof_level"),
                 "upstream_verification_basis":
                     finding.get("upstream_verification_basis"),
+                "cwe_ids": finding.get("cwe_ids") or [],
+                "owasp_ids": finding.get("owasp_ids") or [],
+                "cvss_score": finding.get("cvss_score"),
             } for finding in projection["findings"]],
         }
 
@@ -3233,6 +3359,15 @@ class HarnessAdapter:
                 lines.append(
                     f"- **Evidence:** `sha256:{item.get('evidence_sha256', '')}` | "
                     f"**Negative Control:** `sha256:{item.get('negative_control_sha256', '')}`")
+                tax_parts: list[str] = []
+                if item.get("cwe_ids"):
+                    tax_parts.append("CWE: " + ", ".join(item["cwe_ids"]))
+                if item.get("owasp_ids"):
+                    tax_parts.append("OWASP: " + ", ".join(item["owasp_ids"]))
+                if item.get("cvss_score") is not None:
+                    tax_parts.append(f"CVSS 3.1: {item['cvss_score']}")
+                if tax_parts:
+                    lines.append("- **Classification:** " + " | ".join(tax_parts))
                 if item.get("held_reason"):
                     lines.append(f"- **Held Reason:** {item['held_reason']}")
                 if item.get("description"):
@@ -5103,15 +5238,19 @@ class HarnessAdapter:
         headers: dict[str, str] | None = None,
         base_url: str = "",
         generate_recipes: bool = True,
+        execute_recipes: bool = False,
         max_recipe_steps: int = 20,
         session_id: str | None = None,
+        include_lasr_headers: bool = True,
+        tls_impersonate: str | None = None,
         timeout: float = 10.0,
         kind: str = "response",
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Audit OpenAPI/Swagger spec vs run measured_coverage and generate probe recipes."""
+        """Audit OpenAPI/Swagger spec vs run measured_coverage and optionally execute safe recipes."""
         from .network_guard import NetworkGuard
         from .schema_auditor import SchemaAuditError, audit_openapi_spec
+        from .ttda_quarantine import evaluate_run_quarantine, is_host_quarantined
 
         measured_cov: list[dict[str, Any]] = []
         if run_id is not None and str(run_id).strip():
@@ -5121,24 +5260,92 @@ class HarnessAdapter:
         else:
             clean_run_id = None
 
+        def _maybe_exec_recipes(rep: dict[str, Any]) -> dict[str, Any] | None:
+            if not execute_recipes:
+                return None
+            if not (clean_run_id and intent_id and worker_id and claim_token):
+                raise HarnessError(
+                    "execute_recipes=True requires run_id, intent_id, worker_id, and claim_token"
+                )
+            q_rep = evaluate_run_quarantine(self.store, clean_run_id)
+            safe_steps: list[dict[str, Any]] = []
+            skipped_mutating = 0
+            skipped_quarantined_steps = 0
+            recipes_obj = rep.get("recipes")
+            batches = (
+                recipes_obj.get("batches")
+                if isinstance(recipes_obj, dict)
+                else rep.get("probe_recipes")
+            ) or ()
+            for recipe in batches:
+                for stp in (recipe.get("steps") or ()) if isinstance(recipe, dict) else ():
+                    if not isinstance(stp, dict):
+                        continue
+                    meth = str(stp.get("method") or "GET").upper()
+                    if meth not in ("GET", "HEAD", "OPTIONS"):
+                        skipped_mutating += 1
+                        continue
+                    s_url = str(stp.get("url") or "")
+                    q_flag, _ = is_host_quarantined(q_rep, s_url)
+                    if q_flag:
+                        skipped_quarantined_steps += 1
+                        continue
+                    safe_steps.append(stp)
+                    if len(safe_steps) >= max(1, min(int(max_recipe_steps), 20)):
+                        break
+                if len(safe_steps) >= max(1, min(int(max_recipe_steps), 20)):
+                    break
+            if not safe_steps:
+                return {
+                    "executed": False,
+                    "steps_executed": 0,
+                    "skipped_mutating": skipped_mutating,
+                    "skipped_quarantined": skipped_quarantined_steps,
+                    "step_evidence_refs": [],
+                }
+            exec_res = self.run_probe_recipe(
+                run_id=clean_run_id,
+                intent_id=intent_id,
+                worker_id=worker_id,
+                claim_token=claim_token,
+                steps=safe_steps,
+                timeout=float(timeout),
+                include_lasr_headers=bool(include_lasr_headers),
+                tls_impersonate=tls_impersonate,
+                kind=kind,
+            )
+            return {
+                "executed": True,
+                "steps_executed": exec_res["steps_executed"],
+                "all_assertions_passed": exec_res["all_assertions_passed"],
+                "skipped_mutating": skipped_mutating,
+                "skipped_quarantined": skipped_quarantined_steps,
+                "evidence_ref": exec_res["evidence_ref"],
+                "step_evidence_refs": exec_res["step_evidence_refs"],
+            }
+
         if url is None:
             try:
                 report = audit_openapi_spec(
                     spec=spec,
                     measured_coverage=measured_cov,
                     base_url=str(base_url or ""),
-                    generate_recipes=bool(generate_recipes),
+                    generate_recipes=bool(generate_recipes or execute_recipes),
                     max_recipe_steps=int(max_recipe_steps),
                     session_id=session_id,
                 )
             except SchemaAuditError as exc:
                 raise HarnessError(str(exc)) from exc
-            return {
+            exec_summary = _maybe_exec_recipes(report)
+            out_offline: dict[str, Any] = {
                 "schema_version": SCHEMA_VERSION,
                 "mode": "offline",
                 "run_id": clean_run_id,
                 **report,
             }
+            if exec_summary is not None:
+                out_offline["recipe_execution"] = exec_summary
+            return out_offline
 
         req_run_id = _require_id(run_id, "run_id")
         req_intent_id = _require_id(intent_id, "intent_id")
@@ -5205,7 +5412,8 @@ class HarnessAdapter:
             "url": safe_url,
             "operation_count": safe_report["operation_count"],
         }, idempotency_key=derived)
-        return {
+        exec_summary = _maybe_exec_recipes(safe_report)
+        out_online: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "mode": "online",
             "run_id": req_run_id, "intent_id": req_intent_id,
@@ -5216,6 +5424,9 @@ class HarnessAdapter:
             **safe_report,
             "_untrusted": True,
         }
+        if exec_summary is not None:
+            out_online["recipe_execution"] = exec_summary
+        return out_online
 
     def audit_compliance(
         self, *,
@@ -5983,4 +6194,66 @@ class HarnessAdapter:
                 host=str(host or ""),
                 limit=int(limit),
             ),
+        }
+
+    def quarantine_status(self, *, run_id: str) -> dict[str, Any]:
+        """Evaluate passive TTDA/honeypot correlation quarantine state for ``run_id``."""
+        from .ttda_quarantine import evaluate_run_quarantine
+
+        clean_run_id = _require_id(run_id, "run_id")
+        self._require_run(clean_run_id)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            **evaluate_run_quarantine(self.store, clean_run_id),
+        }
+
+    def match_components(
+        self, *,
+        run_id: str | None = None,
+        manifest_paths: list[str] | None = None,
+        components: list[dict[str, Any]] | None = None,
+        ghsa_path: str | None = None,
+        kev_path: str | None = None,
+        epss_path: str | None = None,
+        allow_online: bool = False,
+        timeout: float = 10.0,
+    ) -> dict[str, Any]:
+        """Fingerprint components from EventStore / manifests and match offline/OSV CVEs."""
+        from .component_matcher import (
+            ComponentMatchError,
+            extract_components_from_manifest,
+            extract_components_from_run,
+            match_components as _match_components,
+        )
+
+        gathered: list[dict[str, Any]] = []
+        clean_run_id: str | None = None
+        if run_id is not None and str(run_id).strip():
+            clean_run_id = _require_id(run_id, "run_id")
+            self._require_run(clean_run_id)
+            gathered.extend(extract_components_from_run(self.store, clean_run_id))
+        try:
+            for mpath in manifest_paths or ():
+                gathered.extend(extract_components_from_manifest(str(mpath)))
+            for comp in components or ():
+                if isinstance(comp, dict) and comp.get("name"):
+                    gathered.append(dict(comp))
+            if not gathered and not clean_run_id and not manifest_paths and not components:
+                raise HarnessError(
+                    "match_components requires run_id, manifest_paths, or components"
+                )
+            report = _match_components(
+                gathered,
+                ghsa_path=ghsa_path,
+                kev_path=kev_path,
+                epss_path=epss_path,
+                allow_online=bool(allow_online),
+                timeout=float(timeout),
+            )
+        except (ComponentMatchError, ValueError) as exc:
+            raise HarnessError(str(exc)) from exc
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": clean_run_id,
+            **report,
         }

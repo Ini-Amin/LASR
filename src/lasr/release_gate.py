@@ -168,6 +168,36 @@ def _readme_declaration(line: str) -> tuple[str | None, str | None, str | None]:
     return phase, status, None
 
 
+def _validate_claim_matrix(root: Path) -> list[str]:
+    """Verify every repository path cited in docs/claim-to-evidence-matrix.md exists."""
+    matrix_path = root / "docs" / "claim-to-evidence-matrix.md"
+    if not matrix_path.is_file():
+        return []
+    errors: list[str] = []
+    text = matrix_path.read_text(encoding="utf-8", errors="replace")
+    if _LOCAL_HOME_PATH.search(text):
+        errors.append("claim-to-evidence-matrix.md contains a local home directory path")
+    path_re = re.compile(r"`((?:src|tests|scripts|docs)/[A-Za-z0-9_./-]+)`")
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not line.startswith("|") or line.startswith("|---"):
+            continue
+        cited = path_re.findall(line)
+        for rel in cited:
+            target = root / rel
+            if not target.is_file():
+                errors.append(
+                    f"claim-to-evidence-matrix.md:{lineno}: missing cited file {rel}"
+                )
+        if "**SHIPPED**" in line:
+            has_src = any(p.startswith("src/") for p in cited)
+            has_test = any(p.startswith("tests/") for p in cited)
+            if not has_src or not has_test:
+                errors.append(
+                    f"claim-to-evidence-matrix.md:{lineno}: SHIPPED row must cite both src/ and tests/ files"
+                )
+    return errors
+
+
 def validate(root: Path) -> list[str]:
     """Check release claims and evidence metadata, not the truth of review assertions."""
     root = root.resolve()
@@ -236,6 +266,7 @@ def validate(root: Path) -> list[str]:
             _review(root, phase)
         except (OSError, UnicodeError, ValueError, TypeError) as exc:
             errors.append(f"{phase}: release evidence rejected: {exc}")
+    errors.extend(_validate_claim_matrix(root))
     return errors
 
 

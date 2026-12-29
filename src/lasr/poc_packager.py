@@ -20,6 +20,7 @@ from typing import Any, Mapping, Sequence
 from .differential_oracle import _load_observation_from_store, compare_responses
 from .secret_hygiene import redact_value
 from .store import EventStore
+from .taxonomy import classify_finding
 from .triage_gate import (
     check_cvss_consistency,
     evaluate_finding_triage,
@@ -219,6 +220,14 @@ def package_triager_submission(
         neg_sha = str(finding.get("negative_control_sha256") or finding.get("negative_control_ref") or "").removeprefix("sha256:")
 
         triage_eval = evaluate_finding_triage(finding)
+        taxonomy_info = finding.get("taxonomy") or classify_finding(finding)
+        cwe_ids = list(finding.get("cwe_ids") or [
+            item["id"] for item in (taxonomy_info.get("cwe") or ())
+        ])
+        owasp_ids = list(finding.get("owasp_ids") or [
+            item["id"] for item in (taxonomy_info.get("owasp") or ())
+        ])
+        wstg_ids = list(finding.get("wstg_ids") or (taxonomy_info.get("wstg") or ()))
         vec = cvss_vector or str(finding.get("cvss_vector") or "")
         cvss_info: dict[str, Any] | None = None
         cvss_warnings: list[str] = []
@@ -295,6 +304,10 @@ def package_triager_submission(
             "evidence_ref": f"sha256:{ev_sha}" if ev_sha else None,
             "negative_control_ref": f"sha256:{neg_sha}" if neg_sha else None,
             "triage_gate": triage_eval,
+            "taxonomy": taxonomy_info,
+            "cwe_ids": cwe_ids,
+            "owasp_ids": owasp_ids,
+            "wstg_ids": wstg_ids,
             "cvss": cvss_info,
             "cvss_warnings": cvss_warnings,
             "differential_summary": diff_summary,
@@ -316,6 +329,15 @@ def package_triager_submission(
                 f"- **CVSS 3.1:** `{cvss_info['base_score']}` "
                 f"({cvss_info['severity']}) — `{cvss_info['vector']}`"
             )
+        if cwe_ids or owasp_ids or wstg_ids:
+            tbits: list[str] = []
+            if cwe_ids:
+                tbits.append("CWE: " + ", ".join(f"`{c}`" for c in cwe_ids))
+            if owasp_ids:
+                tbits.append("OWASP: " + ", ".join(f"`{o}`" for o in owasp_ids))
+            if wstg_ids:
+                tbits.append("WSTG: " + ", ".join(f"`{w}`" for w in wstg_ids))
+            md_sections.append("- **Taxonomy:** " + " | ".join(tbits))
         if finding.get("description"):
             md_sections.extend(["", "### Summary", "", str(redact_value(finding["description"]))])
         if norm_platform != "generic":

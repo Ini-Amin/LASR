@@ -1,6 +1,6 @@
 ---
 name: lasr-harness-driver
-description: Drive LASR v0.7.0 from an external agent host with coordinator and subagent workers, frozen scope, claim leases, mutating HTTP/multipart/TLS observation, persistent sessions with auto-refresh, 49 MCP verification/replay/protocol/analysis tools (--toolset core|recon|authz|browser|web|full), read-only IMAP/vault polling, unified SiteMap, full-text evidence search, sanitized HAR export, batch intent seeding, coverage, budgets, and the deterministic coordinator finding gate. Use when running a LASR harness hunt, orchestrating campaigns, delegating intents to subagents, recording evidence, or verifying and packaging findings.
+description: Drive LASR v0.7.0 from an external agent host with coordinator and subagent workers, frozen scope, claim leases, mutating HTTP/multipart/TLS observation with WAF diagnostics, persistent sessions with auto-refresh, 50 MCP verification/replay/protocol/analysis tools (--toolset core|recon|authz|browser|web|full), read-only IMAP/vault polling, unified SiteMap with TTDA quarantine, full-text evidence search, sanitized HAR export, component/CVE matching, closed-loop batch intent seeding, auto OWASP/CWE/WSTG taxonomy, coverage, budgets, and the deterministic coordinator finding gate. Use when running a LASR harness hunt, orchestrating campaigns, delegating intents to subagents, recording evidence, or verifying and packaging findings.
 ---
 
 # LASR Harness Driver (v0.7.0)
@@ -8,7 +8,7 @@ description: Drive LASR v0.7.0 from an external agent host with coordinator and 
 LASR is the durable state, observation, verification, and finding gate.
 The host agent is the brain and loop. Do not rebuild planner, scope,
 evidence, session, coverage, budget, or verifier state in chat. Every
-state change goes through the LASR harness CLI or the 49-tool MCP server
+state change goes through the LASR harness CLI or the 50-tool MCP server
 over the same `HarnessAdapter` service.
 
 ## Roles
@@ -76,7 +76,7 @@ lasr harness export-report --db lasr.db --run-id run-1 --format markdown --out r
 lasr harness export-bundle --db lasr.db --run-id run-1 --out bundle.json
 ```
 
-### MCP stdio JSON-RPC (49 tools, `--toolset core|recon|authz|browser|web|full`)
+### MCP stdio JSON-RPC (50 tools, `--toolset core|recon|authz|browser|web|full`)
 
 ```bash
 lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full] \
@@ -86,43 +86,46 @@ lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full] \
 Toolset profiles (also configurable via `LASR_HARNESS_TOOLSET`):
 - `core` (13): minimal run/intent/lease/evidence/observation/status/report
   surface for low-token hosts.
-- `recon` (18): focused worker preset for surface discovery, JS/schema/hygiene
-  auditing, `search_evidence`, and unified `sitemap`.
+- `recon` (19): focused worker preset for surface discovery, JS/schema/hygiene
+  auditing, `match_components`, `search_evidence`, and unified `sitemap`.
 - `authz` (23): focused worker preset for multi-actor replay, workflow/race
   checks, `poll_mailbox`, `search_evidence`, and compliance/auth audits.
 - `browser` (18): focused worker preset for multi-actor `observe_browser`
   flows, `sync_session`, `poll_mailbox`, `search_evidence`, JS/CSPT, and `sitemap`.
-- `web` (38): `core` plus web/API verification, session/replay, mailbox,
-  sitemap, `search_evidence`, `export_har`, auth, GraphQL, cache, concurrency,
-  workflow, and packaging tools.
-- `full` (default): all **49 MCP tools**, adding multi-host campaign
+- `web` (39): `core` plus web/API verification, session/replay, mailbox,
+  sitemap, `search_evidence`, `export_har`, `match_components`, auth, GraphQL,
+  cache, concurrency, workflow, and packaging tools.
+- `full` (default): all **50 MCP tools**, adding multi-host campaign
   orchestration, batch intent seeding, browser automation, WebSocket, OOB,
   and knowledge research.
 
 Prefer MCP when the host has an MCP client; otherwise use CLI JSON.
 Never mix a second state store.
 
-#### Full 49-tool inventory
+#### Full 50-tool inventory
 
 - **Coordinator (6, require `coordinator_token` from `<db>.coordinator_token`)**:
-  `create_run`, `add_intent`, `add_intents_batch` (atomic batch or
-  `from_sitemap_untested=True`), `reopen` (`force=True` releases stuck running
-  leases), `record_finding` (with duplicate detection), `create_campaign`.
+  `create_run`, `add_intent`, `add_intents_batch` (atomic batch,
+  `from_sitemap_untested=True`, or `from_correlate_leads=True`, auto-skipping
+  TTDA-quarantined hosts), `reopen` (`force=True` releases stuck running
+  leases), `record_finding` (with auto OWASP/CWE/WSTG taxonomy & duplicate
+  detection), `create_campaign`.
 - **Worker core & lifecycle (7, require `claim_token` except `claim`)**:
   `claim`, `heartbeat`, `record_evidence`, `observe_http`,
   `submit_result`, `release_claim`, `complete_intent`.
 - **Projections, evidence & export (10)**:
   `status`, `coverage`, `sitemap`, `list_runs`, `get_evidence`,
-  `search_evidence` (full-text/regex over run blobs), `export_har`
-  (sanitized HAR 1.2), `export_report` (`markdown|json|sarif`),
+  `search_evidence` (full-text/regex over run blobs & browser network),
+  `export_har` (sanitized HAR 1.2), `export_report` (`markdown|json|sarif`),
   `export_bundle`, `campaign_status`.
-- **Knowledge, static analysis & surface intelligence (8)**:
-  `research_knowledge`, `surface_diff`, `track_marker`, `analyze_js`
-  (+ multi-chunk & source-map discovery), `analyze_source` (offline
-  multi-language static security hygiene linter + Python AST taint,
+- **Knowledge, static analysis & surface intelligence (9)**:
+  `research_knowledge`, `match_components` (EventStore/manifest fingerprinting
+  -> offline/OSV CVEs), `surface_diff`, `track_marker`, `analyze_js`
+  (+ multi-chunk, source-map & SFCC URL discovery), `analyze_source` (offline
+  multi-language static security hygiene linter + cross-file Python AST taint,
   `--git-diff`, SARIF 2.1.0), `audit_schema`
-  (OpenAPI/Swagger coverage-gap + recipe generator), `correlate_leads`,
-  `poll_mailbox` (read-only IMAP/vault INBOX+Spam OTP/link lookup).
+  (OpenAPI/Swagger coverage-gap + optional `execute_recipes=True`),
+  `correlate_leads`, `poll_mailbox` (read-only IMAP/vault INBOX+Spam OTP/link lookup).
 - **Phase 4 & 5 verification, compliance, replay, recipes, protocol & packaging engines (16)**:
   `import_session`, `replay_matrix`, `diff_evidence`, `race_check`
   (HTTP/1.1 & HTTP/2 single-packet), `verify_workflow`,

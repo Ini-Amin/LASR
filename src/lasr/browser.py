@@ -61,6 +61,7 @@ MAX_NETWORK_URL_CHARS = 2000
 MAX_NETWORK_HEADER_CHARS = 500
 MAX_NETWORK_HEADERS = 50
 MAX_NETWORK_POST_CHARS = 2000
+MAX_NETWORK_BODY_CHARS = 8192
 MAX_PAGE_EVENTS = 200
 MAX_PAGE_EVENT_LOG = 500
 MAX_PAGE_EVENT_BUFFER = 500
@@ -607,15 +608,54 @@ class CamoufoxBackend:
         def on_response(response: Any) -> None:
             try:
                 request = getattr(response, "request", None)
-                record({
+                status_val = getattr(response, "status", None)
+                hdrs = dict(getattr(response, "headers", {}) or {})
+                res_type = (
+                    str(getattr(request, "resource_type", "") or "").lower()
+                    if request is not None else ""
+                )
+                ctype = next(
+                    (str(v).lower() for k, v in hdrs.items()
+                     if str(k).lower() == "content-type"),
+                    "",
+                )
+                body_preview: str | None = None
+                text_eligible = (
+                    res_type in ("xhr", "fetch", "document")
+                    or ctype.startswith((
+                        "application/json",
+                        "application/problem+json",
+                        "application/xml",
+                        "application/javascript",
+                        "text/",
+                    ))
+                )
+                if (
+                    text_eligible
+                    and status_val not in (204, 301, 302, 303, 304, 307, 308)
+                ):
+                    text_fn = getattr(response, "text", None)
+                    if callable(text_fn):
+                        try:
+                            raw_txt = text_fn()
+                            if isinstance(raw_txt, str) and raw_txt:
+                                body_preview = raw_txt[: MAX_NETWORK_BODY_CHARS * 2]
+                        except Exception:
+                            body_preview = None
+                rec: dict[str, Any] = {
                     "kind": "response",
                     "url": str(getattr(response, "url", "") or ""),
-                    "status": getattr(response, "status", None),
+                    "status": status_val,
                     "request_method": (
                         str(getattr(request, "method", "") or "")
                         if request is not None else ""),
-                    "headers": dict(getattr(response, "headers", {}) or {}),
-                })
+                    "resource_type": res_type,
+                    "content_type": ctype[:160],
+                    "headers": hdrs,
+                }
+                if body_preview is not None:
+                    rec["body_preview"] = body_preview
+                record(rec)
             except Exception:
                 pass
 
@@ -1359,6 +1399,17 @@ class BrowserTool:
             if record.get("post_data") is not None:
                 item["post_data"] = redact_secrets(
                     str(record["post_data"]))[:MAX_NETWORK_POST_CHARS]
+            if record.get("content_type") is not None:
+                item["content_type"] = redact_secrets(
+                    str(record["content_type"]))[:160]
+            if record.get("body_preview") is not None:
+                clean_body = redact_secrets(
+                    str(record["body_preview"]))[:MAX_NETWORK_BODY_CHARS]
+                item["body_preview"] = clean_body
+                if clean_body:
+                    item["body_sha256"] = hashlib.sha256(
+                        clean_body.encode("utf-8", errors="replace")
+                    ).hexdigest()
             out.append(item)
         return out
 
