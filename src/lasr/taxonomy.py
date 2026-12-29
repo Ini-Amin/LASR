@@ -41,6 +41,7 @@ CWE_NAMES: dict[str, str] = {
     "CWE-327": "Use of a Broken or Risky Cryptographic Algorithm",
     "CWE-347": "Improper Verification of Cryptographic Signature",
     "CWE-352": "Cross-Site Request Forgery (CSRF)",
+    "CWE-444": "Inconsistent Interpretation of HTTP Requests (HTTP Request/Response Smuggling)",
     "CWE-362": "Concurrent Execution using Shared Resource with Improper Synchronization (Race Condition)",
     "CWE-502": "Deserialization of Untrusted Data",
     "CWE-601": "URL Redirection to Untrusted Site (Open Redirect)",
@@ -93,6 +94,11 @@ _RULES: tuple[TaxonomyRule, ...] = (
     TaxonomyRule(
         "xxe", (r"\bxxe\b", r"\bxml external entity\b"),
         ("A05",), ("CWE-611",), ("WSTG-INPV-07",)),
+    TaxonomyRule(
+        "request_smuggling",
+        (r"request smuggling", r"\bhttp smuggling\b",
+         r"\bcl\.te\b", r"\bte\.cl\b"),
+        ("A05",), ("CWE-444",), ()),
     TaxonomyRule(
         "access_control",
         (r"\bidor\b", r"\bbola\b", r"\bbfla\b",

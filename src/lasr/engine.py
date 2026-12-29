@@ -598,7 +598,7 @@ class HuntConfig:
         if not self.oob_base:
             self.oob_base = os.environ.get("LASR_OOB_BASE", "").strip()
         if self.sandbox_backend is None:
-            self.sandbox_backend = os.environ.get("LASR_SANDBOX", "").strip() or "none"
+            self.sandbox_backend = os.environ.get("LASR_SANDBOX", "").strip() or "auto"
         self.sandbox_backend = str(self.sandbox_backend).strip().lower()
         if self.sandbox_backend not in {"none", "auto", "bwrap", "docker"}:
             raise ValueError("sandbox_backend must be none, auto, bwrap, or docker")

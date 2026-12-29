@@ -221,7 +221,7 @@ def _add_hunt(sub: argparse._SubParsersAction) -> None:
                                "open files, processes, output cap)")
     g_safety.add_argument("--sandbox-backend", choices=["none", "auto", "bwrap", "docker"],
                           default=None,
-                          help="optional OS sandbox for shell/codemode (none default; "
+                          help="optional OS sandbox for shell/codemode (auto default; "
                                "auto uses bubblewrap when available; bwrap requests it; "
                                "docker uses an ephemeral container; falls back honestly; "
                                "default LASR_SANDBOX)")

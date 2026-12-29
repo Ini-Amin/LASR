@@ -210,7 +210,7 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
     disk_budget: Any = None
     never_list: Any = None
     sandbox_limits: Any = None
-    sandbox_backend: str = "none"
+    sandbox_backend: str = "auto"
     sandbox_image: str | None = None
     sandbox_info: dict[str, Any] = field(default_factory=dict)
     proxy_url: str | None = None

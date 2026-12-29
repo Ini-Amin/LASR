@@ -268,6 +268,11 @@ def test_shell_uses_bwrap_when_available_and_falls_back_honestly(tmp_path, monke
 
 
 def test_sandbox_backend_config_and_runtime_summary(tmp_path, lab, monkeypatch):
+    monkeypatch.delenv("LASR_SANDBOX", raising=False)
+    default_config = HuntConfig(goal="sandbox default", target=lab.base)
+    assert default_config.sandbox_backend == "auto"
+    monkeypatch.setenv("LASR_SANDBOX", "none")
+    assert HuntConfig(goal="sandbox env none", target=lab.base).sandbox_backend == "none"
     monkeypatch.setenv("LASR_SANDBOX", "auto")
     config = HuntConfig(goal="sandbox env", target=lab.base)
     assert config.sandbox_backend == "auto"
