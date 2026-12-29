@@ -306,3 +306,38 @@ def test_headed_mint_singleflight_serializes():
     assert outcome.get("first_done") is True
     with _headed_mint_singleflight(timeout=5):
         pass  # free again after release
+
+
+def test_run_headed_dispatch_holds_gate_until_worker_exits():
+    import threading as _threading
+    import time as _time
+    from lasr.browser import BrowserTool, _HeadedMintGate
+
+    tool = object.__new__(BrowserTool)
+    finished = _threading.Event()
+
+    def _slow_dispatch():
+        _time.sleep(1.2)
+        finished.set()
+        return {"token": "tok-value-0123456789"}
+
+    result = tool._run_headed_dispatch(
+        _slow_dispatch, kind="headed", join_timeout=0.3)
+    assert result["error"].startswith("grecaptcha_headed_failed")
+    # Gate still held by the reaper while the worker is running.
+    gate2 = _HeadedMintGate()
+    with pytest.raises(TimeoutError):
+        gate2.acquire(timeout=0.3)
+    assert finished.wait(timeout=5)
+    # Eventually the reaper releases; a fresh gate acquires promptly.
+    deadline = _time.monotonic() + 5
+    acquired = False
+    while _time.monotonic() < deadline and not acquired:
+        gate3 = _HeadedMintGate()
+        try:
+            gate3.acquire(timeout=0.5)
+            acquired = True
+            gate3.release()
+        except TimeoutError:
+            continue
+    assert acquired

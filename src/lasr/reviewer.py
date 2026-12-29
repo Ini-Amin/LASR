@@ -27,6 +27,11 @@ For each finding, try to falsify it before upholding it. Consider:
 - a suspected decoy or honeypot source;
 - a stub, root/CDP shortcut, missing upstream verification, or a negative
   control that does not differ from the claimed evidence.
+- for XSS/injection claims: no benign-marker execution evidence (a unique
+  LASR marker reflected AND executed in the DOM/dialog). A sink merely
+  present in a JS bundle, or a payload string in a request, is NOT proof;
+  downgrade_held and name the missing characterization (baseline benign
+  marker + raw-vs-DOM differential) as missing_evidence.
 Return ONLY a JSON object with this shape:
 {"reviews": [{"finding_id": "...", "verdict": "uphold|downgrade_held|reject",
   "reasons": ["..."], "missing_evidence": ["..."], "confidence": 0.0}]}

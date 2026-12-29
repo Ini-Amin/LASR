@@ -99,9 +99,14 @@ def builtin_playbooks() -> dict[str, Playbook]:
             name="injection-differential",
             title="Injection differential probe",
             vuln_class="injection",
-            description=("Send a baseline request and a marker-bearing probe "
-                         "to compare status, timing, and response hashes."),
-            preconditions=("Target accepts input parameters or headers",),
+            description=("Characterize first: send a benign unique marker "
+                         "(no payload), record raw reflection-vs-DOM "
+                         "execution as a characterization fact, and only "
+                         "then vary the probe to compare status, timing, "
+                         "and response hashes."),
+            preconditions=("Target accepts input parameters or headers",
+                           "Benign-marker characterization recorded before "
+                           "any payload variant (raw vs DOM differential)",),
             steps=(
                 PlaybookStep("baseline", "http_request", {
                     "method": "GET", "url": "{{url}}"}),
@@ -117,9 +122,14 @@ def builtin_playbooks() -> dict[str, Playbook]:
             name="xss-reflection",
             title="Marker reflection check",
             vuln_class="xss",
-            description=("Send a unique LASR marker in a query parameter and "
-                         "stop early when the marker is reflected."),
-            preconditions=("Target reflects query or header input",),
+            description=("Send a unique LASR marker in a query parameter, "
+                         "record raw reflection and DOM execution in a "
+                         "characterization fact, and stop early when the "
+                         "marker is reflected."),
+            preconditions=("Target reflects query or header input",
+                           "Benign-marker characterization (raw reflection "
+                           "+ DOM execution) recorded before any XSS "
+                           "payload intent",),
             steps=(
                 PlaybookStep("reflected", "http_request", {
                     "method": "GET",
@@ -129,8 +139,10 @@ def builtin_playbooks() -> dict[str, Playbook]:
                     "method": "GET", "url": "{{url}}",
                     "headers": {"X-LASR-Probe": "{{marker}}"}}),
             ),
-            finding_hint=("Marker reflection alone is not XSS; confirm HTML "
-                          "context and executable payload rendering.")),
+            finding_hint=("Marker reflection alone is not XSS; a finding "
+                          "requires benign-marker execution evidence in "
+                          "the DOM/dialog - a sink present in a bundle "
+                          "is not sufficient.")),
         Playbook(
             name="ssrf-callback",
             title="Callback and redirect probe",

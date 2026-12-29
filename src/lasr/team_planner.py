@@ -1,5 +1,6 @@
 """Planner prompts, schemas, and planner turn/tool implementation."""
 from __future__ import annotations
+import re
 
 import json
 import uuid
@@ -142,6 +143,7 @@ How to work:
 - Every intent instruction must be concrete: what to request, what to compare, how to verify. Name a skill/playbook in the skill field when one applies (api-recon, api-security, codeaudit, ...); workers only invoke skills that are named.
 - done_empty intents produced no facts. Do not re-queue them unchanged; split them, narrow them, or drop them.
 - Failed intents exhausted LLM retries; re-queue only with a smaller instruction.
+- Pre-exploit characterization gate (admission-enforced): for reflection/injection hypotheses (XSS, SSTI, SQLi/NoSQLi, command injection, RCE payloads) you MUST first queue a baseline characterization intent: send a benign unique marker (no attack payload), compare raw HTTP reflection vs rendered DOM execution (browser), and record a fact with kind=characterization including endpoint, marker, raw_reflected, and dom_executed/dom_present. Payload/attack intents are rejected at admission until such a fact exists for that host.
 - Separate observed from suspected. Facts are observed (optionally evidence-bound); hints are unverified leads; reasons explain decisions. Use add_hint for strategic hints and add_note with kind=fact|hint|reason for typed entries. Findings are confirmed only with end-to-end verification; push workers to verify held findings.
 - Use depends_on (intent id or exact title) when an intent needs another intent's result first; workers only claim intents whose dependencies are done. Blocked intents show their blocked_reason. Use priority and estimated_cost to express expected value and cost so the cost-aware scheduler runs the highest-value ready work first.
 - Use search_trace to recall earlier tool results, facts, or findings from this run without spending worker steps, at most twice per turn. Always respond with at least one tool call; never reply with prose alone or ask the operator a question, because the run ends when you add no intents and do not conclude. If unsure, choose the highest-value open lead and call add_intent.
@@ -666,6 +668,92 @@ class PlannerMixin(TeamEngineState):
                 search_only_turns += 1
         return outcome
 
+    _ATTACK_INTENT_TERMS = (
+        "xss", "cross-site scripting", "ssti", "template injection",
+        "sql injection", "sqli", "nosqli", "command injection", "cmdi",
+        "rce", "payload", "exploit",
+    )
+    _BASELINE_INTENT_TERMS = (
+        "baseline", "benign marker", "characterization",
+        "characterisation", "differential", "raw-vs-dom", "raw vs dom",
+        "reflection check", "marker reflection",
+    )
+
+    def _intent_host(self, title: str, instruction: str) -> str | None:
+        text = f"{title} {instruction}"
+        try:
+            from .attention import host_of_text
+            found = host_of_text(text, self.scope) or ""
+            if found:
+                return found
+        except Exception:
+            pass
+        lowered = text.lower()
+        for allowed in getattr(self.scope, "allowed_hosts", ()) or ():
+            host = str(allowed).strip().lower().lstrip("*.").rstrip(".")
+            if host and host in lowered:
+                return host
+        try:
+            match = re.search(r"https?://([^/\s:]+)(?::\d+)?", lowered)
+        except Exception:
+            return None
+        return match.group(1) if match else None
+
+    def _characterization_required(
+        self, title: str, instruction: str, reason: str,
+        args: dict[str, Any],
+    ) -> bool:
+        """True for reflection/injection PAYLOAD intents (not baselines)."""
+        text = " ".join([
+            str(title or ""), str(instruction or ""), str(reason or ""),
+            str(args.get("skill") or ""), str(args.get("specialist") or ""),
+        ]).lower()
+        if any(term in text for term in self._BASELINE_INTENT_TERMS):
+            return False
+        return any(term in text for term in self._ATTACK_INTENT_TERMS)
+
+    def _characterization_satisfied(
+        self, title: str, instruction: str, reason: str,
+    ) -> bool:
+        """True when a benign-marker characterization fact exists for the host.
+
+        Accepts blackboard notes and hunt.fact events recorded as
+        kind=characterization (or carrying marker + raw/dom fields).
+        """
+        target_host = self._intent_host(title, instruction)
+        candidates: list[dict[str, Any]] = []
+        try:
+            candidates.extend(
+                n for n in (getattr(self.tools, "notes", None) or [])
+                if isinstance(n, dict))
+        except Exception:
+            pass
+        try:
+            for ev in self.store.list_events(limit=200_000):
+                payload = getattr(ev, "payload", None) or {}
+                if getattr(ev, "event_type", "") == "hunt.fact" \
+                        and isinstance(payload, dict):
+                    candidates.append(payload)
+        except Exception:
+            pass
+        for fact in candidates:
+            kind = str(fact.get("kind") or fact.get("fact_type")
+                       or fact.get("type") or "").lower()
+            is_characterization = kind == "characterization" or (
+                "marker" in fact and any(
+                    key in fact for key in (
+                        "raw_reflected", "dom_executed", "dom_present")))
+            if not is_characterization:
+                continue
+            if target_host is None:
+                return True
+            fact_text = " ".join(
+                str(fact.get(k) or "")
+                for k in ("endpoint", "url", "text", "host"))
+            if self._intent_host(fact_text, "") == target_host:
+                return True
+        return False
+
     def _reject_intent(self, *, title: str, instruction: str, reason: str,
                        reason_code: str, message: str,
                        duplicate_of: str | None = None,
@@ -725,6 +813,20 @@ class PlannerMixin(TeamEngineState):
                            "hypothesis_id": hypothesis_id})
             with self._intents_lock:
                 existing = [i.to_dict() for i in self.intents]
+            if self._characterization_required(title, instruction, reason, args) \
+                    and not self._characterization_satisfied(
+                        title, instruction, reason):
+                _char_host = self._intent_host(title, instruction)
+                return self._reject_intent(
+                    title=title, instruction=instruction, reason=reason,
+                    reason_code="characterization_required",
+                    message=(
+                        "pre-exploit characterization required: queue a "
+                        "baseline benign-marker differential intent "
+                        "(raw reflection vs DOM execution) for this host "
+                        "before any payload intent"),
+                    extra={"error": "characterization_required",
+                           "host": _char_host})
             decision = self.admission.check(
                 title=title, instruction=instruction, reason=reason,
                 existing=existing, round_added=self._round_added,

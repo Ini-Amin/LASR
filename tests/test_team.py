@@ -615,3 +615,50 @@ def test_browser_tool_through_worker(tmp_path, target_server):
     assert ("goto", base + "/login") in backend.actions
     assert ("close", None) in backend.actions  # engine closed the browser
     store.close()
+
+
+def test_planner_payload_intent_rejected_without_characterization(
+        tmp_path, target_server):
+    base, _ = target_server
+    planner = _planner(
+        tool_call_response("add_intent", {
+            "title": "XSS payload attack on search",
+            "instruction": "inject script payload into the q parameter "
+                           "and check execution",
+            "reason": "reflection lead from recon"}, call_id="p1"),
+        tool_call_response("conclude", {"summary": "blocked by gate"},
+                           call_id="p2"),
+    )
+    engine, store = _team(tmp_path, planner, _worker(text_response("idle")),
+                          base, workers=1, max_rounds=1)
+    try:
+        summary = engine.run()
+        codes = [r.get("reason_code") for r in engine.rejected_intents]
+        assert "characterization_required" in codes
+        assert summary.intents_by_state.get("done", 0) == 0
+    finally:
+        store.close()
+
+
+def test_characterization_fact_satisfies_gate(tmp_path, target_server):
+    base, _ = target_server
+    engine, store = _team(tmp_path, _planner(text_response("x")),
+                          _worker(text_response("x")), base, workers=1)
+    try:
+        args = {}
+        assert engine._characterization_required(
+            "XSS payload attack", "inject payload into q", "lead", args)
+        assert not engine._characterization_required(
+            "Baseline characterization for search",
+            "send benign marker and compare raw vs DOM", "gate", args)
+        assert not engine._characterization_satisfied(
+            "XSS payload attack", f"inject into {base}/search", "lead")
+        store.append("hunt.fact", {
+            "run_id": engine.run_id, "kind": "characterization",
+            "endpoint": f"{base}/search", "marker": "lasr0123abcd",
+            "raw_reflected": True, "dom_executed": False,
+            "text": "benign marker reflected raw, not executed in DOM"})
+        assert engine._characterization_satisfied(
+            "XSS payload attack", f"inject into {base}/search", "lead")
+    finally:
+        store.close()

@@ -349,3 +349,24 @@ def test_observe_http_inherits_session_transport(tmp_path, monkeypatch):
     finally:
         adapter.close()
         store.close()
+
+
+def test_finding_policy_injection_requires_marker_execution():
+    from lasr.finding_policy import validate_finding_controls
+    base = {
+        "title": "Stored XSS in profile name", "category": "xss",
+        "caller_privilege": "unprivileged", "upstream_verified": True,
+        "stubbed_components": [], "negative_control_sha256": "neg000",
+        "evidence_sha256": "ev0000",
+    }
+    reasons = validate_finding_controls(dict(base))
+    assert any("benign-marker" in r for r in reasons)
+    sink_only = {**base,
+                 "evidence_quote": "innerHTML sink present in main bundle"}
+    assert any("benign-marker" in r
+               for r in validate_finding_controls(sink_only))
+    proven = {**base,
+              "evidence_quote": "lasr0123abcd reflected and executed in "
+                                "DOM dialog on profile page"}
+    reasons2 = validate_finding_controls(proven)
+    assert not any("benign-marker" in r for r in reasons2)

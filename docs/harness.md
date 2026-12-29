@@ -255,6 +255,9 @@ always says "Firefox". Keep one identity consistent per session:
   bound to their minting context (UA, TLS family, proxy host, cookie
   names, stage). Submit tokens promptly (TTL ~2 min) from the same
   profile/IP context that minted them.
+  Checkbox flows click the anchor (mouse path) and wait for the
+  response field/callback; invisible/execute flows never click an
+  anchor that does not exist.
 
 ## MCP server (35 tools & `--toolset` profiles)
 

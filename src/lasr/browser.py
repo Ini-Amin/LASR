@@ -1467,50 +1467,110 @@ class _BrowserThread:
         self._queue.put(None)
 
 
-@contextlib.contextmanager
-def _headed_mint_singleflight(timeout: float = 180.0) -> Iterator[None]:
-    """Serialize headed captcha mints across threads AND processes.
+class _HeadedMintGate:
+    """Process+file single-flight gate for headed captcha backends.
 
-    Headed Camoufox instances contend for the same display server and
-    must never share a profile directory concurrently (cookie/UA/proxy
-    collisions). The in-process threading lock queues same-process
-    callers with a bounded wait; the flock file lock extends the queue
-    across MCP server processes. Raises TimeoutError when the queue
-    wait exceeds ``timeout`` seconds overall.
+    acquire() queues with an overall deadline; release() is idempotent
+    and safe to call from a reaper thread after a worker timeout, so a
+    stuck worker keeps the gate (and its profile) until it truly exits
+    instead of freeing them mid-flight.
     """
-    deadline = time.monotonic() + max(0.05, float(timeout))
-    if not BrowserTool._headed_mint_thread_lock.acquire(
-            timeout=max(0.05, deadline - time.monotonic())):
-        raise TimeoutError(
-            "headed captcha backend busy (single-flight queue timeout)")
-    fd = None
-    try:
+
+    def __init__(self) -> None:
+        self._fd: int | None = None
+        self._thread_held = False
+
+    def acquire(self, timeout: float = 180.0) -> "_HeadedMintGate":
+        deadline = time.monotonic() + max(0.05, float(timeout))
+        if not BrowserTool._headed_mint_thread_lock.acquire(
+                timeout=max(0.05, deadline - time.monotonic())):
+            raise TimeoutError(
+                "headed captcha backend busy (single-flight queue timeout)")
+        self._thread_held = True
         if fcntl is not None:
             lock_dir = Path.home() / ".local" / "share" / "lasr"
             lock_dir.mkdir(parents=True, exist_ok=True)
             lock_path = lock_dir / "headed-captcha.lock"
             fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
             acquired = False
-            while time.monotonic() < deadline:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    acquired = True
-                    break
-                except BlockingIOError:
-                    time.sleep(0.25)
-            if not acquired:
-                os.close(fd)
+            try:
+                while time.monotonic() < deadline:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        acquired = True
+                        break
+                    except BlockingIOError:
+                        time.sleep(0.25)
+                if not acquired:
+                    raise TimeoutError(
+                        "headed captcha backend busy "
+                        "(single-flight queue timeout)")
+                self._fd = fd
                 fd = None
-                raise TimeoutError(
-                    "headed captcha backend busy "
-                    "(single-flight queue timeout)")
+            finally:
+                if fd is not None:
+                    os.close(fd)
+                if not acquired and self._thread_held:
+                    BrowserTool._headed_mint_thread_lock.release()
+                    self._thread_held = False
+        return self
+
+    def release(self) -> None:
+        if self._fd is not None:
+            with contextlib.suppress(OSError):
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+            os.close(self._fd)
+            self._fd = None
+        if self._thread_held:
+            BrowserTool._headed_mint_thread_lock.release()
+            self._thread_held = False
+
+    def __enter__(self) -> "_HeadedMintGate":
+        return self.acquire()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
+
+
+@contextlib.contextmanager
+def _headed_mint_singleflight(timeout: float = 180.0) -> Iterator[None]:
+    """Serialize headed captcha mints across threads AND processes."""
+    gate = _HeadedMintGate().acquire(timeout=timeout)
+    try:
         yield
     finally:
-        if fd is not None:
-            with contextlib.suppress(OSError):
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            os.close(fd)
-        BrowserTool._headed_mint_thread_lock.release()
+        gate.release()
+
+
+def _clear_stale_profile_lock(profile_dir: Path) -> None:
+    """Remove Firefox profile lock files left by a dead process.
+
+    A live owner's lock is always left untouched; only locks whose
+    recorded PID no longer exists are stale.
+    """
+    for name in ("lock", ".parentlock"):
+        path = Path(profile_dir) / name
+        try:
+            if path.is_symlink():
+                raw = os.readlink(path)
+            elif path.is_file():
+                raw = path.read_text(errors="ignore")[:200]
+            else:
+                continue
+            match = re.search(r"(?:^|[:+])(\d{2,})\s*$", str(raw).strip())
+            if not match:
+                continue
+            pid = int(match.group(1))
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                path.unlink(missing_ok=True)
+            except PermissionError:
+                pass  # alive, owned by another user
+            except OSError:
+                pass
+        except Exception:
+            continue
 
 
 class BrowserTool:
@@ -2454,6 +2514,10 @@ class BrowserTool:
             frames_before = []
         info["frames_before"] = [
             _frame_summary(f) for f in frames_before if isinstance(f, dict)]
+        info["flow"] = "checkbox" if any(
+            "/anchor" in str(f.get("url") or "")
+            or str(f.get("name") or "").startswith("a-")
+            for f in frames_before if isinstance(f, dict)) else "invisible"
         anchor_result: dict[str, Any] = {"clicked": False}
         try:
             anchor_result = self._call("click_anchor", context, args) \
@@ -2549,6 +2613,55 @@ class BrowserTool:
                 "intent_id": context.get("intent_id")})
         return info
 
+    def _run_headed_dispatch(
+        self, dispatch: Any, *, kind: str, join_timeout: float = 240,
+    ) -> dict[str, Any]:
+        """Run a headed-backend dispatch on its own thread behind the
+        single-flight gate. On join timeout the gate stays held by a
+        reaper thread until the worker truly exits, so the profile and
+        display are never reused underneath a still-running mint.
+        """
+        gate = _HeadedMintGate()
+        try:
+            gate.acquire(timeout=180)
+        except TimeoutError as exc:
+            return {"error": f"grecaptcha_{kind}_failed",
+                    "message": str(exc)[:300]}
+        box: dict[str, Any] = {}
+
+        def _runner() -> None:
+            try:
+                box["result"] = dispatch()
+            except BaseException as exc:
+                box["error"] = exc
+
+        worker = threading.Thread(
+            target=_runner, daemon=True, name=f"lasr-captcha-{kind}")
+        worker.start()
+        worker.join(timeout=join_timeout)
+        if worker.is_alive():
+            def _reaper() -> None:
+                worker.join()
+                gate.release()
+
+            threading.Thread(
+                target=_reaper, daemon=True,
+                name="lasr-captcha-gate-reaper").start()
+            return {"error": f"grecaptcha_{kind}_failed",
+                    "message": (f"headed backend timed out after "
+                                f"{join_timeout}s; gate held until "
+                                "worker exits")}
+        try:
+            if "error" in box:
+                return {"error": f"grecaptcha_{kind}_failed",
+                        "message": str(box["error"])[:300]}
+            result = box.get("result")
+            return result if isinstance(result, dict) else {
+                "error": f"grecaptcha_{kind}_failed",
+                "message": "backend returned no outcome"}
+        finally:
+            gate.release()
+
     def _captcha_headed_mint(
         self, *, context: dict[str, Any], args: dict[str, Any],
         target_url: str, mint_call_js: str, mode: str = "render",
@@ -2618,6 +2731,7 @@ class BrowserTool:
                                    "ua": "", "cookie_names": [],
                                    "screenshot_bytes": None}
             try:
+                _clear_stale_profile_lock(profile_ws / "browser-profile")
                 backend2.start(start_scope, self.identify, profile_ws)
                 page = backend2.new_page("captcha-headed")
                 backend2.goto(page, target, wait_until="load",
@@ -2632,6 +2746,10 @@ class BrowserTool:
                     challenge["frames_before"] = [
                         _frame_summary(f) for f in _before
                         if isinstance(f, dict)]
+                    challenge["flow"] = "checkbox" if any(
+                        "/anchor" in str(f.get("url") or "")
+                        or str(f.get("name") or "").startswith("a-")
+                        for f in _before if isinstance(f, dict)) else "invisible"
                     anchor_res: dict[str, Any] = {"clicked": False}
                     try:
                         anchor_res = backend2.click_anchor(page) or {}
@@ -2731,53 +2849,27 @@ class BrowserTool:
                 except Exception:
                     pass
 
-        _box: dict[str, Any] = {}
-
-        def _runner() -> None:
-            try:
-                _box["result"] = dispatch()
-            except BaseException as exc:
-                _box["error"] = exc
-
         try:
-            with _headed_mint_singleflight():
-                self._captcha_headed_active = True
-                _worker = threading.Thread(
-                    target=_runner, daemon=True,
-                    name="lasr-captcha-headed")
-                _worker.start()
-                _worker.join(timeout=240)
-                if _worker.is_alive():
-                    return {"error": "grecaptcha_headed_failed",
-                            "message": "headed backend timed out after 240s"}
-                if "error" in _box:
-                    return {"error": "grecaptcha_headed_failed",
-                            "message": str(_box["error"])[:300]}
-                result = _box.get("result")
-                if not isinstance(result, dict):
-                    return None
-                outcome = result.get("outcome")
-                if not isinstance(outcome, dict):
-                    return None
-                if outcome.get("token") and not outcome.get("_via"):
-                    outcome["_via"] = "headed"
-                if result.get("ua"):
-                    outcome["_ua"] = result["ua"]
-                if result.get("cookie_names"):
-                    outcome["_cookie_names"] = result["cookie_names"]
-                if result.get("challenge"):
-                    outcome["_challenge"] = result["challenge"]
-                if result.get("screenshot_bytes"):
-                    outcome["_screenshot_bytes"] = result["screenshot_bytes"]
-                return outcome
-        except TimeoutError as exc:
-            return {"error": "grecaptcha_headed_failed",
-                    "message": str(exc)[:300]}
-        except Exception as exc:
-            return {"error": "grecaptcha_headed_failed",
-                    "message": str(exc)[:300]}
+            self._captcha_headed_active = True
+            _result = self._run_headed_dispatch(dispatch, kind="headed")
         finally:
             self._captcha_headed_active = False
+        if not isinstance(_result, dict) or "outcome" not in _result:
+            return _result if isinstance(_result, dict) else None
+        outcome = _result.get("outcome")
+        if not isinstance(outcome, dict):
+            return None
+        if outcome.get("token") and not outcome.get("_via"):
+            outcome["_via"] = "headed"
+        if _result.get("ua"):
+            outcome["_ua"] = _result["ua"]
+        if _result.get("cookie_names"):
+            outcome["_cookie_names"] = _result["cookie_names"]
+        if _result.get("challenge"):
+            outcome["_challenge"] = _result["challenge"]
+        if _result.get("screenshot_bytes"):
+            outcome["_screenshot_bytes"] = _result["screenshot_bytes"]
+        return outcome
 
     def _captcha_headed_v3(
         self, *, context: dict[str, Any], args: dict[str, Any],
@@ -2865,6 +2957,8 @@ class BrowserTool:
 
         def dispatch() -> Any:
             try:
+                _clear_stale_profile_lock(
+                    recovery_workspace / "browser-profile")
                 backend2.start(start_scope, self.identify, recovery_workspace)
                 page = backend2.new_page("captcha-recovery")
                 backend2.goto(page, target, wait_until="load",
@@ -2885,33 +2979,16 @@ class BrowserTool:
         # backend already owns the browser thread's loop, so the
         # throwaway recovery backend must run its whole lifecycle on a
         # dedicated thread instead of _thread.call.
-        _box: dict[str, Any] = {}
-
-        def _runner() -> None:
-            try:
-                _box["outcome"] = dispatch()
-            except BaseException as exc:  # surfaced via _box below
-                _box["error"] = exc
-
         try:
-            with _headed_mint_singleflight():
-                self._captcha_mitm_active = True
-                _worker = threading.Thread(
-                    target=_runner, daemon=True,
-                    name="lasr-captcha-mitm-recovery")
-                _worker.start()
-                _worker.join(timeout=240)
-                if _worker.is_alive():
-                    return {"error": "grecaptcha_mitm_recovery_failed",
-                            "message": "recovery backend timed out after 240s"}
-                if "error" in _box:
-                    return {"error": "grecaptcha_mitm_recovery_failed",
-                            "message": str(_box["error"])[:300]}
-                outcome = _box.get("outcome")
-                return outcome if isinstance(outcome, dict) else None
-        except Exception as exc:
-            return {"error": "grecaptcha_mitm_recovery_failed",
-                    "message": str(exc)[:300]}
+            self._captcha_mitm_active = True
+            _result = self._run_headed_dispatch(
+                dispatch, kind="mitm_recovery")
+            if isinstance(_result, dict) and (
+                    _result.get("token") or _result.get("error")):
+                if _result.get("token") and not _result.get("_via"):
+                    _result["_via"] = "mitm"
+                return _result
+            return _result if isinstance(_result, dict) else None
         finally:
             self._captcha_mitm_active = False
             try:
