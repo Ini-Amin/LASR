@@ -42,6 +42,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, cast
+import urllib.request
 from urllib.parse import urlsplit
 
 from .canary import detect_canary, public_canary_signals
@@ -326,6 +327,55 @@ def _env_flag(name: str, default: bool) -> bool:
     if value is None:
         return default
     return value.strip().lower() not in {"0", "false", "no", "off", ""}
+
+
+
+
+
+_RECAPTCHA_API_URLS = {
+    "render": "https://www.google.com/recaptcha/api.js?render=explicit",
+    "enterprise": "https://www.google.com/recaptcha/enterprise.js?render=explicit",
+}
+
+
+def _fetch_url_text(url: str, *, cap: int, timeout: float = 20.0) -> str:
+    request = urllib.request.Request(
+        url, headers={"User-Agent": "Mozilla/5.0 LASR Self-Complete Captcha"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        raw = response.read(cap)
+    return raw.decode("utf-8", errors="replace")
+
+
+def _fetch_recaptcha_api(mode: str, *, timeout: float = 20.0) -> str:
+    """Download the public reCAPTCHA loader script text (bounded).
+
+    Only the two hardcoded Google loader URLs are ever fetched. Used by
+    the Self-Complete Captcha CSP recovery: when the target page CSP
+    blocks the loader script element, the script text is executed via
+    the debugger-level evaluate channel instead (which page CSP does
+    not govern), still inside the target origin.
+    """
+    url = _RECAPTCHA_API_URLS.get(str(mode or "render").lower())
+    if url is None:
+        return ""
+    return _fetch_url_text(url, cap=2_000_000, timeout=timeout)
+
+
+_RECAPTCHA_MAIN_RE = re.compile(
+    r"https://www\.gstatic\.com/recaptcha/releases/"
+    r"[A-Za-z0-9_-]+/recaptcha__[a-z]+(?:-[a-z]+)*\.js")
+
+
+def _fetch_recaptcha_main(api_text: str, *, timeout: float = 20.0) -> str:
+    """Fetch the versioned main reCAPTCHA script referenced by api.js.
+
+    The URL is extracted from loader text we just downloaded and must
+    match the allowlisted gstatic recaptcha/releases shape exactly.
+    """
+    match = _RECAPTCHA_MAIN_RE.search(str(api_text or ""))
+    if match is None:
+        return ""
+    return _fetch_url_text(match.group(0), cap=3_000_000, timeout=timeout)
 
 
 class CamoufoxBackend:
@@ -1885,11 +1935,35 @@ class BrowserTool:
         mode = "enterprise" if version == "enterprise" else "render"
         action_js = json.dumps(action_name) if action_name else '""'
         sitekey_js = json.dumps(sitekey)
+        _loader = (
+            " const _ready = () => !!("
+            " window.grecaptcha && window.grecaptcha.execute);"
+            " const _loadApi = () => new Promise((resolve) => {"
+            "   if (_ready()) return resolve(true);"
+            "   const _s = document.createElement('script');"
+            "   _s.src = 'https://www.google.com/recaptcha/__API_PATH__?render=explicit';"
+            "   _s.async = true;"
+            "   const _done = (v) => resolve(v);"
+            "   _s.onload = () => {"
+            "     const _t = setInterval(() => {"
+            "       if (_ready()) { clearInterval(_t); _done(true); }"
+            "     }, 100);"
+            "     setTimeout(() => { clearInterval(_t); _done(_ready()); }, 15000);"
+            "   };"
+            "   _s.onerror = () => _done(false);"
+            "   (document.head || document.documentElement).appendChild(_s);"
+            "   setTimeout(() => _done(_ready()), 15000);"
+            " });"
+        )
         if mode == "enterprise":
             mint_js = (
                 "async () => {"
-                " if (!(window.grecaptcha && window.grecaptcha.enterprise))"
-                "  return {error: 'grecaptcha_enterprise_missing'};"
+                + _loader.replace("__API_PATH__", "enterprise.js")
+                + " if (!(window.grecaptcha && window.grecaptcha.enterprise)) {"
+                "   const _ok = await _loadApi();"
+                "   if (!_ok || !(window.grecaptcha && window.grecaptcha.enterprise))"
+                "     return {error: 'grecaptcha_enterprise_missing'};"
+                " }"
                 " const token = await window.grecaptcha.enterprise.execute("
                 f" {sitekey_js}, {{action: {action_js}}});"
                 " return {token: token};"
@@ -1897,7 +1971,12 @@ class BrowserTool:
         else:
             mint_js = (
                 "async () => {"
-                " if (!window.grecaptcha) return {error: 'grecaptcha_missing'};"
+                + _loader.replace("__API_PATH__", "api.js")
+                + " if (!window.grecaptcha) {"
+                "   const _ok = await _loadApi();"
+                "   if (!_ok || !window.grecaptcha)"
+                "     return {error: 'grecaptcha_missing'};"
+                " }"
                 " await new Promise((resolve) => {"
                 "   if (window.grecaptcha.ready) grecaptcha.ready(resolve);"
                 "   else resolve();"
@@ -1914,7 +1993,56 @@ class BrowserTool:
                 " });"
                 " return {token: token};"
                 "}")
-        outcome = self._call("eval", context, args, mint_js)
+        # Bound the whole mint (widget execute/render promises may never
+        # settle on hostile pages) so one stuck widget cannot hang the
+        # browser thread indefinitely.
+        mint_call_js = (
+            f"async () => Promise.race([({mint_js})(), "
+            "new Promise((_, rej) => setTimeout("
+            "() => rej(new Error('mint_timeout')), 45000))])"
+        )
+        outcome = self._call("eval", context, args, mint_call_js)
+        if isinstance(outcome, dict) and str(outcome.get("error") or "") in {
+                "grecaptcha_missing", "grecaptcha_enterprise_missing"}:
+            # The page CSP blocked the widget loader script element
+            # (external host not in script-src and/or page inline
+            # bootstrap blocked). Recover by executing the loader
+            # source through the debugger-level evaluate channel,
+            # which page CSP does not govern, then minting again in
+            # the same target origin context.
+            try:
+                _api_text = _fetch_recaptcha_api(mode)
+            except Exception:
+                _api_text = ""
+            if _api_text:
+                try:
+                    # api.js inserts its main script before the first
+                    # existing <script> element; seed an inert one so
+                    # pages without any script tag do not throw here.
+                    self._call(
+                        "eval", context, args,
+                        "() => { const d = document.createElement('script');"
+                        " (document.head || document.documentElement)"
+                        ".appendChild(d); return true; }")
+                    self._call("eval", context, args, _api_text)
+                    try:
+                        _main_text = _fetch_recaptcha_main(_api_text)
+                    except Exception:
+                        _main_text = ""
+                    if _main_text:
+                        # The loader-inserted main <script> tag is again
+                        # CSP-gated; executing its text via evaluate is not.
+                        self._call("eval", context, args, _main_text)
+                    outcome = self._call("eval", context, args, mint_call_js)
+                except Exception as _exc:
+                    # Recovery got the widget machinery loaded but the
+                    # mint itself failed (e.g. Google rejected the
+                    # sitekey); surface that instead of the original
+                    # missing-widget error.
+                    outcome = {
+                        "error": "grecaptcha_recovery_failed",
+                        "message": str(_exc)[:300],
+                    }
         token = ""
         if isinstance(outcome, dict):
             token = str(outcome.get("token") or "")
@@ -1926,7 +2054,9 @@ class BrowserTool:
                     "role": context.get("role"),
                     "intent_id": context.get("intent_id")})
                 return {"action": "captcha", "op": "mint", "minted": False,
-                        "error": str(outcome.get("error")), "sitekey": sitekey}
+                        "error": str(outcome.get("error")),
+                        "message": str(outcome.get("message") or "")[:300],
+                        "sitekey": sitekey}
         if not token:
             return {"action": "captcha", "op": "mint", "minted": False,
                     "error": "no_token_returned", "sitekey": sitekey}

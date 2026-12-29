@@ -427,3 +427,67 @@ def test_probe_flags_endpoint_that_ignores_tokens(tmp_path):
     assert result["verdict"] == "no_token_accepted"
     assert result["confidence"] == "weak"
     store.close()
+
+
+# --- CSP-blocked widget recovery -------------------------------------------
+
+def test_mint_js_includes_dynamic_api_loader(tmp_path):
+    backend = _ScriptedBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        minted = tool.execute({"action": "captcha", "op": "mint",
+                               "url": "http://127.0.0.1:9999/page",
+                               "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                               "version": ""}, {"role": "worker"})
+        assert minted["minted"] is True
+        mint_js = [js for js in backend.evaluated if "grecaptcha" in js]
+        assert mint_js
+        assert "recaptcha/api.js?render=explicit" in mint_js[-1]
+    finally:
+        tool.close()
+        store.close()
+
+
+class _CspBlockedBackend(_ScriptedBackend):
+    """Mint eval reports the widget missing until the loader source has
+    been injected through the evaluate channel (CSP recovery)."""
+
+    def __init__(self):
+        super().__init__()
+        self.api_injected = False
+        self.mint_calls = 0
+
+    def eval(self, page, js):
+        self.evaluated.append(js)
+        if "__api_loaded__" in js:
+            self.api_injected = True
+            return {"injected": True}
+        if "_loadApi" in js:
+            self.mint_calls += 1
+            if not self.api_injected:
+                return {"error": "grecaptcha_missing"}
+            return {"token": self.token}
+        if "outerHTML" in js:
+            return self.markup
+        return {"js": js}
+
+
+def test_mint_recovers_by_injecting_loader_source(tmp_path, monkeypatch):
+    import lasr.browser as browser_mod
+    monkeypatch.setattr(
+        browser_mod, "_fetch_recaptcha_api",
+        lambda mode: "__api_loaded__=true;")
+    backend = _CspBlockedBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        minted = tool.execute({"action": "captcha", "op": "mint",
+                               "url": "http://127.0.0.1:9999/page",
+                               "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                               "version": ""}, {"role": "worker"})
+        assert minted["minted"] is True, minted
+        assert backend.api_injected is True
+        assert backend.mint_calls == 2
+        assert tool.captcha_vault.get("127.0.0.1") == backend.token
+    finally:
+        tool.close()
+        store.close()
