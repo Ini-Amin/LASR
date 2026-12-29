@@ -63,7 +63,8 @@ def test_builtin_playbooks_are_deterministic_and_resolve_templates():
     assert list(books) == sorted(books)
     assert set(books) == {
         "auth-baseline", "access-control-compare", "injection-differential",
-        "xss-reflection", "ssrf-callback", "misconfig-headers"}
+        "xss-reflection", "ssrf-callback", "misconfig-headers",
+        "waf-parser-differential", "ssti-engine-fingerprint"}
     context = {
         "url": "http://example.test/api", "identity": "alice",
         "marker": "lasr-marker",
@@ -155,7 +156,7 @@ def test_run_playbook_stops_conditionally_records_events_and_dry_run(
         assert dry["steps"][0]["resolved_args"]["url"] == lab.base + "/api"
 
         listed = tools.execute("list_playbooks", {}, {"role": "worker"})
-        assert listed["count"] == 6
+        assert listed["count"] == 8
         assert [item["name"] for item in listed["playbooks"]] == sorted(
             item["name"] for item in listed["playbooks"])
         xss = tools.execute("run_playbook", {

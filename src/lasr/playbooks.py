@@ -148,7 +148,13 @@ def builtin_playbooks() -> dict[str, Playbook]:
             title="Callback and redirect probe",
             vuln_class="ssrf",
             description=("Send a marker-bearing request and an optional "
-                         "operator callback URL to probe server-side fetch."),
+                         "operator callback URL to probe server-side fetch. "
+                         "Scheme selection order: http/https control first, "
+                         "then cloud metadata, file://, IPv4 encodings "
+                         "(decimal/octal/hex), userinfo confusion, redirect "
+                         "chains; dict/gopher last (raw-protocol probes, "
+                         "authorized labs only, stop at first response). "
+                         "Confirm blind hits via the OOB callback."),
             preconditions=("Target accepts a URL-like parameter or redirect",),
             steps=(
                 PlaybookStep("issue", "oob_issue", {
@@ -162,6 +168,69 @@ def builtin_playbooks() -> dict[str, Playbook]:
             ),
             finding_hint=("A callback hit or redirect to an operator URL is "
                           "the confirmation path; correlate OOB tokens.")),
+        Playbook(
+            name="waf-parser-differential",
+            title="WAF vs backend parser differential",
+            vuln_class="injection",
+            description=("Distinguish WAF-layer blocking from app-layer "
+                         "handling by submitting the SAME benign marker "
+                         "through parser-variant transports (content-type "
+                         "switching, duplicate parameters, encoding "
+                         "layers, comment separators). A variant that "
+                         "passes while the baseline is blocked proves a "
+                         "WAF/backend parser discrepancy worth escalating; "
+                         "uniform blocking indicates signature coverage, "
+                         "not necessarily app-layer safety."),
+            preconditions=("Benign-marker characterization recorded first",
+                           "Target reflects or accepts the marker parameter",),
+            steps=(
+                PlaybookStep("baseline", "http_request", {
+                    "method": "GET", "url": "{{url}}?q={{marker}}"}),
+                PlaybookStep("content-type-switch", "http_request", {
+                    "method": "POST", "url": "{{url}}",
+                    "body": "{{marker}}",
+                    "headers": {"Content-Type": "text/plain"}}),
+                PlaybookStep("hpp-duplicate-param", "http_request", {
+                    "method": "GET",
+                    "url": "{{url}}?q=benign&q={{marker}}"}),
+                PlaybookStep("encoding-differential", "http_request", {
+                    "method": "GET",
+                    "url": "{{url}}?q=%2527{{marker}}"}),
+                PlaybookStep("comment-separator", "http_request", {
+                    "method": "GET",
+                    "url": "{{url}}?q='/***/{{marker}}"}),
+            ),
+            finding_hint=("Record which variants were blocked vs reflected; "
+                          "a single passing variant after a baseline block "
+                          "is a parser-differential lead for the payload "
+                          "intent, not a finding by itself.")),
+        Playbook(
+            name="ssti-engine-fingerprint",
+            title="SSTI engine fingerprint before RCE",
+            vuln_class="injection",
+            description=("Identify the template engine family with benign "
+                         "math probes BEFORE any RCE payload: {{7*7}} "
+                         "families (Jinja2/Twig/Tornado), ${7*7} families "
+                         "(Freemarker/Velocity/EL), ERB/Mako shapes. Match "
+                         "the 49 response (and error dialect) to the engine, "
+                         "then use that engine's cards from the ssti "
+                         "payload pack - never spray generic RCE chains."),
+            preconditions=("Benign-marker characterization recorded first",
+                           "Input reaches a template render path",),
+            steps=(
+                PlaybookStep("probe-brace", "http_request", {
+                    "method": "GET",
+                    "url": "{{url}}?q=%7B%7B7*7%7D%7D"}),
+                PlaybookStep("probe-dollar", "http_request", {
+                    "method": "GET",
+                    "url": "{{url}}?q=$%7B7*7%7D"}),
+                PlaybookStep("probe-erb", "http_request", {
+                    "method": "GET",
+                    "url": "{{url}}?q=%3C%25=7*7%25%3E"}),
+            ),
+            finding_hint=("A 49 response fingerprints the family only; "
+                          "escalate solely with that engine's technique "
+                          "after benign-marker confirmation.")),
         Playbook(
             name="misconfig-headers",
             title="Security header and method check",

