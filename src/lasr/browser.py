@@ -488,7 +488,14 @@ class CamoufoxBackend:
             if self.ignore_https_errors:
                 launch["ignore_https_errors"] = True
             if self.user_agent:
-                launch["user_agent"] = self.user_agent
+                # Set both HTTP User-Agent and JS navigator.userAgent inside
+                # Camoufox's CAMOU_CONFIG so client-side fingerprinting does
+                # not observe a mismatched Firefox UA alongside the override.
+                camou_cfg = dict(launch.get("config") or {})
+                camou_cfg["navigator.userAgent"] = self.user_agent
+                camou_cfg["headers.User-Agent"] = self.user_agent
+                launch["config"] = camou_cfg
+                launch["i_know_what_im_doing"] = True
             self._camoufox = Camoufox(**launch)
             self._context = self._camoufox.__enter__()
             self._active_profile = profile
@@ -579,7 +586,15 @@ class CamoufoxBackend:
         browser = getattr(self._context, "browser", None)
         if browser is None or not hasattr(browser, "new_context"):
             return self._context
-        ctx = browser.new_context()
+        ctx_kwargs: dict[str, Any] = {}
+        if self.user_agent:
+            ctx_kwargs["user_agent"] = self.user_agent
+        if self.ignore_https_errors:
+            ctx_kwargs["ignore_https_errors"] = True
+        try:
+            ctx = browser.new_context(**ctx_kwargs)
+        except TypeError:
+            ctx = browser.new_context()
         if self._route_guard is not None:
             ctx.route("**/*", self._route_guard)
         self._contexts[name] = ctx

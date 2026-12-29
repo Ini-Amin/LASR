@@ -508,9 +508,12 @@ def test_bwrap_share_net_only_for_network_commands(tmp_path, lab, monkeypatch):
     try:
         out = tools.execute("shell", {"command": "echo offline-ok"})
         assert out["status"] == "ok", out
-        net_out = tools.execute("shell", {"command": "echo curl wget probe"})
+        comment_out = tools.execute("shell", {"command": "echo curl wget probe # curl"})
+        assert comment_out["status"] == "ok", comment_out
+        net_out = tools.execute("shell", {"command": f"curl -s {lab.base}/"})
         assert net_out["status"] == "ok", net_out
     finally:
         store.close()
     assert captured[0].get("share_net") is False
-    assert captured[1].get("share_net") is True
+    assert captured[1].get("share_net") is False
+    assert captured[2].get("share_net") is True

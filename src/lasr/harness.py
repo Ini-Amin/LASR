@@ -1155,7 +1155,7 @@ class HarnessAdapter:
         resource = self._resource(run_id, intent_id)
         with self.leases.resource_lock(resource):
             _, intent = self._assert_claim(run_id, intent_id, worker_id,
-                                           claim_token)
+                                           claim_token, auto_renew=False)
             payload = {**identity, "attempt": int(intent["attempt"])}
             self.store.append("harness.intent_released", payload,
                               idempotency_key=derived)
@@ -1175,7 +1175,8 @@ class HarnessAdapter:
         }
 
     def _assert_claim(self, run_id: str, intent_id: str, worker_id: str,
-                      claim_token: str) -> tuple[dict[str, Any], dict[str, Any]]:
+                      claim_token: str, *,
+                      auto_renew: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
         projection = self._require_run(run_id)
         intent = self._require_intent(projection, intent_id)
         if intent["status"] != "running":
@@ -1183,27 +1184,30 @@ class HarnessAdapter:
                 f"intent {intent_id} is not claimed "
                 f"(status={intent['status']}, outcome={intent['outcome']})")
         # Fencing: an expired or taken-over lease rejects the old worker.
+        now = float(self.clock())
         lease = self.leases.assert_held(
-            self._resource(run_id, intent_id), claim_token, now=self.clock())
+            self._resource(run_id, intent_id), claim_token, now=now)
         if lease["owner"] != worker_id:
             raise LeaseConflict(self._resource(run_id, intent_id),
                                 str(lease["owner"]),
                                 float(lease["expires_at"]))
-        # Activity-based lease renewal: every claimed call (observe,
-        # evidence, heartbeat, submit) extends the lease by the intent's
-        # configured TTL, so an actively working worker is not forced
-        # through expiry -> reopen -> reclaim (new attempt) cycles.
-        try:
-            _ttl_raw = (intent.get("packet") or {}).get("lease_seconds")
-            _ttl = float(_ttl_raw) if _ttl_raw else 180.0
-        except (TypeError, ValueError):
-            _ttl = 180.0
-        if _ttl > 0:
+        # Activity-based lease renewal: non-terminal claimed calls extend the
+        # lease once less than half of the configured TTL remains, avoiding
+        # unnecessary SQLite writes on rapid calls and skipping renewal on
+        # terminal/release paths (submit_result, complete_intent, release_claim).
+        if auto_renew:
             try:
-                self.leases.renew(self._resource(run_id, intent_id),
-                                  claim_token, _ttl, now=self.clock())
-            except Exception:
-                pass
+                _ttl_raw = (intent.get("packet") or {}).get("lease_seconds")
+                _ttl = float(_ttl_raw) if _ttl_raw else 180.0
+            except (TypeError, ValueError):
+                _ttl = 180.0
+            remaining_ttl = float(lease["expires_at"]) - now
+            if _ttl > 0 and remaining_ttl < (_ttl * 0.5):
+                try:
+                    self.leases.renew(self._resource(run_id, intent_id),
+                                      claim_token, _ttl, now=now)
+                except Exception:
+                    pass
         return projection, intent
 
     def heartbeat(self, *, run_id: str, intent_id: str, worker_id: str,
@@ -2135,7 +2139,7 @@ class HarnessAdapter:
         budget_exceeded = False
         with self.leases.resource_lock(resource):
             _, intent = self._assert_claim(run_id, intent_id, worker_id,
-                                           claim_token)
+                                           claim_token, auto_renew=False)
             if "usage_delta" in normalized:
                 resolved_u, _ = self._resolve_usage_input(
                     intent, usage_delta=normalized["usage_delta"],
@@ -2368,7 +2372,8 @@ class HarnessAdapter:
         # confirmed evidence_required BEFORE writing anything or releasing lease.
         self._preflight_complete_evidence(
             run_id, intent_id, worker_id, prepared_items)
-        self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        self._assert_claim(run_id, intent_id, worker_id, claim_token,
+                           auto_renew=False)
         preview_usage = (
             self._resolve_usage_input(intent_view, usage_delta=normalized["usage_delta"])[0]
             if "usage_delta" in normalized
@@ -2389,7 +2394,7 @@ class HarnessAdapter:
         budget_exceeded = False
         with self.leases.resource_lock(resource):
             _, intent = self._assert_claim(
-                run_id, intent_id, worker_id, claim_token)
+                run_id, intent_id, worker_id, claim_token, auto_renew=False)
             if "usage_delta" in normalized:
                 normalized["usage"], _ = self._resolve_usage_input(
                     intent, usage_delta=normalized["usage_delta"],
@@ -4867,6 +4872,10 @@ class HarnessAdapter:
         # ONE shared persistent BrowserTool per run_id so login/session cookies
         # survive across intents, while every explicit URL/flow step above is
         # still narrowed against the current intent_scope.
+        _req_ua = str(params.get("user_agent") or "").strip()
+        if _req_ua and len(_req_ua) > 512:
+            raise HarnessError("user_agent must be at most 512 characters")
+        ua_ignored = False
         btool = self._browser_tools.get(run_id)
         if btool is None:
             ws_dir = (
@@ -4879,9 +4888,6 @@ class HarnessAdapter:
                 or os.environ.get("LASR_HARNESS_PROXY", "").strip()
                 or None
             )
-            _ua = str(params.get("user_agent") or "").strip()
-            if _ua and len(_ua) > 512:
-                raise HarnessError("user_agent must be at most 512 characters")
             btool = BrowserTool(
                 store=self.store,
                 run_id=run_id,
@@ -4890,9 +4896,11 @@ class HarnessAdapter:
                 backend_factory=self._browser_backend_factory,
                 proxy_url=proxy_url,
                 network_guard=NetworkGuard(),
-                user_agent=_ua or None,
+                user_agent=_req_ua or None,
             )
             self._browser_tools[run_id] = btool
+        elif _req_ua and _req_ua != (getattr(btool, "user_agent", None) or ""):
+            ua_ignored = True
 
         ctx = {"worker_id": worker_id, "intent_id": intent_id, "role": "harness_worker"}
 
@@ -5020,7 +5028,7 @@ class HarnessAdapter:
             ev_rec["http_status"] = int(res["status"])
         self.store.append("harness.evidence_recorded", ev_rec,
                           idempotency_key=derived)
-        return {
+        reply: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "run_id": run_id, "intent_id": intent_id,
             "idempotency_key": key,
@@ -5031,6 +5039,10 @@ class HarnessAdapter:
             "result": res,
             "_untrusted": True,
         }
+        if ua_ignored:
+            reply["user_agent_ignored"] = True
+            reply["active_user_agent"] = getattr(btool, "user_agent", None)
+        return reply
 
     def export_poc(
         self, *, run_id: str,

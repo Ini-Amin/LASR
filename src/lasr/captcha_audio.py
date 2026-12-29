@@ -204,6 +204,7 @@ def load_stt(model: str = "") -> Callable[[bytes], str]:
     errors: list[str] = []
     for backend in candidates:
         try:
+            engine: Any
             if backend in {"faster-whisper", "faster_whisper"}:
                 engine = _FasterWhisper(model_name)
                 return engine.transcribe

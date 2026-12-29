@@ -1316,8 +1316,8 @@ that errors repeatedly can waste the turns it saves.
 ### v0.7.0 harness MCP & deterministic verification engines
 
 External MCP hosts (OpenCode, Claude Code, Antigravity, Muse) can drive
-LASR directly via `lasr harness mcp --db lasr.db [--toolset core|web|full]`
-(35 MCP tools over stdlib stdio JSON-RPC, with `--toolset core|web|full`
+LASR directly via `lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full]`
+(50 MCP tools over stdlib stdio JSON-RPC, with `--toolset core|recon|authz|browser|web|full`
 or `LASR_HARNESS_TOOLSET` for schema scoping; see
 [docs/harness.md](docs/harness.md)). `observe_http` supports all 7 HTTP
 methods (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`),
@@ -1329,7 +1329,7 @@ provenance.
 
 Standalone CLI commands for the v0.7.0 verification and workflow engines:
 
-- `lasr harness ...` — external-agent harness CLI & 35-tool MCP server
+- `lasr harness ...` — external-agent harness CLI & 50-tool MCP server
   (`create-run`, `add-intent`, `claim`, `release-claim`, `heartbeat`,
   `observe-http`, `record-evidence`, `complete-intent`, `submit-result`,
   `reopen [--force]`, `record-finding`, `status`, `coverage`,

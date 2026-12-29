@@ -56,11 +56,11 @@ class LeaseConflict(RuntimeError):
         self.expires_at = expires_at
 
 class MutationLeaseManager:
-    # Process-wide per-resource ownership registry for _advisory_lock.
-    # Shared across instances so nested acquisition by one thread (e.g.
-    # resource_lock -> _transaction -> renew) reuses the held flock
-    # instead of self-deadlocking on a second fd for the same file.
-    _local_locks: dict[str, dict[str, Any]] = {}
+    # Process-wide per-(lock_dir, resource) ownership registry for
+    # _advisory_lock. Keyed by resolved lock directory so independent
+    # SQLite stores in the same process never serialize on each other,
+    # and reference-counted so idle entries are pruned automatically.
+    _local_locks: dict[tuple[str, str], dict[str, Any]] = {}
     _local_locks_guard = threading.Lock()
 
     def __init__(self, path: str | Path):
@@ -146,36 +146,33 @@ class MutationLeaseManager:
         second fd, which would self-deadlock against the first.
         """
         digest = hashlib.sha256(str(resource).encode("utf-8")).hexdigest()[:32]
+        lock_key = (str(self._lock_dir.resolve()), digest)
         ident = threading.get_ident()
         with MutationLeaseManager._local_locks_guard:
-            entry = MutationLeaseManager._local_locks.get(digest)
+            entry = MutationLeaseManager._local_locks.get(lock_key)
             if entry is None:
-                entry = {"owner": None, "depth": 0, "fd": None,
+                entry = {"owner": None, "depth": 0, "refs": 0, "fd": None,
                          "cond": threading.Condition()}
-                MutationLeaseManager._local_locks[digest] = entry
+                MutationLeaseManager._local_locks[lock_key] = entry
+            entry["refs"] += 1
         cond = entry["cond"]
-        with cond:
-            while entry["owner"] is not None and entry["owner"] != ident:
-                cond.wait()
-            if entry["owner"] == ident:
-                entry["depth"] += 1
-                reentrant = True
-            else:
-                entry["owner"] = ident
-                entry["depth"] = 1
-                reentrant = False
-        if reentrant:
-            try:
-                yield
-            finally:
-                with cond:
-                    entry["depth"] -= 1
-                    if entry["depth"] <= 0:
-                        entry["owner"] = None
-                        entry["cond"].notify_all()
-            return
-        fd = None
+        reentrant = False
+        acquired_outer = False
+        fd: int | None = None
         try:
+            with cond:
+                while entry["owner"] is not None and entry["owner"] != ident:
+                    cond.wait()
+                if entry["owner"] == ident:
+                    entry["depth"] += 1
+                    reentrant = True
+                else:
+                    entry["owner"] = ident
+                    entry["depth"] = 1
+                    acquired_outer = True
+            if reentrant:
+                yield
+                return
             if fcntl is not None:
                 lock_path = self._lock_dir / f"{digest}.lock"
                 fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -184,15 +181,31 @@ class MutationLeaseManager:
                 entry["fd"] = fd
             yield
         finally:
-            with cond:
-                entry["depth"] = 0
-                entry["owner"] = None
-                entry["fd"] = None
-                cond.notify_all()
-            if fd is not None:
-                with contextlib.suppress(OSError):
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                os.close(fd)
+            if reentrant:
+                with cond:
+                    entry["depth"] -= 1
+                    if entry["depth"] <= 0:
+                        entry["owner"] = None
+                        cond.notify_all()
+            elif acquired_outer:
+                # Release kernel flock BEFORE waking waiters so the next
+                # thread never observes a still-held lock descriptor.
+                if fd is not None:
+                    with contextlib.suppress(OSError):
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+                with cond:
+                    entry["depth"] = 0
+                    entry["owner"] = None
+                    entry["fd"] = None
+                    cond.notify_all()
+            with MutationLeaseManager._local_locks_guard:
+                entry["refs"] -= 1
+                if (entry["refs"] <= 0
+                        and entry["owner"] is None
+                        and MutationLeaseManager._local_locks.get(lock_key) is entry):
+                    del MutationLeaseManager._local_locks[lock_key]
 
     @contextlib.contextmanager
     def resource_lock(self, resource: str) -> Iterator[None]:

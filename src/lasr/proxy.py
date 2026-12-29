@@ -14,6 +14,7 @@ loopback only and is a recording aid, not a sandbox.
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
 import ipaddress
 import json
@@ -28,6 +29,7 @@ import threading
 import time
 import urllib.request
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping, Sequence
@@ -305,6 +307,7 @@ class RecordingProxy:
                  network_guard: Any = None,
                  mitm: bool | None = None,
                  mitm_ca_dir: str | Path | None = None,
+                 mitm_verify_upstream: bool | None = None,
                  relax_csp: bool = False):
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("recording proxy binds loopback only (127.0.0.1, localhost, or ::1)")
@@ -335,11 +338,18 @@ class RecordingProxy:
             mitm = os.environ.get("LASR_PROXY_MITM", "").strip().lower() in {
                 "1", "true", "yes", "on"}
         self.mitm = bool(mitm)
+        if mitm_verify_upstream is None:
+            mitm_verify_upstream = os.environ.get(
+                "LASR_PROXY_MITM_VERIFY_UPSTREAM", "").strip().lower() in {
+                    "1", "true", "yes", "on"}
+        self.mitm_verify_upstream = bool(mitm_verify_upstream)
         self.mitm_ca_dir = Path(
             mitm_ca_dir
             or os.environ.get("LASR_PROXY_MITM_CA_DIR")
             or (Path.home() / ".local" / "share" / "lasr" / "mitm-ca"))
-        self._mitm_leaves: dict[str, ssl.SSLContext] = {}
+        self._mitm_leaves: OrderedDict[str, ssl.SSLContext] = OrderedDict()
+        self._mitm_max_leaves = 256
+        self._mitm_lock = threading.RLock()
         # When True, CSP response headers are stripped before relaying
         # (recovery path for Self-Complete Captcha minting only; the
         # recorded exchange reflects exactly what was sent downstream).
@@ -762,68 +772,100 @@ class RecordingProxy:
 
     # -- opt-in MITM recording (LASR_PROXY_MITM / mitm=True) ----------------
 
+    @staticmethod
+    def _prepare_private_key_file(path: Path) -> None:
+        if not path.exists():
+            fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
+
     def _mitm_ca(self) -> tuple[Path, Path]:
-        ca_dir = self.mitm_ca_dir
-        ca_dir.mkdir(parents=True, exist_ok=True)
-        crt = ca_dir / "ca.crt"
-        key = ca_dir / "ca.key"
-        if crt.exists() and key.exists():
+        with self._mitm_lock:
+            ca_dir = self.mitm_ca_dir
+            ca_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with contextlib.suppress(OSError):
+                os.chmod(ca_dir, 0o700)
+            crt = ca_dir / "ca.crt"
+            key = ca_dir / "ca.key"
+            if crt.exists() and key.exists():
+                with contextlib.suppress(OSError):
+                    os.chmod(key, 0o600)
+                return crt, key
+            openssl = shutil.which("openssl")
+            if not openssl:
+                raise _ProxyError(502, "mitm_unavailable",
+                                  "openssl binary unavailable for MITM recording")
+            self._prepare_private_key_file(key)
+            subprocess.run(
+                [openssl, "req", "-x509", "-newkey", "rsa:2048",
+                 "-keyout", str(key), "-out", str(crt), "-days", "3650",
+                 "-nodes", "-subj", "/CN=LASR MITM CA",
+                 "-addext", "basicConstraints=critical,CA:TRUE",
+                 "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                 "-addext", "subjectKeyIdentifier=hash"],
+                check=True, capture_output=True, timeout=60)
+            with contextlib.suppress(OSError):
+                os.chmod(key, 0o600)
             return crt, key
-        openssl = shutil.which("openssl")
-        if not openssl:
-            raise _ProxyError(502, "mitm_unavailable",
-                              "openssl binary unavailable for MITM recording")
-        subprocess.run(
-            [openssl, "req", "-x509", "-newkey", "rsa:2048",
-             "-keyout", str(key), "-out", str(crt), "-days", "3650",
-             "-nodes", "-subj", "/CN=LASR MITM CA",
-             "-addext", "basicConstraints=critical,CA:TRUE",
-             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
-             "-addext", "subjectKeyIdentifier=hash"],
-            check=True, capture_output=True, timeout=60)
-        return crt, key
 
     def _mitm_leaf_context(self, host: str) -> ssl.SSLContext:
-        cached = self._mitm_leaves.get(host)
-        if cached is not None:
-            return cached
-        ca_crt, ca_key = self._mitm_ca()
-        openssl = shutil.which("openssl")
-        if not openssl:
-            raise _ProxyError(502, "mitm_unavailable",
-                              "openssl binary unavailable for MITM recording")
-        ca_dir = self.mitm_ca_dir
-        safe = re.sub(r"[^A-Za-z0-9._-]", "_", host) or "host"
-        leaf_crt = ca_dir / f"{safe}.crt"
-        leaf_key = ca_dir / f"{safe}.key"
-        if not (leaf_crt.exists() and leaf_key.exists()):
-            csr = ca_dir / f"{safe}.csr"
-            ext = ca_dir / f"{safe}.ext"
-            try:
-                ipaddress.ip_address(host)
-                san = f"IP:{host}"
-            except ValueError:
-                san = f"DNS:{host}"
-            ext.write_text(
-                f"subjectAltName={san}\n"
-                "authorityKeyIdentifier=keyid,issuer\n"
-                "basicConstraints=CA:FALSE\n",
-                encoding="utf-8")
-            subprocess.run(
-                [openssl, "req", "-newkey", "rsa:2048", "-nodes",
-                 "-keyout", str(leaf_key), "-out", str(csr),
-                 "-subj", f"/CN={host}"],
-                check=True, capture_output=True, timeout=60)
-            subprocess.run(
-                [openssl, "x509", "-req", "-in", str(csr),
-                 "-CA", str(ca_crt), "-CAkey", str(ca_key),
-                 "-CAcreateserial", "-out", str(leaf_crt),
-                 "-days", "3650", "-extfile", str(ext)],
-                check=True, capture_output=True, timeout=60)
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.load_cert_chain(str(leaf_crt), str(leaf_key))
-        self._mitm_leaves[host] = ctx
-        return ctx
+        with self._mitm_lock:
+            cached = self._mitm_leaves.get(host)
+            if cached is not None:
+                self._mitm_leaves.move_to_end(host)
+                return cached
+            ca_crt, ca_key = self._mitm_ca()
+            openssl = shutil.which("openssl")
+            if not openssl:
+                raise _ProxyError(502, "mitm_unavailable",
+                                  "openssl binary unavailable for MITM recording")
+            ca_dir = self.mitm_ca_dir
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", host) or "host"
+            leaf_crt = ca_dir / f"{safe}.crt"
+            leaf_key = ca_dir / f"{safe}.key"
+            if not (leaf_crt.exists() and leaf_key.exists()):
+                csr = ca_dir / f"{safe}.csr"
+                ext = ca_dir / f"{safe}.ext"
+                try:
+                    ipaddress.ip_address(host)
+                    san = f"IP:{host}"
+                except ValueError:
+                    san = f"DNS:{host}"
+                try:
+                    ext.write_text(
+                        f"subjectAltName={san}\n"
+                        "authorityKeyIdentifier=keyid,issuer\n"
+                        "basicConstraints=CA:FALSE\n",
+                        encoding="utf-8")
+                    self._prepare_private_key_file(leaf_key)
+                    subprocess.run(
+                        [openssl, "req", "-newkey", "rsa:2048", "-nodes",
+                         "-keyout", str(leaf_key), "-out", str(csr),
+                         "-subj", f"/CN={host}"],
+                        check=True, capture_output=True, timeout=60)
+                    subprocess.run(
+                        [openssl, "x509", "-req", "-in", str(csr),
+                         "-CA", str(ca_crt), "-CAkey", str(ca_key),
+                         "-CAcreateserial", "-out", str(leaf_crt),
+                         "-days", "3650", "-extfile", str(ext)],
+                        check=True, capture_output=True, timeout=60)
+                    with contextlib.suppress(OSError):
+                        os.chmod(leaf_key, 0o600)
+                finally:
+                    with contextlib.suppress(OSError):
+                        csr.unlink()
+                    with contextlib.suppress(OSError):
+                        ext.unlink()
+            else:
+                with contextlib.suppress(OSError):
+                    os.chmod(leaf_key, 0o600)
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(str(leaf_crt), str(leaf_key))
+            while len(self._mitm_leaves) >= self._mitm_max_leaves:
+                self._mitm_leaves.popitem(last=False)
+            self._mitm_leaves[host] = ctx
+            return ctx
 
     def _record_mitm_exchanges(self, request_id: str, host: str, port: int,
                                client_bytes: bytes, upstream_bytes: bytes,
@@ -1063,10 +1105,15 @@ class RecordingProxy:
             handler.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             handler.wfile.flush()
             # Scope, DNS pinning and never-list were already enforced for
-            # this CONNECT; upstream verification stays with the pinned
-            # destination (recording proxy, not a validating client).
-            up_tls = ssl._create_unverified_context().wrap_socket(
-                upstream, server_hostname=host)
+            # this CONNECT; enforce upstream certificate validation when
+            # mitm_verify_upstream is enabled (opt-in for production targets;
+            # off by default so self-signed local lab servers still record).
+            up_ctx = (
+                ssl.create_default_context()
+                if self.mitm_verify_upstream
+                else ssl._create_unverified_context()
+            )
+            up_tls = up_ctx.wrap_socket(upstream, server_hostname=host)
             cl_tls = leaf_ctx.wrap_socket(client, server_side=True)
             self.recorder.record_tunnel_started(
                 request_id=request_id, host=host, port=port)
@@ -1118,10 +1165,10 @@ class RecordingProxy:
                 request_id=request_id, url=url,
                 error_type=type(exc).__name__, message=str(exc))
         finally:
-            for sock in (cl_tls, up_tls, upstream):
-                if sock is not None:
+            for raw_sock in (cl_tls, up_tls, upstream):
+                if raw_sock is not None:
                     try:
-                        sock.close()
+                        raw_sock.close()
                     except OSError:
                         pass
             duration_ms = (time.monotonic() - started) * 1000.0

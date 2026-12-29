@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import signal
 import threading
 import subprocess
@@ -16,6 +17,86 @@ from .runtime_security import DEFAULT_DOCKER_IMAGE
 from .secret_hygiene import redact_secrets, sanitized_shell_env
 from .tools_base import (MAX_FILE_BYTES, MAX_SHELL_CHARS,
                          ToolExecutorState)
+
+_SHELL_NET_COMMANDS = frozenset({
+    "curl", "wget", "nc", "ncat", "socat", "ping", "dig", "nslookup",
+    "getent", "ssh", "scp",
+})
+_SHELL_CMD_SEPARATORS = frozenset({
+    ";", "|", "||", "&", "&&", "(", ")", "\n", "then", "do", "else", "elif",
+})
+_SHELL_CMD_WRAPPERS = frozenset({
+    "sudo", "env", "timeout", "time", "nice", "nohup", "exec", "command",
+    "xargs", "!", "if", "while", "until",
+})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_TIMEOUT_DUR_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
+_SUBSHELL_RE = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
+_WRAPPER_FLAG_WITH_ARG = frozenset({"-s", "-k", "-u", "-C", "-n", "-P", "-I"})
+
+
+def _shell_command_needs_net(raw_command: str, _depth: int = 0) -> bool:
+    """Return True only when a network binary appears in command position.
+
+    Avoids granting bwrap ``--share-net`` for shell comments (``# curl``) or
+    inert string arguments (``echo curl``), while still detecting network
+    binaries behind pipelines, ``&&``/``;`` chains, wrappers (``timeout``,
+    ``env``, ``nohup``), or ``$(...)`` / backtick command substitutions.
+    """
+    if _depth > 4 or not raw_command.strip():
+        return False
+    try:
+        lexer = shlex.shlex(raw_command, posix=True, punctuation_chars=";|&()\n")
+        lexer.commenters = "#"
+        lexer.whitespace_split = False
+        tokens = list(lexer)
+    except ValueError:
+        # Unmatched quotes: strip comment-only lines and inspect command starts.
+        stripped = "\n".join(
+            line for line in raw_command.splitlines()
+            if not line.lstrip().startswith("#"))
+        return bool(re.search(
+            r"(?:^|[;|&(\n])\s*(?:[A-Za-z_]\w*=\S*\s+)*"
+            r"(?:(?:/\S+/)?(?:curl|wget|nc|ncat|socat|ping|dig|nslookup|"
+            r"getent|ssh|scp))\b",
+            stripped))
+    at_cmd_pos = True
+    in_timeout = False
+    skip_next_arg = False
+    for tok in tokens:
+        for match in _SUBSHELL_RE.finditer(tok):
+            inner = match.group(1) or match.group(2) or ""
+            if inner and _shell_command_needs_net(inner, _depth + 1):
+                return True
+        if tok in _SHELL_CMD_SEPARATORS:
+            at_cmd_pos = True
+            in_timeout = False
+            skip_next_arg = False
+            continue
+        if not at_cmd_pos:
+            continue
+        if skip_next_arg:
+            skip_next_arg = False
+            continue
+        if _ENV_ASSIGN_RE.match(tok):
+            continue
+        if tok.startswith("-"):
+            if tok in _WRAPPER_FLAG_WITH_ARG:
+                skip_next_arg = True
+            continue
+        if in_timeout and _TIMEOUT_DUR_RE.match(tok):
+            in_timeout = False
+            continue
+        base = Path(tok).name
+        if base in _SHELL_CMD_WRAPPERS:
+            if base == "timeout":
+                in_timeout = True
+            continue
+        if base in _SHELL_NET_COMMANDS:
+            return True
+        at_cmd_pos = False
+        in_timeout = False
+    return False
 
 
 def _bounded_communicate(proc: subprocess.Popen[str], timeout: float,
@@ -132,9 +213,10 @@ class ShellToolsMixin(ToolExecutorState):
                     memory_bytes=limits.memory_bytes)
                 spawn_env = {**env, **docker_env}
             else:
-                needs_net = bool(self.proxy_url) or bool(re.search(
-                    r"\b(curl|wget|nc|ncat|socat|ping|dig|nslookup|"
-                    r"getent|ssh|scp)\b", command))
+                needs_net = (
+                    bool(self.proxy_url)
+                    or _shell_command_needs_net(raw_command)
+                )
                 argv = _tool_runtime.bwrap_argv(
                     self.workspace, ["/bin/sh", "-c", command],
                     share_net=needs_net)

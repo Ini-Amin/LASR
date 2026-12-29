@@ -1081,15 +1081,28 @@ def perform_observation(
                 # Split fingerprint blocks from payload-pattern blocks with
                 # one diagnostic retry under a neutral client profile
                 # (chrome TLS impersonation, no LASR identification
-                # headers). The original blocked response stays the
-                # recorded evidence; the retry only classifies the cause
-                # so a fingerprint block is never recorded as an
-                # application-level negative.
-                if tls_impersonate == "chrome" and not include_lasr_headers:
+                # headers). Only idempotent methods are replayed, using an
+                # isolated cookie jar clone and bounded by the remaining
+                # request deadline so mutating endpoints are never silently
+                # executed twice and caller session cookies stay untouched.
+                remaining_diag = deadline - time.monotonic()
+                if method not in IDEMPOTENT_METHODS:
+                    result["waf_trigger"] = "unknown"
+                    result["waf_diagnostic"] = {
+                        "attempted": False,
+                        "reason": "non-idempotent-method",
+                    }
+                elif tls_impersonate == "chrome" and not include_lasr_headers:
                     result["waf_trigger"] = "payload_or_ip"
                     result["waf_diagnostic"] = {
                         "attempted": False,
                         "reason": "already-neutral-profile",
+                    }
+                elif remaining_diag < 0.25:
+                    result["waf_trigger"] = "unknown"
+                    result["waf_diagnostic"] = {
+                        "attempted": False,
+                        "reason": "deadline-exhausted",
                     }
                 else:
                     diag: dict[str, Any] = {
@@ -1097,16 +1110,22 @@ def perform_observation(
                         "status": None, "blocked": None,
                     }
                     trigger = "unknown"
+                    diag_jar: http.cookiejar.CookieJar | None = None
+                    if cookie_jar is not None:
+                        diag_jar = http.cookiejar.CookieJar()
+                        for cookie in list(cookie_jar):
+                            diag_jar.set_cookie(cookie)
                     try:
                         retry = perform_observation(
                             method=method, url=url, headers=headers,
-                            timeout=timeout, max_bytes=max_bytes,
+                            timeout=max(0.25, min(timeout, remaining_diag)),
+                            max_bytes=max_bytes,
                             run_scope=run_scope, intent_scope=intent_scope,
                             parse_scope_entry=parse_scope_entry,
                             normalize_scope_path=normalize_scope_path,
                             network_guard=network_guard, body=body,
                             json_body=json_body, body_base64=body_base64,
-                            multipart=multipart, cookie_jar=cookie_jar,
+                            multipart=multipart, cookie_jar=diag_jar,
                             session_id=session_id,
                             identity_label=identity_label,
                             follow_redirects=follow_redirects,

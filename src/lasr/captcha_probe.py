@@ -20,7 +20,7 @@ import time
 from typing import Any, Callable, Iterable
 
 from .captcha import (DEFAULT_FAILURE_MARKERS, CaptchaVault, classify_submission,
-                      enforcement_verdicts, inject_token, token_metadata)
+                      enforcement_verdicts, inject_token)
 
 DEFAULT_TEMPLATE = {"g-recaptcha-response": "{{token}}"}
 

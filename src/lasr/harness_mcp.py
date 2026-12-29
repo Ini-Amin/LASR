@@ -1061,10 +1061,12 @@ class HarnessMCPServer:
         try:
             if name in COORDINATOR_TOOLS and self.coordinator_token is not None:
                 presented = str(arguments.get("coordinator_token") or "")
-                if not presented and self.bound_run:
-                    # Local bound worker session: the server already holds
-                    # the token from <db>.coordinator_token; never force
-                    # the literal secret through the agent transcript.
+                if (not presented and self.bound_run
+                        and not self.bound_worker and not self.bound_intent):
+                    # Run-scoped coordinator session (not bound to a specific
+                    # worker or intent): the server already holds the token
+                    # from <db>.coordinator_token; never force the literal
+                    # secret through the agent transcript.
                     presented = self.coordinator_token
                 if not hmac.compare_digest(presented, self.coordinator_token):
                     return self._tool_error(
