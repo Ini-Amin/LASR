@@ -3777,6 +3777,7 @@ class HarnessAdapter:
         claim_token: str, url: str,
         method: str = "POST",
         headers: dict[str, Any] | None = None,
+        session_id: str | None = None,
         body: str | None = None,
         json_body: Any = None,
         count: int = 5,
@@ -3788,6 +3789,7 @@ class HarnessAdapter:
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Run a synchronized HTTP/1.1 last-byte or HTTP/2 single-packet burst."""
+        import urllib.request
         from .concurrency_verifier import ConcurrencyError, run_last_byte_sync
         from .network_guard import NetworkGuard
         from .protocol_transport import ProtocolTransportError, run_h2_single_packet_sync
@@ -3811,11 +3813,33 @@ class HarnessAdapter:
         projection, intent = self._assert_claim(
             run_id, intent_id, worker_id, claim_token)
         try:
+            effective_headers = validate_headers(headers)
+        except ObservationError as exc:
+            raise HarnessError(str(exc)) from exc
+        clean_session = (
+            _require_id(session_id, "session_id")
+            if session_id is not None and str(session_id).strip() else None
+        )
+        if clean_session:
+            prof_headers = self._hydrate_persisted_session(run_id, clean_session)
+            if prof_headers:
+                lower_existing = {k.lower() for k in effective_headers}
+                for pk, pv in prof_headers.items():
+                    if pk.lower() not in lower_existing:
+                        effective_headers[pk] = pv
+            if not any(k.lower() == "cookie" for k in effective_headers):
+                jar = self.sessions.get(run_id, clean_session)
+                cookie_req = urllib.request.Request(url)
+                jar.add_cookie_header(cookie_req)
+                cookie_val = cookie_req.get_header("Cookie")
+                if cookie_val:
+                    effective_headers["Cookie"] = cookie_val
+        try:
             if proto == "h2":
                 report = run_h2_single_packet_sync(
                     url=url,
                     method=method,
-                    headers=headers,
+                    headers=effective_headers,
                     body=body,
                     json_body=json_body,
                     count=int(count),
@@ -3831,7 +3855,7 @@ class HarnessAdapter:
                 report = run_last_byte_sync(
                     url=url,
                     method=method,
-                    headers=headers,
+                    headers=effective_headers,
                     body=body,
                     json_body=json_body,
                     count=int(count),

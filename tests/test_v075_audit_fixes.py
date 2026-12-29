@@ -422,3 +422,151 @@ def test_sync_session_exports_spa_headers_into_session_profile(tmp_path: Path) -
     finally:
         adapter.close()
         store.close()
+
+
+def test_mcp_session_claim_cache_and_local_coordinator(tmp_path: Path) -> None:
+    store, adapter = _make_adapter(tmp_path)
+    try:
+        coord = HarnessMCPServer(
+            adapter,
+            coordinator_token="secret-coord",
+            local_coordinator=True,
+        )
+        # Local coordinator can invoke coordinator tools without transcript token.
+        add_res = coord.handle({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "add_intent", "arguments": {"packet": {
+                "schema_version": "0.1.0", "run_id": "run-1",
+                "intent_id": "intent-cache", "idempotency_key": "task-cache-1",
+                "target": "https://lab.invalid", "scope": ["https://lab.invalid"],
+                "objective": "test session claim cache", "constraints": [],
+                "budget": {"tool_calls": 10, "minutes": 5},
+                "evidence_required": ["response"], "lease_seconds": 60,
+            }}},
+        })
+        assert add_res is not None
+        assert add_res["result"]["structuredContent"]["ok"] is True
+
+        # Worker-bound server STILL denies coordinator tools even with local_coordinator=True.
+        worker_bound = HarnessMCPServer(
+            adapter,
+            coordinator_token="secret-coord",
+            bound_run="run-1",
+            bound_worker="w1",
+            local_coordinator=True,
+        )
+        denied = worker_bound.handle({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "reopen", "arguments": {
+                "run_id": "run-1", "intent_id": "intent-cache",
+                "reason": "no", "idempotency_key": "reopen-denied-lc",
+            }},
+        })
+        assert denied is not None
+        assert denied["result"]["structuredContent"]["error"] == "coordinator_auth"
+
+        # Claim once on coord server -> subsequent worker calls omit claim_token cleanly.
+        claim_res = coord.handle({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "claim", "arguments": {
+                "run_id": "run-1", "intent_id": "intent-cache",
+                "worker_id": "w1", "idempotency_key": "claim-cache-1",
+            }},
+        })
+        assert claim_res is not None
+        assert claim_res["result"]["structuredContent"]["claim_token"]
+
+        hb_res = coord.handle({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "heartbeat", "arguments": {
+                "run_id": "run-1", "intent_id": "intent-cache",
+                "worker_id": "w1", "idempotency_key": "hb-cache-1",
+                "usage_delta": {"tool_calls": 1, "minutes": 0.1},
+            }},
+        })
+        assert hb_res is not None
+        assert hb_res["result"]["structuredContent"]["ok"] is True
+
+        # Explicit wrong claim_token still fails fencing.
+        bad_hb = coord.handle({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "heartbeat", "arguments": {
+                "run_id": "run-1", "intent_id": "intent-cache",
+                "worker_id": "w1", "claim_token": "wrong-token",
+                "idempotency_key": "hb-cache-bad",
+            }},
+        })
+        assert bad_hb is not None
+        assert bad_hb["result"]["structuredContent"]["error"] == "lease_lost"
+
+        # Submit result without claim_token succeeds and evicts the cached token.
+        sub_res = coord.handle({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": {"name": "submit_result", "arguments": {
+                "worker_id": "w1",
+                "packet": {
+                    "schema_version": "0.1.0", "run_id": "run-1",
+                    "intent_id": "intent-cache", "idempotency_key": "sub-cache-1",
+                    "status": "held", "summary": "done",
+                    "evidence_refs": [], "negative_control_ref": None,
+                    "coverage_delta": [], "blockers": ["check complete"],
+                    "next_intent": None,
+                    "usage_delta": {"tool_calls": 1, "minutes": 0.1},
+                },
+            }},
+        })
+        assert sub_res is not None
+        assert sub_res["result"]["structuredContent"]["ok"] is True, sub_res
+        assert ("run-1", "intent-cache", "w1") not in coord._session_claim_tokens
+    finally:
+        adapter.close()
+        store.close()
+
+
+def test_race_check_hydrates_session_headers_and_cookies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import lasr.concurrency_verifier as cv
+
+    captured: dict[str, Any] = {}
+
+    def fake_race(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {
+            "url": kwargs["url"],
+            "method": kwargs["method"],
+            "protocol": "http11",
+            "count": 2,
+            "responses": [{"status": 200}, {"status": 200}],
+            "status_counts": {"200": 2},
+            "spread_ms": 1.0,
+            "potential_concurrency_issue": False,
+        }
+
+    monkeypatch.setattr(cv, "run_last_byte_sync", fake_race)
+    store, adapter = _make_adapter(tmp_path)
+    try:
+        adapter.import_session(
+            run_id="run-1",
+            session_id="actorA",
+            headers={"X-API-KEY": "race-key-99"},
+            cookies=[{
+                "name": "sid", "value": "race-cookie",
+                "domain": "lab.invalid", "path": "/",
+            }],
+        )
+        tok = adapter.claim(
+            run_id="run-1", intent_id="intent-1", worker_id="w1",
+            idempotency_key="claim-race-sess-1",
+        )["claim_token"]
+        res = adapter.race_check(
+            run_id="run-1", intent_id="intent-1", worker_id="w1",
+            claim_token=tok, url="https://lab.invalid/checkout",
+            session_id="actorA", count=2,
+        )
+        assert res["status_counts"] == {"200": 2}
+        assert captured["headers"]["X-API-KEY"] == "race-key-99"
+        assert "sid=race-cookie" in captured["headers"]["Cookie"]
+    finally:
+        adapter.close()
+        store.close()

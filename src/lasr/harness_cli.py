@@ -327,6 +327,8 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
                      help="reject tool calls outside this intent id")
     mcp.add_argument("--bound-worker", default=None,
                      help="reject tool calls outside this worker id")
+    mcp.add_argument("--local-coordinator", action="store_true",
+                     help="auto-fill coordinator_token server-side for trusted local stdio hosts")
     mcp.add_argument("--toolset", default=None,
                      choices=["authz", "browser", "core", "full", "recon", "web"],
                      help="active MCP toolset profile (default: LASR_HARNESS_TOOLSET or full)")
@@ -507,6 +509,7 @@ def cmd_harness(args: argparse.Namespace) -> None:
         serve_stdio(args.db, bound_run=args.bound_run,
                      bound_intent=args.bound_intent,
                      bound_worker=args.bound_worker,
+                     local_coordinator=bool(getattr(args, "local_coordinator", False)),
                      toolset=args.toolset)
         return
     store = EventStore(args.db)

@@ -41,8 +41,11 @@ INSTRUCTIONS = (
     "and the deterministic finding gate (with auto OWASP/CWE/WSTG taxonomy). "
     "Coordinator tools (create_run, create_campaign, add_intent, "
     "add_intents_batch, reopen, record_finding) require coordinator_token "
-    "from <db>.coordinator_token (mode 600); on a --bound-run local session "
-    "the token may be omitted and is filled in server-side. "
+    "from <db>.coordinator_token (mode 600); on a --bound-run or "
+    "--local-coordinator session the token may be omitted and is filled "
+    "server-side. After calling claim() on this MCP server, claim_token is "
+    "also cached in process memory for the same (run_id, intent_id, worker_id) "
+    "so subsequent worker calls in the same session may omit claim_token. "
     "Operational rules: "
     "(1) Split hypotheses into focused intents via add_intent / add_intents_batch "
     "(from_sitemap_untested=true or from_correlate_leads=true, which auto-skip "
@@ -213,7 +216,7 @@ TOOLS = [
                            "description": "attempt = usage is cumulative for the current attempt; run = usage is cumulative across all attempts of the intent (converted server-side)"},
            "coverage_delta": {"type": "array", "items": _COVERAGE_ITEM},
            "lease_seconds": {"type": "integer"}},
-          ["run_id", "intent_id", "worker_id", "claim_token",
+          ["run_id", "intent_id", "worker_id",
            "idempotency_key"]),
     _tool("record_evidence",
           "Store worker-supplied evidence bytes (base64 or UTF-8 text). "
@@ -225,7 +228,7 @@ TOOLS = [
            "idempotency_key": _STR,
            "content_base64": _STR, "content_text": _STR,
            "media_type": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "kind",
+          ["run_id", "intent_id", "worker_id", "kind",
            "idempotency_key"]),
     _tool("observe_http",
           "LASR performs a bounded HTTP request (GET/HEAD/POST/PUT/PATCH/"
@@ -260,25 +263,25 @@ TOOLS = [
            },
            "timeout": {"type": "number"},
            "max_bytes": {"type": "integer"}},
-          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+          ["run_id", "intent_id", "worker_id", "url"]),
     _tool("submit_result",
           "Submit a result packet for a claimed intent. packet.coverage_delta "
           "items require host and test_class.",
           {"packet": _RESULT_PACKET_SCHEMA,
            "worker_id": _STR, "claim_token": _STR},
-          ["packet", "worker_id", "claim_token"]),
+          ["packet", "worker_id"]),
     _tool("release_claim",
           "Cleanly release an active lease back to pending so another worker can claim it immediately.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR, "reason": _STR, "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token"]),
+          ["run_id", "intent_id", "worker_id"]),
     _tool("complete_intent",
           "Atomically pre-validate claim/budget/evidence_required, record inline evidence_items, "
           "submit the result packet, and release the lease.",
           {"packet": _RESULT_PACKET_SCHEMA,
            "worker_id": _STR, "claim_token": _STR,
            "evidence_items": {"type": "array", "items": _EVIDENCE_ITEM_OBJ}},
-          ["packet", "worker_id", "claim_token"]),
+          ["packet", "worker_id"]),
     _tool("reopen", "Reopen a held/blocked intent, or a stuck running intent with force=True (coordinator).",
           {"run_id": _STR, "intent_id": _STR, "reason": _STR,
            "idempotency_key": _STR, "coordinator": _STR,
@@ -356,6 +359,7 @@ TOOLS = [
            "method": {"type": "string", "enum": sorted(ALLOWED_METHODS), "default": "POST"},
            "protocol": {"type": "string", "enum": ["http11", "h2"], "default": "http11"},
            "headers": _OBJ,
+           "session_id": _STR,
            "body": _STR,
            "json_body": {},
            "count": {"type": "integer", "minimum": 2, "maximum": 20, "default": 5},
@@ -364,7 +368,7 @@ TOOLS = [
            "request_variants": {"type": "array", "items": _OBJ},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+          ["run_id", "intent_id", "worker_id", "url"]),
     _tool("verify_workflow",
           "Execute a multi-step HTTP state-machine workflow (normal, skip_step, "
           "replay_step, reorder_steps, cross_actor_step) inside frozen scope with "
@@ -392,7 +396,7 @@ TOOLS = [
            "proxy_url": _STR,
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "steps"]),
+          ["run_id", "intent_id", "worker_id", "steps"]),
     _tool("diff_evidence",
           "Normalize dynamic noise (UUIDs, timestamps, tokens, volatile headers) "
           "and semantically compare two or more stored HTTP observations in a run "
@@ -466,7 +470,7 @@ TOOLS = [
            "proxy_url": _STR,
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "requests", "actors"]),
+          ["run_id", "intent_id", "worker_id", "requests", "actors"]),
     _tool("auth_audit",
           "Deterministic JWT, OAuth2/OIDC authorize URL, Set-Cookie, CSRF entropy/"
           "binding, and live in-scope CORS credential-reflection auditor.",
@@ -490,7 +494,7 @@ TOOLS = [
            "timeout": {"type": "number", "default": 10.0},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+          ["run_id", "intent_id", "worker_id", "url"]),
     _tool("audit_cache",
           "Audit shared-cache response headers and benign forwarding-header "
           "reflection/persistence inside frozen scope with LASR-observed evidence.",
@@ -501,7 +505,7 @@ TOOLS = [
            "timeout": {"type": "number", "default": 10.0},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+          ["run_id", "intent_id", "worker_id", "url"]),
     _tool("observe_websocket",
           "Perform a scope-checked RFC 6455 ws:// or wss:// handshake and bounded "
           "frame exchange with custom Origin/auth headers and EventStore evidence.",
@@ -516,7 +520,7 @@ TOOLS = [
            "identity_label": _STR,
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+          ["run_id", "intent_id", "worker_id", "url"]),
     _tool("oob_issue",
           "Mint a unique out-of-band (OOB) callback token and URL persisted in "
           "EventStore for blind SSRF/XXE/stored verification.",
@@ -534,16 +538,16 @@ TOOLS = [
           "Camoufox context (goto, click, fill, select, press, wait_for, fetch "
           "[same-origin Firefox TLS + automatic cross-origin context fallback], "
           "run_flow, cookies, sync_session [action_args: {direction:'export'|'import', "
-          "session_id, actor?, headers?}], set_identity, text, links, forms, eval, "
-          "screenshot, network, new_tab, close_tab, list_tabs, xss_probe, "
-          "xss_post_probe, xss_header_probe, xss_postmessage_probe) with EventStore "
-          "evidence recording.",
+          "session_id, actor?, headers?}], set_identity, captcha [op:'detect'|'mint'], "
+          "text, links, forms, eval, screenshot, network, new_tab, close_tab, "
+          "list_tabs, xss_probe, xss_post_probe, xss_header_probe, "
+          "xss_postmessage_probe) with EventStore evidence recording.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR, "action": _STR,
            "action_args": _OBJ,
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "action"]),
+          ["run_id", "intent_id", "worker_id", "action"]),
     _tool("export_poc",
           "Generate a triager-ready submission package: sanitized dual-actor curl, "
           "stdlib Python replay script, side-by-side differential summary, Triage "
@@ -600,7 +604,7 @@ TOOLS = [
            "stop_on_assertion_failure": {**_BOOL, "default": False},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "steps"]),
+          ["run_id", "intent_id", "worker_id", "steps"]),
     _tool("correlate_leads",
           "Offline deterministic correlator over a run's recorded leads, findings, "
           "and coverage signals, returning multi-signal risk compositions, "
@@ -652,7 +656,7 @@ TOOLS = [
            "timeout": {"type": "number", "default": 10.0},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+          ["run_id", "intent_id", "worker_id", "url"]),
     _tool("audit_web_hygiene",
           "Run defensive HTTP configuration hygiene audits inside frozen scope: "
           "mode='headers' (CSP/framing/HSTS/nosniff/banners/diagnostics/metadata), "
@@ -678,7 +682,7 @@ TOOLS = [
            "timeout": {"type": "number", "default": 10.0},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
+          ["run_id", "intent_id", "worker_id", "url"]),
     _tool("analyze_source",
           "Offline multi-language static security hygiene linter (Python + AST taint, "
           "JavaScript, TypeScript, Go, Java, PHP, Ruby, C#) over inline source text "
@@ -761,7 +765,7 @@ TOOLS = [
            "timeout": {"type": "number", "default": 10.0},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
-          ["run_id", "intent_id", "worker_id", "claim_token", "mode", "url"]),
+          ["run_id", "intent_id", "worker_id", "mode", "url"]),
     _tool("poll_mailbox",
           "Strictly read-only IMAP/vault mailbox poll (INBOX + Spam by default) "
           "to extract verification OTP codes, in-scope activation links, or test "
@@ -900,6 +904,7 @@ class HarnessMCPServer:
                  bound_run: str | None = None,
                  bound_intent: str | None = None,
                  bound_worker: str | None = None,
+                 local_coordinator: bool = False,
                  toolset: str = "full"):
         profile_name = str(toolset or "full").strip().lower()
         if profile_name not in TOOLSET_PROFILES:
@@ -915,6 +920,16 @@ class HarnessMCPServer:
         self.bound_run = bound_run or None
         self.bound_intent = bound_intent or None
         self.bound_worker = bound_worker or None
+        # Opt-in flag for trusted local single-operator stdio sessions (e.g.
+        # OpenCode / Claude Code) that coordinate multiple runs without
+        # passing coordinator_token through chat transcripts. Never applies
+        # when bound_worker or bound_intent is set.
+        self.local_coordinator = bool(local_coordinator)
+        # Process-local RAM cache of claim_tokens minted by claim() on THIS
+        # MCP server instance, keyed by (run_id, intent_id, worker_id).
+        # Prevents lost leases across host JS/codemode execution boundaries
+        # while never exposing tokens in projections or SQLite.
+        self._session_claim_tokens: dict[tuple[str, str, str], str] = {}
         self.toolset = profile_name
         self._active_tool_names = TOOLSET_PROFILES[profile_name]
         self._active_tools = [
@@ -1048,6 +1063,21 @@ class HarnessMCPServer:
         return {"jsonrpc": "2.0", "id": request_id,
                 "error": {"code": code, "message": message}}
 
+    @staticmethod
+    def _claim_cache_key(name: str,
+                         arguments: dict[str, Any]) -> tuple[str, str, str] | None:
+        run_id = arguments.get("run_id")
+        intent_id = arguments.get("intent_id")
+        worker_id = arguments.get("worker_id")
+        if name in {"submit_result", "complete_intent"}:
+            packet = arguments.get("packet")
+            if isinstance(packet, dict):
+                run_id = packet.get("run_id", run_id)
+                intent_id = packet.get("intent_id", intent_id)
+        if run_id and intent_id and worker_id:
+            return (str(run_id), str(intent_id), str(worker_id))
+        return None
+
     def _call_tool(self, request_id: Any,
                    params: dict[str, Any]) -> dict[str, Any]:
         name = params.get("name")
@@ -1065,12 +1095,13 @@ class HarnessMCPServer:
         try:
             if name in COORDINATOR_TOOLS and self.coordinator_token is not None:
                 presented = str(arguments.get("coordinator_token") or "")
-                if (not presented and self.bound_run
+                if (not presented
+                        and (self.bound_run or self.local_coordinator)
                         and not self.bound_worker and not self.bound_intent):
-                    # Run-scoped coordinator session (not bound to a specific
-                    # worker or intent): the server already holds the token
-                    # from <db>.coordinator_token; never force the literal
-                    # secret through the agent transcript.
+                    # Run-scoped or explicitly enabled local coordinator
+                    # session (never a worker/intent-bound session): fill the
+                    # token server-side from <db>.coordinator_token so the
+                    # secret never transits the agent transcript.
                     presented = self.coordinator_token
                 if not hmac.compare_digest(presented, self.coordinator_token):
                     return self._tool_error(
@@ -1088,7 +1119,34 @@ class HarnessMCPServer:
             binding_error = self._binding_error(name, arguments)
             if binding_error is not None:
                 return self._tool_error(request_id, "scope", binding_error)
-            result = self._dispatch(name, arguments)
+            dispatch_args = arguments
+            if name != "claim":
+                raw_ct = arguments.get("claim_token")
+                if raw_ct is None or str(raw_ct).strip().lower() in ("", "auto"):
+                    ck = self._claim_cache_key(name, arguments)
+                    cached_ct = self._session_claim_tokens.get(ck) if ck else None
+                    if cached_ct:
+                        dispatch_args = {**arguments, "claim_token": cached_ct}
+            result = self._dispatch(name, dispatch_args)
+            if name == "claim" and isinstance(result, dict):
+                minted = result.get("claim_token")
+                if minted and result.get("run_id") and result.get("intent_id") and result.get("worker_id"):
+                    self._session_claim_tokens[(
+                        str(result["run_id"]),
+                        str(result["intent_id"]),
+                        str(result["worker_id"]),
+                    )] = str(minted)
+            elif name in {"submit_result", "complete_intent", "release_claim"}:
+                ck = self._claim_cache_key(name, dispatch_args)
+                if ck:
+                    self._session_claim_tokens.pop(ck, None)
+            elif name == "reopen":
+                r_id = str(dispatch_args.get("run_id") or "")
+                i_id = str(dispatch_args.get("intent_id") or "")
+                if r_id and i_id:
+                    for key in [k for k in self._session_claim_tokens
+                                if k[0] == r_id and k[1] == i_id]:
+                        self._session_claim_tokens.pop(key, None)
         except KeyError as exc:
             return self._tool_error(request_id, "validation",
                                     f"missing argument: {exc.args[0]}")
@@ -1313,6 +1371,7 @@ class HarnessMCPServer:
                 method=args.get("method") or "POST",
                 protocol=args.get("protocol") or "http11",
                 headers=args.get("headers"),
+                session_id=args.get("session_id"),
                 body=args.get("body"),
                 json_body=args.get("json_body"),
                 count=int(args.get("count") or 5),
@@ -1881,6 +1940,7 @@ def _coordinator_token(db_path: str) -> str:
 def serve_stdio(db_path: str, *, bound_run: str | None = None,
                  bound_intent: str | None = None,
                  bound_worker: str | None = None,
+                 local_coordinator: bool = False,
                  toolset: str | None = None) -> None:
     effective_toolset = (
         toolset or os.environ.get("LASR_HARNESS_TOOLSET") or "full"
@@ -1898,6 +1958,10 @@ def serve_stdio(db_path: str, *, bound_run: str | None = None,
                      or None)
     bound_worker = (bound_worker or os.environ.get("LASR_HARNESS_BOUND_WORKER")
                      or None)
+    env_local_coord = os.environ.get(
+        "LASR_HARNESS_LOCAL_COORDINATOR", "").strip().lower() in {
+            "1", "true", "yes", "on"}
+    effective_local_coord = bool(local_coordinator or env_local_coord)
     token_path = str(db_path) + ".coordinator_token"
     instructions = (
         INSTRUCTIONS.replace("<db>.coordinator_token", token_path))
@@ -1920,6 +1984,7 @@ def serve_stdio(db_path: str, *, bound_run: str | None = None,
             instructions=instructions,
             bound_run=bound_run, bound_intent=bound_intent,
             bound_worker=bound_worker,
+            local_coordinator=effective_local_coord,
             toolset=effective_toolset)
         server.serve(sys.stdin, sys.stdout)
     finally:
@@ -1940,6 +2005,8 @@ def _main(argv: list[str] | None = None) -> int:
                         help="reject tool calls outside this intent id")
     parser.add_argument("--bound-worker", default=None,
                         help="reject tool calls outside this worker id")
+    parser.add_argument("--local-coordinator", action="store_true",
+                        help="auto-fill coordinator_token server-side for trusted local stdio hosts (ignored when worker/intent-bound)")
     parser.add_argument("--toolset", default=None,
                         choices=sorted(TOOLSET_PROFILES),
                         help="active MCP toolset profile (default: LASR_HARNESS_TOOLSET or full)")
@@ -1950,6 +2017,7 @@ def _main(argv: list[str] | None = None) -> int:
                                or os.environ.get("LASR_BOUND_INTENT") or None),
                  bound_worker=(args.bound_worker
                                or os.environ.get("LASR_BOUND_WORKER") or None),
+                 local_coordinator=bool(args.local_coordinator),
                  toolset=args.toolset)
     return 0
 
