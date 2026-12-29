@@ -391,16 +391,91 @@ def extract_webpack_chunk_candidates(
 ) -> list[str]:
     """Resolve candidate chunk URLs from webpack runtime ``id -> hash`` maps.
 
-    Pure offline parsing: finds ``{2934: "a1b2c3d4", ...}`` registries,
-    infers the URL template (prefix literal + ``.js`` / ``.chunk.js``
-    suffix) from the surrounding runtime code, and returns candidate
-    paths (absolute when ``base_url`` is given). No network traffic.
+    Handles both runtime shapes seen in the wild:
+
+    - Classic: ``p + chunkId + "." + {2934: "a1b2...", ...}[chunkId] + ".js"``
+      with a ``"/_next/static/chunks/"`` style prefix literal.
+    - Modern Next.js ``__webpack_require__.u``: a ternary chain
+      ``3842===e ? "static/chunks/3842-<hash>.js" : ... :
+      "static/chunks/" + (3862===e ? "1a258343" : e) + "." + ({...})[e] + ".js"``
+      plus a public path assignment (``d.p = "/_next/"``).
+
+    Pure offline parsing; no network traffic. Candidates are resolved
+    against ``base_url`` when given (public path honoured), otherwise
+    returned as root-relative/relative paths.
     """
     text = str(source or "")
     if not text:
         return []
     candidates: list[str] = []
     seen: set[str] = set()
+
+    def _add(rel: str, public_path: str = "") -> None:
+        rel = str(rel or "").strip()
+        if not rel:
+            return
+        if public_path and not rel.startswith("/"):
+            rel = public_path.rstrip("/") + "/" + rel.lstrip("/")
+        resolved = urllib.parse.urljoin(base_url, rel) if base_url else rel
+        if resolved not in seen:
+            seen.add(resolved)
+            candidates.append(resolved)
+
+    def _public_path_near(center_start: int, center_end: int) -> str:
+        window = text[max(0, center_start - 4000):center_end + 4000]
+        m = re.search(r"[.]p\s*=\s*\"([^\"]*)\"", window)
+        return m.group(1) if m else ""
+
+    def _emit_map_pairs(
+        pairs: list[tuple[str, str]],
+        prefix: str,
+        suffix: str,
+        aliases: dict[str, str],
+        public_path: str,
+    ) -> bool:
+        if len(pairs) < 3 or not prefix:
+            return False
+        for chunk_id, chunk_hash in pairs:
+            name = aliases.get(chunk_id, chunk_id)
+            _add(f"{prefix}{name}.{chunk_hash}{suffix}", public_path)
+            if len(candidates) >= max_candidates:
+                return True
+        return False
+
+    # --- Modern runtime: __webpack_require__.u (``.u =``) function(s) ---
+    u_matches = list(re.finditer(
+        r"[.]u\s*=\s*(?:function\s*\(\w+\)|\(?\w+\)?\s*=>)", text))
+    for um in u_matches:
+        window = text[um.start():um.start() + 3000]
+        public_path = _public_path_near(um.start(), um.end())
+        # Special-case literal filenames: 3842===e ? "static/chunks/3842-x.js"
+        for sm in re.finditer(
+                r"(\d{1,6})\s*===\s*\w+\s*\?\s*\"([^\"]+\.js)\"", window):
+            _add(sm.group(2), public_path)
+        # Alias overrides in the default branch: (3862===e ? "1a258343" : e)
+        aliases: dict[str, str] = {}
+        for am in re.finditer(
+                r"\((\d{1,6})\s*===\s*(\w+)\s*\?\s*\"([^\"]+)\"\s*:\s*\2\s*\)",
+                window):
+            aliases[am.group(1)] = am.group(3)
+        # Default-branch prefix: a literal ending in "chunks/" used with +
+        prefix = ""
+        pm = re.search(r"\"([^\"]*chunks/)\"\s*\+", window)
+        if pm is None:
+            pm = re.search(r"\"([^\"]*chunks/)\"", window)
+        if pm is not None:
+            prefix = pm.group(1)
+        suffix_m = re.search(r"\]\s*\[\w+\]\s*\+\s*\"([^\"]+)\"", window)
+        suffix = suffix_m.group(1) if suffix_m else (
+            ".chunk.js" if ".chunk.js" in window else ".js")
+        for mm in _WEBPACK_MAP_RE.finditer(window):
+            pairs = _WEBPACK_PAIR_RE.findall(mm.group(1))
+            if _emit_map_pairs(pairs, prefix, suffix, aliases, public_path):
+                return candidates
+        if candidates:
+            return candidates[:max_candidates]
+
+    # --- Classic fallback: bare id->hash maps anywhere in the bundle ---
     for match in _WEBPACK_MAP_RE.finditer(text):
         pairs = _WEBPACK_PAIR_RE.findall(match.group(1))
         if len(pairs) < 3:
@@ -408,28 +483,17 @@ def extract_webpack_chunk_candidates(
         window = text[max(0, match.start() - 4000):match.end() + 4000]
         suffix = ".chunk.js" if ".chunk.js" in window else ".js"
         prefix = ""
-        pm = _WEBPACK_PREFIX_RE.search(window)
+        pm = re.search(r"\"([^\"]*chunks/)\"\s*\+", window) or \
+            re.search(r"\"([^\"]*chunks/)\"", window) or \
+            _WEBPACK_PREFIX_RE.search(window)
+        public_path = _public_path_near(match.start(), match.end())
         if pm is not None:
-            prefix = pm.group(1)
-            # Template literals may embed the id expression at the end
-            # (e.g. `/_next/static/chunks/${id}`); keep only the literal
-            # prefix before any interpolation.
-            prefix = prefix.split("${", 1)[0]
-        for chunk_id, chunk_hash in pairs:
-            if prefix:
-                rel = f"{prefix}{chunk_id}.{chunk_hash}{suffix}"
-            elif "/_next/" in window:
-                rel = f"/_next/static/chunks/{chunk_id}.{chunk_hash}{suffix}"
-            else:
-                rel = f"{chunk_id}.{chunk_hash}{suffix}"
-            resolved = urllib.parse.urljoin(base_url, rel) if base_url else rel
-            if resolved not in seen:
-                seen.add(resolved)
-                candidates.append(resolved)
-                if len(candidates) >= max_candidates:
-                    return candidates
-    return candidates
-
+            prefix = pm.group(1).split("${", 1)[0]
+        if not prefix:
+            prefix = "/_next/static/chunks/" if "/_next/" in window else ""
+        if prefix and _emit_map_pairs(pairs, prefix, suffix, {}, public_path):
+            break
+    return candidates[:max_candidates]
 
 def _is_html_document(source: str, source_name: str) -> bool:
     if source_name.lower().split("?", 1)[0].endswith(_HTML_EXTS):

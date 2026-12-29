@@ -305,3 +305,24 @@ def test_workflow_rsc_forge_headers(monkeypatch):
     assert "%5B%22%22" in headers["Next-Router-State-Tree"]
     assert headers["Next-Url"] == "/admin/settings"
     assert report["step_traces"][0]["rsc_forge"] is True
+
+
+def test_extract_webpack_candidates_modern_next_runtime_format():
+    # Trimmed from a real Next.js webpack runtime (`__webpack_require__.u`):
+    # ternary literal specials + default branch with id alias + public path.
+    src = (
+        'd.u=e=>3842===e?"static/chunks/3842-cc4f39fa50ab8b93.js":'
+        '5815===e?"static/chunks/5815-d8031b63deff867d.js":'
+        '"static/chunks/"+(3862===e?"1a258343":e)+"."+'
+        '({124:"f7093180ce5afc9d",2435:"ba4458ea267950e1",'
+        '3862:"4566613f982c0291"})[e]+".js",d.p="/_next/";'
+    )
+    got = extract_webpack_chunk_candidates(
+        src, base_url="https://shop.example/_next/static/chunks/webpack-x.js")
+    assert got == [
+        "https://shop.example/_next/static/chunks/3842-cc4f39fa50ab8b93.js",
+        "https://shop.example/_next/static/chunks/5815-d8031b63deff867d.js",
+        "https://shop.example/_next/static/chunks/124.f7093180ce5afc9d.js",
+        "https://shop.example/_next/static/chunks/2435.ba4458ea267950e1.js",
+        "https://shop.example/_next/static/chunks/1a258343.4566613f982c0291.js",
+    ]
