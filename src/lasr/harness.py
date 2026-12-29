@@ -439,6 +439,15 @@ class HarnessAdapter:
         self._host_cooldown_until: dict[str, float] = {}
         self._host_rate_limit_streak: dict[str, int] = {}
 
+    def close(self) -> None:
+        """Close any cached per-run BrowserTool instances cleanly."""
+        for btool in list(self._browser_tools.values()):
+            try:
+                btool.close()
+            except Exception:
+                pass
+        self._browser_tools.clear()
+
     def _pace_host(self, url: str) -> float:
         host = (urlsplit(str(url or "")).netloc or "").lower()
         if not host:
@@ -554,7 +563,11 @@ class HarnessAdapter:
                     intent["status"] = (
                         "blocked" if result["status"] in ("held", "blocked")
                         else "done")
-                    self._merge_usage(intent, result)
+                    self._merge_usage(
+                        intent,
+                        {"attempt": payload.get("attempt"),
+                         "usage": result.get("usage")},
+                    )
                     self._merge_coverage(intent, result)
                     attempt_num = int(
                         payload.get("attempt") or intent["attempt"] or 1)
@@ -952,6 +965,7 @@ class HarnessAdapter:
     def heartbeat(self, *, run_id: str, intent_id: str, worker_id: str,
                   claim_token: str, idempotency_key: str,
                   usage: dict[str, Any] | None = None,
+                  usage_delta: dict[str, Any] | None = None,
                   coverage_delta: list[Any] | None = None,
                   lease_seconds: int | None = None) -> dict[str, Any]:
         run_id = _require_id(run_id, "run_id")
@@ -962,18 +976,73 @@ class HarnessAdapter:
         derived = f"harness:heartbeat:{key}"
         projection, intent = self._assert_claim(run_id, intent_id, worker_id,
                                                 claim_token)
-        usage = self._validate_usage(usage)
+        if usage is not None and usage_delta is not None:
+            raise HarnessError(
+                "provide either usage (cumulative for current attempt) or "
+                "usage_delta (incremental), not both"
+            )
         coverage = self._validate_coverage(
-            coverage_delta or [], intent["packet"]["scope"])
-        payload = {"run_id": run_id, "intent_id": intent_id,
-                   "worker_id": worker_id, "attempt": int(intent["attempt"]),
-                   "usage": usage, "coverage_delta": coverage}
+            coverage_delta or [],
+            intent["packet"]["scope"],
+            run_scope=projection["run"]["scope"],
+        )
+        attempt_num = int(intent["attempt"])
         existing = self._find_event(derived)
-        if existing is not None and existing.payload != payload:
-            raise IdempotencyConflict(
-                "idempotency key was already used with a different "
-                "heartbeat payload")
-        self._assert_budget(intent, usage)
+        if existing is not None:
+            if existing.event_type != "harness.intent_heartbeat":
+                raise IdempotencyConflict(
+                    "idempotency key was already used with a different "
+                    "heartbeat payload")
+            if usage_delta is not None:
+                val_delta = self._validate_usage(usage_delta)
+                expected_replay = {
+                    "run_id": run_id, "intent_id": intent_id,
+                    "worker_id": worker_id, "attempt": attempt_num,
+                    "usage_delta": val_delta, "coverage_delta": coverage,
+                }
+                stored_replay = {
+                    k: existing.payload.get(k) for k in expected_replay
+                }
+            else:
+                val_usage = self._validate_usage(usage)
+                expected_replay = {
+                    "run_id": run_id, "intent_id": intent_id,
+                    "worker_id": worker_id, "attempt": attempt_num,
+                    "usage": val_usage, "coverage_delta": coverage,
+                }
+                stored_replay = {
+                    k: existing.payload.get(k) for k in expected_replay
+                }
+            if stored_replay != expected_replay:
+                raise IdempotencyConflict(
+                    "idempotency key was already used with a different "
+                    "heartbeat payload")
+            lease = self.leases.assert_held(
+                self._resource(run_id, intent_id), claim_token, now=self.clock())
+            attempt_u, prior_u = self._split_attempt_usage(intent)
+            return {
+                "schema_version": SCHEMA_VERSION, "run_id": run_id,
+                "intent_id": intent_id, "status": "running",
+                "attempt": attempt_num,
+                "lease_expires_at": float(lease["expires_at"]),
+                "attempt_usage": attempt_u,
+                "prior_attempts_usage": prior_u,
+                "usage_total": self._usage_total(intent),
+                "remaining_budget": self._remaining_budget(intent),
+                "idempotent_replay": True,
+            }
+
+        resolved_usage, norm_delta = self._resolve_usage_input(
+            intent, usage=usage, usage_delta=usage_delta,
+        )
+        payload: dict[str, Any] = {
+            "run_id": run_id, "intent_id": intent_id,
+            "worker_id": worker_id, "attempt": attempt_num,
+            "usage": resolved_usage, "coverage_delta": coverage,
+        }
+        if norm_delta is not None:
+            payload["usage_delta"] = norm_delta
+        self._assert_budget(intent, resolved_usage)
         try:
             raw_ttl = lease_seconds if lease_seconds is not None \
                 else intent["packet"]["lease_seconds"]
@@ -989,12 +1058,16 @@ class HarnessAdapter:
                                   claim_token, float(ttl), now=self.clock())
         self.store.append("harness.intent_heartbeat", payload,
                           idempotency_key=derived)
+        projected = self._projected_usage(intent, resolved_usage)
+        attempt_u, prior_u = self._split_attempt_usage(intent, resolved_usage)
         return {"schema_version": SCHEMA_VERSION, "run_id": run_id,
                 "intent_id": intent_id, "status": "running",
-                "attempt": int(intent["attempt"]),
+                "attempt": attempt_num,
                 "lease_expires_at": float(lease["expires_at"]),
-                "usage_total": self._projected_usage(intent, usage),
-                "remaining_budget": self._remaining_budget(intent, usage)}
+                "attempt_usage": attempt_u,
+                "prior_attempts_usage": prior_u,
+                "usage_total": projected,
+                "remaining_budget": self._remaining_budget(intent, resolved_usage)}
 
     # -- usage / budget / coverage validation --------------------------------
     @staticmethod
@@ -1018,6 +1091,67 @@ class HarnessAdapter:
                 raise HarnessError("usage.minutes must be non-negative")
             result["minutes"] = float(minutes)
         return result
+
+    def _split_attempt_usage(
+        self,
+        intent: dict[str, Any],
+        incoming_usage: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Return (current_attempt_usage, prior_attempts_usage)."""
+        attempt_key = str(intent["attempt"] or 1)
+        by_attempt = {
+            k: dict(v) for k, v in intent["usage_by_attempt"].items()
+        }
+        if incoming_usage is not None:
+            cur = by_attempt.setdefault(
+                attempt_key, {"tool_calls": 0, "minutes": 0.0, "tokens": 0}
+            )
+            for field in ("tool_calls", "minutes", "tokens"):
+                val = incoming_usage.get(field)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    cur[field] = max(cur[field], val)
+        attempt_u = dict(by_attempt.get(
+            attempt_key, {"tool_calls": 0, "minutes": 0.0, "tokens": 0}
+        ))
+        prior_u: dict[str, Any] = {"tool_calls": 0, "minutes": 0.0, "tokens": 0}
+        for k, v in by_attempt.items():
+            if k == attempt_key:
+                continue
+            prior_u["tool_calls"] += int(v.get("tool_calls", 0))
+            prior_u["minutes"] = round(
+                prior_u["minutes"] + float(v.get("minutes", 0.0)), 6
+            )
+            prior_u["tokens"] += int(v.get("tokens", 0))
+        return attempt_u, prior_u
+
+    def _resolve_usage_input(
+        self,
+        intent: dict[str, Any],
+        *,
+        usage: dict[str, Any] | None = None,
+        usage_delta: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Resolve either cumulative-per-attempt usage or incremental usage_delta."""
+        if usage is not None and usage_delta is not None:
+            raise HarnessError(
+                "provide either usage (cumulative for current attempt) or "
+                "usage_delta (incremental), not both"
+            )
+        if usage_delta is None:
+            return self._validate_usage(usage), None
+        delta = self._validate_usage(usage_delta)
+        attempt_u, _ = self._split_attempt_usage(intent)
+        merged_tokens: int | None = None
+        if delta.get("tokens") is not None:
+            merged_tokens = int(attempt_u.get("tokens", 0)) + int(delta["tokens"])
+        merged = {
+            "tool_calls": int(attempt_u.get("tool_calls", 0)) + int(delta["tool_calls"]),
+            "minutes": round(
+                float(attempt_u.get("minutes", 0.0)) + float(delta["minutes"]), 6
+            ),
+            "tokens": merged_tokens,
+        }
+        return merged, delta
 
     def _projected_usage(self, intent: dict[str, Any],
                          usage: dict[str, Any]) -> dict[str, Any]:
@@ -1061,6 +1195,7 @@ class HarnessAdapter:
         budget = intent["packet"]["budget"]
         current_usage = self._usage_total(intent)
         total = self._projected_usage(intent, usage)
+        attempt_u, prior_u = self._split_attempt_usage(intent, usage)
         current_remaining = self._remaining_budget_for(budget, current_usage)
         projected_remaining = self._remaining_budget_for(budget, total)
         details = {
@@ -1068,31 +1203,42 @@ class HarnessAdapter:
             "projected_remaining_budget": projected_remaining,
             "budget": dict(budget),
             "current_usage": current_usage,
+            "attempt_usage": attempt_u,
+            "prior_attempts_usage": prior_u,
             "projected_usage": total,
         }
         rem_text = _canonical(current_remaining)
+        hint = (
+            " (usage is cumulative for the current attempt; use usage_delta "
+            "for incremental updates, or allow_over_budget=true on held/blocked handoff)"
+        )
         if total["tool_calls"] > budget["tool_calls"]:
             raise HarnessConflict(
                 f"self-reported usage exceeds budget.tool_calls "
                 f"({total['tool_calls']} > {budget['tool_calls']}); "
-                f"remaining_budget={rem_text}",
+                f"remaining_budget={rem_text}{hint}",
                 details=details)
         if total["minutes"] > budget["minutes"]:
             raise HarnessConflict(
                 f"self-reported usage exceeds budget.minutes "
                 f"({total['minutes']} > {budget['minutes']}); "
-                f"remaining_budget={rem_text}",
+                f"remaining_budget={rem_text}{hint}",
                 details=details)
         if budget.get("tokens") is not None and \
                 total["tokens"] > budget["tokens"]:
             raise HarnessConflict(
                 f"self-reported usage exceeds budget.tokens "
                 f"({total['tokens']} > {budget['tokens']}); "
-                f"remaining_budget={rem_text}",
+                f"remaining_budget={rem_text}{hint}",
                 details=details)
 
-    def _validate_coverage(self, entries: list[Any],
-                           intent_scope: list[str]) -> list[dict[str, Any]]:
+    def _validate_coverage(
+        self,
+        entries: list[Any],
+        intent_scope: list[str],
+        *,
+        run_scope: list[str] | None = None,
+    ) -> list[dict[str, Any]]:
         if not isinstance(entries, list):
             raise HarnessError("coverage_delta must be a list")
         result: list[dict[str, Any]] = []
@@ -1119,12 +1265,22 @@ class HarnessAdapter:
                                    "coverage.status")
             if status not in COVERAGE_STATUSES:
                 raise HarnessError(f"unknown coverage status: {status}")
-            if not self._coverage_within_scope(host, path, intent_scope):
+            in_intent = self._coverage_within_scope(host, path, intent_scope)
+            in_run = (
+                in_intent
+                or (run_scope is not None
+                    and self._coverage_within_scope(host, path, run_scope))
+            )
+            if not in_run:
                 raise HarnessScopeError(
                     f"coverage entry {method} {host}{path} is outside "
-                    "intent scope")
-            normalized = {"host": host, "method": method, "path": path,
-                          "test_class": test_class, "status": status}
+                    "frozen run/intent scope")
+            normalized: dict[str, Any] = {
+                "host": host, "method": method, "path": path,
+                "test_class": test_class, "status": status,
+            }
+            if not in_intent:
+                normalized["outside_intent_scope"] = True
             note = entry.get("note")
             if note:
                 normalized["note"] = _require_text(note, "coverage.note")
@@ -1651,6 +1807,18 @@ class HarnessAdapter:
                 kinds.add(str(item["kind"]))
         return kinds
 
+    @staticmethod
+    def _result_replay_matches(
+        stored_result: Any, normalized: dict[str, Any],
+    ) -> bool:
+        if not isinstance(stored_result, dict):
+            return False
+        if "usage_delta" in normalized:
+            stored_cmp = {k: v for k, v in stored_result.items() if k != "usage"}
+            norm_cmp = {k: v for k, v in normalized.items() if k != "usage"}
+            return stored_cmp == norm_cmp
+        return stored_result == normalized
+
     def submit_result(self, packet: dict[str, Any], *, worker_id: str,
                       claim_token: str) -> dict[str, Any]:
         if not isinstance(packet, dict):
@@ -1662,27 +1830,34 @@ class HarnessAdapter:
         projection = self._require_run(run_id)
         intent_view = self._require_intent(projection, intent_id)
         normalized["coverage_delta"] = self._validate_coverage(
-            normalized["coverage_delta"], intent_view["packet"]["scope"])
+            normalized["coverage_delta"],
+            intent_view["packet"]["scope"],
+            run_scope=projection["run"]["scope"],
+        )
         derived = f"harness:result:{normalized['idempotency_key']}"
         existing = self._find_event(derived)
         if existing is not None:
             if existing.event_type != "harness.intent_result" or \
-                    existing.payload.get("result") != normalized or \
+                    not self._result_replay_matches(
+                        existing.payload.get("result"), normalized) or \
                     existing.payload.get("worker_id") != worker_id:
                 raise IdempotencyConflict(
                     "idempotency key was already used with a different "
                     "result payload")
+            stored_res = existing.payload["result"]
             replay: dict[str, Any] = {
                 "schema_version": SCHEMA_VERSION, "run_id": run_id,
-                "intent_id": intent_id, "status": normalized["status"],
+                "intent_id": intent_id, "status": stored_res["status"],
                 "attempt": existing.payload["attempt"],
-                "result": normalized,
+                "result": stored_res,
                 "remaining_budget": self._remaining_budget(intent_view),
                 "idempotent_replay": True,
             }
-            if normalized["status"] == "rejected":
+            if existing.payload.get("budget_exceeded"):
+                replay["budget_exceeded"] = True
+            if stored_res["status"] == "rejected":
                 replay["missing_evidence_required"] = (
-                    self._missing_evidence_required(intent_view, normalized))
+                    self._missing_evidence_required(intent_view, stored_res))
             return replay
         resource = self._resource(run_id, intent_id)
         if normalized["status"] == "confirmed":
@@ -1692,13 +1867,27 @@ class HarnessAdapter:
         # Hold the per-resource advisory lock across the claim check, budget
         # check and result append so a lease takeover cannot interleave
         # between the fence check and the commit.
+        budget_exceeded = False
         with self.leases.resource_lock(resource):
             _, intent = self._assert_claim(run_id, intent_id, worker_id,
                                            claim_token)
-            self._assert_budget(intent, normalized["usage"])
-            payload = {"run_id": run_id, "intent_id": intent_id,
-                       "worker_id": worker_id,
-                       "attempt": int(intent["attempt"]), "result": normalized}
+            if "usage_delta" in normalized:
+                resolved_u, _ = self._resolve_usage_input(
+                    intent, usage_delta=normalized["usage_delta"],
+                )
+                normalized["usage"] = resolved_u
+            if normalized["status"] in ("held", "blocked") and normalized.get("allow_over_budget"):
+                rem = self._remaining_budget(intent, normalized["usage"])
+                budget_exceeded = bool(rem.get("over_budget"))
+            else:
+                self._assert_budget(intent, normalized["usage"])
+            payload: dict[str, Any] = {
+                "run_id": run_id, "intent_id": intent_id,
+                "worker_id": worker_id,
+                "attempt": int(intent["attempt"]), "result": normalized,
+            }
+            if budget_exceeded:
+                payload["budget_exceeded"] = True
             self.store.append("harness.intent_result", payload,
                               idempotency_key=derived)
         # release() takes the same advisory lock, so run it after leaving the
@@ -1711,6 +1900,8 @@ class HarnessAdapter:
             "remaining_budget": self._remaining_budget(
                 intent, normalized["usage"]),
         }
+        if budget_exceeded:
+            reply["budget_exceeded"] = True
         if normalized["status"] == "rejected":
             reply["missing_evidence_required"] = (
                 self._missing_evidence_required(intent, normalized))
@@ -1861,24 +2052,29 @@ class HarnessAdapter:
         projection = self._require_run(run_id)
         intent_view = self._require_intent(projection, intent_id)
         normalized["coverage_delta"] = self._validate_coverage(
-            normalized["coverage_delta"], intent_view["packet"]["scope"])
+            normalized["coverage_delta"],
+            intent_view["packet"]["scope"],
+            run_scope=projection["run"]["scope"],
+        )
 
         derived_result = f"harness:result:{normalized['idempotency_key']}"
         existing_result = self._find_event(derived_result)
         if existing_result is not None:
             if existing_result.event_type != "harness.intent_result" or \
-                    existing_result.payload.get("result") != normalized or \
+                    not self._result_replay_matches(
+                        existing_result.payload.get("result"), normalized) or \
                     existing_result.payload.get("worker_id") != worker_id:
                 raise IdempotencyConflict(
                     "idempotency key was already used with a different "
                     "result payload")
+            stored_res = existing_result.payload["result"]
             replay_reply: dict[str, Any] = {
                 "schema_version": SCHEMA_VERSION,
                 "run_id": run_id,
                 "intent_id": intent_id,
-                "status": normalized["status"],
+                "status": stored_res["status"],
                 "attempt": existing_result.payload["attempt"],
-                "result": normalized,
+                "result": stored_res,
                 "recorded_evidence": [
                     {"evidence_ref": item["predicted_ref"],
                      "sha256": item["predicted_sha"],
@@ -1891,10 +2087,12 @@ class HarnessAdapter:
                 "remaining_budget": self._remaining_budget(intent_view),
                 "idempotent_replay": True,
             }
-            if normalized["status"] == "rejected":
+            if existing_result.payload.get("budget_exceeded"):
+                replay_reply["budget_exceeded"] = True
+            if stored_res["status"] == "rejected":
                 replay_reply["missing_evidence_required"] = (
                     self._missing_evidence_required(
-                        intent_view, normalized, extra_items=prepared_items))
+                        intent_view, stored_res, extra_items=prepared_items))
             return replay_reply
 
         # Pre-validate inline evidence idempotency, claim, budget, and
@@ -1902,17 +2100,36 @@ class HarnessAdapter:
         self._preflight_complete_evidence(
             run_id, intent_id, worker_id, prepared_items)
         self._assert_claim(run_id, intent_id, worker_id, claim_token)
-        self._assert_budget(intent_view, normalized["usage"])
+        preview_usage = (
+            self._resolve_usage_input(intent_view, usage_delta=normalized["usage_delta"])[0]
+            if "usage_delta" in normalized
+            else normalized["usage"]
+        )
+        allow_over = (
+            normalized["status"] in ("held", "blocked")
+            and bool(normalized.get("allow_over_budget"))
+        )
+        if not allow_over:
+            self._assert_budget(intent_view, preview_usage)
         if normalized["status"] == "confirmed":
             self._assert_confirmed_evidence(
                 intent_view, normalized, extra_items=prepared_items)
 
         resource = self._resource(run_id, intent_id)
         recorded: list[dict[str, Any]] = []
+        budget_exceeded = False
         with self.leases.resource_lock(resource):
             _, intent = self._assert_claim(
                 run_id, intent_id, worker_id, claim_token)
-            self._assert_budget(intent, normalized["usage"])
+            if "usage_delta" in normalized:
+                normalized["usage"], _ = self._resolve_usage_input(
+                    intent, usage_delta=normalized["usage_delta"],
+                )
+            if allow_over:
+                rem = self._remaining_budget(intent, normalized["usage"])
+                budget_exceeded = bool(rem.get("over_budget"))
+            else:
+                self._assert_budget(intent, normalized["usage"])
             attempt_num = int(intent["attempt"])
             for item in prepared_items:
                 ev_derived = f"harness:evidence:{item['idempotency_key']}"
@@ -1943,16 +2160,18 @@ class HarnessAdapter:
                     "byte_length": item["byte_length"],
                     "attempt": attempt_num,
                 })
-            res_payload = {
+            res_payload: dict[str, Any] = {
                 "run_id": run_id, "intent_id": intent_id,
                 "worker_id": worker_id, "attempt": attempt_num,
                 "result": normalized,
             }
+            if budget_exceeded:
+                res_payload["budget_exceeded"] = True
             self.store.append(
                 "harness.intent_result", res_payload,
                 idempotency_key=derived_result)
         self.leases.release(resource, claim_token)
-        reply = {
+        reply: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "run_id": run_id,
             "intent_id": intent_id,
@@ -1964,6 +2183,8 @@ class HarnessAdapter:
             "remaining_budget": self._remaining_budget(
                 intent, normalized["usage"]),
         }
+        if budget_exceeded:
+            reply["budget_exceeded"] = True
         if normalized["status"] == "rejected":
             reply["missing_evidence_required"] = (
                 self._missing_evidence_required(
@@ -2105,7 +2326,16 @@ class HarnessAdapter:
         if not isinstance(coverage, list):
             raise HarnessError("coverage_delta must be a list")
         leads = self._validate_leads(packet.get("leads"))
-        return {
+        raw_usage = packet.get("usage")
+        raw_delta = packet.get("usage_delta")
+        if raw_usage is not None and raw_delta is not None:
+            raise HarnessError(
+                "result packet cannot set both usage and usage_delta"
+            )
+        allow_over_budget = packet.get("allow_over_budget", False)
+        if not isinstance(allow_over_budget, bool):
+            raise HarnessError("allow_over_budget must be a boolean")
+        out: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION,
             "run_id": _require_id(packet.get("run_id"), "run_id"),
             "intent_id": _require_id(packet.get("intent_id"), "intent_id"),
@@ -2115,15 +2345,22 @@ class HarnessAdapter:
                 _require_text(packet.get("summary"), "summary"))[:2000],
             "evidence_refs": evidence_refs,
             "negative_control_ref": negative,
-            # Validated against intent scope in submit_result, where the
-            # packet scope is known; kept raw here for replay comparison
+            # Validated against run/intent scope in submit_result/complete_intent,
+            # where the packet scope is known; kept raw here for replay comparison
             # after normalization there.
             "coverage_delta": coverage,
             "blockers": blockers,
             "leads": leads,
             "next_intent": next_intent,
-            "usage": self._validate_usage(packet.get("usage")),
+            "usage": self._validate_usage(raw_usage) if raw_delta is None else {
+                "tool_calls": 0, "minutes": 0.0, "tokens": None,
+            },
         }
+        if raw_delta is not None:
+            out["usage_delta"] = self._validate_usage(raw_delta)
+        if allow_over_budget:
+            out["allow_over_budget"] = True
+        return out
 
     # -- reopen -----------------------------------------------------------------
     def reopen(self, *, run_id: str, intent_id: str, reason: str,
@@ -2422,21 +2659,21 @@ class HarnessAdapter:
                     if host:
                         observed_hosts.add(host)
                         observed_endpoints.add(f"{method} {host}{path}")
-                    cov_item: dict[str, Any] = {
-                        "intent_id": intent_id,
-                        "method": method,
-                        "host": host,
-                        "path": path,
-                        "http_status": ev.get("http_status"),
-                    }
-                    if ev.get("identity_label"):
-                        cov_item["identity_label"] = ev["identity_label"]
-                    if ev.get("auth_fingerprints"):
-                        cov_item["auth_fingerprints"] = ev["auth_fingerprints"]
-                    ckey = json.dumps(cov_item, sort_keys=True)
-                    if ckey not in seen_cov:
-                        seen_cov.add(ckey)
-                        measured_cov.append(cov_item)
+                        cov_item: dict[str, Any] = {
+                            "intent_id": intent_id,
+                            "method": method,
+                            "host": host,
+                            "path": path,
+                            "http_status": ev.get("http_status"),
+                        }
+                        if ev.get("identity_label"):
+                            cov_item["identity_label"] = ev["identity_label"]
+                        if ev.get("auth_fingerprints"):
+                            cov_item["auth_fingerprints"] = ev["auth_fingerprints"]
+                        ckey = json.dumps(cov_item, sort_keys=True)
+                        if ckey not in seen_cov:
+                            seen_cov.add(ckey)
+                            measured_cov.append(cov_item)
                 else:
                     worker_uploads += 1
         measured_usage = {
@@ -2473,6 +2710,7 @@ class HarnessAdapter:
                 "done": intent["outcome"] or "done",
             }[effective]
             usage_tot = self._usage_total(intent)
+            attempt_u, prior_u = self._split_attempt_usage(intent)
             rem_budget = self._remaining_budget(intent)
             intent_obs = sum(
                 1 for ev in intent["evidence"]
@@ -2503,6 +2741,8 @@ class HarnessAdapter:
                 "scope": intent["packet"]["scope"],
                 "budget": intent["packet"]["budget"],
                 "usage_total": usage_tot,
+                "attempt_usage": attempt_u,
+                "prior_attempts_usage": prior_u,
                 "self_reported_usage": usage_tot,
                 "remaining_budget": rem_budget,
                 "measured_observations": intent_obs,
@@ -4085,13 +4325,9 @@ class HarnessAdapter:
         kind: str = "response",
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Bridge LASR BrowserTool into Harness MCP with scope & evidence recording."""
+        """Bridge LASR BrowserTool into Harness MCP with shared per-run session & evidence."""
         from .browser import BrowserTool
-        from .harness_observation import (
-            _ExplicitScope,
-            explicit_scope_hosts,
-            url_within_scope,
-        )
+        from .harness_observation import _BrowserScopeView, url_within_scope
         from .network_guard import NetworkGuard
         from .url_policy import AmbiguousURLError, parse_strict_url
 
@@ -4113,55 +4349,164 @@ class HarnessAdapter:
         run_scope = projection["run"]["scope"]
         intent_scope = intent["packet"]["scope"]
         params = dict(action_args or {})
-        params["action"] = str(action or "").strip().lower()
-        target_url = params.get("url")
-        if target_url:
+        norm_action = str(action or "").strip().lower()
+        params["action"] = norm_action
+
+        def _check_browser_url(raw_u: Any) -> None:
+            if not raw_u:
+                return
             try:
-                parsed_u = parse_strict_url(str(target_url))
+                parsed_u = parse_strict_url(str(raw_u))
             except AmbiguousURLError as exc:
                 raise HarnessScopeError(f"invalid browser URL: {exc}") from exc
-            if not url_within_scope(parsed_u, run_scope, _parse_scope_entry, _normalize_scope_path) \
-                    or not url_within_scope(parsed_u, intent_scope, _parse_scope_entry, _normalize_scope_path):
+            if (
+                not url_within_scope(
+                    parsed_u, run_scope, _parse_scope_entry, _normalize_scope_path
+                )
+                or not url_within_scope(
+                    parsed_u, intent_scope, _parse_scope_entry, _normalize_scope_path
+                )
+            ):
                 raise HarnessScopeError("browser URL is outside frozen run/intent scope")
 
-        cache_key = f"{run_id}:{intent_id}"
-        btool = self._browser_tools.get(cache_key)
+        for url_key in ("url", "page_url", "action_url", "origin_url"):
+            _check_browser_url(params.get(url_key))
+        if norm_action == "run_flow" and isinstance(params.get("steps"), list):
+            for step in params["steps"]:
+                if isinstance(step, dict):
+                    for url_key in ("url", "page_url", "action_url", "origin_url"):
+                        _check_browser_url(step.get(url_key))
+
+        # ONE shared persistent BrowserTool per run_id so login/session cookies
+        # survive across intents, while every explicit URL/flow step above is
+        # still narrowed against the current intent_scope.
+        btool = self._browser_tools.get(run_id)
         if btool is None:
-            hosts = (
-                explicit_scope_hosts(run_scope, _parse_scope_entry)
-                & explicit_scope_hosts(intent_scope, _parse_scope_entry)
-            )
             ws_dir = (
                 Path(str(self.store.path)).parent / f"browser-{run_id}"
                 if str(self.store.path) != ":memory:"
                 else Path(".")
             )
+            proxy_url = (
+                str(params.get("proxy_url") or "").strip()
+                or os.environ.get("LASR_HARNESS_PROXY", "").strip()
+                or None
+            )
             btool = BrowserTool(
                 store=self.store,
                 run_id=run_id,
                 workspace=ws_dir,
-                scope=_ExplicitScope(hosts),
+                scope=_BrowserScopeView(run_scope, _parse_scope_entry),
                 backend_factory=self._browser_backend_factory,
+                proxy_url=proxy_url,
                 network_guard=NetworkGuard(),
             )
-            self._browser_tools[cache_key] = btool
+            self._browser_tools[run_id] = btool
 
-        res = btool.execute(
-            params,
-            context={"worker_id": worker_id, "intent_id": intent_id, "role": "harness_worker"},
-        )
+        ctx = {"worker_id": worker_id, "intent_id": intent_id, "role": "harness_worker"}
+
+        if norm_action == "sync_session":
+            sid = _require_id(params.get("session_id") or "browser", "session_id")
+            direction = str(params.get("direction") or "export").strip().lower()
+            if direction not in ("export", "import"):
+                raise HarnessError("sync_session direction must be 'export' or 'import'")
+            pstore = self._session_profile_store(run_id)
+            if direction == "export":
+                raw_cookies = btool.export_cookies_for_session(
+                    worker_key=worker_id,
+                    tab_id=str(params.get("tab_id") or "") or None,
+                )
+                existing_hdrs: dict[str, str] = {}
+                if pstore is not None:
+                    existing_prof = pstore.get_profile(sid)
+                    if existing_prof:
+                        existing_hdrs.update(existing_prof.get("headers") or {})
+                    pstore.save_profile(sid, headers=existing_hdrs, cookies=raw_cookies)
+                    pstore.hydrate_jar(self.sessions, run_id, sid, sid)
+                    self._hydrated_sessions.add((run_id, sid))
+                else:
+                    import http.cookiejar
+                    jar = self.sessions.get(run_id, sid)
+                    for c in raw_cookies:
+                        cname = str(c.get("name") or "")
+                        cdom = str(c.get("domain") or "")
+                        if not cname or not cdom:
+                            continue
+                        jar.set_cookie(http.cookiejar.Cookie(
+                            version=0, name=cname, value=str(c.get("value") or ""),
+                            port=None, port_specified=False,
+                            domain=cdom, domain_specified=True,
+                            domain_initial_dot=cdom.startswith("."),
+                            path=str(c.get("path") or "/"), path_specified=True,
+                            secure=bool(c.get("secure", False)),
+                            expires=None, discard=True,
+                            comment=None, comment_url=None, rest={}, rfc2109=False,
+                        ))
+                res: dict[str, Any] = {
+                    "action": "sync_session",
+                    "direction": "export",
+                    "session_id": sid,
+                    "cookie_count": len(raw_cookies),
+                    "cookie_names": sorted({
+                        str(c.get("name") or "") for c in raw_cookies if c.get("name")
+                    }),
+                    "synced_to_http_jar": True,
+                }
+            else:
+                cookies_to_seed: list[dict[str, Any]] = []
+                if pstore is not None:
+                    prof = pstore.get_profile(sid)
+                    if prof:
+                        cookies_to_seed.extend(dict(c) for c in (prof.get("cookies") or ()))
+                jar = self.sessions.get(run_id, sid)
+                seen_keys = {
+                    (str(c.get("name") or ""), str(c.get("domain") or ""), str(c.get("path") or "/"))
+                    for c in cookies_to_seed
+                }
+                for cj in list(jar):
+                    ck = (cj.name, cj.domain or "", cj.path or "/")
+                    if ck in seen_keys:
+                        continue
+                    seen_keys.add(ck)
+                    cookies_to_seed.append({
+                        "name": cj.name, "value": cj.value,
+                        "domain": cj.domain, "path": cj.path or "/",
+                        "secure": bool(cj.secure),
+                    })
+                seed_res = btool.execute(
+                    {
+                        "action": "set_identity",
+                        "cookies": cookies_to_seed,
+                        "origin_url": str(params.get("origin_url") or ""),
+                        "tab_id": params.get("tab_id"),
+                    },
+                    context=ctx,
+                )
+                res = {
+                    "action": "sync_session",
+                    "direction": "import",
+                    "session_id": sid,
+                    **(seed_res if isinstance(seed_res, dict) else {}),
+                }
+        else:
+            res = btool.execute(params, context=ctx)
         _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
         tool_name = "harness_browser_observation"
         content = json.dumps(
             {"schema_version": SCHEMA_VERSION, "source": "http_observation",
              "tool": tool_name, "run_id": run_id,
              "intent_id": intent_id, "kind": kind,
-             "action": params["action"], "result": res},
+             "action": norm_action, "result": res},
             sort_keys=True, ensure_ascii=False).encode("utf-8")
         stored_sha = self.store.put_evidence(
             content, "application/json", run_id=run_id,
             tool=tool_name, tool_call_id=intent_id)
-        self.store.append("harness.evidence_recorded", {
+        obs_url_raw = (
+            res.get("final_url") or res.get("url") or params.get("url") or ""
+            if isinstance(res, dict) else params.get("url") or ""
+        )
+        obs_url = _redact_url(str(obs_url_raw)) if obs_url_raw else ""
+        ev_rec: dict[str, Any] = {
             "run_id": run_id, "intent_id": intent_id, "worker_id": worker_id,
             "kind": kind, "media_type": "application/json",
             "source": "http_observation", "tool": tool_name,
@@ -4169,8 +4514,16 @@ class HarnessAdapter:
             "source_sha256": hashlib.sha256(content).hexdigest(),
             "byte_length": len(content),
             "attempt": int(intent["attempt"]),
-            "browser_action": params["action"],
-        }, idempotency_key=derived)
+            "browser_action": norm_action,
+        }
+        if obs_url:
+            ev_rec["url"] = obs_url
+        if isinstance(res, dict) and res.get("method"):
+            ev_rec["method"] = str(res["method"]).upper()
+        if isinstance(res, dict) and isinstance(res.get("status"), int):
+            ev_rec["http_status"] = int(res["status"])
+        self.store.append("harness.evidence_recorded", ev_rec,
+                          idempotency_key=derived)
         return {
             "schema_version": SCHEMA_VERSION,
             "run_id": run_id, "intent_id": intent_id,
@@ -4178,7 +4531,7 @@ class HarnessAdapter:
             "evidence_ref": f"sha256:{stored_sha}",
             "sha256": stored_sha,
             "tool": tool_name,
-            "action": params["action"],
+            "action": norm_action,
             "result": res,
             "_untrusted": True,
         }

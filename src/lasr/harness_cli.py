@@ -119,7 +119,8 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     heartbeat.add_argument("--worker-id", required=True)
     heartbeat.add_argument("--claim-token", required=True)
     heartbeat.add_argument("--idempotency-key", required=True)
-    heartbeat.add_argument("--usage-json", help="usage JSON object")
+    heartbeat.add_argument("--usage-json", help="usage JSON object (cumulative for current attempt)")
+    heartbeat.add_argument("--usage-delta-json", help="incremental usage_delta JSON object")
     heartbeat.add_argument("--coverage-json",
                            help="structured coverage_delta JSON list")
     heartbeat.add_argument("--lease-seconds", type=int)
@@ -304,12 +305,17 @@ def _dispatch(adapter: HarnessAdapter,
             claim_token=args.claim_token)
     if command == "heartbeat":
         usage = json.loads(args.usage_json) if args.usage_json else None
+        usage_delta = (
+            json.loads(args.usage_delta_json)
+            if args.usage_delta_json else None
+        )
         coverage = json.loads(args.coverage_json) \
             if args.coverage_json else None
         return adapter.heartbeat(
             run_id=args.run_id, intent_id=args.intent_id,
             worker_id=args.worker_id, claim_token=args.claim_token,
             idempotency_key=args.idempotency_key, usage=usage,
+            usage_delta=usage_delta,
             coverage_delta=coverage, lease_seconds=args.lease_seconds)
     if command == "record-evidence":
         return adapter.record_evidence(
@@ -416,8 +422,9 @@ def cmd_harness(args: argparse.Namespace) -> None:
                      toolset=args.toolset)
         return
     store = EventStore(args.db)
+    adapter = HarnessAdapter(store)
     try:
-        result = _dispatch(HarnessAdapter(store), args)
+        result = _dispatch(adapter, args)
     except LeaseConflict as exc:
         print(json.dumps(_error_payload("lease_lost", exc), sort_keys=True))
         raise SystemExit(4) from exc
@@ -436,5 +443,6 @@ def cmd_harness(args: argparse.Namespace) -> None:
                          sort_keys=True))
         raise SystemExit(1) from exc
     finally:
+        adapter.close()
         store.close()
     print(json.dumps({"ok": True, **result}, indent=2, sort_keys=True))

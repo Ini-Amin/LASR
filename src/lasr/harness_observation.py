@@ -209,8 +209,40 @@ class _ExplicitScope:
     def __init__(self, hosts: set[str]):
         self.hosts = hosts
 
+    @property
+    def allowed_hosts(self) -> tuple[str, ...]:
+        return tuple(sorted(self.hosts))
+
     def allows(self, host: str | None) -> bool:
         return str(host or "").strip().lower().rstrip(".") in self.hosts
+
+
+class _BrowserScopeView:
+    """Wildcard-aware host scope view for BrowserTool shared across a run.
+
+    Preserves NetworkGuard SSRF safety because ``_host_matches`` never matches
+    literal private IPs or ``localhost`` against wildcard patterns.
+    """
+
+    def __init__(self, scope: list[str], parse_scope_entry: Any):
+        patterns: set[str] = set()
+        for raw in scope:
+            entry = parse_scope_entry(raw)
+            if entry["kind"] == "host":
+                host, _port = _host_port(entry["host"])
+                if host:
+                    patterns.add(host)
+        self._patterns = tuple(sorted(patterns))
+
+    @property
+    def allowed_hosts(self) -> tuple[str, ...]:
+        return self._patterns
+
+    def allows(self, host: str | None) -> bool:
+        norm = str(host or "").strip().lower().rstrip(".")
+        if not norm:
+            return False
+        return any(_host_matches(norm, pattern) for pattern in self._patterns)
 
 
 _SENSITIVE_QUERY_MARKERS = (

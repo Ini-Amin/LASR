@@ -28,6 +28,7 @@ different tabs never drain each other's events; page=None drains all.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -43,7 +44,7 @@ from typing import Any, Callable, cast
 from urllib.parse import urlsplit
 
 from .canary import detect_canary, public_canary_signals
-from .captcha import CaptchaVault, detect_from_html, token_metadata
+from .captcha import CaptchaVault, detect_from_html
 from .network_guard import NetworkGuard, connect_pinned_addresses
 from .url_policy import AmbiguousURLError, StrictURL, parse_strict_url
 from .identities import REDACTED, SECRET_HEADERS
@@ -630,6 +631,36 @@ class CamoufoxBackend:
         page.fill(selector, value, timeout=10_000)
         return {"filled": selector}
 
+    def select(self, page: Any, selector: str, value: str) -> dict[str, Any]:
+        selected = page.select_option(selector, value, timeout=10_000)
+        return {"selected": selector, "values": list(selected or [value]),
+                "url": page.url}
+
+    def wait_for(
+        self,
+        page: Any,
+        *,
+        selector: str = "",
+        state: str = "visible",
+        wait_until: str = "",
+        url_contains: str = "",
+        timeout_ms: int = 10_000,
+    ) -> dict[str, Any]:
+        bounded = max(50, min(int(timeout_ms), 30_000))
+        if selector:
+            page.wait_for_selector(selector, state=state, timeout=bounded)
+        if url_contains:
+            deadline = time.monotonic() + (bounded / 1000.0)
+            while url_contains not in str(page.url or ""):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"URL did not contain {url_contains!r} within {bounded}ms"
+                    )
+                time.sleep(0.1)
+        if wait_until in ("load", "domcontentloaded", "networkidle"):
+            page.wait_for_load_state(wait_until, timeout=bounded)
+        return {"url": page.url, "title": page.title()}
+
     def press(self, page: Any, key: str) -> dict[str, Any]:
         page.keyboard.press(key)
         return {"pressed": key, "url": page.url}
@@ -981,8 +1012,10 @@ class BrowserTool:
         context = context or {}
         handler = {
             "goto": self._goto, "click": self._click, "fill": self._fill,
+            "select": self._select, "wait_for": self._wait_for,
             "press": self._press, "text": self._text, "links": self._links,
-            "forms": self._forms, "eval": self._eval,
+            "forms": self._forms, "eval": self._eval, "fetch": self._fetch,
+            "run_flow": self._run_flow, "cookies": self._cookies_summary,
             "screenshot": self._screenshot, "new_tab": self._new_tab,
             "close_tab": self._close_tab, "list_tabs": self._list_tabs,
             "network": self._network, "solve": self._solve,
@@ -995,8 +1028,9 @@ class BrowserTool:
         }.get(action)
         if handler is None:
             return {"error": "unknown_browser_action", "action": action,
-                    "allowed": ["goto", "click", "fill", "press", "text",
-                                "links", "forms", "eval", "screenshot",
+                    "allowed": ["goto", "click", "fill", "select", "wait_for",
+                                "press", "text", "links", "forms", "eval",
+                                "fetch", "run_flow", "cookies", "screenshot",
                                 "new_tab", "close_tab", "list_tabs",
                                 "network", "solve", "xss_probe",
                                 "xss_post_probe", "xss_header_probe",
@@ -1747,6 +1781,301 @@ class BrowserTool:
         result = self._call("fill", context, args, selector, str(args.get("value") or ""))
         return {"action": "fill", "selector": selector,
                 **(result if isinstance(result, dict) else {})}
+
+    def _select(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        selector = str(args.get("selector") or "")
+        if not selector:
+            return {"error": "selector_required"}
+        value = str(args.get("value") or "")
+        backend = self._ensure_backend()
+        if hasattr(backend, "select"):
+            result = self._call("select", context, args, selector, value)
+        else:
+            sel_js = (
+                "() => {"
+                f" const el = document.querySelector({json.dumps(selector)});"
+                " if (!el) return {error: 'selector_not_found'};"
+                f" el.value = {json.dumps(value)};"
+                " el.dispatchEvent(new Event('input', {bubbles: true}));"
+                " el.dispatchEvent(new Event('change', {bubbles: true}));"
+                " return {selected: el.name || el.id || '', value: el.value, url: location.href};"
+                "}"
+            )
+            result = self._call("eval", context, args, sel_js)
+        return {"action": "select", "selector": selector, "value": value,
+                **(result if isinstance(result, dict) else {})}
+
+    def _wait_for(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        selector = str(args.get("selector") or "").strip()
+        state = str(args.get("state") or "visible").strip().lower()
+        if state not in ("visible", "attached", "hidden", "detached"):
+            state = "visible"
+        wait_until = str(args.get("wait_until") or "").strip().lower()
+        url_contains = str(args.get("url_contains") or "")
+        try:
+            wait_ms = max(0, min(int(args.get("wait_ms") or 0), 10_000))
+        except (TypeError, ValueError):
+            wait_ms = 0
+        try:
+            timeout_ms = max(50, min(int(args.get("timeout_ms") or 10_000), 30_000))
+        except (TypeError, ValueError):
+            timeout_ms = 10_000
+
+        backend = self._ensure_backend()
+        result: dict[str, Any] = {}
+        if selector or url_contains or wait_until:
+            if hasattr(backend, "wait_for"):
+                worker_key = self._worker_key(context)
+                wanted_tab = str(args.get("tab_id") or "") or None
+
+                def dispatch() -> tuple[str, Any]:
+                    tab_id, page = self._resolve_tab(backend, worker_key, wanted_tab)
+                    return tab_id, backend.wait_for(
+                        page,
+                        selector=selector,
+                        state=state,
+                        wait_until=wait_until,
+                        url_contains=url_contains,
+                        timeout_ms=timeout_ms,
+                    )
+
+                tab_id, raw = self._thread.call(dispatch)
+                result = raw if isinstance(raw, dict) else {}
+                result.setdefault("tab_id", tab_id)
+            else:
+                if wait_until and hasattr(backend, "wait_load"):
+                    self._call("wait_load", context, args, timeout_ms)
+                cur = str(self._call("current_url", context, args) or "")
+                result = {"url": cur}
+        if wait_ms:
+            time.sleep(wait_ms / 1000.0)
+        if "url" not in result:
+            result["url"] = str(self._call("current_url", context, args) or "")
+        return {"action": "wait_for", **result}
+
+    def export_cookies_for_session(
+        self,
+        *,
+        worker_key: str = "default",
+        tab_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Internal helper for HarnessAdapter session sync (never logs raw values)."""
+        if not self._started or self._backend is None:
+            return []
+        return self._export_browser_cookies(self._backend, worker_key, tab_id)
+
+    def _cookies_summary(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        backend = self._ensure_backend()
+        worker_key = self._worker_key(context)
+        raw = self._export_browser_cookies(
+            backend, worker_key, str(args.get("tab_id") or "") or None
+        )
+        safe = [
+            {
+                "name": str(c.get("name") or ""),
+                "domain": str(c.get("domain") or ""),
+                "path": str(c.get("path") or "/"),
+                "secure": bool(c.get("secure", False)),
+                "httpOnly": bool(c.get("httpOnly", False)),
+            }
+            for c in raw
+        ]
+        return {
+            "action": "cookies",
+            "cookie_count": len(safe),
+            "cookie_names": sorted({c["name"] for c in safe if c["name"]}),
+            "cookies": safe,
+        }
+
+    def _fetch(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        """Execute an in-scope fetch() inside the live authenticated browser context."""
+        url = str(args.get("url") or "").strip()
+        if not url:
+            return {"error": "url_required", "action": "fetch"}
+        parsed, denial = self._check_navigation_url(url)
+        if denial is not None or parsed is None:
+            return denial or {"error": "invalid_url", "url": url}
+        method = str(args.get("method") or "GET").strip().upper()
+        if method not in {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}:
+            return {"error": "invalid_method", "method": method}
+        req_headers = {
+            str(k): str(v) for k, v in (args.get("headers") or {}).items()
+            if isinstance(k, str) and v is not None
+        }
+        body_text: str | None = None
+        if args.get("json_body") is not None:
+            body_text = json.dumps(args["json_body"], separators=(",", ":"))
+            if not any(k.lower() == "content-type" for k in req_headers):
+                req_headers["Content-Type"] = "application/json"
+        elif args.get("body") is not None:
+            body_text = str(args["body"])
+        credentials = str(args.get("credentials") or "include").strip().lower()
+        if credentials not in ("include", "same-origin", "omit"):
+            credentials = "include"
+        try:
+            max_bytes = max(256, min(int(args.get("max_bytes") or 65_536), 262_144))
+        except (TypeError, ValueError):
+            max_bytes = 65_536
+
+        backend = self._ensure_backend()
+        if hasattr(backend, "browser_fetch"):
+            raw = self._call(
+                "browser_fetch", context, args,
+                url, method, req_headers, body_text, credentials,
+            )
+        else:
+            opts: dict[str, Any] = {
+                "method": method,
+                "credentials": credentials,
+                "headers": req_headers,
+            }
+            if body_text is not None and method not in ("GET", "HEAD"):
+                opts["body"] = body_text
+            fetch_js = (
+                "async () => {"
+                f" const res = await fetch({json.dumps(url)}, {json.dumps(opts)});"
+                " const hdrs = {};"
+                " res.headers.forEach((v, k) => { hdrs[k] = v; });"
+                " const txt = await res.text();"
+                " return {status: res.status, ok: res.ok, final_url: res.url,"
+                " headers: hdrs, body: txt};"
+                "}"
+            )
+            raw = self._call("eval", context, args, fetch_js)
+
+        if not isinstance(raw, dict):
+            return {"error": "browser_fetch_failed", "action": "fetch", "url": url}
+        final_url = str(raw.get("final_url") or url)
+        if final_url:
+            _fp, f_denial = self._check_navigation_url(final_url)
+            if f_denial is not None:
+                return f_denial
+        raw_body = str(raw.get("body") or "")
+        body_bytes = raw_body.encode("utf-8", errors="replace")
+        truncated = len(body_bytes) > max_bytes
+        clipped = body_bytes[:max_bytes].decode("utf-8", errors="replace")
+        safe_body = redact_secrets(clipped)
+        resp_hdrs: dict[str, str] = {}
+        for hk, hv in (raw.get("headers") or {}).items():
+            name = str(hk)
+            if name.lower() in SECRET_HEADERS:
+                resp_hdrs[name] = REDACTED
+            else:
+                resp_hdrs[name] = redact_secrets(str(hv))[:MAX_NETWORK_HEADER_CHARS]
+        body_sha = hashlib.sha256(safe_body.encode("utf-8")).hexdigest()
+        record = {
+            "action": "fetch",
+            "method": method,
+            "url": redact_secrets(url)[:MAX_NETWORK_URL_CHARS],
+            "final_url": redact_secrets(final_url)[:MAX_NETWORK_URL_CHARS],
+            "status": int(raw.get("status") or 0),
+            "ok": bool(raw.get("ok", False)),
+            "headers": resp_hdrs,
+            "body": safe_body,
+            "body_sha256": body_sha,
+            "body_byte_length": len(body_bytes),
+            "truncated": truncated,
+            "tab_id": raw.get("tab_id") or args.get("tab_id"),
+        }
+        digest = self.store.put_evidence(
+            json.dumps(record, sort_keys=True).encode("utf-8"),
+            "application/json",
+            run_id=self.run_id,
+            tool="browser",
+            tool_call_id=str(
+                context.get("_tool_call_id") or context.get("call_id") or ""
+            ),
+        )
+        self.store.append("browser.fetch", {
+            "run_id": self.run_id,
+            "method": method,
+            "url": record["url"],
+            "final_url": record["final_url"],
+            "status": record["status"],
+            "evidence_sha256": digest,
+            "role": context.get("role"),
+            "intent_id": context.get("intent_id"),
+            "worker_id": context.get("worker_id"),
+        })
+        return {**record, "evidence_sha256": digest}
+
+    def _run_flow(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+        """Run a bounded multi-step browser sequence on one tab in a single call."""
+        steps = args.get("steps")
+        if not isinstance(steps, list) or not steps:
+            return {"error": "steps_required", "action": "run_flow"}
+        if len(steps) > 25:
+            return {"error": "too_many_steps", "action": "run_flow", "max_steps": 25}
+        stop_on_error = bool(args.get("stop_on_error", True))
+        active_tab = str(args.get("tab_id") or "") or None
+        step_handlers = {
+            "goto": self._goto, "click": self._click, "fill": self._fill,
+            "select": self._select, "wait_for": self._wait_for,
+            "press": self._press, "text": self._text, "links": self._links,
+            "forms": self._forms, "eval": self._eval, "fetch": self._fetch,
+            "screenshot": self._screenshot, "network": self._network,
+            "cookies": self._cookies_summary,
+        }
+        results: list[dict[str, Any]] = []
+        failed_step: int | None = None
+        for idx, raw_step in enumerate(steps):
+            if not isinstance(raw_step, dict):
+                results.append({"step": idx, "ok": False, "error": "step_must_be_object"})
+                failed_step = idx
+                if stop_on_error:
+                    break
+                continue
+            step_action = str(raw_step.get("action") or "").strip().lower()
+            step_name = str(raw_step.get("name") or f"step_{idx + 1}")
+            fn = step_handlers.get(step_action)
+            if fn is None:
+                results.append({
+                    "step": idx, "name": step_name, "action": step_action,
+                    "ok": False, "error": "unsupported_flow_action",
+                })
+                failed_step = idx
+                if stop_on_error:
+                    break
+                continue
+            step_args = dict(raw_step)
+            if active_tab and not step_args.get("tab_id"):
+                step_args["tab_id"] = active_tab
+            try:
+                out = fn(step_args, context)
+            except Exception as exc:
+                out = {"error": f"{type(exc).__name__}: {exc}"}
+            if isinstance(out, dict) and out.get("tab_id"):
+                active_tab = str(out["tab_id"])
+            has_err = isinstance(out, dict) and bool(out.get("error") or out.get("denied"))
+            results.append({
+                "step": idx,
+                "name": step_name,
+                "action": step_action,
+                "ok": not has_err,
+                "result": out,
+            })
+            if has_err and failed_step is None:
+                failed_step = idx
+                if stop_on_error:
+                    break
+        final_url = ""
+        try:
+            if self._started:
+                final_url = str(
+                    self._call("current_url", context, {"tab_id": active_tab}) or ""
+                )
+        except Exception:
+            final_url = ""
+        return {
+            "action": "run_flow",
+            "steps_requested": len(steps),
+            "steps_executed": len(results),
+            "ok": failed_step is None,
+            "failed_step": failed_step,
+            "tab_id": active_tab,
+            "final_url": final_url,
+            "results": results,
+        }
 
     def _press(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         key = str(args.get("key") or "")

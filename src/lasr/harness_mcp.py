@@ -79,7 +79,11 @@ _COVERAGE_ITEM = {
 }
 _USAGE_OBJ = {
     "type": "object",
-    "description": "Self-reported worker usage (LASR separately tracks measured_usage).",
+    "description": (
+        "Self-reported worker usage (cumulative for the CURRENT attempt only; "
+        "LASR separately tracks measured_usage). Use usage_delta instead for "
+        "incremental updates without manual addition."
+    ),
     "properties": {
         "tool_calls": {"type": "integer", "minimum": 0},
         "minutes": {"type": "number", "minimum": 0},
@@ -128,6 +132,12 @@ _RESULT_PACKET_SCHEMA = {
         "leads": {"type": "array", "items": _LEAD_OBJ},
         "next_intent": {"type": ["string", "null"]},
         "usage": _USAGE_OBJ,
+        "usage_delta": _USAGE_OBJ,
+        "allow_over_budget": {
+            **_BOOL,
+            "default": False,
+            "description": "Set true on held/blocked handoff to close cleanly even if budget was exceeded.",
+        },
     },
 }
 _FINDING_OBJ = {
@@ -164,10 +174,12 @@ TOOLS = [
            "claim_token": _STR},
           ["run_id", "intent_id", "worker_id", "idempotency_key"]),
     _tool("heartbeat",
-          "Renew a claim lease and report usage/coverage_delta "
-          "(each coverage item requires host and test_class).",
+          "Renew a claim lease and report usage (or incremental usage_delta) "
+          "and coverage_delta (each coverage item requires host and test_class; "
+          "entries inside run_scope are accepted even outside narrow intent_scope).",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR, "idempotency_key": _STR, "usage": _USAGE_OBJ,
+           "usage_delta": _USAGE_OBJ,
            "coverage_delta": {"type": "array", "items": _COVERAGE_ITEM},
            "lease_seconds": {"type": "integer"}},
           ["run_id", "intent_id", "worker_id", "claim_token",
@@ -480,9 +492,12 @@ TOOLS = [
            "claim_token": _STR, "oob_base": _STR},
           ["run_id"]),
     _tool("observe_browser",
-          "Execute a scope-checked LASR BrowserTool action (goto, text, links, "
-          "forms, eval, screenshot, network, xss_probe, xss_postmessage_probe) "
-          "with EventStore evidence recording.",
+          "Execute a scope-checked LASR BrowserTool action on the shared per-run "
+          "Camoufox context (goto, click, fill, select, press, wait_for, fetch, "
+          "run_flow, cookies, sync_session, set_identity, text, links, forms, eval, "
+          "screenshot, network, new_tab, close_tab, list_tabs, xss_probe, "
+          "xss_post_probe, xss_header_probe, xss_postmessage_probe) with EventStore "
+          "evidence recording.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR, "action": _STR,
            "action_args": _OBJ,
@@ -974,6 +989,7 @@ class HarnessMCPServer:
                 claim_token=args["claim_token"],
                 idempotency_key=args["idempotency_key"],
                 usage=args.get("usage"),
+                usage_delta=args.get("usage_delta"),
                 coverage_delta=args.get("coverage_delta"),
                 lease_seconds=args.get("lease_seconds"))
         if name == "record_evidence":
@@ -1609,9 +1625,10 @@ def serve_stdio(db_path: str, *, bound_run: str | None = None,
                 ("run", bound_run), ("intent", bound_intent),
                 ("worker", bound_worker)) if value)
             + "; tool calls outside the binding are rejected.")
+    adapter = HarnessAdapter(store)
     try:
         server = HarnessMCPServer(
-            HarnessAdapter(store),
+            adapter,
             coordinator_token=_coordinator_token(db_path),
             allowed_scopes=scopes or None,
             instructions=instructions,
@@ -1620,6 +1637,7 @@ def serve_stdio(db_path: str, *, bound_run: str | None = None,
             toolset=effective_toolset)
         server.serve(sys.stdin, sys.stdout)
     finally:
+        adapter.close()
         store.close()
 
 

@@ -95,7 +95,7 @@ Toolset profiles (also configurable via `LASR_HARNESS_TOOLSET`):
 Prefer MCP when the host has an MCP client; otherwise use CLI JSON.
 Never mix a second state store.
 
-#### Full 42-tool inventory
+#### Full 44-tool inventory
 
 - **Coordinator (5, require `coordinator_token` from `<db>.coordinator_token`)**:
   `create_run`, `add_intent`, `reopen` (`force=True` releases stuck running
@@ -117,8 +117,9 @@ Never mix a second state store.
   `run_probe_recipe`, `auth_audit`, `audit_compliance` (`csrf` / `cspt`),
   `audit_web_hygiene` (`headers` / `cache_isolation` / `redirect_host` /
   `upload_isolation`), `audit_graphql`, `audit_cache`,
-  `observe_websocket`, `oob_issue`, `oob_poll`, `observe_browser`,
-  `export_poc` (`generic|hackerone|bugcrowd|intigriti`).
+  `observe_websocket`, `oob_issue`, `oob_poll`, `observe_browser`
+  (shared per-run Camoufox context + `run_flow`, `fetch`, `select`,
+  `wait_for`, `cookies`, `sync_session`), `export_poc` (`generic|hackerone|bugcrowd|intigriti`).
 
 ## Coordinator workflow
 
