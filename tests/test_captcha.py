@@ -566,3 +566,125 @@ def test_enterprise_mint_js_ready_checks_enterprise_execute(tmp_path):
     finally:
         tool.close()
         store.close()
+
+
+class _FakeMouse:
+    def __init__(self):
+        self.calls = []
+
+    def move(self, x, y, steps=0):
+        self.calls.append(("move", x, y, steps))
+
+    def click(self, x, y):
+        self.calls.append(("click", x, y))
+
+
+class _FakeEl:
+    def bounding_box(self):
+        return {"x": 100.0, "y": 200.0, "width": 300.0, "height": 80.0}
+
+
+class _FakeAnchorFrame:
+    name = "a-xyz"
+    url = "https://www.google.com/recaptcha/api2/anchor?k=sitekey&co=origin"
+
+    def evaluate(self, js):
+        return {"x": 14.0, "y": 17.0}
+
+    def frame_element(self):
+        return _FakeEl()
+
+
+class _FakePage:
+    def __init__(self):
+        self.frames = [_FakeAnchorFrame()]
+        self.mouse = _FakeMouse()
+
+
+def test_backend_click_anchor_uses_mouse_only():
+    from lasr.browser import CamoufoxBackend
+    backend = CamoufoxBackend()
+    page = _FakePage()
+    out = backend.click_anchor(page)
+    assert out["clicked"] is True
+    assert out["x"] == 114.0 and out["y"] == 217.0
+    kinds = [c[0] for c in page.mouse.calls]
+    assert kinds == ["move", "click"]
+
+
+def test_backend_frames_listing():
+    from lasr.browser import CamoufoxBackend
+    backend = CamoufoxBackend()
+    frames = backend.frames(_FakePage())
+    assert frames and frames[0]["name"] == "a-xyz"
+    assert "anchor" in frames[0]["url"]
+
+
+class _AnchorFlowBackend(_ScriptedBackend):
+    """Frames start anchor-only; after click_anchor a bframe appears."""
+
+    def __init__(self):
+        super().__init__()
+        self.order: list[str] = []
+        self._factory_state = 0
+
+    def frames(self, page):
+        self.order.append("frames")
+        if self._factory_state == 0:
+            return [{"name": "a-xyz",
+                     "url": "https://www.google.com/recaptcha/api2/anchor?k=key"}]
+        return [{"name": "a-xyz",
+                 "url": "https://www.google.com/recaptcha/api2/anchor?k=key"},
+                {"name": "b-xyz",
+                 "url": "https://www.google.com/recaptcha/api2/bframe?k=key"}]
+
+    def click_anchor(self, page):
+        self.order.append("click_anchor")
+        self._factory_state = 1
+        return {"clicked": True, "x": 114.0, "y": 217.0}
+
+    def screenshot(self, page):
+        self.order.append("screenshot")
+        return b"\x89PNG\r\n\x1a\nfake-challenge-shot"
+
+    def eval(self, page, js):
+        if "_loadApi" in js:
+            self.order.append("mint_eval")
+        return super().eval(page, js)
+
+
+def test_mint_anchor_flow_screenshots_bframe(tmp_path):
+    backend = _AnchorFlowBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        minted = tool.execute({"action": "captcha", "op": "mint",
+                               "url": "http://127.0.0.1:9999/page",
+                               "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                               "version": ""}, {"role": "worker"})
+        assert minted["minted"] is True, minted
+        challenge = minted["challenge"]
+        assert challenge["anchor_clicked"] is True
+        assert challenge["challenge_present"] is True
+        assert challenge["screenshot"]["evidence_sha256"]
+        assert backend.order[:4] == ["frames", "click_anchor",
+                                     "frames", "screenshot"]
+        assert "mint_eval" in backend.order
+        events = [e.event_type for e in store.list_events(limit=200)]
+        assert "browser.captcha_challenge" in events
+    finally:
+        tool.close()
+        store.close()
+
+
+def test_headed_v3_skipped_for_fake_backend(tmp_path):
+    backend = _ScriptedBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        out = tool._captcha_headed_v3(
+            context={"role": "worker"}, args={},
+            target_url="http://127.0.0.1:9999/page",
+            mint_call_js="async () => ({token: 'x'})", mode="render")
+        assert out is None
+    finally:
+        tool.close()
+        store.close()

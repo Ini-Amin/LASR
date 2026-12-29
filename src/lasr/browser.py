@@ -41,7 +41,7 @@ import socketserver
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, Callable, Mapping, cast
 import urllib.request
 from urllib.parse import urlsplit
 
@@ -432,6 +432,16 @@ _RECAPTCHA_HOSTS = (
     "www.google.com", "www.gstatic.com",
     "www.recaptcha.net", "recaptcha.net",
 )
+
+
+def _frame_summary(frame: Mapping[str, Any]) -> dict[str, str]:
+    """Host+path only frame record (drops sitekey/origin query data)."""
+    raw_url = str(frame.get("url") or "")
+    parts = urlsplit(raw_url)
+    clean_url = (
+        f"{parts.scheme}://{parts.netloc}{parts.path}" if parts.netloc
+        else parts.path)
+    return {"name": str(frame.get("name") or ""), "url": clean_url}
 
 
 def _combined_recovery_scope(scope: Any) -> Any:
@@ -1128,6 +1138,69 @@ class CamoufoxBackend:
                 except Exception:
                     continue
         return ""
+
+    def frames(self, page: Any) -> list[dict[str, str]]:
+        """All frames (name + URL) currently attached to the page."""
+        out: list[dict[str, str]] = []
+        for frame in list(getattr(page, "frames", []) or []):
+            try:
+                out.append({
+                    "name": str(getattr(frame, "name", "") or ""),
+                    "url": str(getattr(frame, "url", "") or ""),
+                })
+            except Exception:
+                continue
+        return out
+
+    def click_anchor(self, page: Any) -> dict[str, Any]:
+        """Click the reCAPTCHA checkbox via frame geometry + real mouse.
+
+        Deliberately mouse-only (Camoufox humanized path): no
+        locator.click mixing. The checkbox centre is resolved inside
+        the anchor frame and offset by the frame element's page box.
+        """
+        target: Any = None
+        for frame in list(getattr(page, "frames", []) or []):
+            frame_url = str(getattr(frame, "url", "") or "")
+            frame_name = str(getattr(frame, "name", "") or "")
+            if ("/recaptcha/api2/anchor" in frame_url
+                    or "/recaptcha/enterprise/anchor" in frame_url
+                    or frame_name.startswith("a-")):
+                target = frame
+                break
+        if target is None:
+            return {"clicked": False, "reason": "anchor_frame_not_found"}
+        point: Any = None
+        try:
+            point = target.evaluate(
+                "() => { const el = document.querySelector("
+                "'.recaptcha-checkbox-border')"
+                " || document.querySelector('.recaptcha-checkbox');"
+                " if (!el) return null;"
+                " const r = el.getBoundingClientRect();"
+                " return {x: r.left + r.width / 2, y: r.top + r.height / 2}; }")
+        except Exception:
+            point = None
+        box: Any = None
+        try:
+            handle = target.frame_element()
+            box = handle.bounding_box() if handle is not None else None
+        except Exception:
+            box = None
+        if not box:
+            return {"clicked": False,
+                    "reason": "anchor_geometry_unavailable",
+                    "frame_url": str(getattr(target, "url", "") or "")}
+        if point:
+            x = float(box["x"]) + float(point["x"])
+            y = float(box["y"]) + float(point["y"])
+        else:
+            x = float(box["x"]) + float(box["width"]) / 2
+            y = float(box["y"]) + float(box["height"]) / 2
+        page.mouse.move(x, y, steps=14)
+        page.mouse.click(x, y)
+        return {"clicked": True, "x": round(x, 1), "y": round(y, 1),
+                "frame_url": str(getattr(target, "url", "") or "")}
 
     def post_submit(self, page: Any, action_url: str,
                     fields: list[list[str]]) -> str:
@@ -2119,6 +2192,207 @@ class BrowserTool:
             "tab_id": tab_id,
         }
 
+    def _captcha_anchor_flow(
+        self, context: dict[str, Any], args: dict[str, Any], url: str,
+    ) -> dict[str, Any]:
+        """Dump frames, mouse-click the reCAPTCHA anchor, dump again.
+
+        If a challenge (bframe) appeared, screenshot it as evidence.
+        Best-effort: any failure here never blocks the mint itself.
+        """
+        info: dict[str, Any] = {"anchor_clicked": False,
+                                "challenge_present": False}
+        try:
+            frames_before = self._call("frames", context, args) or []
+        except Exception:
+            frames_before = []
+        info["frames_before"] = [
+            _frame_summary(f) for f in frames_before if isinstance(f, dict)]
+        anchor_result: dict[str, Any] = {"clicked": False}
+        try:
+            anchor_result = self._call("click_anchor", context, args) \
+                or {"clicked": False}
+        except Exception as exc:
+            anchor_result = {"clicked": False, "error": str(exc)[:200]}
+        info["anchor_clicked"] = bool(anchor_result.get("clicked"))
+        _anchor_issue = anchor_result.get("error") or anchor_result.get("reason")
+        if _anchor_issue:
+            info["anchor_error"] = str(_anchor_issue)[:200]
+        def _merged_frames() -> list[Any]:
+            merged = list(frames_before)
+            try:
+                driver_frames = self._call("frames", context, args) or []
+            except Exception:
+                driver_frames = []
+            for frame in driver_frames:
+                if isinstance(frame, dict):
+                    merged.append(frame)
+            # The driver frame list can lag the DOM for freshly spawned
+            # iframes; the main-frame DOM is the ground truth here.
+            try:
+                dom_frames = self._call(
+                    "eval", context, args,
+                    "() => Array.from(document.querySelectorAll('iframe'))"
+                    ".map(f => ({name: f.name || '', url: f.src || ''}))")
+            except Exception:
+                dom_frames = []
+            if isinstance(dom_frames, list):
+                for frame in dom_frames:
+                    if isinstance(frame, dict):
+                        merged.append(frame)
+            seen: set[tuple[str, str]] = set()
+            unique: list[Any] = []
+            for frame in merged:
+                key = (str(frame.get("name") or ""),
+                       str(frame.get("url") or ""))
+                if key not in seen:
+                    seen.add(key)
+                    unique.append(frame)
+            return unique
+
+        frames_after: list[Any] = []
+        bframe = None
+        if info["anchor_clicked"]:
+            # The challenge iframe appears asynchronously after the
+            # click; poll briefly instead of trusting one dump.
+            _deadline = time.monotonic() + 6.0
+            while time.monotonic() < _deadline:
+                frames_after = _merged_frames()
+                bframe = next(
+                    (f for f in frames_after if isinstance(f, dict) and (
+                        "/bframe" in str(f.get("url") or "")
+                        or str(f.get("name") or "").startswith("b-"))),
+                    None)
+                if bframe is not None:
+                    break
+                time.sleep(0.5)
+        else:
+            frames_after = _merged_frames()
+        info["frames_after"] = [
+            _frame_summary(f) for f in frames_after if isinstance(f, dict)]
+        info["challenge_present"] = bframe is not None
+        if bframe is not None:
+            saved: dict[str, Any] = {}
+            try:
+                raw = self._call("screenshot", context, args)
+                if isinstance(raw, (bytes, bytearray)):
+                    saved = self._save_screenshot(
+                        bytes(raw), context, prefix="captcha-challenge")
+            except Exception:
+                saved = {}
+            if saved:
+                info["screenshot"] = saved
+            self.store.append("browser.captcha_challenge", {
+                "run_id": self.run_id, "url": url,
+                "frames_before": info["frames_before"],
+                "frames_after": info["frames_after"],
+                "anchor_clicked": info["anchor_clicked"],
+                "screenshot_sha256": saved.get("evidence_sha256"),
+                "role": context.get("role"),
+                "intent_id": context.get("intent_id")})
+        return info
+
+    def _captcha_headed_v3(
+        self, *, context: dict[str, Any], args: dict[str, Any],
+        target_url: str, mint_call_js: str, mode: str = "render",
+    ) -> dict[str, Any] | None:
+        """Mint v3 tokens in a dedicated headed, humanized, persistent
+        Camoufox profile (score-sensitive), leaving the main session
+        backend untouched. Real Camoufox only; fakes skip."""
+        if getattr(self, "_captcha_v3_active", False):
+            return None
+        existing = self._backend
+        if existing is not None and \
+                existing.__class__.__name__ != "CamoufoxBackend":
+            return None
+        if existing is not None and not getattr(existing, "headless", True):
+            return None  # already headed; normal path is fine
+        target = str(target_url or "")
+        if not target:
+            try:
+                target = str(self._call("current_url", context, args) or "")
+            except Exception:
+                target = ""
+        if not target:
+            return None
+        parsed, denial = self._check_navigation_url(target)
+        if denial is not None or parsed is None:
+            return None
+        start_scope: Any = self.scope
+        if self.host_registry is not None:
+            from .gate import ScopeView
+            start_scope = ScopeView(self.scope, self.host_registry)
+        backend2 = CamoufoxBackend(
+            headless=False, humanize=True,
+            network_guard=self.network_guard,
+            never_list=self.never_list, roe=self.roe,
+            extra_headers=self.extra_headers,
+            proxy_url=self.proxy_url, user_agent=self.user_agent)
+        profile_ws = self.workspace / "browser-profile-captcha-v3"
+        _injection_js: list[str] = []
+        try:
+            _api_text = _fetch_recaptcha_api(mode)
+        except Exception:
+            _api_text = ""
+        if _api_text:
+            _injection_js.append(
+                "() => { const d = document.createElement('script');"
+                " (document.head || document.documentElement)"
+                ".appendChild(d); return true; }")
+            _injection_js.append(_api_text)
+            try:
+                _main_text = _fetch_recaptcha_main(_api_text)
+            except Exception:
+                _main_text = ""
+            if _main_text:
+                _injection_js.append(_main_text)
+
+        def dispatch() -> Any:
+            try:
+                backend2.start(start_scope, self.identify, profile_ws)
+                page = backend2.new_page("captcha-v3")
+                backend2.goto(page, target, wait_until="load",
+                              timeout_ms=60_000)
+                for _js in _injection_js:
+                    try:
+                        backend2.eval(page, _js)
+                    except Exception:
+                        pass
+                return backend2.eval(page, mint_call_js)
+            finally:
+                try:
+                    backend2.close()
+                except Exception:
+                    pass
+
+        _box: dict[str, Any] = {}
+
+        def _runner() -> None:
+            try:
+                _box["outcome"] = dispatch()
+            except BaseException as exc:
+                _box["error"] = exc
+
+        try:
+            self._captcha_v3_active = True
+            _worker = threading.Thread(
+                target=_runner, daemon=True, name="lasr-captcha-v3-headed")
+            _worker.start()
+            _worker.join(timeout=240)
+            if _worker.is_alive():
+                return {"error": "grecaptcha_v3_failed",
+                        "message": "headed v3 backend timed out after 240s"}
+            if "error" in _box:
+                return {"error": "grecaptcha_v3_failed",
+                        "message": str(_box["error"])[:300]}
+            outcome = _box.get("outcome")
+            return outcome if isinstance(outcome, dict) else None
+        except Exception as exc:
+            return {"error": "grecaptcha_v3_failed",
+                    "message": str(exc)[:300]}
+        finally:
+            self._captcha_v3_active = False
+
     def _captcha_mitm_recovery(
         self, *, context: dict[str, Any], args: dict[str, Any],
         target_url: str, mint_call_js: str, mode: str = "render",
@@ -2390,11 +2664,22 @@ class BrowserTool:
             "new Promise((_, rej) => setTimeout("
             "() => rej(new Error('mint_timeout')), 45000))])"
         )
-        try:
-            outcome = self._call("eval", context, args, mint_call_js)
-        except Exception as _exc:
-            outcome = {"error": "mint_eval_failed",
-                       "message": str(_exc)[:300]}
+        challenge_info: dict[str, Any] = {}
+        outcome: dict[str, Any] | None = None
+        if version == "v3":
+            _v3_outcome = self._captcha_headed_v3(
+                context=context, args=args, target_url=url,
+                mint_call_js=mint_call_js, mode=mode)
+            if isinstance(_v3_outcome, dict) and _v3_outcome.get("token"):
+                outcome = _v3_outcome
+        if outcome is None and version != "v3":
+            challenge_info = self._captcha_anchor_flow(context, args, url)
+        if outcome is None:
+            try:
+                outcome = self._call("eval", context, args, mint_call_js)
+            except Exception as _exc:
+                outcome = {"error": "mint_eval_failed",
+                           "message": str(_exc)[:300]}
         if isinstance(outcome, dict) and str(outcome.get("error") or "") in {
                 "grecaptcha_missing", "grecaptcha_enterprise_missing",
                 "mint_eval_failed"}:
@@ -2462,7 +2747,9 @@ class BrowserTool:
                 return {"action": "captcha", "op": "mint", "minted": False,
                         "error": str(outcome.get("error")),
                         "message": str(outcome.get("message") or "")[:300],
-                        "sitekey": sitekey}
+                        "sitekey": sitekey,
+                        **({"challenge": challenge_info}
+                           if challenge_info else {})}
         if not token:
             return {"action": "captcha", "op": "mint", "minted": False,
                     "error": "no_token_returned", "sitekey": sitekey}
@@ -2487,7 +2774,8 @@ class BrowserTool:
             "role": context.get("role"),
             "intent_id": context.get("intent_id")})
         return {"action": "captcha", "op": "mint", "minted": True,
-                "revealed": False, **meta}
+                "revealed": False, **meta,
+                **({"challenge": challenge_info} if challenge_info else {})}
 
     def _network(self, args: dict[str, Any],
                  context: dict[str, Any]) -> dict[str, Any]:
