@@ -4879,6 +4879,9 @@ class HarnessAdapter:
                 or os.environ.get("LASR_HARNESS_PROXY", "").strip()
                 or None
             )
+            _ua = str(params.get("user_agent") or "").strip()
+            if _ua and len(_ua) > 512:
+                raise HarnessError("user_agent must be at most 512 characters")
             btool = BrowserTool(
                 store=self.store,
                 run_id=run_id,
@@ -4887,6 +4890,7 @@ class HarnessAdapter:
                 backend_factory=self._browser_backend_factory,
                 proxy_url=proxy_url,
                 network_guard=NetworkGuard(),
+                user_agent=_ua or None,
             )
             self._browser_tools[run_id] = btool
 

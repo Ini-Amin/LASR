@@ -165,3 +165,32 @@ def test_actor_status_and_reset(harness):
     status2 = tool.execute({"action": "actor_status"}, {"worker_id": "w1"})
     assert all(a["actor"] != "alice" or not a["tabs"]
                for a in status2["actors"])
+
+
+def test_browser_tool_user_agent_reaches_default_backend(tmp_path, monkeypatch):
+    import lasr.browser as bmod
+
+    captured: dict = {}
+
+    class _RecBackend:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setattr(bmod, "CamoufoxBackend", _RecBackend)
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        tool = BrowserTool(
+            store=store, run_id="ua-test", workspace=tmp_path,
+            scope=_FakeScope(), user_agent="Mozilla/5.0 ChromeTest/1.0")
+        backend = tool._default_backend()
+        assert isinstance(backend, _RecBackend)
+        assert captured.get("user_agent") == "Mozilla/5.0 ChromeTest/1.0"
+    finally:
+        store.close()
+
+
+def test_camoufox_backend_stores_user_agent():
+    from lasr.browser import CamoufoxBackend
+    backend = CamoufoxBackend(user_agent="Mozilla/5.0 ChromeTest/1.0")
+    assert backend.user_agent == "Mozilla/5.0 ChromeTest/1.0"
+    assert CamoufoxBackend().user_agent is None

@@ -410,11 +410,16 @@ class CamoufoxBackend:
                  proxy_url: str | None = None, network_guard: Any = None,
                  never_list: Any = None, roe: Any = None,
                  extra_headers: dict[str, str] | None = None,
-                 ignore_https_errors: bool = False):
+                 ignore_https_errors: bool = False,
+                 user_agent: str | None = None):
         self.headless = _env_flag("LASR_BROWSER_HEADLESS", True) if headless is None else headless
         self.humanize = _env_flag("LASR_BROWSER_HUMANIZE", True) if humanize is None else humanize
         self.proxy_url = proxy_url
         self.ignore_https_errors = bool(ignore_https_errors)
+        self.user_agent = (
+            user_agent.strip()
+            if isinstance(user_agent, str) and user_agent.strip() else None
+        )
         if network_guard is None:
             allow_private = os.environ.get(
                 "LASR_ALLOW_PRIVATE_NETWORKS", "").strip().lower() in {
@@ -482,6 +487,8 @@ class CamoufoxBackend:
                 }
             if self.ignore_https_errors:
                 launch["ignore_https_errors"] = True
+            if self.user_agent:
+                launch["user_agent"] = self.user_agent
             self._camoufox = Camoufox(**launch)
             self._context = self._camoufox.__enter__()
             self._active_profile = profile
@@ -1113,7 +1120,8 @@ class BrowserTool:
                  never_list: Any = None,
                  roe: Any = None,
                  extra_headers: dict[str, str] | None = None,
-                 captcha_vault: CaptchaVault | None = None):
+                 captcha_vault: CaptchaVault | None = None,
+                 user_agent: str | None = None):
         self.store = store
         self.run_id = run_id
         self.workspace = Path(workspace)
@@ -1127,6 +1135,10 @@ class BrowserTool:
         self.roe = roe
         self.extra_headers: dict[str, str] = dict(extra_headers or {})
         self.captcha_vault: CaptchaVault = captcha_vault or CaptchaVault()
+        self.user_agent = (
+            user_agent.strip()
+            if isinstance(user_agent, str) and user_agent.strip() else None
+        )
         self.pacer: Any = None
         self._backend = backend
         self.proxy_url = proxy_url
@@ -1168,6 +1180,8 @@ class BrowserTool:
         }
         if self.proxy_url:
             kwargs["proxy_url"] = self.proxy_url
+        if self.user_agent:
+            kwargs["user_agent"] = self.user_agent
         return CamoufoxBackend(**kwargs)
 
     # -- lifecycle ---------------------------------------------------------
