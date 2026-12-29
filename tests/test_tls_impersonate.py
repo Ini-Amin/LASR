@@ -255,3 +255,61 @@ def test_impersonate_for_user_agent_mapping():
     assert impersonate_for_user_agent("SomeRandomBot/1.0") is None
     assert impersonate_for_user_agent("") is None
     assert impersonate_for_user_agent(None) is None
+
+
+def test_browser_engine_tls_always_firefox_for_camoufox():
+    from lasr.tls_fingerprint import browser_engine_tls
+    assert browser_engine_tls(
+        "Mozilla/5.0 (X11; Linux x86_64; rv:158.0) Gecko/20100101 Firefox/158.0"
+    ) == ("firefox", False)
+    assert browser_engine_tls(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ) == ("firefox", True)
+    assert browser_engine_tls("") == ("firefox", False)
+
+
+def test_transport_mismatch_warning(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from lasr.harness import _normalize_scope_path, _parse_scope_entry
+    from lasr.harness_observation import perform_observation
+    from lasr.network_guard import NetworkGuard
+
+    class _H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def do_GET(self):
+            payload = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        common = dict(timeout=10.0, max_bytes=65536, run_scope=[base],
+                      intent_scope=[base], parse_scope_entry=_parse_scope_entry,
+                      normalize_scope_path=_normalize_scope_path,
+                      network_guard=NetworkGuard(allow_private=True))
+        chrome_ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                     "AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+        bad = perform_observation(
+            method="GET", url=base + "/x",
+            headers={"User-Agent": chrome_ua}, tls_impersonate="firefox",
+            **common)
+        assert bad["status"] == 200
+        assert "transport_mismatch_warning" in bad
+        good = perform_observation(
+            method="GET", url=base + "/x",
+            headers={"User-Agent": chrome_ua}, tls_impersonate="chrome",
+            **common)
+        assert good["status"] == 200
+        assert "transport_mismatch_warning" not in good
+    finally:
+        server.shutdown()
+        server.server_close()

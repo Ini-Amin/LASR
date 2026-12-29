@@ -235,6 +235,24 @@ Never mix a second state store.
    `negative_control_ref` recorded with kind `negative_control`, and all
    kinds declared in `evidence_required`.
 
+## Transport consistency (Camoufox / TLS / UA / proxy)
+
+- Camoufox = **Firefox TLS (NSS)**. You cannot make its TLS handshake
+  look like Chrome; do not try. Pairing a Chrome User-Agent override
+  with the Firefox engine is a detectable contradiction - only use it
+  for UA-keyed login mapping, never as the session identity.
+- Camoufox-origin sessions: replay with `tls_impersonate=firefox`
+  (auto-inherited from the synced session profile) and the same proxy
+  the browser used. Pure API/fetch lanes may use Chrome TLS
+  (curl_cffi) only with a Chrome UA and the same egress proxy.
+- Never mix UA family and TLS family inside one session;
+  `transport_mismatch_warning` in an observation means stop and fix
+  the pairing instead of submitting findings from that context.
+- Captcha minting is single-flight (headed backend + persistent
+  profile lock). Tokens are bound to their minting context
+  (UA/TLS/proxy/cookies) in the vault - submit from the same
+  profile/IP promptly; expected TTL is about two minutes.
+
 ## Evidence and finding gate
 
 - Evidence refs are `sha256:<hex>` linked to the intent. Quote verbatim

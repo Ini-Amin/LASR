@@ -278,3 +278,31 @@ def test_backend_fill_humanized_typing_path():
     text, delay = page.keyboard.calls[0]
     assert text == "alice@example.test"
     assert 25 <= delay <= 75
+
+
+def test_headed_mint_singleflight_serializes():
+    import threading as _threading
+    from lasr.browser import _headed_mint_singleflight
+    acquired = _threading.Event()
+    release = _threading.Event()
+    outcome: dict = {}
+
+    def _first():
+        with _headed_mint_singleflight(timeout=5):
+            acquired.set()
+            release.wait(timeout=10)
+        outcome["first_done"] = True
+
+    t1 = _threading.Thread(target=_first, daemon=True)
+    t1.start()
+    assert acquired.wait(timeout=5)
+    try:
+        with pytest.raises(TimeoutError):
+            with _headed_mint_singleflight(timeout=0.5):
+                pass
+    finally:
+        release.set()
+    t1.join(timeout=10)
+    assert outcome.get("first_done") is True
+    with _headed_mint_singleflight(timeout=5):
+        pass  # free again after release

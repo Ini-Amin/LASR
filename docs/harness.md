@@ -228,6 +228,34 @@ Rules and capabilities, all fail-closed:
   capped at 1 MiB and marked `truncated`. The claim lease is fenced again
   after network I/O before evidence is written.
 
+## Transport identity consistency (browser, TLS, proxy, session)
+
+Camoufox is a Firefox engine: its TLS stack is Firefox/NSS and **cannot
+be turned into Chrome TLS**. Its behaviour scoring (mouse, typing,
+timing) is humanized by LASR's browser actions, but the TLS/JA3 layer
+always says "Firefox". Keep one identity consistent per session:
+
+- **Camoufox-origin sessions** (browser login, `sync_session` export):
+  replay/fetch from that session must use **Firefox UA +
+  `tls_impersonate=firefox`** and the same proxy. LASR records this
+  automatically: `sync_session` export stores the browser UA and
+  derives the firefox TLS profile into the session profile, and
+  `observe_http` with that `session_id` inherits TLS impersonation
+  and proxy unless the caller explicitly overrides them.
+- **Pure API/fetch sessions** (no browser): Chrome TLS via curl_cffi
+  (`tls_impersonate=chrome`) is fine **only** when the request
+  User-Agent is also Chrome and the proxy is the same egress.
+- **Never mix** a Chrome UA string with Firefox/NSS TLS (or vice
+  versa) inside one session: `perform_observation` flags this as
+  `transport_mismatch_warning`, and Camoufox sessions record
+  `ua_engine_mismatch` when a UA override diverges from the engine.
+- Headed captcha mints (v3 scoring, v2/Enterprise checkbox anchors)
+  run single-flight behind a process+file lock with a dedicated
+  persistent profile; minted tokens are stored in the captcha vault
+  bound to their minting context (UA, TLS family, proxy host, cookie
+  names, stage). Submit tokens promptly (TTL ~2 min) from the same
+  profile/IP context that minted them.
+
 ## MCP server (35 tools & `--toolset` profiles)
 
 `lasr harness mcp --db lasr.db [--toolset core|web|full]` serves

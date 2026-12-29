@@ -747,3 +747,63 @@ def test_mint_bridge_error_surfaces(tmp_path):
     finally:
         tool.close()
         store.close()
+
+
+def test_vault_store_context_binding():
+    vault = CaptchaVault()
+    tok = "0cAFcWeA" + "x" * 40
+    meta = vault.store(
+        "app.example.test", tok, sitekey="6LcKey", action="login",
+        version="v2",
+        context={"user_agent": "Mozilla/5.0 Firefox/158.0",
+                 "tls_impersonate": "firefox",
+                 "proxy_host": "127.0.0.1:25401",
+                 "cookie_names": ["session"], "cookie_count": 1,
+                 "via": "headed"})
+    assert meta["context"]["tls_impersonate"] == "firefox"
+    assert meta["context"]["via"] == "headed"
+    assert meta["context"]["cookie_names"] == ["session"]
+    assert vault.get("app.example.test") == tok
+    assert vault.metadata("app.example.test")["context"]["proxy_host"] == "127.0.0.1:25401"
+
+
+class _TextareaBackend(_ScriptedBackend):
+    """Anchor click fills g-recaptcha-response without a challenge."""
+
+    def __init__(self):
+        super().__init__()
+        self.mint_calls = 0
+
+    def frames(self, page):
+        return [{"name": "a-x",
+                 "url": "https://www.google.com/recaptcha/api2/anchor?k=k"}]
+
+    def click_anchor(self, page):
+        return {"clicked": True, "x": 10.0, "y": 10.0}
+
+    def eval(self, page, js):
+        if "g-recaptcha-response" in js and "querySelectorAll" not in js:
+            return "anchor-token-value-0123456789"
+        if "querySelectorAll" in js:
+            return []
+        if "_loadApi" in js:
+            self.mint_calls += 1
+        return super().eval(page, js)
+
+
+def test_anchor_textarea_token_adopted_without_mint_eval(tmp_path):
+    backend = _TextareaBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        minted = tool.execute({"action": "captcha", "op": "mint",
+                               "url": "http://127.0.0.1:9999/page",
+                               "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                               "version": "v2"}, {"role": "worker"})
+        assert minted["minted"] is True, minted
+        assert backend.mint_calls == 0
+        assert tool.captcha_vault.get("127.0.0.1") == \
+            "anchor-token-value-0123456789"
+        assert minted["context"]["via"] == "anchor"
+    finally:
+        tool.close()
+        store.close()

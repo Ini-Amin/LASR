@@ -5011,10 +5011,16 @@ class HarnessAdapter:
                         _ua = ""
                     if _ua:
                         _transport["user_agent"] = _ua[:512]
-                        from .tls_fingerprint import impersonate_for_user_agent
-                        _tls_profile = impersonate_for_user_agent(_ua)
+                        # Camoufox engine TLS is always Firefox/NSS,
+                        # whatever UA override is in effect; replay
+                        # must match the engine, not the UA string.
+                        from .tls_fingerprint import browser_engine_tls
+                        _tls_profile, _ua_mismatch = browser_engine_tls(_ua)
                         if _tls_profile:
                             _transport["tls_impersonate"] = _tls_profile
+                        if _ua_mismatch:
+                            _transport["ua_engine_mismatch"] = (
+                                "non-firefox-ua-on-camoufox-engine")
                     if proxy_url:
                         _transport["proxy_url"] = str(proxy_url)
                     pstore.save_profile(

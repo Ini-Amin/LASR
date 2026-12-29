@@ -1072,6 +1072,24 @@ def perform_observation(
             result["identity_label"] = str(identity_label)
         if tls_profile:
             result["tls_impersonate"] = tls_profile
+            # Flag UA<->TLS family mismatches in the effective request:
+            # a Chrome UA over firefox/python TLS (or vice versa) is a
+            # self-inflicted fingerprint contradiction that WAFs score.
+            _ua_family = None
+            try:
+                from .tls_fingerprint import impersonate_for_user_agent
+                _eff_ua = next(
+                    (v for k, v in send_headers.items()
+                     if str(k).lower() == "user-agent"), "")
+                _ua_family = impersonate_for_user_agent(_eff_ua)
+            except Exception:
+                _ua_family = None
+            if _ua_family is not None and _ua_family != tls_profile:
+                result["transport_mismatch_warning"] = (
+                    f"User-Agent family '{_ua_family}' does not match "
+                    f"tls_impersonate '{tls_profile}'; keep UA, TLS "
+                    "impersonation, proxy and browser engine consistent "
+                    "within one session")
         elif tls_fallback:
             result["tls_impersonate_fallback"] = tls_fallback
         waf_diag = _detect_waf_block(status, response_headers, body_text)

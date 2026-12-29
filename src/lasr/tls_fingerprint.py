@@ -130,6 +130,24 @@ def impersonate_for_user_agent(user_agent: Any) -> str | None:
         return None
 
 
+def browser_engine_tls(user_agent: Any) -> tuple[str | None, bool]:
+    """TLS profile for requests replayed from a Camoufox browser session.
+
+    Camoufox's TLS stack is Firefox/NSS regardless of any User-Agent
+    override, so session replay must use the firefox impersonation
+    profile to stay consistent with the browser that minted it. The
+    second return value flags a UA/engine mismatch (e.g. a Chrome UA
+    string served by the Firefox engine) so callers can surface it.
+    """
+    ua_family = impersonate_for_user_agent(user_agent)
+    mismatch = ua_family is not None and ua_family != "firefox"
+    try:
+        tls = normalize_impersonate("firefox")
+    except ValueError:
+        tls = None
+    return tls, mismatch
+
+
 def impersonate_candidates(vendor: Any) -> list[str]:
     """Ordered advisory profiles for a WAF vendor; never proof of passing."""
     name = str(vendor or "").strip().lower()

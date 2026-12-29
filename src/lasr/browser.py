@@ -29,7 +29,12 @@ different tabs never drain each other's events; page=None drains all.
 from __future__ import annotations
 
 import inspect
+import contextlib
 import hashlib
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None  # type: ignore[assignment]
 import json
 import os
 import queue
@@ -1462,8 +1467,58 @@ class _BrowserThread:
         self._queue.put(None)
 
 
+@contextlib.contextmanager
+def _headed_mint_singleflight(timeout: float = 180.0) -> Iterator[None]:
+    """Serialize headed captcha mints across threads AND processes.
+
+    Headed Camoufox instances contend for the same display server and
+    must never share a profile directory concurrently (cookie/UA/proxy
+    collisions). The in-process threading lock queues same-process
+    callers with a bounded wait; the flock file lock extends the queue
+    across MCP server processes. Raises TimeoutError when the queue
+    wait exceeds ``timeout`` seconds overall.
+    """
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    if not BrowserTool._headed_mint_thread_lock.acquire(
+            timeout=max(0.05, deadline - time.monotonic())):
+        raise TimeoutError(
+            "headed captcha backend busy (single-flight queue timeout)")
+    fd = None
+    try:
+        if fcntl is not None:
+            lock_dir = Path.home() / ".local" / "share" / "lasr"
+            lock_dir.mkdir(parents=True, exist_ok=True)
+            lock_path = lock_dir / "headed-captcha.lock"
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            acquired = False
+            while time.monotonic() < deadline:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                    break
+                except BlockingIOError:
+                    time.sleep(0.25)
+            if not acquired:
+                os.close(fd)
+                fd = None
+                raise TimeoutError(
+                    "headed captcha backend busy "
+                    "(single-flight queue timeout)")
+        yield
+    finally:
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+        BrowserTool._headed_mint_thread_lock.release()
+
+
 class BrowserTool:
     """Scope-checked, evidence-recorded browser actions for workers."""
+
+    # Process-wide single-flight gate for headed captcha backends
+    # (see _headed_mint_singleflight).
+    _headed_mint_thread_lock = threading.Lock()
 
     def __init__(self, *, store: Any, run_id: str, workspace: Path, scope: Any,
                  identify: tuple[str, str] = ("X-Bug-Bounty", "Ini-Amin"),
@@ -2375,7 +2430,7 @@ class BrowserTool:
                 polled = None
             if isinstance(polled, dict):
                 if polled.get("token"):
-                    return {"token": str(polled["token"])}
+                    return {"token": str(polled["token"]), "_via": "bridge"}
                 if polled.get("error"):
                     return {"error": "grecaptcha_bridge_failed",
                             "message": str(polled["error"])[:300]}
@@ -2456,6 +2511,17 @@ class BrowserTool:
                     None)
                 if bframe is not None:
                     break
+                try:
+                    _ta = self._call(
+                        "eval", context, args,
+                        "() => document.querySelector("
+                        "'textarea[name=\"g-recaptcha-response\"]')"
+                        "?.value || ''")
+                except Exception:
+                    _ta = ""
+                if isinstance(_ta, str) and _ta:
+                    info["response_token"] = _ta
+                    break
                 time.sleep(0.5)
         else:
             frames_after = _merged_frames()
@@ -2483,14 +2549,23 @@ class BrowserTool:
                 "intent_id": context.get("intent_id")})
         return info
 
-    def _captcha_headed_v3(
+    def _captcha_headed_mint(
         self, *, context: dict[str, Any], args: dict[str, Any],
         target_url: str, mint_call_js: str, mode: str = "render",
+        version: str = "", do_anchor: bool = False,
     ) -> dict[str, Any] | None:
-        """Mint v3 tokens in a dedicated headed, humanized, persistent
-        Camoufox profile (score-sensitive), leaving the main session
-        backend untouched. Real Camoufox only; fakes skip."""
-        if getattr(self, "_captcha_v3_active", False):
+        """Mint in a dedicated headed, humanized, persistent Camoufox.
+
+        Used for score-sensitive v3 and for checkbox flows
+        (v2/Enterprise) where the anchor click must happen with real
+        mouse movement in a headed browser. Runs on its own thread
+        (Playwright sync API is one-loop-per-thread) behind the
+        process-wide single-flight headed lock, with its own persistent
+        profile directory so cookies/UA/proxy never collide with the
+        main session backend or a concurrent mint.
+        """
+        if getattr(self, "_captcha_headed_active", False) or \
+                getattr(self, "_captcha_v3_active", False):
             return None
         existing = self._backend
         if existing is not None and \
@@ -2519,7 +2594,7 @@ class BrowserTool:
             never_list=self.never_list, roe=self.roe,
             extra_headers=self.extra_headers,
             proxy_url=self.proxy_url, user_agent=self.user_agent)
-        profile_ws = self.workspace / "browser-profile-captcha-v3"
+        profile_ws = self.workspace / "browser-profile-captcha-headed"
         _injection_js: list[str] = []
         try:
             _api_text = _fetch_recaptcha_api(mode)
@@ -2539,17 +2614,117 @@ class BrowserTool:
                 _injection_js.append(_main_text)
 
         def dispatch() -> Any:
+            box: dict[str, Any] = {"outcome": None, "challenge": {},
+                                   "ua": "", "cookie_names": [],
+                                   "screenshot_bytes": None}
             try:
                 backend2.start(start_scope, self.identify, profile_ws)
-                page = backend2.new_page("captcha-v3")
+                page = backend2.new_page("captcha-headed")
                 backend2.goto(page, target, wait_until="load",
                               timeout_ms=60_000)
-                for _js in _injection_js:
+                if do_anchor:
+                    challenge: dict[str, Any] = {
+                        "anchor_clicked": False, "challenge_present": False}
                     try:
-                        backend2.eval(page, _js)
+                        _before = backend2.frames(page)
                     except Exception:
-                        pass
-                return backend2.eval(page, mint_call_js)
+                        _before = []
+                    challenge["frames_before"] = [
+                        _frame_summary(f) for f in _before
+                        if isinstance(f, dict)]
+                    anchor_res: dict[str, Any] = {"clicked": False}
+                    try:
+                        anchor_res = backend2.click_anchor(page) or {}
+                    except Exception as exc:
+                        anchor_res = {"clicked": False,
+                                      "error": str(exc)[:200]}
+                    challenge["anchor_clicked"] = bool(
+                        anchor_res.get("clicked"))
+                    _issue = anchor_res.get("error") or anchor_res.get("reason")
+                    if _issue:
+                        challenge["anchor_error"] = str(_issue)[:200]
+                    frames_after: list[Any] = []
+                    bframe = None
+                    response_token = ""
+                    if challenge["anchor_clicked"]:
+                        _deadline = time.monotonic() + 20.0
+                        while time.monotonic() < _deadline:
+                            merged: list[Any] = []
+                            try:
+                                merged.extend(backend2.frames(page) or [])
+                            except Exception:
+                                pass
+                            try:
+                                _dom = backend2.eval(
+                                    page,
+                                    "() => Array.from(document"
+                                    ".querySelectorAll('iframe'))"
+                                    ".map(f => ({name: f.name || '',"
+                                    " url: f.src || ''}))")
+                                if isinstance(_dom, list):
+                                    merged.extend(_dom)
+                            except Exception:
+                                pass
+                            try:
+                                _ta = backend2.eval(
+                                    page,
+                                    "() => document.querySelector("
+                                    "'textarea[name=\"g-recaptcha-response\"]')"
+                                    "?.value || ''")
+                                if isinstance(_ta, str) and _ta:
+                                    response_token = _ta
+                            except Exception:
+                                pass
+                            frames_after = merged
+                            bframe = next(
+                                (f for f in merged if isinstance(f, dict) and (
+                                    "/bframe" in str(f.get("url") or "")
+                                    or str(f.get("name") or "").startswith("b-"))),
+                                None)
+                            if bframe is not None or response_token:
+                                break
+                            time.sleep(0.5)
+                    else:
+                        try:
+                            frames_after = backend2.frames(page) or []
+                        except Exception:
+                            frames_after = []
+                    challenge["frames_after"] = [
+                        _frame_summary(f) for f in frames_after
+                        if isinstance(f, dict)]
+                    challenge["challenge_present"] = bframe is not None
+                    if bframe is not None:
+                        try:
+                            _shot = backend2.screenshot(page)
+                            if isinstance(_shot, (bytes, bytearray)):
+                                box["screenshot_bytes"] = bytes(_shot)
+                        except Exception:
+                            pass
+                    box["challenge"] = challenge
+                    if response_token:
+                        box["outcome"] = {"token": response_token,
+                                          "_via": "headed-anchor"}
+                if not box["outcome"]:
+                    for _js in _injection_js:
+                        try:
+                            backend2.eval(page, _js)
+                        except Exception:
+                            pass
+                    box["outcome"] = backend2.eval(page, mint_call_js)
+                try:
+                    _ua = backend2.eval(page, "() => navigator.userAgent")
+                    if isinstance(_ua, str):
+                        box["ua"] = _ua
+                except Exception:
+                    pass
+                try:
+                    _cks = backend2.cookies(page) or []
+                    box["cookie_names"] = sorted({
+                        str(c.get("name")) for c in _cks
+                        if isinstance(c, dict) and c.get("name")})[:50]
+                except Exception:
+                    pass
+                return box
             finally:
                 try:
                     backend2.close()
@@ -2560,29 +2735,59 @@ class BrowserTool:
 
         def _runner() -> None:
             try:
-                _box["outcome"] = dispatch()
+                _box["result"] = dispatch()
             except BaseException as exc:
                 _box["error"] = exc
 
         try:
-            self._captcha_v3_active = True
-            _worker = threading.Thread(
-                target=_runner, daemon=True, name="lasr-captcha-v3-headed")
-            _worker.start()
-            _worker.join(timeout=240)
-            if _worker.is_alive():
-                return {"error": "grecaptcha_v3_failed",
-                        "message": "headed v3 backend timed out after 240s"}
-            if "error" in _box:
-                return {"error": "grecaptcha_v3_failed",
-                        "message": str(_box["error"])[:300]}
-            outcome = _box.get("outcome")
-            return outcome if isinstance(outcome, dict) else None
+            with _headed_mint_singleflight():
+                self._captcha_headed_active = True
+                _worker = threading.Thread(
+                    target=_runner, daemon=True,
+                    name="lasr-captcha-headed")
+                _worker.start()
+                _worker.join(timeout=240)
+                if _worker.is_alive():
+                    return {"error": "grecaptcha_headed_failed",
+                            "message": "headed backend timed out after 240s"}
+                if "error" in _box:
+                    return {"error": "grecaptcha_headed_failed",
+                            "message": str(_box["error"])[:300]}
+                result = _box.get("result")
+                if not isinstance(result, dict):
+                    return None
+                outcome = result.get("outcome")
+                if not isinstance(outcome, dict):
+                    return None
+                if outcome.get("token") and not outcome.get("_via"):
+                    outcome["_via"] = "headed"
+                if result.get("ua"):
+                    outcome["_ua"] = result["ua"]
+                if result.get("cookie_names"):
+                    outcome["_cookie_names"] = result["cookie_names"]
+                if result.get("challenge"):
+                    outcome["_challenge"] = result["challenge"]
+                if result.get("screenshot_bytes"):
+                    outcome["_screenshot_bytes"] = result["screenshot_bytes"]
+                return outcome
+        except TimeoutError as exc:
+            return {"error": "grecaptcha_headed_failed",
+                    "message": str(exc)[:300]}
         except Exception as exc:
-            return {"error": "grecaptcha_v3_failed",
+            return {"error": "grecaptcha_headed_failed",
                     "message": str(exc)[:300]}
         finally:
-            self._captcha_v3_active = False
+            self._captcha_headed_active = False
+
+    def _captcha_headed_v3(
+        self, *, context: dict[str, Any], args: dict[str, Any],
+        target_url: str, mint_call_js: str, mode: str = "render",
+    ) -> dict[str, Any] | None:
+        """Backward-compatible wrapper (v3 headed mint)."""
+        return self._captcha_headed_mint(
+            context=context, args=args, target_url=target_url,
+            mint_call_js=mint_call_js, mode=mode, version="v3",
+            do_anchor=False)
 
     def _captcha_mitm_recovery(
         self, *, context: dict[str, Any], args: dict[str, Any],
@@ -2689,20 +2894,21 @@ class BrowserTool:
                 _box["error"] = exc
 
         try:
-            self._captcha_mitm_active = True
-            _worker = threading.Thread(
-                target=_runner, daemon=True,
-                name="lasr-captcha-mitm-recovery")
-            _worker.start()
-            _worker.join(timeout=240)
-            if _worker.is_alive():
-                return {"error": "grecaptcha_mitm_recovery_failed",
-                        "message": "recovery backend timed out after 240s"}
-            if "error" in _box:
-                return {"error": "grecaptcha_mitm_recovery_failed",
-                        "message": str(_box["error"])[:300]}
-            outcome = _box.get("outcome")
-            return outcome if isinstance(outcome, dict) else None
+            with _headed_mint_singleflight():
+                self._captcha_mitm_active = True
+                _worker = threading.Thread(
+                    target=_runner, daemon=True,
+                    name="lasr-captcha-mitm-recovery")
+                _worker.start()
+                _worker.join(timeout=240)
+                if _worker.is_alive():
+                    return {"error": "grecaptcha_mitm_recovery_failed",
+                            "message": "recovery backend timed out after 240s"}
+                if "error" in _box:
+                    return {"error": "grecaptcha_mitm_recovery_failed",
+                            "message": str(_box["error"])[:300]}
+                outcome = _box.get("outcome")
+                return outcome if isinstance(outcome, dict) else None
         except Exception as exc:
             return {"error": "grecaptcha_mitm_recovery_failed",
                     "message": str(exc)[:300]}
@@ -2857,14 +3063,41 @@ class BrowserTool:
         )
         challenge_info: dict[str, Any] = {}
         outcome: dict[str, Any] | None = None
-        if version == "v3":
-            _v3_outcome = self._captcha_headed_v3(
+        if version == "v3" or version in ("v2", "enterprise"):
+            _headed = self._captcha_headed_mint(
                 context=context, args=args, target_url=url,
-                mint_call_js=mint_call_js, mode=mode)
-            if isinstance(_v3_outcome, dict) and _v3_outcome.get("token"):
-                outcome = _v3_outcome
+                mint_call_js=mint_call_js, mode=mode, version=version,
+                do_anchor=(version != "v3"))
+            if isinstance(_headed, dict):
+                _h_challenge = _headed.pop("_challenge", None) or {}
+                _h_shot = _headed.pop("_screenshot_bytes", None)
+                if _h_shot:
+                    try:
+                        _h_challenge["screenshot"] = self._save_screenshot(
+                            bytes(_h_shot), context,
+                            prefix="captcha-challenge")
+                    except Exception:
+                        pass
+                if _h_challenge:
+                    challenge_info = {**challenge_info, **_h_challenge}
+                    if _h_challenge.get("challenge_present"):
+                        self.store.append("browser.captcha_challenge", {
+                            "run_id": self.run_id, "url": url,
+                            "via": "headed",
+                            "frames_before": _h_challenge.get("frames_before"),
+                            "frames_after": _h_challenge.get("frames_after"),
+                            "screenshot_sha256": (
+                                _h_challenge.get("screenshot") or {}).get(
+                                    "evidence_sha256"),
+                            "role": context.get("role"),
+                            "intent_id": context.get("intent_id")})
+                if _headed.get("token"):
+                    outcome = _headed
         if outcome is None and version != "v3":
             challenge_info = self._captcha_anchor_flow(context, args, url)
+            if challenge_info.get("response_token"):
+                outcome = {"token": challenge_info["response_token"],
+                           "_via": "anchor"}
         if outcome is None:
             _bridge = self._captcha_bridge_mint(
                 context=context, args=args, sitekey=sitekey,
@@ -2878,9 +3111,11 @@ class BrowserTool:
             except Exception as _exc:
                 outcome = {"error": "mint_eval_failed",
                            "message": str(_exc)[:300]}
+        _injection_attempted = False
         if isinstance(outcome, dict) and str(outcome.get("error") or "") in {
                 "grecaptcha_missing", "grecaptcha_enterprise_missing",
                 "mint_eval_failed"}:
+            _injection_attempted = True
             # The page CSP blocked the widget loader script element
             # (external host not in script-src and/or page inline
             # bootstrap blocked). Recover by executing the loader
@@ -2926,6 +3161,7 @@ class BrowserTool:
                 context=context, args=args, target_url=url,
                 mint_call_js=mint_call_js, mode=mode)
             if isinstance(_mitm_outcome, dict) and _mitm_outcome.get("token"):
+                _mitm_outcome["_via"] = "mitm"
                 outcome = _mitm_outcome
             elif isinstance(_mitm_outcome, dict) and _mitm_outcome.get("error"):
                 # MITM recovery is the last stage attempted; its error
@@ -2957,9 +3193,57 @@ class BrowserTool:
         if vault is None:
             vault = CaptchaVault()
             self.captcha_vault = vault
+        # Bind the token to the exact minting context (UA / TLS family /
+        # proxy host / cookie names / stage). Replaying a token minted
+        # under a different profile/IP is routinely rejected upstream.
+        _mint_context: dict[str, Any] = {}
+        _via = ""
+        _ua = ""
+        _cookie_names: list[str] = []
+        if isinstance(outcome, dict):
+            _via = str(outcome.get("_via") or "")
+            _ua = str(outcome.get("_ua") or "")
+            _cookie_names = list(outcome.get("_cookie_names") or [])
+        if not _via:
+            _via = "injection" if _injection_attempted else "direct"
+        _mint_context["via"] = _via
+        if not _ua:
+            try:
+                _raw_ua = self._call(
+                    "eval", context, args,
+                    "() => navigator.userAgent")
+                _ua = _raw_ua if isinstance(_raw_ua, str) else ""
+            except Exception:
+                _ua = ""
+        if _ua:
+            _mint_context["user_agent"] = _ua[:512]
+            from .tls_fingerprint import browser_engine_tls
+            _tls_profile, _ua_mismatch = browser_engine_tls(_ua)
+            if _tls_profile:
+                _mint_context["tls_impersonate"] = _tls_profile
+            if _ua_mismatch:
+                _mint_context["ua_engine_mismatch"] = (
+                    "non-firefox-ua-on-camoufox-engine")
+        if not _cookie_names:
+            try:
+                _cks = self._call("cookies", context, args) or []
+                _cookie_names = sorted({
+                    str(c.get("name")) for c in _cks
+                    if isinstance(c, dict) and c.get("name")})[:50]
+            except Exception:
+                _cookie_names = []
+        _mint_context["cookie_names"] = _cookie_names[:50]
+        _mint_context["cookie_count"] = len(_cookie_names)
+        if self.proxy_url:
+            _px = urlsplit(str(self.proxy_url))
+            if _px.hostname:
+                _mint_context["proxy_host"] = (
+                    f"{_px.hostname}:{_px.port}" if _px.port
+                    else _px.hostname)
         try:
             meta = vault.store(host, token, sitekey=sitekey,
-                               action=action_name, version=version)
+                               action=action_name, version=version,
+                               context=_mint_context)
         except Exception as exc:
             return {"action": "captcha", "op": "mint", "minted": False,
                     "error": "vault_rejected", "message": str(exc),

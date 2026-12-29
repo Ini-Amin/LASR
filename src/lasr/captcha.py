@@ -22,7 +22,7 @@ import json
 import re
 import threading
 import time
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 DEFAULT_TTL_SECONDS = 120.0
@@ -172,7 +172,8 @@ class CaptchaVault:
         self._order: list[str] = []
 
     def store(self, host: str, token: str, *, sitekey: str = "",
-              action: str = "", version: str = "") -> dict[str, Any]:
+              action: str = "", version: str = "",
+              context: Mapping[str, Any] | None = None) -> dict[str, Any]:
         key = _host_of(host)
         raw = str(token or "")
         if not key:
@@ -182,6 +183,15 @@ class CaptchaVault:
         meta = token_metadata(raw, host=key, sitekey=sitekey, action=action,
                               version=version, ttl_seconds=self.ttl_seconds,
                               acquired_at=self._clock())
+        if context:
+            # Bind the token to the exact context that minted it (UA,
+            # TLS family, proxy host, cookie names, via-stage): tokens
+            # replayed from a different profile/IP are routinely
+            # rejected by the verifying backend.
+            meta["context"] = {
+                str(k): v for k, v in dict(context).items()
+                if v not in (None, "")
+            }
         with self._lock:
             self._entries[key] = {"token": raw, **meta}
             if key in self._order:
