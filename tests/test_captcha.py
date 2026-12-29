@@ -491,3 +491,62 @@ def test_mint_recovers_by_injecting_loader_source(tmp_path, monkeypatch):
     finally:
         tool.close()
         store.close()
+
+
+class _AlwaysMissingBackend(_ScriptedBackend):
+    """Mint eval always reports the widget missing (even after the
+    loader-source injection); used to prove the MITM recovery path is
+    skipped cleanly for non-Camoufox backends."""
+
+    def eval(self, page, js):
+        self.evaluated.append(js)
+        if "_loadApi" in js:
+            return {"error": "grecaptcha_missing"}
+        if "outerHTML" in js:
+            return self.markup
+        return {"js": js}
+
+
+def test_mint_mitm_recovery_skipped_for_fake_backend(tmp_path, monkeypatch):
+    import lasr.browser as browser_mod
+    monkeypatch.setattr(
+        browser_mod, "_fetch_recaptcha_api",
+        lambda mode: "__api_loaded__=true;")
+    backend = _AlwaysMissingBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        minted = tool.execute({"action": "captcha", "op": "mint",
+                               "url": "http://127.0.0.1:9999/page",
+                               "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                               "version": ""}, {"role": "worker"})
+        assert minted["minted"] is False
+        assert minted["error"] == "grecaptcha_missing"
+    finally:
+        tool.close()
+        store.close()
+
+
+def test_mint_js_v2_renders_first_and_v3_executes_directly(tmp_path):
+    backend = _ScriptedBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        tool.execute({"action": "captcha", "op": "mint",
+                      "url": "http://127.0.0.1:9999/page",
+                      "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                      "version": ""}, {"role": "worker"})
+        v2_js = [js for js in backend.evaluated if "_loadApi" in js][-1]
+        assert "grecaptcha.render(_div" in v2_js
+        assert "error-callback" in v2_js
+        assert "appendChild(_div)" in v2_js
+
+        tool.execute({"action": "captcha", "op": "mint",
+                      "url": "http://127.0.0.1:9999/page",
+                      "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                      "version": "v3"}, {"role": "worker"})
+        v3_js = [js for js in backend.evaluated if "_loadApi" in js][-1]
+        assert "grecaptcha.render(_div" not in v3_js
+        assert "grecaptcha.execute('6LcExampleSiteKey_abcdefghijklmnop'" in v3_js \
+            or 'grecaptcha.execute("6LcExampleSiteKey_abcdefghijklmnop"' in v3_js
+    finally:
+        tool.close()
+        store.close()

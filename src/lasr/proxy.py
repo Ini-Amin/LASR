@@ -30,7 +30,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib.parse import unquote, urlsplit
 
 from .runtime_security import NeverList
@@ -63,6 +63,17 @@ def redact_headers(headers: Mapping[str, Any] | list[tuple[str, Any]]) -> dict[s
 def _headers_dict(headers: Mapping[str, Any] | list[tuple[str, Any]]) -> dict[str, str]:
     items = headers.items() if isinstance(headers, Mapping) else headers
     return {str(key): str(value) for key, value in items}
+
+
+def _strip_csp_header_list(
+    headers: Sequence[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    """Drop Content-Security-Policy headers (order preserved)."""
+    return [
+        (str(k), str(v)) for k, v in headers
+        if str(k).lower() not in {
+            "content-security-policy", "content-security-policy-report-only"}
+    ]
 
 def _parse_http_stream(data: bytes) -> list[dict[str, Any]]:
     """Parse complete HTTP/1.x messages from a tapped byte stream.
@@ -293,7 +304,8 @@ class RecordingProxy:
                  max_tunnel_bytes: int = 10_000_000,
                  network_guard: Any = None,
                  mitm: bool | None = None,
-                 mitm_ca_dir: str | Path | None = None):
+                 mitm_ca_dir: str | Path | None = None,
+                 relax_csp: bool = False):
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("recording proxy binds loopback only (127.0.0.1, localhost, or ::1)")
         if int(port) < 0 or int(port) > 65535:
@@ -328,6 +340,10 @@ class RecordingProxy:
             or os.environ.get("LASR_PROXY_MITM_CA_DIR")
             or (Path.home() / ".local" / "share" / "lasr" / "mitm-ca"))
         self._mitm_leaves: dict[str, ssl.SSLContext] = {}
+        # When True, CSP response headers are stripped before relaying
+        # (recovery path for Self-Complete Captcha minting only; the
+        # recorded exchange reflects exactly what was sent downstream).
+        self.relax_csp = bool(relax_csp)
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -585,6 +601,8 @@ class RecordingProxy:
             return
         finally:
             connection.close()
+        if self.relax_csp:
+            response_headers = _strip_csp_header_list(response_headers)
         self.recorder.record_exchange(
             request_id=request_id, method=handler.command, url=raw_url,
             request_headers=headers, request_body=body, status=status,
@@ -839,6 +857,184 @@ class RecordingProxy:
                 response_headers=resp_headers, response_body=resp_body,
                 truncated=truncated, duration_ms=duration_ms)
 
+    def _read_chunked_fp(self, fp: Any) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            line = fp.readline(1024)
+            if not line:
+                raise _ProxyError(400, "bad_chunked_body", "truncated chunked body")
+            try:
+                size = int(line.split(b";", 1)[0].strip(), 16)
+            except ValueError as exc:
+                raise _ProxyError(400, "bad_chunked_body", "invalid chunk size") from exc
+            if size == 0:
+                while True:
+                    trailer = fp.readline(1024)
+                    if trailer in (b"\r\n", b"\n", b""):
+                        break
+                break
+            if size < 0 or total + size > self.max_body_bytes:
+                raise _ProxyError(413, "request_too_large",
+                                  "request body exceeds proxy limit")
+            data = fp.read(size)
+            if len(data) != size:
+                raise _ProxyError(400, "truncated_body", "truncated chunk")
+            chunks.append(data)
+            total += size
+            fp.read(2)  # trailing CRLF
+        return b"".join(chunks)
+
+    def _relay_mitm_relaxed_once(
+        self, cl_tls: ssl.SSLSocket, up_tls: ssl.SSLSocket, *,
+        host: str, port: int, request_id: str, started: float,
+        client_buf: bytearray, upstream_buf: bytearray,
+    ) -> bool:
+        """One decrypted exchange with CSP headers stripped on the way back.
+
+        Recovery-only path (Self-Complete Captcha): the browser gets the
+        document without its Content-Security-Policy, so widget
+        subresources (script/frame/connect to Google) are no longer
+        blocked. The recorded exchange reflects exactly what was sent.
+        Always closes after one exchange (Connection: close semantics).
+        Returns the truncated flag for tunnel bookkeeping.
+        """
+        ex_started = time.monotonic()
+        fp = cl_tls.makefile("rb")
+        up_conn: http.client.HTTPConnection | None = None
+        response_sent = False
+        try:
+            request_line = fp.readline(65536)
+            if not request_line:
+                return False
+            client_buf.extend(request_line)
+            parts = request_line.decode("latin-1").strip().split()
+            if len(parts) < 2:
+                return False
+            method = parts[0].upper()
+            target = parts[1]
+            headers = http.client.parse_headers(fp)
+            for key, value in headers.items():
+                client_buf.extend(f"{key}: {value}\r\n".encode("latin-1", "replace"))
+            transfer = (headers.get("Transfer-Encoding") or "").lower()
+            if "chunked" in transfer:
+                body = self._read_chunked_fp(fp)
+            else:
+                raw_length = headers.get("Content-Length")
+                length = int(raw_length) if raw_length else 0
+                if length < 0 or length > self.max_body_bytes:
+                    raise _ProxyError(413, "request_too_large",
+                                      "request body exceeds proxy limit")
+                body = fp.read(length) if length else b""
+                if len(body) != length:
+                    raise _ProxyError(400, "truncated_body",
+                                      "request body shorter than Content-Length")
+            client_buf.extend(body)
+            if target.startswith(("http://", "https://")):
+                parsed_target = urlsplit(target)
+                path_only = parsed_target.path or "/"
+                if parsed_target.query:
+                    path_only += "?" + parsed_target.query
+                url = target
+            else:
+                path_only = target
+                host_for_url = f"[{host}]" if ":" in host else host
+                url = f"https://{host_for_url}:{port}{target}"
+            up_conn = http.client.HTTPConnection(
+                host, port, timeout=self.timeout)
+            up_conn.sock = up_tls
+            fwd: dict[str, str] = {}
+            for key, value in headers.items():
+                lowered = str(key).lower()
+                if lowered in HOP_BY_HOP or lowered in {
+                        "host", "content-length", "proxy-connection"}:
+                    continue
+                fwd[str(key)] = str(value)
+            fwd["Host"] = str(headers.get("Host") or host)
+            if body or method in {"POST", "PUT", "PATCH"} \
+                    or headers.get("Content-Length") is not None:
+                fwd["Content-Length"] = str(len(body))
+            up_conn.putrequest(method, path_only, skip_host=True,
+                               skip_accept_encoding=True)
+            for key, value in fwd.items():
+                up_conn.putheader(key, value)
+            up_conn.endheaders(body or None)
+            response = up_conn.getresponse()
+            raw = response.read(self.max_body_bytes + 1)
+            truncated = len(raw) > self.max_body_bytes
+            raw = raw[:self.max_body_bytes]
+            resp_headers = _strip_csp_header_list(
+                list(response.getheaders()))
+            self.recorder.record_exchange(
+                request_id=f"{request_id}:0", method=method, url=url,
+                request_headers=list(headers.items()), request_body=body,
+                status=response.status, response_headers=resp_headers,
+                response_body=raw, truncated=truncated,
+                duration_ms=(time.monotonic() - ex_started) * 1000.0)
+            upstream_buf.extend(
+                f"HTTP/1.1 {response.status} {response.reason}\r\n"
+                .encode("latin-1", "replace"))
+            for key, value in resp_headers:
+                upstream_buf.extend(
+                    f"{key}: {value}\r\n".encode("latin-1", "replace"))
+            upstream_buf.extend(b"\r\n")
+            upstream_buf.extend(raw)
+            out_lines = [
+                f"HTTP/1.1 {response.status} {response.reason}\r\n"]
+            for key, value in resp_headers:
+                lowered = str(key).lower()
+                if lowered in HOP_BY_HOP or lowered == "content-length":
+                    continue
+                out_lines.append(f"{key}: {value}\r\n")
+            if method == "HEAD":
+                upstream_length = response.getheader("Content-Length")
+                out_lines.append(
+                    f"Content-Length: {upstream_length or 0}\r\n")
+            else:
+                out_lines.append(f"Content-Length: {len(raw)}\r\n")
+            out_lines.append("Connection: close\r\n\r\n")
+            cl_tls.sendall("".join(out_lines).encode("latin-1", "replace"))
+            response_sent = True
+            if method != "HEAD" and raw:
+                cl_tls.sendall(raw)
+            return truncated
+        except _ProxyError as exc:
+            self.recorder.record_error(
+                request_id=request_id, url=f"https://{host}:{port}/",
+                error_type=exc.error, message=exc.message[:500])
+            if not response_sent:
+                try:
+                    cl_tls.sendall(
+                        f"HTTP/1.1 {exc.status} Proxy Error\r\n"
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                        .encode("latin-1"))
+                except OSError:
+                    pass
+            return False
+        except (OSError, ssl.SSLError, http.client.HTTPException,
+                ValueError) as exc:
+            self.recorder.record_error(
+                request_id=request_id, url=f"https://{host}:{port}/",
+                error_type=type(exc).__name__, message=str(exc)[:500])
+            if not response_sent:
+                try:
+                    cl_tls.sendall(
+                        b"HTTP/1.1 502 Bad Gateway\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n")
+                except OSError:
+                    pass
+            return False
+        finally:
+            try:
+                fp.close()
+            except Exception:
+                pass
+            if up_conn is not None:
+                try:
+                    up_conn.close()
+                except Exception:
+                    pass
+
     def _handle_connect_mitm(self, handler: BaseHTTPRequestHandler, *,
                              request_id: str, started: float, host: str,
                              port: int, upstream: socket.socket) -> None:
@@ -860,6 +1056,7 @@ class RecordingProxy:
         client_buf = bytearray()
         upstream_buf = bytearray()
         truncated = False
+        relaxed_done = False
         up_tls: ssl.SSLSocket | None = None
         cl_tls: ssl.SSLSocket | None = None
         try:
@@ -875,6 +1072,13 @@ class RecordingProxy:
                 request_id=request_id, host=host, port=port)
             cl_tls.settimeout(self.timeout)
             up_tls.settimeout(self.timeout)
+            if self.relax_csp:
+                truncated = self._relay_mitm_relaxed_once(
+                    cl_tls, up_tls, host=host, port=port,
+                    request_id=request_id, started=started,
+                    client_buf=client_buf, upstream_buf=upstream_buf)
+                relaxed_done = True
+                return
             while True:
                 try:
                     readable, _, _ = select.select([cl_tls, up_tls], [], [],
@@ -927,12 +1131,13 @@ class RecordingProxy:
                 bytes_upstream_to_client=len(upstream_buf),
                 duration_ms=duration_ms, truncated=truncated)
             handler.close_connection = True
-            try:
-                self._record_mitm_exchanges(
-                    request_id, host, port, bytes(client_buf),
-                    bytes(upstream_buf), truncated, duration_ms)
-            except Exception:
-                pass
+            if not relaxed_done:
+                try:
+                    self._record_mitm_exchanges(
+                        request_id, host, port, bytes(client_buf),
+                        bytes(upstream_buf), truncated, duration_ms)
+                except Exception:
+                    pass
 
 
 class ForcedProxyHandler(urllib.request.ProxyHandler):

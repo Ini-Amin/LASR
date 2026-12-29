@@ -378,6 +378,25 @@ def _fetch_recaptcha_main(api_text: str, *, timeout: float = 20.0) -> str:
     return _fetch_url_text(match.group(0), cap=3_000_000, timeout=timeout)
 
 
+_RECAPTCHA_HOSTS = (
+    "www.google.com", "www.gstatic.com",
+    "www.recaptcha.net", "recaptcha.net",
+)
+
+
+def _combined_recovery_scope(scope: Any) -> Any:
+    """Target scope plus reCAPTCHA infrastructure hosts.
+
+    The MITM recovery proxy/guard must still let the widget's own
+    subresources (loader + main script + anchor iframe) reach Google;
+    everything else stays bound by the original target scope.
+    """
+    from .tools_base import HuntScope
+    hosts = set(getattr(scope, "allowed_hosts", ()) or ())
+    hosts.update(_RECAPTCHA_HOSTS)
+    return HuntScope(tuple(sorted(hosts)))
+
+
 class CamoufoxBackend:
     """Real backend: Camoufox anti-detect Firefox, persistent context.
 
@@ -390,10 +409,12 @@ class CamoufoxBackend:
     def __init__(self, *, headless: bool | None = None, humanize: bool | None = None,
                  proxy_url: str | None = None, network_guard: Any = None,
                  never_list: Any = None, roe: Any = None,
-                 extra_headers: dict[str, str] | None = None):
+                 extra_headers: dict[str, str] | None = None,
+                 ignore_https_errors: bool = False):
         self.headless = _env_flag("LASR_BROWSER_HEADLESS", True) if headless is None else headless
         self.humanize = _env_flag("LASR_BROWSER_HUMANIZE", True) if humanize is None else humanize
         self.proxy_url = proxy_url
+        self.ignore_https_errors = bool(ignore_https_errors)
         if network_guard is None:
             allow_private = os.environ.get(
                 "LASR_ALLOW_PRIVATE_NETWORKS", "").strip().lower() in {
@@ -459,6 +480,8 @@ class CamoufoxBackend:
                     "network.proxy.no_proxies_on": "",
                     "network.proxy.allow_hijacking_localhost": True,
                 }
+            if self.ignore_https_errors:
+                launch["ignore_https_errors"] = True
             self._camoufox = Camoufox(**launch)
             self._context = self._camoufox.__enter__()
             self._active_profile = profile
@@ -1882,6 +1905,135 @@ class BrowserTool:
             "tab_id": tab_id,
         }
 
+    def _captcha_mitm_recovery(
+        self, *, context: dict[str, Any], args: dict[str, Any],
+        target_url: str, mint_call_js: str, mode: str = "render",
+    ) -> dict[str, Any] | None:
+        """Last-resort mint via a throwaway Camoufox behind LASR's MITM proxy.
+
+        When page CSP also blocks the widget frame/connect paths
+        (``default-src 'self'``), evaluate-injection alone cannot make
+        Google's iframe work. This path loads the page through the
+        recording proxy in MITM + CSP-strip mode (``ignore_https_errors``
+        on the throwaway backend accepts the MITM leaf), then mints in
+        the target origin. The main session backend is untouched; only
+        reachable with the real Camoufox backend (fakes skip it).
+        """
+        if getattr(self, "_captcha_mitm_active", False):
+            return None
+        existing = self._backend
+        if existing is not None and \
+                existing.__class__.__name__ != "CamoufoxBackend":
+            return None
+        target = str(target_url or "")
+        if not target:
+            try:
+                target = str(self._call("current_url", context, args) or "")
+            except Exception:
+                target = ""
+        if not target:
+            return None
+        parsed, denial = self._check_navigation_url(target)
+        if denial is not None or parsed is None:
+            return None
+        recovery_scope = _combined_recovery_scope(self.scope)
+        try:
+            from .proxy import RecordingProxy
+            proxy = RecordingProxy(
+                store=self.store, run_id=self.run_id, scope=recovery_scope,
+                identify=self.identify, never_list=self.never_list,
+                network_guard=self.network_guard,
+                mitm=True, relax_csp=True).start()
+        except Exception as exc:
+            return {"error": "grecaptcha_mitm_recovery_failed",
+                    "message": str(exc)[:300]}
+        start_scope: Any = recovery_scope
+        if self.host_registry is not None:
+            from .gate import ScopeView
+            start_scope = ScopeView(recovery_scope, self.host_registry)
+        backend2 = CamoufoxBackend(
+            network_guard=self.network_guard,
+            never_list=self.never_list, roe=self.roe,
+            extra_headers=self.extra_headers,
+            proxy_url=proxy.url, ignore_https_errors=True)
+        recovery_workspace = self.workspace / "browser-profile-captcha-recovery"
+        # Script-element injection of the loader is unreliable in
+        # Camoufox (observed: element loads but grecaptcha never
+        # materializes), while evaluate-channel execution works, so
+        # the recovery page gets seed + loader + main via eval first.
+        _injection_js: list[str] = []
+        try:
+            _api_text = _fetch_recaptcha_api(mode)
+        except Exception:
+            _api_text = ""
+        if _api_text:
+            _injection_js.append(
+                "() => { const d = document.createElement('script');"
+                " (document.head || document.documentElement)"
+                ".appendChild(d); return true; }")
+            _injection_js.append(_api_text)
+            try:
+                _main_text = _fetch_recaptcha_main(_api_text)
+            except Exception:
+                _main_text = ""
+            if _main_text:
+                _injection_js.append(_main_text)
+
+        def dispatch() -> Any:
+            try:
+                backend2.start(start_scope, self.identify, recovery_workspace)
+                page = backend2.new_page("captcha-recovery")
+                backend2.goto(page, target, wait_until="load",
+                              timeout_ms=60_000)
+                for _js in _injection_js:
+                    try:
+                        backend2.eval(page, _js)
+                    except Exception:
+                        pass
+                return backend2.eval(page, mint_call_js)
+            finally:
+                try:
+                    backend2.close()
+                except Exception:
+                    pass
+
+        # Playwright's sync API allows one loop per thread: the main
+        # backend already owns the browser thread's loop, so the
+        # throwaway recovery backend must run its whole lifecycle on a
+        # dedicated thread instead of _thread.call.
+        _box: dict[str, Any] = {}
+
+        def _runner() -> None:
+            try:
+                _box["outcome"] = dispatch()
+            except BaseException as exc:  # surfaced via _box below
+                _box["error"] = exc
+
+        try:
+            self._captcha_mitm_active = True
+            _worker = threading.Thread(
+                target=_runner, daemon=True,
+                name="lasr-captcha-mitm-recovery")
+            _worker.start()
+            _worker.join(timeout=240)
+            if _worker.is_alive():
+                return {"error": "grecaptcha_mitm_recovery_failed",
+                        "message": "recovery backend timed out after 240s"}
+            if "error" in _box:
+                return {"error": "grecaptcha_mitm_recovery_failed",
+                        "message": str(_box["error"])[:300]}
+            outcome = _box.get("outcome")
+            return outcome if isinstance(outcome, dict) else None
+        except Exception as exc:
+            return {"error": "grecaptcha_mitm_recovery_failed",
+                    "message": str(exc)[:300]}
+        finally:
+            self._captcha_mitm_active = False
+            try:
+                proxy.close()
+            except Exception:
+                pass
+
     def _captcha(self, args: dict[str, Any],
                  context: dict[str, Any]) -> dict[str, Any]:
         """Self-Complete Captcha: detect or mint a reCAPTCHA token inside the authorised session.
@@ -1969,6 +2121,33 @@ class BrowserTool:
                 " return {token: token};"
                 "}")
         else:
+            if version == "v3":
+                _token_expr = (
+                    f"const token = await grecaptcha.execute({sitekey_js},"
+                    f" {{action: {action_js}}});"
+                )
+            else:
+                # v2 invisible: render our own widget first (in an
+                # attached hidden div - a detached div's iframe never
+                # loads), then execute it by widget id.
+                _token_expr = (
+                    "const token = await new Promise((resolve, reject) => {"
+                    " try {"
+                    "  const _div = document.createElement('div');"
+                    "  _div.style.display = 'none';"
+                    "  (document.body || document.documentElement)"
+                    "    .appendChild(_div);"
+                    f"  const _wid = grecaptcha.render(_div,"
+                    f"   {{sitekey: {sitekey_js}, size: 'invisible',"
+                    "    callback: (t) => resolve(t),"
+                    "    'error-callback': () =>"
+                    "      reject(new Error('render_error')),"
+                    "    'expired-callback': () =>"
+                    "      reject(new Error('render_expired'))});"
+                    "  grecaptcha.execute(_wid);"
+                    " } catch (e) { reject(e); }"
+                    " });"
+                )
             mint_js = (
                 "async () => {"
                 + _loader.replace("__API_PATH__", "api.js")
@@ -1978,20 +2157,14 @@ class BrowserTool:
                 "     return {error: 'grecaptcha_missing'};"
                 " }"
                 " await new Promise((resolve) => {"
-                "   if (window.grecaptcha.ready) grecaptcha.ready(resolve);"
-                "   else resolve();"
+                "   let _done = false;"
+                "   const _fin = () => { if (!_done) { _done = true; resolve(); } };"
+                "   if (window.grecaptcha.ready) grecaptcha.ready(_fin);"
+                "   else _fin();"
+                "   setTimeout(_fin, 3000);"
                 " });"
-                " const token = await new Promise((resolve, reject) => {"
-                "   try {"
-                f"    grecaptcha.execute({sitekey_js}, {{action: {action_js}}})"
-                "      .then(resolve, reject);"
-                "   } catch (e) {"
-                f"    grecaptcha.render(document.createElement('div'),"
-                f" {{sitekey: {sitekey_js}, size: 'invisible',"
-                "   callback: resolve});"
-                "   }"
-                " });"
-                " return {token: token};"
+                + _token_expr
+                + " return {token: token};"
                 "}")
         # Bound the whole mint (widget execute/render promises may never
         # settle on hostile pages) so one stuck widget cannot hang the
@@ -2001,9 +2174,14 @@ class BrowserTool:
             "new Promise((_, rej) => setTimeout("
             "() => rej(new Error('mint_timeout')), 45000))])"
         )
-        outcome = self._call("eval", context, args, mint_call_js)
+        try:
+            outcome = self._call("eval", context, args, mint_call_js)
+        except Exception as _exc:
+            outcome = {"error": "mint_eval_failed",
+                       "message": str(_exc)[:300]}
         if isinstance(outcome, dict) and str(outcome.get("error") or "") in {
-                "grecaptcha_missing", "grecaptcha_enterprise_missing"}:
+                "grecaptcha_missing", "grecaptcha_enterprise_missing",
+                "mint_eval_failed"}:
             # The page CSP blocked the widget loader script element
             # (external host not in script-src and/or page inline
             # bootstrap blocked). Recover by executing the loader
@@ -2043,6 +2221,18 @@ class BrowserTool:
                         "error": "grecaptcha_recovery_failed",
                         "message": str(_exc)[:300],
                     }
+        if isinstance(outcome, dict) and outcome.get("error") \
+                and not outcome.get("token"):
+            _mitm_outcome = self._captcha_mitm_recovery(
+                context=context, args=args, target_url=url,
+                mint_call_js=mint_call_js, mode=mode)
+            if isinstance(_mitm_outcome, dict) and _mitm_outcome.get("token"):
+                outcome = _mitm_outcome
+            elif isinstance(_mitm_outcome, dict) and _mitm_outcome.get("error"):
+                # MITM recovery is the last stage attempted; its error
+                # (widget loaded, execute reached Google) is more
+                # informative than any earlier-stage failure.
+                outcome = _mitm_outcome
         token = ""
         if isinstance(outcome, dict):
             token = str(outcome.get("token") or "")

@@ -385,3 +385,127 @@ def test_proxy_mitm_records_https_exchanges(tmp_path):
         upstream.shutdown()
         upstream.server_close()
         store.close()
+
+
+def test_proxy_relax_csp_strips_header_plain_http(tmp_path):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            payload = b"csp-page"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Security-Policy", "default-src 'self'")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    store = EventStore(tmp_path / "lasr.db")
+    scope = HuntScope.build(f"http://127.0.0.1:{server.server_address[1]}")
+    plain = RecordingProxy(
+        store=store, run_id="csp-plain", scope=scope,
+        identify=("X-Bug-Bounty", "Ini-Amin")).start()
+    relaxed = RecordingProxy(
+        store=store, run_id="csp-relaxed", scope=scope,
+        identify=("X-Bug-Bounty", "Ini-Amin"), relax_csp=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        _s1, h1, _b1 = _proxy_request(plain.url, base + "/page")
+        assert any(k.lower() == "content-security-policy" for k in h1)
+        _s2, h2, b2 = _proxy_request(relaxed.url, base + "/page")
+        assert b2 == b"csp-page"
+        assert not any(k.lower() == "content-security-policy" for k in h2)
+    finally:
+        plain.close()
+        relaxed.close()
+        server.shutdown()
+        server.server_close()
+        store.close()
+
+
+def test_proxy_mitm_relax_strips_csp_https(tmp_path):
+    import ssl as _ssl
+    if not shutil.which("openssl"):
+        pytest.skip("openssl unavailable")
+    up_crt, up_key = _openssl_cert(tmp_path, "upstream-csp", "127.0.0.1")
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            payload = b"mitm-csp-page"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header(
+                "Content-Security-Policy", "default-src 'self'")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    upstream.daemon_threads = True
+    up_port = upstream.server_address[1]
+    ctx_up = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+    ctx_up.load_cert_chain(str(up_crt), str(up_key))
+    upstream.socket = ctx_up.wrap_socket(upstream.socket, server_side=True)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    store = EventStore(tmp_path / "lasr.db")
+    scope = HuntScope.build(f"https://127.0.0.1:{up_port}")
+    ca_dir = tmp_path / "mitm-ca-relax"
+    proxy = RecordingProxy(
+        store=store, run_id="mitm-csp-test", scope=scope,
+        identify=("X-Bug-Bounty", "Ini-Amin"),
+        mitm=True, mitm_ca_dir=ca_dir, relax_csp=True).start()
+    try:
+        ca_crt, _ca_key = proxy._mitm_ca()
+        ctx = _ssl.create_default_context(cafile=str(ca_crt))
+        sock = socket.create_connection(("127.0.0.1", proxy.port), timeout=10)
+        try:
+            sock.sendall(
+                f"CONNECT 127.0.0.1:{up_port} HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{up_port}\r\n\r\n".encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = sock.recv(1024)
+                assert chunk
+                head += chunk
+            assert head.startswith(b"HTTP/1.1 200")
+            tls = ctx.wrap_socket(sock, server_hostname="127.0.0.1")
+            try:
+                tls.sendall(
+                    b"GET /page HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    b"Connection: close\r\n\r\n")
+                raw = b""
+                while True:
+                    chunk = tls.recv(4096)
+                    if not chunk:
+                        break
+                    raw += chunk
+            finally:
+                tls.close()
+        finally:
+            sock.close()
+        assert b"mitm-csp-page" in raw
+        assert b"content-security-policy" not in raw.lower()
+        for _ in range(100):
+            if _events(store, "proxy.request"):
+                break
+            import time
+            time.sleep(0.02)
+        requests = _events(store, "proxy.request")
+        assert requests and requests[0]["method"] == "GET"
+        assert requests[0]["url"].endswith("/page")
+    finally:
+        proxy.close()
+        upstream.shutdown()
+        upstream.server_close()
+        store.close()
