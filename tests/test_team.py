@@ -692,3 +692,26 @@ def test_worker_auto_selects_skill_via_specialist(tmp_path, target_server):
         assert used[0].get("via") in ("intent", "specialist")
     finally:
         store.close()
+
+
+def test_characterized_sanitized_rejects_payload_intent(
+        tmp_path, target_server):
+    base, _ = target_server
+    engine, store = _team(tmp_path, _planner(text_response("x")),
+                          _worker(text_response("x")), base, workers=1)
+    try:
+        store.append("hunt.fact", {
+            "run_id": engine.run_id, "kind": "characterization",
+            "endpoint": f"{base}/search", "marker": "lasr0123abcd",
+            "raw_reflected": False, "dom_executed": False,
+            "text": "benign marker stripped by server in raw and DOM"})
+        allowed, code, message = engine._characterization_gate(
+            "XSS payload attack", f"inject into {base}/search",
+            "reflection lead", {})
+        assert allowed is False
+        assert code == "characterized_sanitized"
+        assert "WAF-evasion budget" in message
+        assert engine._characterization_satisfied(
+            "XSS payload attack", f"inject into {base}/search", "lead") is False
+    finally:
+        store.close()

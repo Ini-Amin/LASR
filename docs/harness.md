@@ -267,6 +267,15 @@ per-host pacing state instead of generalizing lab passes to targets.
   response field/callback; invisible/execute flows never click an
   anchor that does not exist.
 
+Framing-level differentials are exposed on the fetch paths:
+`chunked_body=true` sends chunked transfer framing via curl_cffi,
+and `tls_impersonate` profile switching negotiates HTTP/2 the way
+that browser family does. CL.TE/TE.CL desync remains the raw-socket
+smuggling verifier's domain (`exploit_verify` mode `smuggling`), not
+a generic request option. Raw-protocol SSRF probes (`dict://`,
+`gopher://`) are lab-gated behind `allow_raw_protocols` and are
+never sent by default.
+
 ## MCP server (35 tools & `--toolset` profiles)
 
 `lasr harness mcp --db lasr.db [--toolset core|web|full]` serves

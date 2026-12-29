@@ -143,7 +143,7 @@ How to work:
 - Every intent instruction must be concrete: what to request, what to compare, how to verify. Name a skill/playbook in the skill field when one applies (api-recon, api-security, codeaudit, ...); workers only invoke skills that are named.
 - done_empty intents produced no facts. Do not re-queue them unchanged; split them, narrow them, or drop them.
 - Failed intents exhausted LLM retries; re-queue only with a smaller instruction.
-- Pre-exploit characterization gate (admission-enforced): for reflection/injection hypotheses (XSS, SSTI, SQLi/NoSQLi, command injection, RCE payloads) you MUST first queue a baseline characterization intent: send a benign unique marker (no attack payload), compare raw HTTP reflection vs rendered DOM execution (browser), and record a fact with kind=characterization including endpoint, marker, raw_reflected, and dom_executed/dom_present. Payload/attack intents are rejected at admission until such a fact exists for that host.
+- Pre-exploit characterization gate (admission-enforced): for reflection/injection hypotheses (XSS, SSTI, SQLi/NoSQLi, command injection, RCE payloads) you MUST first queue a baseline characterization intent: send a benign unique marker (no attack payload), compare raw HTTP reflection vs rendered DOM execution (browser), and record a fact with kind=characterization including endpoint, marker, raw_reflected, and dom_executed/dom_present. Payload/attack intents are rejected at admission until such a fact exists for that host. If the latest characterization shows the marker stripped in both raw and DOM, the payload intent is rejected as app-layer sanitized: pick another parameter/host instead of burning WAF-evasion budget.
 - Payload selection from characterization: pick payload families by the characterized context (reflection context, DOM sink type from analyze_js findings, WAF vendor) using payload_lookup with context/tech/waf filters - never spray generic payload lists. Prefer diagnostic differentials first (encoding layers, content-type switching, duplicate parameters, comment separators) to distinguish WAF-layer blocking from app-layer handling; only then queue the confirmed technique family (error/boolean/time/union/oob for SQLi, context-matched vectors for XSS, OOB vs in-band for XXE, scheme matrix for SSRF, engine-specific chains for SSTI/deserialization).
 - Separate observed from suspected. Facts are observed (optionally evidence-bound); hints are unverified leads; reasons explain decisions. Use add_hint for strategic hints and add_note with kind=fact|hint|reason for typed entries. Findings are confirmed only with end-to-end verification; push workers to verify held findings.
 - Use depends_on (intent id or exact title) when an intent needs another intent's result first; workers only claim intents whose dependencies are done. Blocked intents show their blocked_reason. Use priority and estimated_cost to express expected value and cost so the cost-aware scheduler runs the highest-value ready work first.
@@ -714,15 +714,10 @@ class PlannerMixin(TeamEngineState):
             return False
         return any(term in text for term in self._ATTACK_INTENT_TERMS)
 
-    def _characterization_satisfied(
-        self, title: str, instruction: str, reason: str,
-    ) -> bool:
-        """True when a benign-marker characterization fact exists for the host.
-
-        Accepts blackboard notes and hunt.fact events recorded as
-        kind=characterization (or carrying marker + raw/dom fields).
-        """
-        target_host = self._intent_host(title, instruction)
+    def _characterization_facts(
+        self, target_host: str | None,
+    ) -> list[dict[str, Any]]:
+        """Matching characterization facts (blackboard + hunt.fact events)."""
         candidates: list[dict[str, Any]] = []
         try:
             candidates.extend(
@@ -738,6 +733,7 @@ class PlannerMixin(TeamEngineState):
                     candidates.append(payload)
         except Exception:
             pass
+        matched: list[dict[str, Any]] = []
         for fact in candidates:
             kind = str(fact.get("kind") or fact.get("fact_type")
                        or fact.get("type") or "").lower()
@@ -748,13 +744,56 @@ class PlannerMixin(TeamEngineState):
             if not is_characterization:
                 continue
             if target_host is None:
-                return True
+                matched.append(fact)
+                continue
             fact_text = " ".join(
                 str(fact.get(k) or "")
                 for k in ("endpoint", "url", "text", "host"))
             if self._intent_host(fact_text, "") == target_host:
-                return True
-        return False
+                matched.append(fact)
+        return matched
+
+    def _characterization_gate(
+        self, title: str, instruction: str, reason: str,
+        args: dict[str, Any],
+    ) -> tuple[bool, str, str]:
+        """(allowed, reason_code, message) for the characterization gate.
+
+        Missing characterization blocks payload intents. A latest
+        characterization showing the marker STRIPPED in both raw and
+        DOM also blocks, with a distinct code: that is app-layer
+        sanitization, and spending WAF-evasion budget against it
+        wastes the run.
+        """
+        if not self._characterization_required(
+                title, instruction, reason, args):
+            return True, "", ""
+        target_host = self._intent_host(title, instruction)
+        facts = self._characterization_facts(target_host)
+        if not facts:
+            return False, "characterization_required", (
+                "pre-exploit characterization required: queue a "
+                "baseline benign-marker differential intent "
+                "(raw reflection vs DOM execution) for this host "
+                "before any payload intent")
+        latest = facts[-1]
+        if latest.get("raw_reflected") is False \
+                and latest.get("dom_executed") is False:
+            return False, "characterized_sanitized", (
+                "latest characterization shows the server strips or "
+                "encodes the marker at the app layer (raw and DOM both "
+                "negative); do not burn WAF-evasion budget against a "
+                "sanitizer - verify the parameter actually reflects, "
+                "or pick another host/parameter")
+        return True, "", ""
+
+    def _characterization_satisfied(
+        self, title: str, instruction: str, reason: str,
+    ) -> bool:
+        """True when a non-sanitized characterization fact exists."""
+        allowed, _code, _msg = self._characterization_gate(
+            title, instruction, reason, {})
+        return allowed
 
     def _reject_intent(self, *, title: str, instruction: str, reason: str,
                        reason_code: str, message: str,
@@ -815,20 +854,14 @@ class PlannerMixin(TeamEngineState):
                            "hypothesis_id": hypothesis_id})
             with self._intents_lock:
                 existing = [i.to_dict() for i in self.intents]
-            if self._characterization_required(title, instruction, reason, args) \
-                    and not self._characterization_satisfied(
-                        title, instruction, reason):
+            _gate_ok, _gate_code, _gate_msg = self._characterization_gate(
+                title, instruction, reason, args)
+            if not _gate_ok:
                 _char_host = self._intent_host(title, instruction)
                 return self._reject_intent(
                     title=title, instruction=instruction, reason=reason,
-                    reason_code="characterization_required",
-                    message=(
-                        "pre-exploit characterization required: queue a "
-                        "baseline benign-marker differential intent "
-                        "(raw reflection vs DOM execution) for this host "
-                        "before any payload intent"),
-                    extra={"error": "characterization_required",
-                           "host": _char_host})
+                    reason_code=_gate_code, message=_gate_msg,
+                    extra={"error": _gate_code, "host": _char_host})
             decision = self.admission.check(
                 title=title, instruction=instruction, reason=reason,
                 existing=existing, round_added=self._round_added,

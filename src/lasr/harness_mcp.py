@@ -766,6 +766,7 @@ TOOLS = [
            "gadget_chain": _STR,
            "technique": {"type": "string", "default": "both"},
            "success_marker": _STR,
+           "allow_raw_protocols": {**_BOOL, "default": False},
            "oob_hits": {"type": "array", "items": _STR,
                         "description": "Observed collaborator hit URLs/paths; ssrf/xxe OOB confirmation requires a hit carrying this run's marker"},
            "max_payloads": {"type": "integer", "minimum": 1, "maximum": 16, "default": 16},
@@ -1801,6 +1802,8 @@ class HarnessMCPServer:
                 success_marker=str(args.get("success_marker") or ""),
                 oob_hits=(list(args.get("oob_hits") or ())
                           if isinstance(args.get("oob_hits"), list) else None),
+                allow_raw_protocols=bool(
+                    args.get("allow_raw_protocols", False)),
                 max_payloads=(
                     int(args["max_payloads"])
                     if args.get("max_payloads") is not None else 16

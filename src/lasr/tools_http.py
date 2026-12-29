@@ -1,5 +1,6 @@
 """HTTP, browser, playbook, recon, and OOB tools."""
 from __future__ import annotations
+import os
 
 import hashlib
 import json

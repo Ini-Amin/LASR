@@ -6065,6 +6065,7 @@ class HarnessAdapter:
         technique: str = "both",
         success_marker: str = "",
         oob_hits: list[str] | None = None,
+        allow_raw_protocols: bool = False,
         max_payloads: int = 16,
         session_id: str | None = None,
         timeout: float = 10.0,
@@ -6178,7 +6179,8 @@ class HarnessAdapter:
                 "ssrf": lambda: {
                     **inject_common, "inject_in": inject_in or "query",
                     "collaborator_url": oob_url,
-                    "oob_hits": list(oob_hits or ())},
+                    "oob_hits": list(oob_hits or ()),
+                    "allow_raw_protocols": bool(allow_raw_protocols)},
             }
             report = verify_exploit(canon, **common, **extras[canon]())
         except ObservationScopeError as exc:
