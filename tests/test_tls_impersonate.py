@@ -313,3 +313,47 @@ def test_transport_mismatch_warning(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_chunked_body_uses_chunked_transfer_framing():
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from lasr.harness import _normalize_scope_path, _parse_scope_entry
+    from lasr.harness_observation import perform_observation
+    from lasr.network_guard import NetworkGuard
+
+    seen: dict = {}
+
+    class _H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def do_POST(self):
+            seen["te"] = self.headers.get("Transfer-Encoding")
+            length = int(self.headers.get("Content-Length") or 0)
+            if length:
+                self.rfile.read(length)
+            payload = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        result = perform_observation(
+            method="POST", url=base + "/echo", headers={},
+            body="chunked-marker-body", chunked_body=True,
+            timeout=10.0, max_bytes=65536, run_scope=[base],
+            intent_scope=[base], parse_scope_entry=_parse_scope_entry,
+            normalize_scope_path=_normalize_scope_path,
+            network_guard=NetworkGuard(allow_private=True))
+        assert result["status"] == 200
+        assert result.get("chunked_body") is True
+        assert (seen.get("te") or "").lower() == "chunked"
+    finally:
+        server.shutdown()
+        server.server_close()

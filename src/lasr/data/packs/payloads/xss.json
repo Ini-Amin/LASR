@@ -198,5 +198,15 @@
     "encoding": "none",
     "expected_signal": "framework template expression evaluates despite CSP blocking inline script tags",
     "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
+  },
+  {
+    "bug_class": "xss",
+    "context": "json body reflected into script",
+    "tech": "javascript",
+    "waf": "generic",
+    "payload": "{\"note\":\"\\u003cscript\\u003ealert(1)\\u003c/script\\u003e\"}",
+    "encoding": "json-unicode",
+    "expected_signal": "JSON parser decodes \\u003c to < downstream; execution requires the decoded value to reach an HTML/JS sink (reflection alone is diagnostic only)",
+    "verify": "embed canary nonce, browser xss_probe executed=true (dialog/console/canary_window) + proof screenshot; benign negative control executed=false"
   }
 ]

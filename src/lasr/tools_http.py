@@ -194,6 +194,16 @@ class HttpToolsMixin(ToolExecutorState):
             except ValueError as exc:
                 return {"error": "unsupported_tls_impersonate", "url": url,
                         "message": str(exc)}
+        chunked = bool(args.get("chunked"))
+        if chunked and not tls_profile:
+            try:
+                tls_profile = tls_fingerprint.normalize_impersonate(
+                    (identity.tls_profile if identity is not None else None)
+                    or os.environ.get("LASR_HARNESS_TLS_IMPERSONATE")
+                    or "firefox")
+            except ValueError as exc:
+                return {"error": "unsupported_tls_impersonate", "url": url,
+                        "message": str(exc)}
         if tls_profile and not tls_fingerprint.is_available():
             return {"error": "tls_impersonation_unavailable", "url": url,
                     "profile": tls_profile,
@@ -433,7 +443,7 @@ class HttpToolsMixin(ToolExecutorState):
                                 and _network_allowed(h, None, h or "")),
                             url_allowed=_redirect_allowed,
                             network_guard=self.network_guard,
-                            scope=scope)
+                            scope=scope, chunked=chunked)
                     except tls_fingerprint.NetworkBlockedTransportError as exc:
                         blocked_result = {
                             "error": exc.reason, "reason": exc.reason,

@@ -32,7 +32,7 @@ is validated automatically by `python3 -m lasr.release_gate`.
 | Correlation-aware passive TTDA honeypot/tarpit quarantine & trap-repo scanner | `src/lasr/ttda_quarantine.py`, `src/lasr/ttda.py`, `src/lasr/honeyguard.py` | `lasr harness quarantine`, `lasr honeyguard` / integrated into `sitemap` & `add_intents_batch` | `tests/test_v074_active_loop_upgrades.py`, `tests/test_audit_round11_regressions.py` | **SHIPPED** |
 | Multi-chunk JS/HTML hygiene analyzer with minified column tracking & SFCC route extraction | `src/lasr/js_analyzer.py` | `lasr js-audit` / `analyze_js` | `tests/test_js_analyzer.py`, `tests/test_v073_blocker_fixes.py` | **SHIPPED** |
 | Multi-language source linter with cross-function & cross-file Python AST taint + SARIF 2.1.0 | `src/lasr/source_auditor.py` | `lasr source-audit` / `analyze_source` | `tests/test_v071_upgrades.py`, `tests/test_v074_active_loop_upgrades.py` | **SHIPPED** |
-| Offline checksummed 288-item skill/knowledge packs (incl. SFCC/Demandware) & live research fallback | `src/lasr/packs.py`, `src/lasr/research_scraper.py` | `lasr packs`, `lasr research` / `research_knowledge` | `tests/test_pack_catalog.py`, `tests/test_research_scraper.py`, `tests/test_v073_blocker_fixes.py` | **SHIPPED** |
+| Offline checksummed 289-item skill/knowledge packs (incl. SFCC/Demandware) & live research fallback | `src/lasr/packs.py`, `src/lasr/research_scraper.py` | `lasr packs`, `lasr research` / `research_knowledge` | `tests/test_pack_catalog.py`, `tests/test_research_scraper.py`, `tests/test_v073_blocker_fixes.py` | **SHIPPED** |
 
 ## Honestly Partial / Unmeasured Capabilities
 

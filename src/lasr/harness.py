@@ -1755,6 +1755,7 @@ class HarnessAdapter:
                      retries: int | None = None,
                      proxy_url: str | None = None,
                      tls_impersonate: str | None = None,
+                     chunked_body: bool = False,
                      timeout: float = 10.0,
                      max_bytes: int = 65536) -> dict[str, Any]:
         """LASR performs a bounded HTTP request and stores observation evidence.
@@ -1933,6 +1934,7 @@ class HarnessAdapter:
                 include_lasr_headers=include_lasr_headers,
                 retries=retries, proxy_url=proxy_url,
                 tls_impersonate=clean_tls,
+                chunked_body=bool(chunked_body),
                 fingerprint_salt=fp_salt)
             if clean_session and observation.get("status") == 401:
                 pstore = self._session_profile_store(run_id)
@@ -1951,6 +1953,7 @@ class HarnessAdapter:
                     include_lasr_headers=include_lasr_headers,
                     proxy_url=proxy_url,
                     tls_impersonate=clean_tls,
+                chunked_body=bool(chunked_body),
                     timeout=float(timeout),
                     fp_salt=fp_salt,
                     pstore=pstore,
@@ -1971,6 +1974,7 @@ class HarnessAdapter:
                         include_lasr_headers=include_lasr_headers,
                         retries=retries, proxy_url=proxy_url,
                         tls_impersonate=clean_tls,
+                chunked_body=bool(chunked_body),
                         fingerprint_salt=fp_salt)
                     observation["session_refreshed"] = True
         except ObservationScopeError as exc:
@@ -6060,6 +6064,7 @@ class HarnessAdapter:
         gadget_chain: str = "",
         technique: str = "both",
         success_marker: str = "",
+        oob_hits: list[str] | None = None,
         max_payloads: int = 16,
         session_id: str | None = None,
         timeout: float = 10.0,
@@ -6079,13 +6084,13 @@ class HarnessAdapter:
             "sqli": "sqli", "nosqli": "nosqli", "cmdi": "cmdi",
             "xxe": "xxe", "ssti": "ssti",
             "deserialization": "deserialization", "deserial": "deserialization",
-            "smuggling": "smuggling",
+            "smuggling": "smuggling", "ssrf": "ssrf",
         }
         canon = mode_aliases.get(str(mode or "").strip().lower())
         if canon is None:
             raise HarnessError(
                 "mode must be one of sqli, nosqli, cmdi, xxe, ssti, "
-                "deserialization, smuggling")
+                "deserialization, smuggling, ssrf")
         if kind not in EVIDENCE_KINDS:
             raise HarnessError(f"unknown evidence kind: {kind}")
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
@@ -6153,7 +6158,9 @@ class HarnessAdapter:
                     "body_template": str(body_template or ""),
                     "content_type": str(content_type or "application/xml"),
                     "target_file": target_file, "expect_regex": expect_regex,
-                    "oob_url": oob_url, "max_payloads": int(max_payloads)},
+                    "oob_url": oob_url,
+                    "oob_hits": list(oob_hits or ()),
+                    "max_payloads": int(max_payloads)},
                 "ssti": lambda: {
                     **inject_common, "inject_in": inject_in or "query",
                     "engine": engine, "command": command},
@@ -6168,6 +6175,10 @@ class HarnessAdapter:
                     "command": command, "delay": float(delay),
                     "oob_url": oob_url, "max_payloads": int(max_payloads)},
                 "smuggling": lambda: {"technique": technique},
+                "ssrf": lambda: {
+                    **inject_common, "inject_in": inject_in or "query",
+                    "collaborator_url": oob_url,
+                    "oob_hits": list(oob_hits or ())},
             }
             report = verify_exploit(canon, **common, **extras[canon]())
         except ObservationScopeError as exc:

@@ -63,10 +63,11 @@ def _executor(tmp_path: Path, base: str, **overrides) -> ToolExecutor:
 
 def test_payload_cards_load_and_lookup_filters():
     cards = load_payload_cards()
-    assert len(cards) == 76
+    assert len(cards) == 138
     assert {card["bug_class"] for card in cards} == {
         "auth", "cmd_injection", "crlf", "graphql", "idor", "lfi", "nosql",
-        "open_redirect", "sqli", "ssrf", "ssti", "upload", "xss", "xxe"}
+        "open_redirect", "sqli", "ssrf", "ssti", "upload", "xss", "xxe",
+        "prototype_pollution"}
     xss = lookup_payloads(bug_class="xss", context="html attribute double quote",
                           tech="html", limit=3)
     assert xss
@@ -310,7 +311,8 @@ def test_worker_and_planner_prompts_inject_payload_and_escalation(
     planner = ScriptedProvider(responses=[
         tool_call_response("add_intent", {
             "title": "Reflected XSS on search",
-            "instruction": "Test /xss?q= reflection for XSS and verify execution",
+            "instruction": "Baseline benign marker reflection check on "
+                           "/xss?q= for XSS execution",
             "reason": "search parameter reflects input"}, call_id="p1"),
         text_response("queued"),
         tool_call_response("conclude", {"summary": "done"}, call_id="p2"),

@@ -255,6 +255,14 @@ always says "Firefox". Keep one identity consistent per session:
   bound to their minting context (UA, TLS family, proxy host, cookie
   names, stage). Submit tokens promptly (TTL ~2 min) from the same
   profile/IP context that minted them.
+
+Lab and smoke success proves mechanics only. Real-target hit rates
+still depend on the target's bot management (Cloudflare, DataDome,
+reCAPTCHA Enterprise risk scoring), egress IP reputation, TLS/session
+consistency, and interactive challenges; a correct payload does not
+automatically pass bot management. Measure with the WAF diagnostics
+(`waf_trigger`, `transport_mismatch_warning`), canary signals, and
+per-host pacing state instead of generalizing lab passes to targets.
   Checkbox flows click the anchor (mouse path) and wait for the
   response field/callback; invisible/execute flows never click an
   anchor that does not exist.

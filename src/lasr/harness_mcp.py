@@ -261,6 +261,8 @@ TOOLS = [
                "type": "string",
                "description": "Optional browser TLS/HTTP2 fingerprint profile via curl_cffi (e.g. chrome, firefox, safari)",
            },
+           "chunked_body": {"type": "boolean", "default": False,
+                            "description": "Send body with chunked transfer framing via curl_cffi (parser-differential probing)"},
            "timeout": {"type": "number"},
            "max_bytes": {"type": "integer"}},
           ["run_id", "intent_id", "worker_id", "url"]),
@@ -338,7 +340,7 @@ TOOLS = [
           "cross-slice promoted leads, and starved hosts.",
           {"campaign_id": _STR}, ["campaign_id"]),
     _tool("research_knowledge",
-          "Local-first security research over bundled 288-item packs and local scraped "
+          "Local-first security research over bundled 289-item packs and local scraped "
           "writeup cache, with optional SSRF-safe live writeup/advisory fallback "
           "(GHSA/NVD/URL). Output is nonce-framed untrusted reference data.",
           {"query": _STR,
@@ -708,12 +710,13 @@ TOOLS = [
     _tool("exploit_payloads",
           "Offline active exploit payload generator (no target traffic): "
           "bug_class in sqli, nosqli, cmdi, xxe, ssti, deserialization, "
-          "smuggling. Returns payload packages for SQLi/NoSQLi dump, command "
-          "injection, XXE file read, SSTI RCE, deserialization gadget chains, "
-          "and CL.TE/TE.CL request smuggling timing probes.",
+          "smuggling, ssrf. Returns payload packages for SQLi/NoSQLi dump, "
+          "command injection, XXE file read, SSTI RCE, deserialization "
+          "gadget chains, CL.TE/TE.CL request smuggling timing probes, and "
+          "the SSRF scheme matrix (file/dict/gopher/encodings/OOB).",
           {"bug_class": {"type": "string",
                          "enum": ["sqli", "nosqli", "cmdi", "xxe", "ssti",
-                                  "deserialization", "smuggling"]},
+                                  "deserialization", "smuggling", "ssrf"]},
            "dbms": {"type": "string", "default": "mysql"},
            "columns": {"type": "integer", "minimum": 1, "maximum": 50, "default": 4},
            "union_query": _STR,
@@ -732,14 +735,14 @@ TOOLS = [
     _tool("exploit_verify",
           "Active scope-checked exploit verification inside frozen run/intent "
           "scope. mode in sqli, nosqli, cmdi, xxe, ssti, deserialization, "
-          "smuggling. Sends generated payloads through LASR observation gates "
+          "smuggling, ssrf. Sends generated payloads through LASR observation gates "
           "and reports deterministic confirmed signals (error/boolean/time, "
           "marker, file read, timing) plus stored evidence.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR,
            "mode": {"type": "string",
                     "enum": ["sqli", "nosqli", "cmdi", "xxe", "ssti",
-                             "deserialization", "smuggling"]},
+                             "deserialization", "smuggling", "ssrf"]},
            "url": _STR,
            "parameter": _STR,
            "inject_in": {"type": "string",
@@ -763,6 +766,8 @@ TOOLS = [
            "gadget_chain": _STR,
            "technique": {"type": "string", "default": "both"},
            "success_marker": _STR,
+           "oob_hits": {"type": "array", "items": _STR,
+                        "description": "Observed collaborator hit URLs/paths; ssrf/xxe OOB confirmation requires a hit carrying this run's marker"},
            "max_payloads": {"type": "integer", "minimum": 1, "maximum": 16, "default": 16},
            "session_id": _STR,
            "timeout": {"type": "number", "default": 10.0},
@@ -1267,6 +1272,7 @@ class HarnessMCPServer:
                 retries=args.get("retries"),
                 proxy_url=args.get("proxy_url"),
                 tls_impersonate=args.get("tls_impersonate"),
+                chunked_body=bool(args.get("chunked_body", False)),
                 timeout=args.get("timeout") or 10.0,
                 max_bytes=args.get("max_bytes") or 65536)
         if name == "submit_result":
@@ -1793,6 +1799,8 @@ class HarnessMCPServer:
                 gadget_chain=str(args.get("gadget_chain") or ""),
                 technique=str(args.get("technique") or "both"),
                 success_marker=str(args.get("success_marker") or ""),
+                oob_hits=(list(args.get("oob_hits") or ())
+                          if isinstance(args.get("oob_hits"), list) else None),
                 max_payloads=(
                     int(args["max_payloads"])
                     if args.get("max_payloads") is not None else 16

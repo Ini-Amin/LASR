@@ -171,7 +171,7 @@
     {
       "id": "payloads",
       "title": "LASR payload cards",
-      "description": "76 structured vulnerability payload cards with expected signal and verification guidance.",
+      "description": "138 structured vulnerability payload cards with expected signal and verification guidance.",
       "license": "LASR-Original",
       "attribution": "LASR-authored structured payload cards curated from PayloadsAllTheThings, HackTricks, SecLists, and nuclei-templates contributors.",
       "source_repo": "https://github.com/Ini-Amin/LASR",
@@ -192,7 +192,7 @@
       ],
       "license_files": [],
       "notice_files": [],
-      "item_count": 14,
+      "item_count": 15,
       "version": "1.0.0"
     },
     {
@@ -7034,7 +7034,7 @@
       "pack": "payloads",
       "kind": "payload",
       "title": "auth payload cards",
-      "description": "4 structured auth payload cards with expected signal and verification steps.",
+      "description": "11 structured auth payload cards with expected signal and verification steps.",
       "domain": "payloads",
       "tags": [
         "payloads",
@@ -7048,8 +7048,8 @@
       "source_commit": "lasr-original-v1",
       "license": "LASR-Original",
       "attribution": "LASR-authored structured payload cards curated from PayloadsAllTheThings, HackTricks, SecLists, and nuclei-templates contributors.",
-      "sha256": "ac09a34deb36e16d6d31afec8ec4f50ec0a7f273fd19982e997a754b159bf855",
-      "bytes": 1215,
+      "sha256": "118bf67f0ee609c3d53b28dc040594dfb54062f746e650031414a43df5b0335b",
+      "bytes": 3720,
       "media_type": "application/json",
       "version": "1.0.0",
       "stage": "starter",
@@ -7124,7 +7124,7 @@
       "pack": "payloads",
       "kind": "payload",
       "title": "graphql payload cards",
-      "description": "4 structured graphql payload cards with expected signal and verification steps.",
+      "description": "9 structured graphql payload cards with expected signal and verification steps.",
       "domain": "payloads",
       "tags": [
         "payloads",
@@ -7138,8 +7138,8 @@
       "source_commit": "lasr-original-v1",
       "license": "LASR-Original",
       "attribution": "LASR-authored structured payload cards curated from PayloadsAllTheThings, HackTricks, SecLists, and nuclei-templates contributors.",
-      "sha256": "5e6320fcc98c8c383473b632c8d7c78d3f5090d419f0a40a8942d92a9b8d8106",
-      "bytes": 1225,
+      "sha256": "7879e2a85ee4359c742b8e090da6499847deb02618841b3ca17a869b63972a14",
+      "bytes": 3242,
       "media_type": "application/json",
       "version": "1.0.0",
       "stage": "starter",
@@ -7184,7 +7184,7 @@
       "pack": "payloads",
       "kind": "payload",
       "title": "lfi payload cards",
-      "description": "7 structured lfi payload cards with expected signal and verification steps.",
+      "description": "9 structured lfi payload cards with expected signal and verification steps.",
       "domain": "payloads",
       "tags": [
         "payloads",
@@ -7198,8 +7198,8 @@
       "source_commit": "lasr-original-v1",
       "license": "LASR-Original",
       "attribution": "LASR-authored structured payload cards curated from PayloadsAllTheThings, HackTricks, SecLists, and nuclei-templates contributors.",
-      "sha256": "1480b875fdbe7deacbf9027b1553da8b3189a99a1b5fa1b96241150f22a8daa9",
-      "bytes": 1917,
+      "sha256": "ba8872e162c7e795c23625981eefe24ea433a0f935627403635a3ecf89851df2",
+      "bytes": 2622,
       "media_type": "application/json",
       "version": "1.0.0",
       "stage": "starter",
@@ -7214,7 +7214,7 @@
       "pack": "payloads",
       "kind": "payload",
       "title": "nosql payload cards",
-      "description": "4 structured nosql payload cards with expected signal and verification steps.",
+      "description": "8 structured nosql payload cards with expected signal and verification steps.",
       "domain": "payloads",
       "tags": [
         "payloads",
@@ -7228,8 +7228,8 @@
       "source_commit": "lasr-original-v1",
       "license": "LASR-Original",
       "attribution": "LASR-authored structured payload cards curated from PayloadsAllTheThings, HackTricks, SecLists, and nuclei-templates contributors.",
-      "sha256": "76d68fc967359907d55e10d37e66220a179e26b37c85c0200bb521ea809e18a0",
-      "bytes": 1247,
+      "sha256": "0d9411fae2d3b18c28a23a28b2975e75b3c814b1d465898d6f5b467bcef79167",
+      "bytes": 2733,
       "media_type": "application/json",
       "version": "1.0.0",
       "stage": "starter",
@@ -7394,7 +7394,7 @@
       "pack": "payloads",
       "kind": "payload",
       "title": "xss payload cards",
-      "description": "20 structured xss payload cards with expected signal and verification steps.",
+      "description": "21 structured xss payload cards with expected signal and verification steps.",
       "domain": "payloads",
       "tags": [
         "payloads",
@@ -7408,8 +7408,8 @@
       "source_commit": "lasr-original-v1",
       "license": "LASR-Original",
       "attribution": "LASR-authored structured payload cards curated from PayloadsAllTheThings, HackTricks, SecLists, and nuclei-templates contributors.",
-      "sha256": "e92298055582478657b79cb1808135e738f594de3bc79aa37569bb6091ff9efc",
-      "bytes": 8522,
+      "sha256": "6451016e95dd10a3041ab7a41caa0a5bd6b50d0ce42b50a724afbdd687c61687",
+      "bytes": 9097,
       "media_type": "application/json",
       "version": "1.0.0",
       "stage": "starter",
@@ -8764,6 +8764,36 @@
         "event ledger"
       ],
       "verification_contract": "deterministic planner/worker phase-gate and cleanup checks"
+    },
+    {
+      "id": "payloads/proto_pollution.json",
+      "pack": "payloads",
+      "kind": "payload",
+      "title": "proto_pollution payload cards",
+      "description": "4 structured prototype_pollution payload cards with expected signal and verification steps.",
+      "domain": "payloads",
+      "tags": [
+        "payloads",
+        "prototype_pollution",
+        "payload-card",
+        "offline"
+      ],
+      "path": "payloads/proto_pollution.json",
+      "source_path": "src/lasr/data/packs/payloads/proto_pollution.json",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/payloads/proto_pollution.json",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR-authored structured payload cards curated from PayloadsAllTheThings, HackTricks, SecLists, and nuclei-templates contributors.",
+      "sha256": "1339a80a11d26f21aeb47b55e07e431c3109b633a593fb398b37aed51f3297fc",
+      "bytes": 1627,
+      "media_type": "application/json",
+      "version": "1.0.0",
+      "stage": "starter",
+      "prerequisites": [
+        "written authorization",
+        "approved scope"
+      ],
+      "verification_contract": "harmless fixture with recorded baseline and negative control"
     }
   ]
 }

@@ -13,7 +13,7 @@ def test_all_items_have_version_stage_prereqs_and_contract():
     lib = PackLibrary.load()
     assert lib.verify()["ok"] is True
     items = lib.items()
-    assert len(items) == 288
+    assert len(items) == 289
     assert all(item.version and item.prerequisites
                and item.verification_contract for item in items)
     assert {item.stage for item in items} == {"starter", "guided", "advanced"}

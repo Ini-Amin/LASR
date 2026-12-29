@@ -199,11 +199,21 @@ def builtin_playbooks() -> dict[str, Playbook]:
                 PlaybookStep("comment-separator", "http_request", {
                     "method": "GET",
                     "url": "{{url}}?q='/***/{{marker}}"}),
+                PlaybookStep("chunked-framing", "http_request", {
+                    "method": "POST", "url": "{{url}}",
+                    "body": "{{marker}}", "chunked": True}),
+                PlaybookStep("h2-profile-differential", "http_request", {
+                    "method": "GET", "url": "{{url}}?q={{marker}}",
+                    "tls_impersonate": "chrome"}),
             ),
             finding_hint=("Record which variants were blocked vs reflected; "
                           "a single passing variant after a baseline block "
                           "is a parser-differential lead for the payload "
-                          "intent, not a finding by itself.")),
+                          "intent, not a finding by itself. Chunked framing "
+                          "and HTTP/2 profile steps cover the transport-"
+                          "framing layer; CL.TE/TE.CL desync probes belong "
+                          "to the exploit_verify smuggling mode (raw "
+                          "socket timing), not this playbook.")),
         Playbook(
             name="ssti-engine-fingerprint",
             title="SSTI engine fingerprint before RCE",

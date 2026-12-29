@@ -15,7 +15,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
-from typing import Any, cast, Callable
+from typing import Any, Callable, Mapping, cast
 from urllib.parse import urljoin, urlsplit
 
 DEFAULT_PROFILES = (
@@ -197,6 +197,110 @@ def _pinned_curl_options(host: str, port: int, addresses: list[str],
         return {}
     return {curl_option: entries}
 
+class _HeaderListAdapter:
+    def __init__(self, items: list[tuple[str, str]]) -> None:
+        self._items = list(items)
+
+    def multi_items(self) -> list[tuple[str, str]]:
+        return list(self._items)
+
+    def items(self) -> list[tuple[str, str]]:
+        return list(self._items)
+
+
+class _ChunkedResponseAdapter:
+    """Minimal response surface used by send_curl_cffi's caller loop."""
+
+    def __init__(self, status_code: int,
+                 items: list[tuple[str, str]], body: bytes) -> None:
+        self.status_code = status_code
+        self.headers = _HeaderListAdapter(items)
+        self._body = body
+
+    def iter_content(self, chunk_size: int = 8192) -> Any:
+        yield self._body
+
+    def close(self) -> None:
+        return None
+
+
+def _curl_chunked_request(
+    *, method: str, url: str, headers: Mapping[str, str],
+    payload: bytes, profile: str, proxy_url: str | None,
+    verify: str | None, resolve_entries: list[str], timeout: float,
+) -> _ChunkedResponseAdapter:
+    """One low-level libcurl request with chunked transfer framing.
+
+    curl_cffi's Session rejects iterator bodies, so chunked upload is
+    done through the Curl handle directly: POSTFIELDSIZE_LARGE=-1 plus
+    a READFUNCTION makes libcurl stream the body chunked. Redirects
+    are NOT followed here (the caller loop handles them hop by hop).
+    """
+    from curl_cffi import Curl, CurlInfo, CurlOpt
+
+    curl = Curl()
+    remaining = [payload]
+
+    def _read_cb(*_args: Any) -> bytes:
+        if not remaining:
+            return b""
+        return remaining.pop(0)
+
+    resp_parts: list[bytes] = []
+    header_lines: list[bytes] = []
+
+    def _write_cb(data: Any, *_args: Any) -> int:
+        chunk = bytes(data)
+        resp_parts.append(chunk)
+        return len(chunk)
+
+    def _header_cb(data: Any, *_args: Any) -> int:
+        header_lines.append(bytes(data))
+        return len(data)
+
+    try:
+        curl.impersonate(profile)
+        curl.setopt(CurlOpt.URL, url.encode("utf-8"))
+        curl.setopt(CurlOpt.CUSTOMREQUEST, method.encode("utf-8"))
+        header_list = [
+            f"{k}: {v}".encode("latin-1", "replace")
+            for k, v in headers.items()
+            if str(k).lower() not in {"content-length", "transfer-encoding"}
+        ]
+        header_list.append(b"Transfer-Encoding: chunked")
+        curl.setopt(CurlOpt.HTTPHEADER, header_list)
+        curl.setopt(CurlOpt.POST, 1)
+        curl.setopt(CurlOpt.POSTFIELDSIZE_LARGE, -1)
+        curl.setopt(CurlOpt.READFUNCTION, _read_cb)
+        curl.setopt(CurlOpt.WRITEFUNCTION, _write_cb)
+        curl.setopt(CurlOpt.HEADERFUNCTION, _header_cb)
+        curl.setopt(CurlOpt.TIMEOUT_MS, max(1, int(timeout * 1000)))
+        if resolve_entries:
+            curl.setopt(CurlOpt.RESOLVE,
+                        [e.encode("utf-8") for e in resolve_entries])
+        if proxy_url:
+            curl.setopt(CurlOpt.PROXY, proxy_url.encode("utf-8"))
+        if verify:
+            curl.setopt(CurlOpt.CAINFO, verify.encode("utf-8"))
+        curl.perform()
+        status = int(curl.getinfo(CurlInfo.RESPONSE_CODE))
+    finally:
+        curl.close()
+    # Last header block wins (1xx interim responses may precede it).
+    block_start = 0
+    for idx, line in enumerate(header_lines):
+        if line.startswith(b"HTTP/"):
+            block_start = idx
+    items: list[tuple[str, str]] = []
+    for line in header_lines[block_start + 1:]:
+        text = line.decode("latin-1").strip()
+        if not text or ":" not in text:
+            continue
+        key, _, value = text.partition(":")
+        items.append((key.strip(), value.strip()))
+    return _ChunkedResponseAdapter(status, items, b"".join(resp_parts))
+
+
 def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                    body: bytes | None, timeout: float, max_bytes: int,
                    follow_redirects: bool, profile: str,
@@ -205,7 +309,8 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                    host_allowed: Callable[[str], bool],
                    url_allowed: Callable[[str, str], bool] | None = None,
                    network_guard: Any = None,
-                   scope: Any = None) -> dict[str, Any]:
+                   scope: Any = None,
+                   chunked: bool = False) -> dict[str, Any]:
     """Perform one request (following manual in-scope redirects only).
 
     Returns status, raw headers (duplicates joined), final URL, bounded body,
@@ -232,6 +337,13 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
     current_url = url
     payload = body
     current_headers = dict(headers)
+    if chunked:
+        # Force chunked transfer framing: no Content-Length, body as a
+        # one-shot iterator so libcurl streams it chunked.
+        current_headers = {
+            k: v for k, v in current_headers.items()
+            if str(k).lower() != "content-length"
+        }
     redirected = 0
     blocked_redirect: dict[str, str] | None = None
     curl_option = getattr(curl_cffi, "CurlOpt", None)
@@ -251,10 +363,13 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                 if not allowed:
                     raise NetworkBlockedTransportError(
                         reason, host=hop_host, url=current_url)
+                hop_resolve_entries: list[str] = []
                 if resolve_option is not None and addresses:
+                    _pin = _pinned_curl_options(
+                        hop_host, hop_port, addresses, resolve_option)
+                    hop_resolve_entries = list(_pin.get(resolve_option) or [])
                     options = dict(getattr(session, "curl_options", {}) or {})
-                    options.update(_pinned_curl_options(
-                        hop_host, hop_port, addresses, resolve_option))
+                    options.update(_pin)
                     session.curl_options = options
             kwargs: dict[str, Any] = {
                 "headers": current_headers,
@@ -263,15 +378,24 @@ def send_curl_cffi(*, method: str, url: str, headers: dict[str, str],
                 "allow_redirects": False,
                 "stream": True,
             }
-            if payload is not None:
+            if payload is not None and not chunked:
                 kwargs["data"] = payload
             if proxy_url:
                 kwargs["proxy"] = proxy_url
             if ca_bundle:
                 kwargs["verify"] = ca_bundle
             try:
-                response = session.request(
-                    cast(Any, current_method), current_url, **kwargs)
+                if chunked and payload is not None:
+                    response = _curl_chunked_request(
+                        method=current_method, url=current_url,
+                        headers=current_headers, payload=payload,
+                        profile=profile, proxy_url=proxy_url or None,
+                        verify=ca_bundle or None,
+                        resolve_entries=hop_resolve_entries,
+                        timeout=timeout)
+                else:
+                    response = session.request(
+                        cast(Any, current_method), current_url, **kwargs)
             except Exception as exc:
                 raise TransportError(str(exc)) from exc
             try:

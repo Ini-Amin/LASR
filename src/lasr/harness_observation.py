@@ -788,6 +788,7 @@ def perform_observation(
     retries: int | None = None,
     proxy_url: str | None = None,
     tls_impersonate: str | None = None,
+    chunked_body: bool = False,
     fingerprint_salt: str = "",
     _waf_diagnostic: bool = False,
 ) -> dict[str, Any]:
@@ -830,6 +831,22 @@ def perform_observation(
         if tls_profile and not tls_is_available():
             tls_fallback = "curl_cffi_not_installed"
             tls_profile = None
+    if chunked_body and tls_profile is None and tls_fallback:
+        raise ObservationError(
+            "chunked_body requires the fingerprint extra "
+            "(pip install 'lasr-prototype[fingerprint]')")
+    if chunked_body and tls_profile is None and not tls_fallback:
+        # Chunked framing needs the curl_cffi transport (stdlib urllib
+        # cannot stream chunked request bodies); default to the
+        # firefox profile (Camoufox-consistent) unless env overrides.
+        from .tls_fingerprint import is_available as _tls_avail
+        from .tls_fingerprint import normalize_impersonate as _norm_tls
+        if not _tls_avail():
+            raise ObservationError(
+                "chunked_body requires the fingerprint extra "
+                "(pip install 'lasr-prototype[fingerprint]')")
+        tls_profile = _norm_tls(
+            os.environ.get("LASR_HARNESS_TLS_IMPERSONATE") or "firefox")
     payload_bytes, current_headers, body_meta = _prepare_request_body(
         body=body, json_body=json_body, body_base64=body_base64,
         multipart=multipart, headers=dict(headers))
@@ -907,6 +924,7 @@ def perform_observation(
                         host_allowed=guard_scope.allows,
                         network_guard=guard,
                         scope=guard_scope,
+                        chunked=bool(chunked_body),
                     )
                     status = int(cffi_res["status"])
                     response_headers = dict(cffi_res.get("headers") or {})
@@ -1070,6 +1088,8 @@ def perform_observation(
             result["session_cookie_names"] = cookie_names
         if identity_label:
             result["identity_label"] = str(identity_label)
+        if chunked_body and tls_profile:
+            result["chunked_body"] = True
         if tls_profile:
             result["tls_impersonate"] = tls_profile
             # Flag UA<->TLS family mismatches in the effective request:

