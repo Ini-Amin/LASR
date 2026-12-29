@@ -9,7 +9,7 @@
 | scanned_at | 2026-12-18 |
 | Language / size | Go + TypeScript; 1,785 files, ~155 MB working tree. Go 788, TS 279, TSX 276, Markdown 101, SQL 62. |
 | Tests | Go `*_test.go` alongside packages (e.g. `backend/pkg/controller/flow_test.go`), frontend tests; not run |
-| Scan checkout | `/home/amen/Downloads/opencodejb/repo-scan-clones/pentagi` (shallow clone, read-only scan, no repo code executed) |
+| Scan checkout | `<REPO_SCAN_CLONES>/pentagi` (shallow clone, read-only scan, no repo code executed) |
 
 Scope of scan: static structural and keyword review of README, `backend/` (Go API, controllers, docker sandbox, providers, templates), `frontend/`, `examples/` prompts/guides and compose files. Search terms included `waf, cloudflare, canary, owasp, cwe, taxonomy, frontier, honeypot, deception, knowledge, graphiti, supervision`.
 

@@ -9,7 +9,7 @@
 | scanned_at | 2026-12-18 |
 | Language / size | Python + Rust + Go + TypeScript; 3,209 files, ~71 MB working tree. Markdown 1,031, Python 1,007, JSON 355, Rust 227, Go 159, TS 124. |
 | Tests | `packages/decepticon/tests/` (incl. `tests/unit/sandbox_web/test_waf_detector.py`, `tests/unit/tools/test_coverage_frontier.py`); not run |
-| Scan checkout | `/home/amen/Downloads/opencodejb/repo-scan-clones/Decepticon` (shallow clone, read-only scan, no repo code executed) |
+| Scan checkout | `<REPO_SCAN_CLONES>/Decepticon` (shallow clone, read-only scan, no repo code executed) |
 
 Scope of scan: static structural and keyword review of `packages/decepticon/decepticon_sandbox/web/` (WAF detector + profiles), `runtime/sandbox-web/` (Rust port), skills tree, coverage-frontier tests, docs and core packages. Search terms included `waf, cloudflare, canary, owasp, cwe, taxonomy, frontier, honeypot, deception, skill, knowledge`.
 

@@ -4,7 +4,7 @@
 |---|---|
 | Group | BaaRai/ARTEX, markmini1234/ARTEX-Ultra, chu0119/Pojun |
 | scanned_at | 2026-12-18 |
-| LASR target license | Apache-2.0 (`/home/amen/Downloads/opencodejb/LASR/LICENSE`, `pyproject.toml:11`) |
+| LASR target license | Apache-2.0 (`<LASR_REPO>/LICENSE`, `pyproject.toml:11`) |
 | All three repos | AGPL-3.0 (`LICENSE` in each) |
 | Scan mode | Shallow depth-1 clones, static read-only review, no repo code executed |
 | Per-repo reports | `BaaRai-ARTEX.md`, `markmini1234-ARTEX-Ultra.md`, `chu0119-Pojun.md` in this directory |
@@ -66,7 +66,7 @@ Ranked by direct value to the planned phases, effort to re-implement clean-room 
 
 ## 4. Gaps none of the three fills (what LASR P5 must still build)
 
-Relative to `/home/amen/Downloads/opencodejb/LASR/docs/ttda/spec.md`:
+Relative to `<LASR_REPO>/docs/ttda/spec.md`:
 
 1. **Evidence-linked `DeceptionSignal`** with `evidence_sha256`, engagement/asset IDs, correlation key, detector version/digest, expiry — present only as raw fields in heuristic structs.
 2. **Correlation-aware aggregation**: family weights, per-family caps, dedup by evidence hash + observation identity + correlation key, "two fields from one response are not independent". Ultra's `finalize()` sums arbitrary weights; Pojun has no scoring; BaaRai has none.
@@ -94,7 +94,7 @@ Consolidated verified matrix across all scanned repos:
 ## 6. Scan limitations
 
 - Static read-only review; no repo code, tests, builds or services were run. Test counts are filename counts.
-- Clones are shallow depth 1. `/tmp` quota was exhausted during cloning, so checkouts live under `/home/amen/Downloads/opencodejb/repo-scan-clones/<safe-name>` with symlinks at `/tmp/opencode/repo-scan/<safe-name>`.
+- Clones are shallow depth 1. `/tmp` quota was exhausted during cloning, so checkouts live under `<REPO_SCAN_CLONES>/<safe-name>` with symlinks at `/tmp/opencode/repo-scan/<safe-name>`.
 - Line numbers refer to the commit SHAs in the table above.
 - Pojun HEAD is from the scan date (fast-moving); Ultra README bullets marked "shipped" include self-reported features not traced end-to-end (emergency stop, outbound allowlist, RBAC).
 - Keyword hits were reviewed by file and excerpt, not every matching line; "absent" means not surfaced in the scan.

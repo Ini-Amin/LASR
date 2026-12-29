@@ -1,6 +1,6 @@
 # Round 3 — WAF evasion module, ffuf/sqlmap adapters, SOCKS/Tor proxy pool
 
-Date: 2026-12-26. Repository: `/home/amen/Downloads/opencodejb/LASR-security-audit`
+Date: 2026-12-26. Repository: `<LASR_REPO>`
 (`/tmp/opencode/LASR` symlink), base `7fc7e22`, branch `security-audit-fixes`.
 
 The user asked whether LASR already had the WAF-evasion techniques from the

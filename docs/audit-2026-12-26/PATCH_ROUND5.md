@@ -1,6 +1,6 @@
 # Round 5 — Remaining clean-room borrowings and residual fixes
 
-Date: 2026-12-27. Repository: `/home/amen/Downloads/opencodejb/LASR-security-audit`
+Date: 2026-12-27. Repository: `<LASR_REPO>`
 (`/tmp/opencode/LASR` symlink), base `1d6c651`.
 
 This round closed the remaining items from the previous status list: the

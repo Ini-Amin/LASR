@@ -9,7 +9,7 @@
 | scanned_at | 2026-12-18 |
 | Language / size | Markdown-dominant; 9,301 files, ~159 MB working tree. Markdown 5,849 (+343 `.MD`), Python 821, JSON 678, shell 416, PNG 215. |
 | Tests | Router/gate test scripts under `skills/redcat/` (counted by filename; not run) |
-| Scan checkout | `/home/amen/Downloads/opencodejb/repo-scan-clones/redcat` (shallow clone, read-only scan, no repo code executed) |
+| Scan checkout | `<REPO_SCAN_CLONES>/redcat` (shallow clone, read-only scan, no repo code executed) |
 
 Scope of scan: static structural review of `library/` (topic tree, `INDEX.tsv`, `LICENSES.tsv`, `GAPS.tsv`, manifests), `skills/redcat/` router entry, `hooks/`, README/NOTICE; targeted keyword probes (`waf, canary, owasp, cwe`) inside the evasion/web-relevant clusters rather than a full-corpus sweep (5,849 Markdown files).
 

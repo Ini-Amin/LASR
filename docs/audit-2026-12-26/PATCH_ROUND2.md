@@ -1,20 +1,20 @@
 # Round 2 — MCP restart, post-patch re-audit, host-harness compatibility
 
-Date: 2026-12-26. Repository: `/home/amen/Downloads/opencodejb/LASR-security-audit`
+Date: 2026-12-26. Repository: `<LASR_REPO>`
 (symlinked at `/tmp/opencode/LASR`), branch `security-audit-fixes` on top of
 `7fc7e22`.
 
 ## 1. MCP restart
 
 The OpenCode MCP server process that had loaded the pre-patch code
-(`python3 -m lasr harness mcp --db /home/amen/.local/share/lasr/harness.db`,
+(`python3 -m lasr harness mcp --db ~/.local/share/lasr/harness.db`,
 started 11:48) was terminated and respawned by OpenCode from the latest code.
 Verified on the respawned process:
 
 - `create_run` without `coordinator_token` → `{"error": "coordinator_auth",
   "message": "coordinator_token is required for coordinator tools", "ok": false}`
 - `create_run` / `add_intent` with the token from
-  `/home/amen/.local/share/lasr/harness.db.coordinator_token` → `ok: true`
+  `~/.local/share/lasr/harness.db.coordinator_token` → `ok: true`
 - `claim` returns a claim token; `record_finding` without token → `coordinator_auth`
 - `initialize` result now includes `instructions` (host model guidance)
 - `reopen` with token on a running intent → business conflict (auth accepted)

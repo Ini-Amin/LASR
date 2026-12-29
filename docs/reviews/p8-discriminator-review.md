@@ -14,7 +14,7 @@ This review checks the P8 implementation and the pinned GHSA smoke evidence. It 
 - `src/lasr/sec_ace_adapter.py`, `src/lasr/knowledge_evaluation.py`, `src/lasr/defensive_results.py` and `src/lasr/cli.py` - offline retrieval surface, trace/report summaries and defensive-result accounting.
 - `tests/test_p8_sec_ace.py`, `tests/test_p8_lasr_ghsa_agent.py`, `tests/test_sec_ace_cross_model.py` - offline adapter, CLI, retrieval-label, cross-model and GHSA adapter tests.
 - `docs/benchmarks/sec-ace.md` - pinned harness, dataset, config, model, commands, denominator accounting, hashes and limitations.
-- External smoke artifacts under `/home/amen/Downloads/opencodejb/sec-ace-data/runs/ghsa-smoke-requests-6655-haiku`, `ghsa-smoke-cipher-base-23` and config `configs/lasr_ghsa.yaml`.
+- External smoke artifacts under `$SEC_ACE_DATA/runs/ghsa-smoke-requests-6655-haiku`, `ghsa-smoke-cipher-base-23` and config `configs/lasr_ghsa.yaml`.
 
 ## Adversarial checks
 

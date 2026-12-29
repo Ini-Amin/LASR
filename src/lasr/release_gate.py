@@ -15,6 +15,7 @@ _ROW = re.compile(r"^\| (P\d+) — [^|]+ \| \*\*(PLANNED|SHIPPED)\*\* \|")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _CI = re.compile(r"https://github\.com/Ini-Amin/LASR/actions/runs/[1-9][0-9]*")
+_LOCAL_HOME_PATH = re.compile(r"(?:/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/)")
 
 
 def _unique_json(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -64,6 +65,9 @@ def _document(root: Path, entry: Any, prefix: str, label: str) -> None:
         raise ValueError(f"{label} evidence document is empty")
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError(f"{label} evidence digest does not match")
+    text = data.decode("utf-8", errors="replace")
+    if _LOCAL_HOME_PATH.search(text):
+        raise ValueError(f"{label} evidence document contains a local home directory path")
 
 
 def _review(root: Path, phase: str) -> None:

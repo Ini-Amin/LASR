@@ -9,7 +9,7 @@
 | scanned_at | 2026-12-18 |
 | Language / size | Python; 101 files, ~9.3 MB working tree. Python 56, Markdown 16, JS 11, YAML 5. |
 | Tests | Minimal in-tree test presence observed (dispatcher contracts/models; counted by filename; not run) |
-| Scan checkout | `/home/amen/Downloads/opencodejb/repo-scan-clones/Cairn` (shallow clone, read-only scan, no repo code executed) |
+| Scan checkout | `<REPO_SCAN_CLONES>/Cairn` (shallow clone, read-only scan, no repo code executed) |
 
 Scope of scan: static structural and keyword review of `cairn/src/cairn/` (dispatcher, protocol, runtime, scheduler, tasks, workers), `docs/`, README and dispatch example configs. Search terms included `waf, canary, owasp, cwe, taxonomy, frontier, skill, knowledge, blackboard, graph, state, search`.
 

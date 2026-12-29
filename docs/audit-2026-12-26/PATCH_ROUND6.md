@@ -1,6 +1,6 @@
 # Round 6 — WEB-6, threat model, signed bundles, opt-in tool RAG
 
-Date: 2026-12-27. Repository: `/home/amen/Downloads/opencodejb/LASR-security-audit`
+Date: 2026-12-27. Repository: `<LASR_REPO>`
 (`/tmp/opencode/LASR` symlink), base `7dca5ea`.
 
 Design: `docs/superpowers/specs/2026-12-27-round6-depth-design.md`.

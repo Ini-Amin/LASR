@@ -2160,6 +2160,21 @@ def build_parser() -> LasrArgumentParser:
     sshow = ssub.add_parser("show", help="show reconstructed state for one run")
     sshow.add_argument("run_id")
     sshow.add_argument("--db", default="lasr.db", help="SQLite event database path")
+    scapture = ssub.add_parser(
+        "capture",
+        help="open headed Camoufox for manual login/MFA and save mode-600 storageState",
+    )
+    scapture.add_argument("--url", required=True, help="login page URL to open")
+    scapture.add_argument("--session-id", default="default",
+                          help="logical actor session id (e.g. alice, bob)")
+    scapture.add_argument("--out", default=None,
+                          help="optional path to write mode-0600 storageState JSON")
+    scapture.add_argument("--db", default="lasr.db",
+                          help="SQLite event DB (used with --run-id to auto-import session)")
+    scapture.add_argument("--run-id", default="",
+                          help="optional harness run_id to auto-import captured session into")
+    scapture.add_argument("--proxy", default=None, help="optional proxy URL")
+    scapture.add_argument("--json", action="store_true", dest="as_json")
 
     diff = sub.add_parser("diff-identity",
                           help="compute a content-addressed identity for a working-tree diff")
@@ -2571,7 +2586,33 @@ def main() -> None:
         finally:
             store.close()
     elif args.command == "sessions":
-        from .sessions import list_runs, load_run_state
+        from .sessions import capture_interactive_session, list_runs, load_run_state
+        if args.sessions_command == "capture":
+            try:
+                cap = capture_interactive_session(
+                    url=args.url,
+                    session_id=args.session_id,
+                    out_path=args.out,
+                    db_path=args.db if args.run_id else None,
+                    run_id=args.run_id or None,
+                    proxy_url=args.proxy,
+                )
+            except Exception as exc:
+                print(f"lasr sessions capture: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+            if getattr(args, "as_json", False):
+                print(json.dumps(cap, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"Captured session '{cap['session_id']}': "
+                    f"{cap['cookie_count']} cookie(s), "
+                    f"{len(cap['local_storage_keys'])} localStorage key(s)"
+                )
+                if cap["saved_path"]:
+                    print(f"  saved: {cap['saved_path']} (mode 0600)")
+                if cap["imported_to_run"]:
+                    print(f"  imported to run: {cap['imported_to_run']}")
+            return
         store = EventStore(args.db)
         try:
             if args.sessions_command == "list":

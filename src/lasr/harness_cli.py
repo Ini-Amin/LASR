@@ -248,6 +248,37 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     smap.add_argument("--untested-only", action="store_true")
     smap.add_argument("--limit", type=int, default=500)
 
+    sev = hsub.add_parser(
+        "search-evidence",
+        help="search across all stored EventStore observations/evidence in a run")
+    common(sev)
+    sev.add_argument("--run-id", required=True)
+    sev.add_argument("--query", required=True)
+    sev.add_argument("--regex", action="store_true")
+    sev.add_argument("--host", default="")
+    sev.add_argument("--method", default="")
+    sev.add_argument("--status", type=int, default=None)
+    sev.add_argument("--tool", default="")
+    sev.add_argument("--limit", type=int, default=25)
+
+    ehar = hsub.add_parser(
+        "export-har",
+        help="export a sanitized HAR 1.2 archive from a run's observations")
+    common(ehar)
+    ehar.add_argument("--run-id", required=True)
+    ehar.add_argument("--host", default="")
+    ehar.add_argument("--limit", type=int, default=200)
+    ehar.add_argument("--out", default=None, help="optional output .har path (mode 0600)")
+
+    batch = hsub.add_parser(
+        "add-intents-batch",
+        help="create multiple intents atomically from JSON list or untested sitemap endpoints")
+    common(batch)
+    batch.add_argument("--packets", default=None, help="JSON list file of task packets")
+    batch.add_argument("--run-id", default=None, help="run id (for --from-sitemap-untested)")
+    batch.add_argument("--from-sitemap-untested", action="store_true")
+    batch.add_argument("--max-intents", type=int, default=10)
+
     list_runs = hsub.add_parser("list-runs", help="list all runs in EventStore")
     common(list_runs)
 
@@ -400,6 +431,35 @@ def _dispatch(adapter: HarnessAdapter,
             method=str(args.method or ""),
             untested_only=bool(args.untested_only),
             limit=int(args.limit),
+        )
+    if command == "search-evidence":
+        return adapter.search_evidence(
+            run_id=args.run_id,
+            query=args.query,
+            regex=bool(args.regex),
+            host=str(args.host or ""),
+            method=str(args.method or ""),
+            status=args.status,
+            tool=str(args.tool or ""),
+            limit=int(args.limit),
+        )
+    if command == "export-har":
+        res = adapter.export_har(
+            run_id=args.run_id,
+            host=str(args.host or ""),
+            limit=int(args.limit),
+        )
+        if args.out:
+            _write_mode_600(
+                args.out, json.dumps(res["har"], indent=2, sort_keys=True) + "\n")
+        return res
+    if command == "add-intents-batch":
+        pkts = _read_json_list(args.packets) if args.packets else None
+        return adapter.add_intents_batch(
+            packets=pkts,
+            run_id=args.run_id,
+            from_sitemap_untested=bool(args.from_sitemap_untested),
+            max_intents=int(args.max_intents),
         )
     if command == "list-runs":
         return adapter.list_runs()

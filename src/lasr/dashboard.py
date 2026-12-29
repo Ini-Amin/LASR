@@ -1190,6 +1190,50 @@ class DashboardServer:
         finally:
             store.close()
 
+    def harness_runs(self) -> dict[str, Any]:
+        """List harness runs recorded in the database."""
+        from .harness import HarnessAdapter
+        store = EventStore(self.db_path, evidence_key=self.evidence_key)
+        try:
+            adapter = HarnessAdapter(store)
+            try:
+                return adapter.list_runs()
+            finally:
+                adapter.close()
+        finally:
+            store.close()
+
+    def harness_status(self, run_id: str | None = None) -> dict[str, Any]:
+        """Return live harness run status, active leases, leads, blockers, and sitemap summary."""
+        from .harness import HarnessAdapter
+        store = EventStore(self.db_path, evidence_key=self.evidence_key)
+        try:
+            adapter = HarnessAdapter(store)
+            try:
+                runs_info = adapter.list_runs()
+                selected = str(run_id or self.run_id or "").strip()
+                if not selected and runs_info.get("runs"):
+                    selected = str(runs_info["runs"][0]["run_id"])
+                if not selected:
+                    return {
+                        "run_id": "",
+                        "runs": runs_info.get("runs") or [],
+                        "status": None,
+                        "sitemap": None,
+                    }
+                st = adapter.status(selected)
+                smap = adapter.sitemap(run_id=selected, limit=200)
+                return {
+                    "run_id": selected,
+                    "runs": runs_info.get("runs") or [],
+                    "status": st,
+                    "sitemap": smap,
+                }
+            finally:
+                adapter.close()
+        finally:
+            store.close()
+
 
 def _safety_demo_summary() -> dict[str, Any]:
     from .safety_lab import run_safety_demo
@@ -1307,6 +1351,56 @@ class _Handler(BaseHTTPRequestHandler):
                "img-src 'self' data:; base-uri 'none'; form-action 'self'; "
                "frame-ancestors 'none'")
         self._send_bytes(200, DASHBOARD_HTML.encode("utf-8"),
+                         "text/html; charset=utf-8",
+                         {"Content-Security-Policy": csp,
+                          "X-Frame-Options": "DENY"})
+
+    def _send_harness_html(self) -> None:
+        csp = ("default-src 'self'; style-src 'unsafe-inline'; "
+               "script-src 'unsafe-inline'; connect-src 'self'; "
+               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+        html_doc = (
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<title>LASR Live Harness Monitor</title>"
+            "<style>body{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"
+            "background:#0d1117;color:#c9d1d9;margin:20px;font-size:13px}"
+            "h1,h2{color:#f0f6fc;margin:0 0 10px}section{background:#161b22;"
+            "border:1px solid #30363d;border-radius:6px;padding:12px;margin-bottom:14px}"
+            "table{width:100%;border-collapse:collapse}th,td{text-align:left;"
+            "padding:6px 8px;border-bottom:1px solid #21262d}"
+            ".pill{display:inline-block;padding:2px 6px;border-radius:4px;"
+            "background:#21262d;color:#58a6ff;margin-right:6px}</style></head>"
+            "<body><h1>LASR Live Harness Monitor</h1>"
+            "<div id='meta'>Loading...</div>"
+            "<section><h2>Intents &amp; Active Leases</h2><div id='intents'></div></section>"
+            "<section><h2>Leads &amp; Blockers</h2><div id='leads'></div></section>"
+            "<section><h2>Unified SiteMap</h2><div id='sitemap'></div></section>"
+            "<script>async function refresh(){const q=new URLSearchParams(location.search);"
+            "const rid=q.get('run_id')||'';"
+            "const r=await fetch('/api/harness/status'+(rid?'?run_id='+encodeURIComponent(rid):''));"
+            "if(!r.ok){document.getElementById('meta').textContent='Error '+r.status;return;}"
+            "const d=await r.json();const st=d.status;const sm=d.sitemap;"
+            "if(!st){document.getElementById('meta').textContent='No harness runs recorded yet.';return;}"
+            "const mu=st.measured_usage||{};"
+            "document.getElementById('meta').textContent="
+            "`Run: ${st.run_id} | Target: ${st.target} | Obs: ${mu.observations||0} | "
+            "429/503: ${mu.rate_limited_count||0} | Endpoints: ${(sm&&sm.total_endpoints)||0}`;"
+            "const it=document.getElementById('intents');it.textContent='';"
+            "const tbl=document.createElement('table');"
+            "tbl.innerHTML='<tr><th>Intent</th><th>Status</th><th>Lease</th><th>Obs</th><th>Usage</th></tr>';"
+            "for(const i of (st.intents||[])){const tr=document.createElement('tr');"
+            "for(const v of [i.intent_id,i.status,i.lease_owner||'-',String(i.measured_observations||0),"
+            "`${(i.usage_total&&i.usage_total.tool_calls)||0}/${(i.budget&&i.budget.tool_calls)||0}`]){"
+            "const td=document.createElement('td');td.textContent=v;tr.appendChild(td);}tbl.appendChild(tr);}"
+            "it.appendChild(tbl);"
+            "const ld=document.getElementById('leads');ld.textContent="
+            "`Leads: ${(st.leads||[]).length} | Blocked intents: ${(st.blockers_summary&&st.blockers_summary.blocked_intents)||0}`;"
+            "const smEl=document.getElementById('sitemap');smEl.textContent="
+            "`Hosts: ${((sm&&sm.hosts)||[]).join(', ')} | Observed: ${(sm&&sm.observed_live_count)||0} | "
+            "AuthZ untested: ${(sm&&sm.authz_untested_count)||0}`;}"
+            "refresh();setInterval(refresh,3000);</script></body></html>"
+        )
+        self._send_bytes(200, html_doc.encode("utf-8"),
                          "text/html; charset=utf-8",
                          {"Content-Security-Policy": csp,
                           "X-Frame-Options": "DENY"})
@@ -1490,6 +1584,18 @@ class _Handler(BaseHTTPRequestHandler):
                              {"Content-Security-Policy": csp})
         elif path == "/classic":
             self._send_html()
+        elif path == "/harness":
+            self._send_harness_html()
+        elif path == "/api/harness/runs":
+            self._send_service(self.dashboard.harness_runs)
+        elif path == "/api/harness/status":
+            requested = parse_qs(urlsplit(self.path).query).get("run_id", [""])[0]
+            try:
+                payload = self.dashboard.harness_status(requested[:200] or None)
+            except Exception as exc:
+                self._send_json(404, {"error": str(exc)})
+                return
+            self._send_json(200, payload)
         elif path in WORKSPACE_ASSETS:
             filename, content_type = WORKSPACE_ASSETS[path]
             body = files("lasr").joinpath("dashboard_assets", filename).read_bytes()

@@ -741,11 +741,45 @@ TOOLS = [
            "untested_only": {**_BOOL, "default": False},
            "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 500}},
           ["run_id"]),
+    _tool("search_evidence",
+          "Full-text or regex search across all stored EventStore observations and "
+          "evidence blobs for a run (returns redacted, nonce-framed snippets and "
+          "evidence_refs without calling get_evidence one blob at a time).",
+          {"run_id": _STR,
+           "query": _STR,
+           "regex": {**_BOOL, "default": False},
+           "host": _STR,
+           "method": _STR,
+           "status": {"type": "integer"},
+           "tool": _STR,
+           "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
+           "snippet_chars": {"type": "integer", "minimum": 60, "maximum": 800, "default": 240}},
+          ["run_id", "query"]),
+    _tool("export_har",
+          "Export a sanitized HAR 1.2 archive (sensitive headers and query secrets "
+          "redacted) from stored HTTP & browser observations in a run.",
+          {"run_id": _STR,
+           "host": _STR,
+           "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 200}},
+          ["run_id"]),
+    _tool("add_intents_batch",
+          "Coordinator batch intent creation: atomically validate and create up to "
+          "25 task packets, or set from_sitemap_untested=True with run_id to "
+          "auto-seed follow-up intents from untested sitemap endpoints.",
+          {"packets": {"type": "array", "items": _OBJ},
+           "run_id": _STR,
+           "from_sitemap_untested": {**_BOOL, "default": False},
+           "max_intents": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
+           "budget": _OBJ,
+           "lease_seconds": {"type": "integer", "minimum": 30, "maximum": 86400, "default": 180},
+           "coordinator_token": _STR},
+          []),
 ]
 
 
 COORDINATOR_TOOLS = frozenset({
-    "create_run", "add_intent", "reopen", "record_finding", "create_campaign",
+    "create_run", "add_intent", "add_intents_batch",
+    "reopen", "record_finding", "create_campaign",
 })
 
 _CORE_TOOLSET = frozenset({
@@ -757,7 +791,7 @@ _CORE_TOOLSET = frozenset({
 _WORKER_BASE = frozenset({
     "claim", "release_claim", "heartbeat", "record_evidence",
     "observe_http", "submit_result", "complete_intent",
-    "status", "coverage", "get_evidence", "sitemap",
+    "status", "coverage", "get_evidence", "sitemap", "search_evidence",
 })
 _RECON_TOOLSET = _WORKER_BASE | frozenset({
     "surface_diff", "analyze_js", "audit_schema", "audit_web_hygiene",
@@ -780,6 +814,7 @@ _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "audit_schema", "audit_compliance",
     "audit_web_hygiene", "analyze_source", "exploit_payloads",
     "exploit_verify", "poll_mailbox", "sitemap",
+    "search_evidence", "export_har",
 })
 _FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
 TOOLSET_PROFILES: dict[str, frozenset[str]] = {
@@ -853,6 +888,14 @@ class HarnessMCPServer:
         run_id = arguments.get("run_id")
         intent_id = arguments.get("intent_id")
         worker_id = arguments.get("worker_id")
+        if name == "add_intents_batch" and isinstance(arguments.get("packets"), list):
+            for pkt in arguments["packets"]:
+                if isinstance(pkt, dict) and self.bound_run and str(pkt.get("run_id") or "") != self.bound_run:
+                    return f"this server is bound to run {self.bound_run!r}"
+            if self.bound_intent:
+                return f"add_intents_batch is disabled when bound to single intent {self.bound_intent!r}"
+            if arguments["packets"]:
+                run_id = arguments["packets"][0].get("run_id", run_id)
         if name in {"add_intent", "submit_result", "complete_intent"}:
             packet = arguments.get("packet")
             if isinstance(packet, dict):
@@ -1639,6 +1682,51 @@ class HarnessMCPServer:
                 limit=(
                     int(args["limit"])
                     if args.get("limit") is not None else 500
+                ),
+            )
+        if name == "search_evidence":
+            return adapter.search_evidence(
+                run_id=args["run_id"],
+                query=args["query"],
+                regex=bool(args.get("regex", False)),
+                host=str(args.get("host") or ""),
+                method=str(args.get("method") or ""),
+                status=(
+                    int(args["status"])
+                    if args.get("status") is not None else None
+                ),
+                tool=str(args.get("tool") or ""),
+                limit=(
+                    int(args["limit"])
+                    if args.get("limit") is not None else 25
+                ),
+                snippet_chars=(
+                    int(args["snippet_chars"])
+                    if args.get("snippet_chars") is not None else 240
+                ),
+            )
+        if name == "export_har":
+            return adapter.export_har(
+                run_id=args["run_id"],
+                host=str(args.get("host") or ""),
+                limit=(
+                    int(args["limit"])
+                    if args.get("limit") is not None else 200
+                ),
+            )
+        if name == "add_intents_batch":
+            return adapter.add_intents_batch(
+                packets=args.get("packets"),
+                run_id=args.get("run_id"),
+                from_sitemap_untested=bool(args.get("from_sitemap_untested", False)),
+                max_intents=(
+                    int(args["max_intents"])
+                    if args.get("max_intents") is not None else 10
+                ),
+                budget=args.get("budget"),
+                lease_seconds=(
+                    int(args["lease_seconds"])
+                    if args.get("lease_seconds") is not None else 180
                 ),
             )
         raise HarnessError(f"unknown tool: {name}")

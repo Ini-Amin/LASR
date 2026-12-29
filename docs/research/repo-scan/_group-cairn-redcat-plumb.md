@@ -4,9 +4,9 @@
 |---|---|
 | Group | oritera/Cairn, aels/redcat, Exploit-Garbage/Plumb |
 | scanned_at | 2026-12-18 |
-| LASR target license | Apache-2.0 (`/home/amen/Downloads/opencodejb/LASR/LICENSE`, `pyproject.toml:11`) |
+| LASR target license | Apache-2.0 (`<LASR_REPO>/LICENSE`, `pyproject.toml:11`) |
 | Repo licenses | Cairn AGPL-3.0; redcat MIT glue with heterogeneous per-upstream library licenses; Plumb Apache-2.0 |
-| Scan mode | Shallow depth-1 clones under `/home/amen/Downloads/opencodejb/repo-scan-clones/`; static read-only review; no repo code executed |
+| Scan mode | Shallow depth-1 clones under `<REPO_SCAN_CLONES>/`; static read-only review; no repo code executed |
 | Per-repo reports | `oritera-Cairn.md`, `aels-redcat.md`, `Exploit-Garbage-Plumb.md` in this directory |
 
 | Repo | Commit SHA | Commit date | Language / size | Per-repo report |
@@ -66,7 +66,7 @@ Ranked by direct value to planned LASR phases (P5–P7 and the gaps listed in `R
 
 ## 4. Gaps none of the three fills (what LASR P5–P7 still builds)
 
-Relative to `/home/amen/Downloads/opencodejb/LASR/README.md:86-100`:
+Relative to `<LASR_REPO>/README.md:86-100`:
 
 1. **Full target-trust/deception assessment with correlation-aware honeypot detection/quarantine.** None of the three has an executable detector, evidence-linked `DeceptionSignal`, correlation-key dedup, 7-state trust machine, or held-out benchmark. redcat contributes checklist content; Plumb contributes fail-closed admission discipline; Cairn contributes only the Hint/Fact separation.
 2. **Operator-credential protection.** No repo isolates operator cookies/tokens from target-influenced context or redacts secrets at the prompt boundary. Redcat only warns against real credentials in bug reports (`SECURITY.md`).

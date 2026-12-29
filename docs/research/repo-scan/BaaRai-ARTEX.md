@@ -9,7 +9,7 @@
 | scanned_at | 2026-12-18 |
 | Language / size | Go, TypeScript/TSX, Markdown, Python; 2,136 files, ~32 MB working tree. Go 1,426 files (incl. tests), TSX 159, TS 127, MD 89, Python 39. `go.mod` `go 1.26.11`; module `github.com/Autumn-27/artex`; Next.js 16 / React 19 per `docs/ARCHITECTURE.md:25-48`. |
 | Tests | 915 Go `*_test.go` files; 72 web test/spec files (counted by filename; not run) |
-| Scan checkout | `/home/amen/Downloads/opencodejb/repo-scan-clones/BaaRai-ARTEX` (symlinked at `/tmp/opencode/repo-scan/BaaRai-ARTEX`; shallow clone, read-only scan, no repo code executed) |
+| Scan checkout | `<REPO_SCAN_CLONES>/BaaRai-ARTEX` (symlinked at `/tmp/opencode/repo-scan/BaaRai-ARTEX`; shallow clone, read-only scan, no repo code executed) |
 
 Scope of scan: static structural and keyword review of README/docs, Go packages, `skills/`, `knowledge/`, proxy/guard/egress code, scripts and tests. Search terms included `waf, firewall, cloudflare, bypass, evasion, rate_limit, 403, captcha, owasp, cwe, taxonomy, skill, knowledge, prompt, tool, mcp, recon, payload, encoding, mutation, stealth, browser, proxy`.
 
@@ -125,5 +125,5 @@ No structured honeypot/deception detector, target-trust score, or decoy/canary i
 ## Scan limitations
 
 - Static read-only review only; no tests or services were run. Test counts are filename counts.
-- Shallow clone depth 1; the scan checkout lives under `/home/amen/Downloads/opencodejb/repo-scan-clones/BaaRai-ARTEX` with a symlink at `/tmp/opencode/repo-scan/BaaRai-ARTEX` (the `/tmp` tmpfs quota was exhausted during cloning).
+- Shallow clone depth 1; the scan checkout lives under `<REPO_SCAN_CLONES>/BaaRai-ARTEX` with a symlink at `/tmp/opencode/repo-scan/BaaRai-ARTEX` (the `/tmp` tmpfs quota was exhausted during cloning).
 - Line numbers refer to the commit above.

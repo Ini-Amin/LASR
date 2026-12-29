@@ -10,11 +10,11 @@
   "ci_conclusion": "success",
   "review_document": {
     "path": "docs/reviews/p8-discriminator-review.md",
-    "sha256": "1b9731043d283901972cebcb1f7e1c249e652ce1b55d5575ae7b6034c3f531f1"
+    "sha256": "968e8995e3acfced7aefb330ee30d0e991ad260a5b4d01406c8f98dfaeac7314"
   },
   "benchmark_document": {
     "path": "docs/benchmarks/sec-ace.md",
-    "sha256": "6934cb8331153f7efa20529ccf970d09488a08d1c0d13716f31178fec33830c2"
+    "sha256": "ad4e263645c7be3fab75d0996e6575ed94ecd7e59c25a587a06b8f4e335f6a9b"
   },
   "limitations": [
     "In-session implementation review only; no independent external audit.",

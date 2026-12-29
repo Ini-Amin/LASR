@@ -2,7 +2,7 @@
 
 - Date: 2026-12-19
 - Updated: 2026-12-20 for P6/P7 runtime wiring and the live OWASP evaluation.
-- Repository: `/home/amen/Downloads/opencodejb/LASR`
+- Repository: `<LASR_REPO>`
 - Base commit: `79787a7` (`feat: add offline packs with original LASR-authored content`, equal to `origin/main` at audit start)
 - Method: AST import scan over `src/lasr/*.py`, symbol grep over `src/lasr`, `tests`, `docs`, and `README.md`, then manual inspection of each cited line.
 - Scope: definition and call sites for context, compaction, knowledge, retrieval, verifier, gate, taxonomy, state graph, graph, blackboard, scheduler, leases, reliability, providers, report inspection, finding policy, and bundled packs.

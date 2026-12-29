@@ -9,7 +9,7 @@
 | scanned_at | 2026-12-18 |
 | Language / size | Go; 1,716 files, ~94 MB working tree. Go 951, TSX 188, Markdown 160, PNG 133, JSON 70, TS 58. |
 | Tests | Extensive Go tests beside sources (199 files in `agent/` alone, incl. `blackboard_test.go`, `coverage_matrix_test.go`, `intent_round_cap_test.go`); not run |
-| Scan checkout | `/home/amen/Downloads/opencodejb/repo-scan-clones/Pojun` (shallow clone, read-only scan, no repo code executed) |
+| Scan checkout | `<REPO_SCAN_CLONES>/Pojun` (shallow clone, read-only scan, no repo code executed) |
 
 Scope of scan: static structural and keyword review of `agent/` (blackboard, BM25, coverage, prompts, routing), `c2/`, `egress/`, `db/`, docs and config. Search terms included `waf, cloudflare, canary, owasp, cwe, taxonomy, frontier, honeypot, deception, blackboard, bm25, coverage, compaction`.
 

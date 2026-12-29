@@ -1,6 +1,6 @@
 # Round 4 — Clean-room borrowings applied to LASR
 
-Date: 2026-12-26. Repository: `/home/amen/Downloads/opencodejb/LASR-security-audit`
+Date: 2026-12-26. Repository: `<LASR_REPO>`
 (`/tmp/opencode/LASR` symlink), base `8ff13af`.
 
 The repo survey (`docs/audit-2026-12-26/REPORT.md` plus the deep scans in

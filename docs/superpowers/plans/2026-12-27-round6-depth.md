@@ -16,7 +16,7 @@
 - Deterministic outputs; same ledger + inputs produce identical JSON.
 - No new LLM tool schemas. Default tool schema set unchanged when `--tool-rag` is off.
 - No em dashes in new docs. Commit messages must not name external reference repositories.
-- Test command: `env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy TMPDIR=/home/amen/.cache/lasr-audit/tmp PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider <files>`
+- Test command: `env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy TMPDIR=~/.cache/lasr-audit/tmp PYTHONPATH=src python3 -m pytest -q -p no:cacheprovider <files>`
 
 ## Review Focus
 

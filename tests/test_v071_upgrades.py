@@ -376,9 +376,9 @@ def test_dual_actor_isolated_browser_contexts_and_sitemap(tmp_path: Path) -> Non
 
 def test_role_based_toolset_profiles(tmp_path: Path) -> None:
     assert {"core", "recon", "authz", "browser", "web", "full"} == set(TOOLSET_PROFILES)
-    assert len(TOOLSET_PROFILES["recon"]) == 17
-    assert len(TOOLSET_PROFILES["authz"]) == 22
-    assert len(TOOLSET_PROFILES["browser"]) == 17
+    assert len(TOOLSET_PROFILES["recon"]) == 18
+    assert len(TOOLSET_PROFILES["authz"]) == 23
+    assert len(TOOLSET_PROFILES["browser"]) == 18
     assert "sitemap" in TOOLSET_PROFILES["recon"]
     assert "poll_mailbox" in TOOLSET_PROFILES["authz"]
     assert "observe_browser" in TOOLSET_PROFILES["browser"]

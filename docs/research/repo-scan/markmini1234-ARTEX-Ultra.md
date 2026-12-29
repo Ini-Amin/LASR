@@ -10,7 +10,7 @@
 | Language / size | Go, TypeScript/TSX, Markdown, Python; 917 files, ~22 MB working tree. Go 486 files (incl. tests), TSX 157, TS 48, MD 71, Python 15. `go.mod` `go 1.26.3`; module `github.com/Autumn-27/artex`. |
 | Tests | 259 Go `*_test.go` files (19 under `security/`); 8 web test/spec files (filename counts, not run) |
 | Lineage | Fork/evolution of ARTEX; `docs/security-evolution/00-current-state-audit.md:1-17` names baseline `Autumn-27/ARTEX` commit `06b36d7`; `README.md:555-566` project lineage |
-| Scan checkout | `/home/amen/Downloads/opencodejb/repo-scan-clones/markmini1234-ARTEX-Ultra` (symlinked at `/tmp/opencode/repo-scan/markmini1234-ARTEX-Ultra`; shallow clone, read-only scan, no repo code executed) |
+| Scan checkout | `<REPO_SCAN_CLONES>/markmini1234-ARTEX-Ultra` (symlinked at `/tmp/opencode/repo-scan/markmini1234-ARTEX-Ultra`; shallow clone, read-only scan, no repo code executed) |
 
 Scope of scan: static structural and keyword review of README/docs, `agent/`, `guard/`, `security/`, `db/`, `detections/`, `traffic/`, `skills/`, tests. Same keyword list as the group scan (`waf`, `cloudflare`, `bypass`, `evasion`, `rate_limit`, `403`, `captcha`, `owasp`, `cwe`, `taxonomy`, `skill`, `knowledge`, `prompt`, `tool`, `mcp`, `recon`, `payload`, `encoding`, `mutation`, `stealth`, `browser`, `proxy`, etc.).
 
@@ -129,5 +129,5 @@ Richest concrete deception-defense logic of the three; still narrower than LASR 
 ## Scan limitations
 
 - Static read-only scan; no tests/services run; counts are filename counts.
-- Shallow clone depth 1; checkout under `/home/amen/Downloads/opencodejb/repo-scan-clones/markmini1234-ARTEX-Ultra` with symlink at `/tmp/opencode/repo-scan/markmini1234-ARTEX-Ultra` (`/tmp` quota exhausted during cloning).
+- Shallow clone depth 1; checkout under `<REPO_SCAN_CLONES>/markmini1234-ARTEX-Ultra` with symlink at `/tmp/opencode/repo-scan/markmini1234-ARTEX-Ultra` (`/tmp` quota exhausted during cloning).
 - Line numbers refer to the commit above.

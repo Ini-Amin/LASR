@@ -737,6 +737,153 @@ class HarnessAdapter:
                 "intent_id": normalized["intent_id"], "status": "pending",
                 "harness_status": "queued", "packet": normalized}
 
+    def add_intents_batch(
+        self, *,
+        packets: list[dict[str, Any]] | None = None,
+        run_id: str | None = None,
+        from_sitemap_untested: bool = False,
+        max_intents: int = 10,
+        budget: dict[str, Any] | None = None,
+        lease_seconds: int = 180,
+    ) -> dict[str, Any]:
+        """Atomically validate and create multiple intents, or auto-seed from sitemap."""
+        if packets is None and not from_sitemap_untested:
+            raise HarnessError(
+                "add_intents_batch requires either 'packets' or from_sitemap_untested=True"
+            )
+        if packets is not None and from_sitemap_untested:
+            raise HarnessError(
+                "provide either explicit 'packets' or from_sitemap_untested=True, not both"
+            )
+
+        raw_packets: list[dict[str, Any]] = []
+        if from_sitemap_untested:
+            clean_run_id = _require_id(run_id, "run_id")
+            projection = self._require_run(clean_run_id)
+            run_scope = projection["run"]["scope"]
+            run_target = projection["run"]["target"]
+            smap = self.sitemap(run_id=clean_run_id)
+            existing_ids = set(projection["intents"].keys())
+            cap = max(1, min(int(max_intents), 25))
+            # Group authz-untested endpoints by (host, first path segment)
+            groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            for ep in smap.get("endpoints") or ():
+                if ep.get("authz_tested"):
+                    continue
+                ep_host = str(ep.get("host") or "")
+                ep_path = str(ep.get("path") or "/")
+                segs = [s for s in ep_path.split("/") if s]
+                prefix = f"/{segs[0]}" if segs else "/"
+                groups.setdefault((ep_host, prefix), []).append(ep)
+            default_budget = dict(budget or {
+                "tool_calls": 20, "minutes": 10, "tokens": None,
+            })
+            seq = 1
+            for (g_host, g_prefix), eps in sorted(groups.items()):
+                if len(raw_packets) >= cap:
+                    break
+                # Find narrowest matching scope entry inside run_scope
+                cand_scope = [
+                    e for e in run_scope
+                    if scope_entry_allowed(f"{g_host}{g_prefix}", [e])
+                ]
+                chosen_scope = [f"{g_host}{g_prefix}"] if cand_scope else list(run_scope)
+                while not scope_entry_allowed(chosen_scope[0], run_scope):
+                    chosen_scope = list(run_scope)
+                    break
+                slug = re.sub(r"[^a-z0-9]+", "-", f"{g_host}-{g_prefix}".lower()).strip("-")[:32]
+                iid = f"smap-{slug or 'slice'}-{seq}"
+                while iid in existing_ids:
+                    seq += 1
+                    iid = f"smap-{slug or 'slice'}-{seq}"
+                existing_ids.add(iid)
+                sample = ", ".join(
+                    f"{e['method']} {e['path']}" for e in eps[:4]
+                )
+                raw_packets.append({
+                    "schema_version": SCHEMA_VERSION,
+                    "run_id": clean_run_id,
+                    "intent_id": iid,
+                    "idempotency_key": f"smap-seed-{clean_run_id}-{iid}",
+                    "target": run_target,
+                    "scope": chosen_scope,
+                    "objective": (
+                        f"Verify authorization & logic controls on {len(eps)} "
+                        f"untested sitemap endpoint(s) under {g_host}{g_prefix}: {sample}"
+                    ),
+                    "constraints": ["auto-seeded from EventStore sitemap"],
+                    "budget": default_budget,
+                    "evidence_required": ["response", "negative_control"],
+                    "lease_seconds": int(lease_seconds),
+                })
+                seq += 1
+            if not raw_packets:
+                return {
+                    "schema_version": SCHEMA_VERSION,
+                    "run_id": clean_run_id,
+                    "created_count": 0,
+                    "intents": [],
+                    "from_sitemap_untested": True,
+                }
+        else:
+            if not isinstance(packets, list) or not packets:
+                raise HarnessError("packets must be a non-empty list")
+            if len(packets) > 25:
+                raise HarnessError("packets supports at most 25 intents per batch")
+            raw_packets = list(packets)
+
+        # Atomic pre-validation BEFORE writing any intent event to EventStore
+        validated: list[dict[str, Any]] = []
+        seen_batch_keys: set[tuple[str, str]] = set()
+        for raw in raw_packets:
+            if not isinstance(raw, dict):
+                raise HarnessError("each task packet must be a JSON object")
+            norm = self._validate_task_packet(raw)
+            proj = self._require_run(norm["run_id"])
+            r_scope = proj["run"]["scope"]
+            widened = [
+                entry for entry in norm["scope"]
+                if not scope_entry_allowed(entry, r_scope)
+            ]
+            if widened:
+                raise HarnessScopeError(
+                    "intent scope widens immutable run scope: " + ", ".join(widened)
+                )
+            if norm["target"] != proj["run"]["target"] and not scope_entry_allowed(
+                norm["target"], r_scope
+            ):
+                raise HarnessScopeError("intent target is outside immutable run scope")
+            pair = (norm["run_id"], norm["intent_id"])
+            if pair in seen_batch_keys:
+                raise HarnessError(
+                    f"duplicate intent_id in batch: {norm['intent_id']}"
+                )
+            seen_batch_keys.add(pair)
+            derived = f"harness:intent:{norm['run_id']}:{norm['intent_id']}"
+            existing = self._find_event(derived)
+            if existing is not None:
+                expected_payload = {
+                    "run_id": norm["run_id"],
+                    "intent_id": norm["intent_id"],
+                    "packet": norm,
+                }
+                if existing.payload != expected_payload:
+                    raise IdempotencyConflict(
+                        f"intent {norm['intent_id']!r} already exists with a different packet"
+                    )
+            validated.append(norm)
+
+        created: list[dict[str, Any]] = []
+        for norm in validated:
+            created.append(self.add_intent(norm))
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": validated[0]["run_id"] if validated else run_id,
+            "created_count": len(created),
+            "intents": created,
+            "from_sitemap_untested": bool(from_sitemap_untested),
+        }
+
     @staticmethod
     def _validate_task_packet(packet: dict[str, Any]) -> dict[str, Any]:
         if packet.get("schema_version") != SCHEMA_VERSION:
@@ -2499,6 +2646,44 @@ class HarnessAdapter:
                 proof_event_id = verified.event_id
             except VerificationError as exc:
                 held_reason = f"evidence verification failed: {exc}"
+        duplicate_of: str | None = None
+        duplicate_reason: str | None = None
+        prior_findings = [
+            f for f in projection.get("findings", [])
+            if str(f.get("id") or "") != normalized["finding_id"]
+        ]
+        for prior in prior_findings:
+            if (
+                prior.get("evidence_sha256")
+                and prior.get("evidence_sha256") == gate_finding["evidence_sha256"]
+            ):
+                duplicate_of = str(prior.get("id") or "")
+                duplicate_reason = "same_evidence_sha256"
+                break
+        if duplicate_of is None and prior_findings:
+            try:
+                from .skills import find_semantic_duplicate
+                sem_match, sim = find_semantic_duplicate(
+                    {
+                        "title": normalized["title"],
+                        "description": normalized["description"],
+                        "evidence": normalized["evidence_quote"],
+                    },
+                    [
+                        {
+                            "id": str(p.get("id") or ""),
+                            "title": str(p.get("title") or ""),
+                            "description": str(p.get("description") or ""),
+                            "evidence": str(p.get("evidence_quote") or ""),
+                        }
+                        for p in prior_findings
+                    ],
+                )
+                if sem_match is not None:
+                    duplicate_of = str(sem_match.get("id") or "")
+                    duplicate_reason = f"semantic_match (similarity={sim:.2f})"
+            except Exception:
+                pass
         event_payload = {
             "run_id": run_id, "intent_id": intent_id,
             "id": normalized["finding_id"], "title": normalized["title"],
@@ -2520,19 +2705,27 @@ class HarnessAdapter:
                 gate_finding["negative_control_sha256"],
             "status": status, "held_reason": held_reason,
             "proof_event_id": proof_event_id,
+            "duplicate_of": duplicate_of,
+            "duplicate_reason": duplicate_reason,
             "runtime_build": runtime_build_info(),
             "harness_identity": payload_identity,
         }
         self.store.append("hunt.finding", event_payload,
                           idempotency_key=derived)
-        return {"schema_version": SCHEMA_VERSION, "run_id": run_id,
-                "intent_id": intent_id,
-                "finding_id": normalized["finding_id"], "status": status,
-                "held_reason": held_reason,
-                "proof_event_id": proof_event_id,
-                "claimed_proof_level": int(normalized["proof_level"]),
-                "computed_proof_level": computed_level,
-                "upstream_verification_basis": verification_basis}
+        reply_find: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION, "run_id": run_id,
+            "intent_id": intent_id,
+            "finding_id": normalized["finding_id"], "status": status,
+            "held_reason": held_reason,
+            "proof_event_id": proof_event_id,
+            "claimed_proof_level": int(normalized["proof_level"]),
+            "computed_proof_level": computed_level,
+            "upstream_verification_basis": verification_basis,
+        }
+        if duplicate_of:
+            reply_find["duplicate_of"] = duplicate_of
+            reply_find["duplicate_reason"] = duplicate_reason
+        return reply_find
 
     def _compute_proof_level(self, intent: dict[str, Any], *,
                              evidence_sha: str,
@@ -5688,6 +5881,61 @@ class HarnessAdapter:
                 host=str(host or ""),
                 method=str(method or ""),
                 untested_only=bool(untested_only),
+                limit=int(limit),
+            ),
+        }
+
+    def search_evidence(
+        self, *,
+        run_id: str,
+        query: str,
+        regex: bool = False,
+        host: str = "",
+        method: str = "",
+        status: int | None = None,
+        tool: str = "",
+        limit: int = 25,
+        snippet_chars: int = 240,
+    ) -> dict[str, Any]:
+        """Full-text or regex search over all stored evidence blobs in ``run_id``."""
+        from .evidence_search import EvidenceSearchError, search_run_evidence
+
+        clean_run_id = _require_id(run_id, "run_id")
+        self._require_run(clean_run_id)
+        try:
+            res = search_run_evidence(
+                self.store,
+                clean_run_id,
+                query=str(query or ""),
+                regex=bool(regex),
+                host=str(host or ""),
+                method=str(method or ""),
+                status=int(status) if status is not None else None,
+                tool=str(tool or ""),
+                limit=int(limit),
+                snippet_chars=int(snippet_chars),
+            )
+        except EvidenceSearchError as exc:
+            raise HarnessError(str(exc)) from exc
+        return {"schema_version": SCHEMA_VERSION, **res}
+
+    def export_har(
+        self, *,
+        run_id: str,
+        host: str = "",
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Export sanitized HAR 1.2 archive from stored HTTP & browser observations."""
+        from .evidence_search import export_run_har
+
+        clean_run_id = _require_id(run_id, "run_id")
+        self._require_run(clean_run_id)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            **export_run_har(
+                self.store,
+                clean_run_id,
+                host=str(host or ""),
                 limit=int(limit),
             ),
         }

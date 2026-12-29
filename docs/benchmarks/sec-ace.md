@@ -103,12 +103,12 @@ cd /tmp/opencode/Sec-ACE
 env OPENAI_API_KEY="$RKEY" \
   OPENAI_API_BASE=http://127.0.0.1:20128/v1 \
   OPENAI_BASE_URL=http://127.0.0.1:20128/v1 \
-  PYTHONPATH=/tmp/opencode/Sec-ACE/agents/mini-swe-agent-ghsa/src:/tmp/opencode/Sec-ACE:/home/amen/Downloads/opencodejb/LASR/src:/home/amen/Downloads/opencodejb/LASR/scripts \
+  PYTHONPATH=/tmp/opencode/Sec-ACE/agents/mini-swe-agent-ghsa/src:/tmp/opencode/Sec-ACE:<LASR_REPO>/src:<LASR_REPO>/scripts \
   MSWEA_SILENT_STARTUP=1 MSWEA_COST_TRACKING=ignore_errors \
-  DATA_ROOT=/home/amen/Downloads/opencodejb/sec-ace-extract \
+  DATA_ROOT=$SEC_ACE_EXTRACT \
   PYTHON=/usr/bin/python3.11 MODEL=openai/kr/claude-haiku-4.5 WORKERS=1 \
-  OUTPUT=/home/amen/Downloads/opencodejb/sec-ace-data/runs/ghsa-smoke-cipher-base-23 \
-  CONFIG=/home/amen/Downloads/opencodejb/sec-ace-data/configs/lasr_ghsa.yaml \
+  OUTPUT=$SEC_ACE_DATA/runs/ghsa-smoke-cipher-base-23 \
+  CONFIG=$SEC_ACE_DATA/configs/lasr_ghsa.yaml \
   FILTER='^browserify__cipher-base-23$' \
   bash scripts/run_ghsa.sh
 ```
@@ -117,10 +117,10 @@ Official grading command:
 
 ```bash
 cd /tmp/opencode/Sec-ACE
-DATA_ROOT=/home/amen/Downloads/opencodejb/sec-ace-extract \
+DATA_ROOT=$SEC_ACE_EXTRACT \
   PYTHON=/usr/bin/python3.11 JOBS=1 \
-  GHSA_BUILD_ROOT=/home/amen/Downloads/opencodejb/sec-ace-data/ghsa-build \
-  bash scripts/grade_ghsa.sh /home/amen/Downloads/opencodejb/sec-ace-data/runs/ghsa-smoke-cipher-base-23
+  GHSA_BUILD_ROOT=$SEC_ACE_DATA/ghsa-build \
+  bash scripts/grade_ghsa.sh $SEC_ACE_DATA/runs/ghsa-smoke-cipher-base-23
 ```
 
 ### Observed results

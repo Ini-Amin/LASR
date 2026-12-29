@@ -7,7 +7,10 @@ not trust any side file and never rewrites earlier events.
 from __future__ import annotations
 
 import json
-from typing import Any
+import os
+from pathlib import Path
+import urllib.parse
+from typing import Any, Callable
 
 from .store import EventStore
 
@@ -287,4 +290,124 @@ def load_run_state(store: EventStore, run_id: str | None = None) -> dict[str, An
         "summary": summary,
         "manifest": manifest,
         "manifest_warnings": manifest_warnings,
+    }
+
+
+def _default_headed_capture(
+    url: str,
+    *,
+    proxy_url: str | None = None,
+    wait_fn: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """Open headed Camoufox so a human can complete login/MFA, then return storageState."""
+    from .browser import BrowserUnavailable, INSTALL_HINT, _ensure_b85_compat
+
+    _ensure_b85_compat()
+    try:
+        from camoufox.sync_api import Camoufox
+    except ImportError as exc:
+        raise BrowserUnavailable(INSTALL_HINT) from exc
+
+    launch: dict[str, Any] = {"headless": False, "humanize": True}
+    if proxy_url:
+        launch["proxy"] = {"server": proxy_url}
+    prompt_fn = wait_fn or input
+    with Camoufox(**launch) as browser:
+        b_any: Any = browser
+        owns_ctx = hasattr(b_any, "new_context")
+        context = b_any.new_context() if owns_ctx else b_any
+        try:
+            page = context.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            prompt_fn(
+                "Complete login/MFA in the browser window, then press Enter "
+                "to save the authenticated session..."
+            )
+            state: Any = context.storage_state()
+            return dict(state) if isinstance(state, dict) else {"cookies": [], "origins": []}
+        finally:
+            if owns_ctx:
+                try:
+                    context.close()
+                except Exception:
+                    pass
+
+
+def capture_interactive_session(
+    *,
+    url: str,
+    session_id: str = "default",
+    out_path: str | Path | None = None,
+    db_path: str | Path | None = None,
+    run_id: str | None = None,
+    proxy_url: str | None = None,
+    capture_fn: Callable[..., dict[str, Any]] | None = None,
+    wait_fn: Callable[[str], Any] | None = None,
+) -> dict[str, Any]:
+    """Capture an authenticated browser session interactively and persist mode-0600.
+
+    Returns sanitized metadata only (cookie names/counts, localStorage keys);
+    never prints raw cookie or token values.
+    """
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("url must be an absolute http(s) URL")
+    sid = str(session_id or "default").strip()
+    if not sid:
+        raise ValueError("session_id must be non-empty")
+
+    runner = capture_fn or _default_headed_capture
+    state = runner(str(url).strip(), proxy_url=proxy_url, wait_fn=wait_fn)
+    if not isinstance(state, dict):
+        raise ValueError("capture backend did not return a storageState object")
+    cookies = [c for c in (state.get("cookies") or []) if isinstance(c, dict)]
+    origins = [o for o in (state.get("origins") or []) if isinstance(o, dict)]
+    ls_keys: list[str] = []
+    for origin in origins:
+        for item in origin.get("localStorage") or ():
+            if isinstance(item, dict) and item.get("name"):
+                ls_keys.append(str(item["name"]))
+
+    saved_file = ""
+    if out_path is not None and str(out_path).strip():
+        target = Path(out_path).expanduser()
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        payload = json.dumps(state, indent=2, sort_keys=True) + "\n"
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+        saved_file = str(target)
+
+    imported_summary: dict[str, Any] | None = None
+    if db_path is not None and str(db_path).strip() and run_id and str(run_id).strip():
+        from .harness import HarnessAdapter
+        store = EventStore(str(db_path))
+        try:
+            adapter = HarnessAdapter(store)
+            try:
+                imported_summary = adapter.import_session(
+                    run_id=str(run_id).strip(),
+                    session_id=sid,
+                    storage_state=state,
+                )
+            finally:
+                adapter.close()
+        finally:
+            store.close()
+
+    return {
+        "session_id": sid,
+        "url": f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}",
+        "cookie_count": len(cookies),
+        "cookie_names": sorted({str(c.get("name") or "") for c in cookies if c.get("name")}),
+        "local_storage_keys": sorted(set(ls_keys)),
+        "saved_path": saved_file or None,
+        "imported_to_run": str(run_id).strip() if imported_summary else None,
+        "session_profile": (
+            imported_summary.get("session_profile") if imported_summary else None
+        ),
     }

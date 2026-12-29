@@ -7,7 +7,7 @@ license evidence, not legal advice; unverified assets stay pattern-only
 until checked.
 
 Verification basis: shallow depth-1 clones under
-`/home/amen/Downloads/opencodejb/repo-scan-clones/` (read-only; no scanned
+`<REPO_SCAN_CLONES>/` (read-only; no scanned
 repo code executed), license files read at the scanned commit SHA
 (2026-12-18), and per-repo notes in this directory.
 
