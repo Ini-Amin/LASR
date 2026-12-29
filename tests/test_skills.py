@@ -294,7 +294,8 @@ XSS_BASE = {
 
 def _bound(store, **overrides):
     digest = store.put_evidence(
-        b"response body: <script>alert(1)</script> reflected unescaped",
+        b"response body: marker lasr0123abcd executed in DOM dialog; "
+        b"<script>alert(1)</script> reflected unescaped",
         "text/html", run_id="t", tool="http_request", tool_call_id="c1")
     baseline = store.put_evidence(b"baseline response", "text/html",
                                   run_id="t", tool="http_request",
@@ -622,3 +623,50 @@ def test_skill_playbook_known_misjudgments_and_preconditions(tmp_path):
     catalog = {item["name"]: item for item in library.catalog()}
     assert catalog["waf-aware"]["pitfalls"]
     assert "Known misjudgments:" in library.render("misconfig")
+
+
+def test_nested_custom_skill_discovery(tmp_path):
+    directory = tmp_path / "skills"
+    nested = directory / "deep" / "nested"
+    nested.mkdir(parents=True)
+    (nested / "deep-skill.json").write_text(json.dumps({
+        "name": "deep-skill", "title": "Deep skill",
+        "description": "Nested custom skill.",
+        "classes": ["recon"],
+        "steps": ["Fetch the nested fixture."],
+    }), encoding="utf-8")
+    library = SkillLibrary.load(directory)
+    assert library.get("deep-skill") is not None
+    assert "deep-skill" in library._custom_names
+
+
+def test_default_discovery_collects_errors_without_raising(tmp_path, monkeypatch):
+    directory = tmp_path / "skills"
+    directory.mkdir()
+    (directory / "good.json").write_text(json.dumps({
+        "name": "good-skill", "title": "Good",
+        "description": "Valid custom skill.",
+        "steps": ["Fetch the fixture."],
+    }), encoding="utf-8")
+    (directory / "broken.json").write_text(json.dumps({
+        "name": "broken", "description": "no steps here",
+    }), encoding="utf-8")
+    monkeypatch.setenv("LASR_SKILLS_DIR", str(directory))
+    library = SkillLibrary.load()
+    assert library.get("good-skill") is not None
+    assert any("broken" in e for e in library.errors)
+
+
+def test_prompt_catalog_custom_first_with_omitted_tail():
+    from lasr.skills import Skill
+    library = SkillLibrary()
+    library.skills["zzz-natural"] = Skill(
+        name="zzz-natural", title="Late custom",
+        description="Operator skill that sorts last alphabetically.",
+        steps=("Step one.",), source="custom")
+    library._custom_names.add("zzz-natural")
+    catalog = library.prompt_catalog(max_chars=400)
+    assert "zzz-natural" in catalog
+    assert "more skills" in catalog
+    # Custom skill appears before the builtin tail regardless of name.
+    assert catalog.index("zzz-natural") < catalog.index("more skills")

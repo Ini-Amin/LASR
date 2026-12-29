@@ -454,18 +454,6 @@ class WorkerMixin(TeamEngineState):
         self.store.append("hunt.intent_claimed", {
             "run_id": self.run_id, "intent_id": intent.id, "title": intent.title,
             "attempt": intent.attempts, "worker_id": context["worker_id"]})
-        skill = self.skills.get(intent.skill) if intent.skill else None
-        if skill is not None:
-            skill_line = (f"Skill/playbook to invoke first: {skill.name}. "
-                          "Follow its method.")
-            skill_block = skill.render()
-        elif intent.skill:
-            skill_line = (f"Skill/playbook to invoke first: {intent.skill}. "
-                          "Follow its method.")
-            skill_block = f"No playbook found for skill '{intent.skill}'."
-        else:
-            skill_line = "No skill named for this intent."
-            skill_block = ""
         specialist = (self.specialists.get(intent.specialist)
                       if intent.specialist else None)
         if specialist is None:
@@ -475,6 +463,30 @@ class WorkerMixin(TeamEngineState):
                 instruction=intent.instruction, reason=intent.reason)
             if not intent.specialist:
                 intent.specialist = specialist.name
+        skill = self.skills.get(intent.skill) if intent.skill else None
+        skill_via = "intent" if intent.skill else ""
+        if skill is None and not intent.skill:
+            # Auto-open the specialist's first available playbook so a
+            # skill-less intent still gets its method guidance.
+            for _candidate in specialist.skills:
+                _found = self.skills.get(str(_candidate))
+                if _found is not None:
+                    skill = _found
+                    skill_via = "specialist"
+                    break
+        if skill is not None:
+            skill_line = (f"Skill/playbook to invoke first: {skill.name}. "
+                          "Follow its method."
+                          + (" (auto-selected via specialist)"
+                             if skill_via == "specialist" else ""))
+            skill_block = skill.render()
+        elif intent.skill:
+            skill_line = (f"Skill/playbook to invoke first: {intent.skill}. "
+                          "Follow its method.")
+            skill_block = f"No playbook found for skill '{intent.skill}'."
+        else:
+            skill_line = "No skill named for this intent."
+            skill_block = ""
         specialist_block = specialist.render()
         for candidate in (specialist.name, str(intent.specialist or "").lower()):
             override = self.specialist_providers.get(candidate)
@@ -526,12 +538,13 @@ class WorkerMixin(TeamEngineState):
                     "query": query[:500], "kept": kept,
                     "dropped": dropped, "limit": config.tool_rag_limit})
             worker_schemas = ranked
-        if intent.skill:
+        if intent.skill or skill is not None:
             self.store.append("hunt.skill_used", {
                 "run_id": self.run_id, "intent_id": intent.id,
                 "worker_id": context["worker_id"],
                 "skill": skill.name if skill is not None else intent.skill,
                 "found": skill is not None,
+                "via": skill_via or "intent",
                 "source": skill.source if skill is not None else "",
                 "sha256": skill.sha256 if skill is not None else ""})
         self.store.append("hunt.specialist_used", {

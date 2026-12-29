@@ -321,6 +321,8 @@ _BUILTIN_SKILLS: tuple[Skill, ...] = (
 @dataclass
 class SkillLibrary:
     skills: dict[str, Skill] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+    _custom_names: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
         if not self.skills:
@@ -337,26 +339,47 @@ class SkillLibrary:
             return library
         default_directory = _default_skills_dir()
         if default_directory is not None and default_directory.is_dir():
-            library.load_directory(default_directory)
+            # User discovery is best-effort: one malformed custom file
+            # must not take down the whole library (or a hunt) - errors
+            # are collected on the library for the caller to surface.
+            library.load_directory(default_directory, strict=False)
         return library
 
-    def load_directory(self, directory: str | Path) -> None:
+    def load_directory(
+        self, directory: str | Path, *, strict: bool = True,
+    ) -> None:
         directory = Path(directory)
         if not directory.is_dir():
             raise SkillError(f"skills directory does not exist: {directory}")
-        for path in sorted(directory.iterdir()):
+        # Recursive discovery at any depth (flat files at the root and
+        # nested folders alike), excluding dotfiles/dot-dirs and the
+        # specialists/ subdirectory (loaded separately as specialists).
+        candidates: list[Path] = []
+        for path in sorted(directory.rglob("*")):
             if not path.is_file() or path.name.startswith("."):
                 continue
-            suffix = path.suffix.lower()
-            if suffix not in {".json", ".md"}:
+            rel_parts = path.relative_to(directory).parts
+            if any(part.startswith(".") for part in rel_parts):
                 continue
-            if path.stat().st_size > MAX_SKILL_FILE_BYTES:
-                raise SkillError(f"skill file too large: {path.name}")
-            if suffix == ".json":
-                skill = _parse_skill_json(path)
-            else:
-                skill = _parse_skill_markdown(path)
+            if rel_parts and rel_parts[0] == "specialists":
+                continue
+            if path.suffix.lower() in {".json", ".md"}:
+                candidates.append(path)
+        for path in candidates:
+            try:
+                if path.stat().st_size > MAX_SKILL_FILE_BYTES:
+                    raise SkillError(f"skill file too large: {path.name}")
+                if path.suffix.lower() == ".json":
+                    skill = _parse_skill_json(path)
+                else:
+                    skill = _parse_skill_markdown(path)
+            except (SkillError, OSError) as exc:
+                if strict:
+                    raise
+                self.errors.append(f"{path.name}: {exc}")
+                continue
             self.skills[skill.name] = skill
+            self._custom_names.add(skill.name)
 
     def names(self) -> list[str]:
         return sorted(self.skills)
@@ -371,9 +394,31 @@ class SkillLibrary:
         return [self.skills[name].to_dict() for name in self.names()]
 
     def prompt_catalog(self, max_chars: int = 3_000) -> str:
-        lines = [f"- {skill.name}: {skill.description}"
-                 for skill in (self.skills[name] for name in self.names())]
-        return "\n".join(lines)[:max_chars] or "(no skill playbooks loaded)"
+        # Custom (operator) skills first so they survive truncation;
+        # anything omitted is still named in a compact tail line.
+        ordered = (
+            [n for n in sorted(self._custom_names) if n in self.skills]
+            + [n for n in self.names() if n not in self._custom_names])
+        if not ordered:
+            return "(no skill playbooks loaded)"
+        kept: list[str] = []
+        omitted: list[str] = []
+        used = 0
+        for name in ordered:
+            line = f"- {name}: {self.skills[name].description}"
+            if used + len(line) + 1 > max_chars:
+                omitted.append(name)
+            else:
+                kept.append(line)
+                used += len(line) + 1
+        if omitted:
+            tail = f"(+{len(omitted)} more skills: {', '.join(omitted)})"
+            budget = max_chars - used - 1
+            if budget > 0:
+                kept.append(tail[:budget])
+        return "\n".join(kept)[:max_chars] or (
+            f"- {ordered[0]}: {self.skills[ordered[0]].description}"
+        )[:max_chars]
 
     def render(self, name: str, max_chars: int = MAX_SKILL_TEXT) -> str:
         skill = self.get(name)

@@ -675,8 +675,9 @@ class PlannerMixin(TeamEngineState):
         "rce", "payload", "exploit",
     )
     _BASELINE_INTENT_TERMS = (
-        "baseline", "benign marker", "characterization",
-        "characterisation", "differential", "raw-vs-dom", "raw vs dom",
+        "baseline", "benign marker", "harmless marker",
+        "characterization", "characterisation", "differential",
+        "raw-vs-dom", "raw vs dom",
         "reflection check", "marker reflection",
     )
 

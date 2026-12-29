@@ -1478,8 +1478,12 @@ def _cmd_skills(args: argparse.Namespace) -> None:
     if args.skills_command == "list":
         if args.json:
             print(json.dumps({"skills": skills.catalog(),
-                              "specialists": specialists.catalog()}, indent=2))
+                              "specialists": specialists.catalog(),
+                              "errors": list(getattr(skills, "errors", []) or [])},
+                             indent=2))
             return
+        for _err in getattr(skills, "errors", []) or []:
+            print(f"  [skill load error] {_err}", file=sys.stderr)
         print("Skills:")
         for name in skills.names():
             skill = skills.get(name)

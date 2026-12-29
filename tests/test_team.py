@@ -625,7 +625,7 @@ def test_planner_payload_intent_rejected_without_characterization(
             "title": "XSS payload attack on search",
             "instruction": "inject script payload into the q parameter "
                            "and check execution",
-            "reason": "reflection lead from recon"}, call_id="p1"),
+            "reason": "reflection sink lead"}, call_id="p1"),
         tool_call_response("conclude", {"summary": "blocked by gate"},
                            call_id="p2"),
     )
@@ -660,5 +660,35 @@ def test_characterization_fact_satisfies_gate(tmp_path, target_server):
             "text": "benign marker reflected raw, not executed in DOM"})
         assert engine._characterization_satisfied(
             "XSS payload attack", f"inject into {base}/search", "lead")
+    finally:
+        store.close()
+
+
+def test_worker_auto_selects_skill_via_specialist(tmp_path, target_server):
+    base, _ = target_server
+    planner = _planner(
+        tool_call_response("add_intent", {
+            "title": "Baseline cross-site scripting reflection check",
+            "instruction": "baseline benign marker audit of the reflected "
+                           "cross-site scripting sink in the q parameter",
+            "reason": "reflection sink lead"}, call_id="p1"),
+        tool_call_response("conclude", {"summary": "done"}, call_id="p2"),
+    )
+    worker = _worker(text_response("done"))
+    engine, store = _team(tmp_path, planner, worker, base, workers=1,
+                          max_rounds=1)
+    try:
+        engine.run()
+        contents = []
+        for call in worker.calls:
+            for msg in call.get("messages") or []:
+                contents.append(str(msg.get("content") or ""))
+        joined = "\n".join(contents)
+        assert "Skill playbook: xss" in joined
+        used = [e.payload for e in store.list_events(limit=500)
+                if e.event_type == "hunt.skill_used"]
+        assert used and used[0].get("found") is True
+        assert used[0].get("skill") == "xss"
+        assert used[0].get("via") in ("intent", "specialist")
     finally:
         store.close()
