@@ -550,3 +550,19 @@ def test_mint_js_v2_renders_first_and_v3_executes_directly(tmp_path):
     finally:
         tool.close()
         store.close()
+
+
+def test_enterprise_mint_js_ready_checks_enterprise_execute(tmp_path):
+    backend = _ScriptedBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        tool.execute({"action": "captcha", "op": "mint",
+                      "url": "http://127.0.0.1:9999/page",
+                      "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                      "version": "enterprise"}, {"role": "worker"})
+        mint_js = [js for js in backend.evaluated if "_loadApi" in js][-1]
+        assert "window.grecaptcha.enterprise.execute" in mint_js
+        assert "window.grecaptcha.enterprise && window.grecaptcha.enterprise.execute" in mint_js
+    finally:
+        tool.close()
+        store.close()

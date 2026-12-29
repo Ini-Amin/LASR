@@ -2103,7 +2103,7 @@ class BrowserTool:
         sitekey_js = json.dumps(sitekey)
         _loader = (
             " const _ready = () => !!("
-            " window.grecaptcha && window.grecaptcha.execute);"
+            " __READY__);"
             " const _loadApi = () => new Promise((resolve) => {"
             "   if (_ready()) return resolve(true);"
             "   const _s = document.createElement('script');"
@@ -2124,7 +2124,8 @@ class BrowserTool:
         if mode == "enterprise":
             mint_js = (
                 "async () => {"
-                + _loader.replace("__API_PATH__", "enterprise.js")
+                + _loader.replace("__API_PATH__", "enterprise.js").replace("__READY__", "window.grecaptcha && window.grecaptcha.enterprise"
+                    " && window.grecaptcha.enterprise.execute")
                 + " if (!(window.grecaptcha && window.grecaptcha.enterprise)) {"
                 "   const _ok = await _loadApi();"
                 "   if (!_ok || !(window.grecaptcha && window.grecaptcha.enterprise))"
@@ -2164,7 +2165,8 @@ class BrowserTool:
                 )
             mint_js = (
                 "async () => {"
-                + _loader.replace("__API_PATH__", "api.js")
+                + _loader.replace("__API_PATH__", "api.js").replace(
+                    "__READY__", "window.grecaptcha && window.grecaptcha.execute")
                 + " if (!window.grecaptcha) {"
                 "   const _ok = await _loadApi();"
                 "   if (!_ok || !window.grecaptcha)"
