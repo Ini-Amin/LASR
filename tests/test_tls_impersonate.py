@@ -228,7 +228,8 @@ def test_codemode_http_request_passes_tls_impersonate(tmp_path):
 
 def test_pinned_curl_options_skip_ipv6_when_ipv4_present():
     from lasr.tls_fingerprint import _pinned_curl_options
-    class _Opt: RESOLVE = "RESOLVE"
+    class _Opt:
+        RESOLVE = "RESOLVE"
     mixed = ["172.67.223.128", "2606:4700:3035::ac43:df80", "104.21.62.116"]
     out = _pinned_curl_options("my.hivelocity.net", 443, mixed, _Opt.RESOLVE)
     assert out == {_Opt.RESOLVE: [
