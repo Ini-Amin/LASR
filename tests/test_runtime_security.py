@@ -489,3 +489,28 @@ def test_tools_wire_docker_backend_for_shell_and_codemode(
         sandbox_backend="docker", sandbox_image=image)
     assert config.sandbox_backend == "docker"
     assert config.sandbox_image == image
+
+
+def test_bwrap_share_net_only_for_network_commands(tmp_path, lab, monkeypatch):
+    info = detect_os_sandbox("bwrap")
+    if not info["os_sandbox"]:
+        pytest.skip("bubblewrap unavailable in this environment")
+    from lasr.runtime_security import bwrap_argv as _bwrap_argv
+    captured: list[dict] = []
+    real_argv = _bwrap_argv
+
+    def spy(workspace, inner_argv, **kwargs):
+        captured.append(dict(kwargs))
+        return real_argv(workspace, inner_argv, **kwargs)
+
+    monkeypatch.setattr("lasr.tools.bwrap_argv", spy)
+    tools, store = _executor(tmp_path, lab.base, sandbox_backend="bwrap")
+    try:
+        out = tools.execute("shell", {"command": "echo offline-ok"})
+        assert out["status"] == "ok", out
+        net_out = tools.execute("shell", {"command": "echo curl wget probe"})
+        assert net_out["status"] == "ok", net_out
+    finally:
+        store.close()
+    assert captured[0].get("share_net") is False
+    assert captured[1].get("share_net") is True

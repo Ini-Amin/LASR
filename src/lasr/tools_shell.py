@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import signal
 import threading
 import subprocess
@@ -131,7 +132,12 @@ class ShellToolsMixin(ToolExecutorState):
                     memory_bytes=limits.memory_bytes)
                 spawn_env = {**env, **docker_env}
             else:
-                argv = _tool_runtime.bwrap_argv(self.workspace, ["/bin/sh", "-c", command])
+                needs_net = bool(self.proxy_url) or bool(re.search(
+                    r"\b(curl|wget|nc|ncat|socat|ping|dig|nslookup|"
+                    r"getent|ssh|scp)\b", command))
+                argv = _tool_runtime.bwrap_argv(
+                    self.workspace, ["/bin/sh", "-c", command],
+                    share_net=needs_net)
             proc = subprocess.Popen(
                 argv, shell=False, cwd=self.workspace, env=spawn_env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,

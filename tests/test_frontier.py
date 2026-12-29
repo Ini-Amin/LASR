@@ -453,3 +453,23 @@ def test_tight_snapshot_cap_delivers_delta_over_snapshots(tmp_path):
                     for d in snap.get("delta", []))
     assert {f"delta-fact-{i}" for i in range(25)} <= seen
     store.close()
+
+
+def test_rank_expansions_scores_untested_cells(tmp_path):
+    from lasr.frontier import rank_expansions
+    store = EventStore(tmp_path / "lasr.db")
+    try:
+        store.append("hunt.started", {
+            "run_id": "run-rank", "goal": "check admin",
+            "target": "https://lab.test/admin", "scope": ["lab.test"]})
+        ranked = rank_expansions(store, "run-rank", limit=5)
+    finally:
+        store.close()
+    assert ranked["run_id"] == "run-rank"
+    assert ranked["counts"]["total"] > 0
+    assert len(ranked["ranked"]) == 5
+    scores = [r["score"] for r in ranked["ranked"]]
+    assert scores == sorted(scores, reverse=True)
+    assert all(r["reasons"] for r in ranked["ranked"])
+    assert all(r["verdict"] in {"untested", "blocked"}
+               for r in ranked["ranked"])

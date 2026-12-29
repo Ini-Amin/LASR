@@ -1044,6 +1044,228 @@ def detect_language(filename: str, explicit_language: str = "") -> str:
     return _EXT_TO_LANG.get(ext, "")
 
 
+
+
+# ---------------------------------------------------------------------------
+# JavaScript/TypeScript lexical taint tracker (intra-file, function-scoped)
+# ---------------------------------------------------------------------------
+
+_JS_SOURCE_RE = re.compile(
+    r"(?:window\.)?location\.(?:search|hash|href|pathname)"
+    r"|document\.(?:URL|documentURI|referrer|cookie)"
+    r"|(?:localStorage|sessionStorage)\.getItem\s*\("
+    r"|URLSearchParams\s*\([^)]*\)\s*\.\s*get\s*\("
+    r"|\.searchParams\.get\s*\("
+    r"|(?:getElementById|querySelector)\s*\([^)]*\)\s*\.\s*value\b"
+    r"|\bprompt\s*\("
+    r"|\breq\.(?:query|params|body|headers|cookies)\b"
+    r"|\brequest\.(?:query|params|body)\b"
+    r"|\b(?:event|e|evt)\.data\b")
+
+_JS_SINKS: tuple[tuple[Any, str, str, str, str, str], ...] = (
+    (re.compile(r"\beval\s*\(|new\s+Function\s*\("),
+     "js_tainted_eval", "high", "code_eval",
+     "User-controlled input reaches eval/Function constructor",
+     "Never eval() unsanitized input; parse JSON or use a strict parser."),
+    (re.compile(r"\.(?:innerHTML|outerHTML)\s*=(?![=])|\.insertAdjacentHTML\s*\("),
+     "js_tainted_xss_sink", "high", "xss_sink",
+     "User-controlled input reaches innerHTML/outerHTML/insertAdjacentHTML",
+     "Use textContent or escape HTML before insertion; prefer DOM APIs."),
+    (re.compile(r"document\.write(?:ln)?\s*\("),
+     "js_tainted_document_write", "medium", "xss_sink",
+     "User-controlled input reaches document.write",
+     "Avoid document.write with dynamic data; build DOM nodes instead."),
+    (re.compile(r"\.(?:query|execute)\s*\("),
+     "js_tainted_sql", "high", "sql_query",
+     "User-controlled input reaches a database query/execute call",
+     "Use bound parameters instead of interpolating input into SQL."),
+    (re.compile(r"\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)\s*\("),
+     "js_tainted_command", "high", "command_execution",
+     "User-controlled input reaches a child_process execution call",
+     "Pass arguments as an array and allowlist executables; never shell-concatenate input."),
+    (re.compile(r"\.(?:render|compile)\s*\("),
+     "js_tainted_template", "medium", "template_engine",
+     "User-controlled input reaches a template render/compile call",
+     "Treat template source as code: only render trusted templates."),
+    (re.compile(r"\b(?:fetch)\s*\(|\baxios\.(?:get|post|put|request)\s*\(|\$\.(?:ajax|get|post)\s*\("),
+     "js_tainted_outbound_http", "medium", "outbound_http",
+     "User-controlled input reaches an outbound HTTP call URL",
+     "Enforce a scheme/host allowlist on user-influenced request URLs."),
+)
+
+_JS_FUNC_HEADER_RES = (
+    re.compile(r"\bfunction\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\(([^()]*)\)\s*\{"),
+    re.compile(r"\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s+)?"
+               r"(?:function\s*\*?\s*(?:[A-Za-z_$][\w$]*)?\s*\(([^()]*)\)"
+               r"|\(([^()]*)\)\s*=>)\s*\{"),
+)
+_JS_METHOD_HEADER_RE = re.compile(
+    r"(?m)^\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\(([^()]*)\)\s*\{")
+_JS_NON_METHODS = frozenset({
+    "if", "for", "while", "switch", "catch", "with", "function", "return",
+    "else", "do", "new", "typeof", "await", "yield", "delete", "void",
+})
+_JS_ASSIGN_RE = re.compile(
+    r"(?:^|[;{}])\s*(?:const|let|var)?\s*([A-Za-z_$][\w$]*)\s*=(?![=>])\s*(.+)$")
+_JS_PARAM_RE = re.compile(r"(?:^|,)\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)")
+
+
+def _js_matching_brace(source: str, open_idx: int) -> int:
+    """Index just past the brace matching source[open_idx]=='{', or -1."""
+    depth = 0
+    state = "code"
+    i = open_idx
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        nxt = source[i + 1] if i + 1 < n else ""
+        if state == "code":
+            if ch == "/" and nxt == "/":
+                state = "line_comment"
+                i += 2
+                continue
+            if ch == "/" and nxt == "*":
+                state = "block_comment"
+                i += 2
+                continue
+            if ch == "'":
+                state = "sq"
+            elif ch == '"':
+                state = "dq"
+            elif ch == "`":
+                state = "tpl"
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return i + 1
+        elif state == "sq":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "'":
+                state = "code"
+        elif state == "dq":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == '"':
+                state = "code"
+        elif state == "tpl":
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == "`":
+                state = "code"
+        elif state == "line_comment":
+            if ch == "\n":
+                state = "code"
+        elif state == "block_comment":
+            if ch == "*" and nxt == "/":
+                state = "code"
+                i += 2
+                continue
+        i += 1
+    return -1
+
+
+
+def _analyze_js_taint(source: str, *, filename: str, language: str,
+                      starts: Sequence[int], limit: int) -> list[dict[str, Any]]:
+    """Lexical intra-file JS/TS taint: browser/express sources and function
+    parameters flowing into eval/DOM/SQL/command/template/network sinks.
+    Function-scoped (module top level included); cross-file summaries are
+    not attempted for JS/TS."""
+    spans: list[tuple[int, int, list[str]]] = []
+    for header_re in _JS_FUNC_HEADER_RES:
+        for m in header_re.finditer(source):
+            params_text = next((g for g in m.groups() if g is not None), "")
+            open_idx = m.end() - 1
+            end = _js_matching_brace(source, open_idx)
+            if end > 0:
+                spans.append((m.start(), end,
+                              _JS_PARAM_RE.findall(params_text)))
+    for m in _JS_METHOD_HEADER_RE.finditer(source):
+        if m.group(1) in _JS_NON_METHODS:
+            continue
+        open_idx = m.end() - 1
+        end = _js_matching_brace(source, open_idx)
+        if end > 0:
+            spans.append((m.start(), end,
+                          _JS_PARAM_RE.findall(m.group(2))))
+    spans.sort()
+    segments: list[tuple[int, int, list[str]]] = []
+    cursor = 0
+    for start, end, params in spans:
+        if start < cursor:
+            continue
+        if start > cursor:
+            segments.append((cursor, start, []))
+        segments.append((start, end, params))
+        cursor = end
+    if cursor < len(source):
+        segments.append((cursor, len(source), []))
+
+    findings: list[dict[str, Any]] = []
+
+    def _labels_in(text: str, tainted: Mapping[str, Any]):
+        vars_hit = [v for v in tainted
+                    if re.search(r"\b" + re.escape(v) + r"\b", text)]
+        labels: set[str] = set()
+        for v in vars_hit:
+            labels.update(tainted[v])
+        if _JS_SOURCE_RE.search(text):
+            labels.add("src:browser_input")
+        return vars_hit, labels
+
+    for seg_start, seg_end, params in segments:
+        tainted: dict[str, set[str]] = {
+            name: {f"param:{name}"} for name in params}
+        offset = seg_start
+        for raw_line in source[seg_start:seg_end].splitlines(keepends=True):
+            line_text = raw_line.strip()
+            if line_text:
+                for sink_re, rule_id, severity, category, message, remediation in _JS_SINKS:
+                    sm = sink_re.search(line_text)
+                    if not sm:
+                        continue
+                    vars_hit, labels = _labels_in(line_text[sm.end():], tainted)
+                    direct_vars, direct_labels = _labels_in(line_text, tainted)
+                    if vars_hit or (labels and "src:browser_input" in labels):
+                        used_vars = sorted(set(vars_hit) | set(direct_vars))
+                        trace_labels = sorted(labels | direct_labels)
+                    elif direct_vars:
+                        used_vars, trace_labels = direct_vars, sorted(direct_labels)
+                    else:
+                        continue
+                    if len(findings) >= limit:
+                        return findings
+                    findings.append({
+                        "rule_id": rule_id,
+                        "language": language,
+                        "severity": severity,
+                        "category": category,
+                        "file": filename,
+                        "line": _offset_to_line(offset, starts),
+                        "snippet": _line_snippet(source, offset, starts),
+                        "message": message,
+                        "remediation": remediation,
+                        "engine": "js_taint",
+                        "taint_vars": sorted(set(used_vars) | set(trace_labels)),
+                    })
+                    break
+                am = _JS_ASSIGN_RE.search(line_text)
+                if am:
+                    _vars, labels = _labels_in(am.group(2), tainted)
+                    if labels:
+                        tainted[am.group(1)] = set(labels)
+                    else:
+                        tainted.pop(am.group(1), None)
+            offset += len(raw_line)
+    return findings
+
+
 def analyze_source_text(
     source: str,
     *,
@@ -1102,6 +1324,21 @@ def analyze_source_text(
             k = (hit["rule_id"], hit["line"])
             if k not in seen_ast:
                 seen_ast.add(k)
+                findings.append(hit)
+                if len(findings) >= limit:
+                    truncated = True
+                    break
+
+    if lang in ("javascript", "typescript") and not truncated \
+            and len(findings) < limit:
+        js_hits = _analyze_js_taint(
+            source, filename=filename, language=lang, starts=starts,
+            limit=limit - len(findings))
+        seen_js = {(f["rule_id"], f["line"]) for f in findings}
+        for hit in js_hits:
+            k = (hit["rule_id"], hit["line"])
+            if k not in seen_js:
+                seen_js.add(k)
                 findings.append(hit)
                 if len(findings) >= limit:
                     truncated = True

@@ -50,7 +50,7 @@ _TOP_LEVEL_KEYS = {
     "signal_count",
     "correlation_count",
     "correlations",
-    "unexplored_leads",
+    "unexplored_leads", "ranked_expansions",
     "recommended_intents",
     "summary",
 }

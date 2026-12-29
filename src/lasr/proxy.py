@@ -3,20 +3,32 @@
 The proxy records proxied HTTP request and response bodies as hash-bound
 evidence and redacted metadata events. HTTPS CONNECT tunnels are relayed
 without TLS interception and recorded as metadata (host, port, byte counts)
-only. It binds loopback only, enforces the same scope allowlist and operator
-identification header as the tools, and is a recording aid, not a sandbox.
+only, unless MITM recording is explicitly enabled (``mitm=True`` or
+``LASR_PROXY_MITM=1``): then the proxy terminates TLS with a per-host leaf
+certificate signed by a local LASR CA (``~/.local/share/lasr/mitm-ca`` by
+default; clients must trust that CA), relays the plaintext, and records
+complete HTTP exchanges through the same evidence pipeline. MITM never
+changes which hosts are allowed: the scope allowlist, DNS pinning and
+never-list checks run before CONNECT is accepted either way. It binds
+loopback only and is a recording aid, not a sandbox.
 """
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
+import os
+import re
 import select
+import shutil
 import socket
 import ssl
+import subprocess
 import threading
 import time
 import urllib.request
 import uuid
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
 from urllib.parse import unquote, urlsplit
@@ -51,6 +63,102 @@ def redact_headers(headers: Mapping[str, Any] | list[tuple[str, Any]]) -> dict[s
 def _headers_dict(headers: Mapping[str, Any] | list[tuple[str, Any]]) -> dict[str, str]:
     items = headers.items() if isinstance(headers, Mapping) else headers
     return {str(key): str(value) for key, value in items}
+
+def _parse_http_stream(data: bytes) -> list[dict[str, Any]]:
+    """Parse complete HTTP/1.x messages from a tapped byte stream.
+
+    Handles Content-Length and chunked bodies; incomplete trailing
+    messages are dropped. Used only for MITM exchange recording — the
+    forwarded bytes are never altered by parsing.
+    """
+    messages: list[dict[str, Any]] = []
+    pos = 0
+    total = len(data)
+    while pos < total:
+        hdr_end = data.find(b"\r\n\r\n", pos)
+        sep = 4
+        if hdr_end < 0:
+            hdr_end = data.find(b"\n\n", pos)
+            sep = 2
+        if hdr_end < 0:
+            break
+        head = data[pos:hdr_end].decode("latin-1", errors="replace")
+        lines = head.splitlines()
+        if not lines:
+            break
+        headers: list[tuple[str, str]] = []
+        content_length: int | None = None
+        chunked = False
+        for line in lines[1:]:
+            if ":" not in line:
+                continue
+            key, _, value = line.partition(":")
+            key, value = key.strip(), value.strip()
+            headers.append((key, value))
+            lk = key.lower()
+            if lk == "content-length":
+                try:
+                    content_length = max(0, int(value))
+                except ValueError:
+                    content_length = None
+            elif lk == "transfer-encoding" and "chunked" in value.lower():
+                chunked = True
+        body_start = hdr_end + sep
+        body = b""
+        end = body_start
+        if chunked:
+            cursor = body_start
+            chunks: list[bytes] = []
+            complete = False
+            while cursor < total:
+                line_end = data.find(b"\n", cursor)
+                if line_end < 0:
+                    break
+                size_text = data[cursor:line_end].strip().split(b";", 1)[0]
+                try:
+                    size = int(size_text or b"0", 16)
+                except ValueError:
+                    break
+                cursor = line_end + 1
+                if size == 0:
+                    # Optional trailers end at an empty line.
+                    if data[cursor:cursor + 2] == b"\r\n":
+                        cursor += 2
+                    elif data[cursor:cursor + 1] == b"\n":
+                        cursor += 1
+                    else:
+                        trailer_end = data.find(b"\r\n\r\n", cursor)
+                        if trailer_end >= 0:
+                            cursor = trailer_end + 4
+                    complete = True
+                    break
+                if cursor + size > total:
+                    break
+                chunks.append(data[cursor:cursor + size])
+                cursor += size
+                if data[cursor:cursor + 2] == b"\r\n":
+                    cursor += 2
+                elif data[cursor:cursor + 1] == b"\n":
+                    cursor += 1
+            if not complete:
+                break
+            body = b"".join(chunks)
+            end = cursor
+        elif content_length is not None:
+            if body_start + content_length > total:
+                break
+            body = data[body_start:body_start + content_length]
+            end = body_start + content_length
+        else:
+            body = b""
+            end = body_start
+        if end <= pos:
+            break
+        messages.append({"start_line": lines[0], "headers": headers,
+                         "body": body})
+        pos = end
+    return messages
+
 
 class TrafficRecorder:
     """Pipeline: redact headers, store bodies as evidence, append proxy events."""
@@ -183,7 +291,9 @@ class RecordingProxy:
                  host: str = "127.0.0.1", port: int = 0,
                  max_body_bytes: int = 1_000_000, timeout: float = 30.0,
                  max_tunnel_bytes: int = 10_000_000,
-                 network_guard: Any = None):
+                 network_guard: Any = None,
+                 mitm: bool | None = None,
+                 mitm_ca_dir: str | Path | None = None):
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("recording proxy binds loopback only (127.0.0.1, localhost, or ::1)")
         if int(port) < 0 or int(port) > 65535:
@@ -203,13 +313,21 @@ class RecordingProxy:
         self.timeout = float(timeout)
         self.max_tunnel_bytes = int(max_tunnel_bytes)
         if network_guard is None:
-            import os
             allow_private = os.environ.get(
                 "LASR_ALLOW_PRIVATE_NETWORKS", "").strip().lower() in {
                     "1", "true", "yes", "on"}
             network_guard = NetworkGuard(allow_private=allow_private)
         self.network_guard = network_guard
         self.recorder = TrafficRecorder(store, run_id, max_body_bytes=self.max_body_bytes)
+        if mitm is None:
+            mitm = os.environ.get("LASR_PROXY_MITM", "").strip().lower() in {
+                "1", "true", "yes", "on"}
+        self.mitm = bool(mitm)
+        self.mitm_ca_dir = Path(
+            mitm_ca_dir
+            or os.environ.get("LASR_PROXY_MITM_CA_DIR")
+            or (Path.home() / ".local" / "share" / "lasr" / "mitm-ca"))
+        self._mitm_leaves: dict[str, ssl.SSLContext] = {}
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -562,6 +680,11 @@ class RecordingProxy:
             self._send_json(handler, 502, {
                 "error": "upstream_error", "message": f"{type(exc).__name__}: {exc}"})
             return
+        if self.mitm:
+            self._handle_connect_mitm(
+                handler, request_id=request_id, started=started,
+                host=host, port=port, upstream=upstream)
+            return
         client = handler.connection
         bytes_client_to_upstream = 0
         bytes_upstream_to_client = 0
@@ -618,6 +741,199 @@ class RecordingProxy:
                 duration_ms=(time.monotonic() - started) * 1000.0,
                 truncated=truncated)
             handler.close_connection = True
+
+    # -- opt-in MITM recording (LASR_PROXY_MITM / mitm=True) ----------------
+
+    def _mitm_ca(self) -> tuple[Path, Path]:
+        ca_dir = self.mitm_ca_dir
+        ca_dir.mkdir(parents=True, exist_ok=True)
+        crt = ca_dir / "ca.crt"
+        key = ca_dir / "ca.key"
+        if crt.exists() and key.exists():
+            return crt, key
+        openssl = shutil.which("openssl")
+        if not openssl:
+            raise _ProxyError(502, "mitm_unavailable",
+                              "openssl binary unavailable for MITM recording")
+        subprocess.run(
+            [openssl, "req", "-x509", "-newkey", "rsa:2048",
+             "-keyout", str(key), "-out", str(crt), "-days", "3650",
+             "-nodes", "-subj", "/CN=LASR MITM CA",
+             "-addext", "basicConstraints=critical,CA:TRUE",
+             "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+             "-addext", "subjectKeyIdentifier=hash"],
+            check=True, capture_output=True, timeout=60)
+        return crt, key
+
+    def _mitm_leaf_context(self, host: str) -> ssl.SSLContext:
+        cached = self._mitm_leaves.get(host)
+        if cached is not None:
+            return cached
+        ca_crt, ca_key = self._mitm_ca()
+        openssl = shutil.which("openssl")
+        if not openssl:
+            raise _ProxyError(502, "mitm_unavailable",
+                              "openssl binary unavailable for MITM recording")
+        ca_dir = self.mitm_ca_dir
+        safe = re.sub(r"[^A-Za-z0-9._-]", "_", host) or "host"
+        leaf_crt = ca_dir / f"{safe}.crt"
+        leaf_key = ca_dir / f"{safe}.key"
+        if not (leaf_crt.exists() and leaf_key.exists()):
+            csr = ca_dir / f"{safe}.csr"
+            ext = ca_dir / f"{safe}.ext"
+            try:
+                ipaddress.ip_address(host)
+                san = f"IP:{host}"
+            except ValueError:
+                san = f"DNS:{host}"
+            ext.write_text(
+                f"subjectAltName={san}\n"
+                "authorityKeyIdentifier=keyid,issuer\n"
+                "basicConstraints=CA:FALSE\n",
+                encoding="utf-8")
+            subprocess.run(
+                [openssl, "req", "-newkey", "rsa:2048", "-nodes",
+                 "-keyout", str(leaf_key), "-out", str(csr),
+                 "-subj", f"/CN={host}"],
+                check=True, capture_output=True, timeout=60)
+            subprocess.run(
+                [openssl, "x509", "-req", "-in", str(csr),
+                 "-CA", str(ca_crt), "-CAkey", str(ca_key),
+                 "-CAcreateserial", "-out", str(leaf_crt),
+                 "-days", "3650", "-extfile", str(ext)],
+                check=True, capture_output=True, timeout=60)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(str(leaf_crt), str(leaf_key))
+        self._mitm_leaves[host] = ctx
+        return ctx
+
+    def _record_mitm_exchanges(self, request_id: str, host: str, port: int,
+                               client_bytes: bytes, upstream_bytes: bytes,
+                               truncated: bool, duration_ms: float) -> None:
+        requests = _parse_http_stream(client_bytes)
+        responses = _parse_http_stream(upstream_bytes)
+        host_for_url = f"[{host}]" if ":" in host else host
+        for index, req in enumerate(requests):
+            parts = str(req["start_line"]).split()
+            method = parts[0] if parts else "GET"
+            path = parts[1] if len(parts) > 1 else "/"
+            url = path if re.match(r"^https?://", path) else \
+                f"https://{host_for_url}:{port}{path}"
+            resp = responses[index] if index < len(responses) else None
+            status = 0
+            resp_headers: list[tuple[str, str]] = []
+            resp_body = b""
+            if resp is not None:
+                resp_parts = str(resp["start_line"]).split()
+                if len(resp_parts) > 1:
+                    try:
+                        status = int(resp_parts[1])
+                    except ValueError:
+                        status = 0
+                resp_headers = list(resp["headers"])
+                resp_body = bytes(resp["body"])
+            self.recorder.record_exchange(
+                request_id=f"{request_id}:{index}", method=method, url=url,
+                request_headers=list(req["headers"]),
+                request_body=bytes(req["body"]), status=status,
+                response_headers=resp_headers, response_body=resp_body,
+                truncated=truncated, duration_ms=duration_ms)
+
+    def _handle_connect_mitm(self, handler: BaseHTTPRequestHandler, *,
+                             request_id: str, started: float, host: str,
+                             port: int, upstream: socket.socket) -> None:
+        client = handler.connection
+        url = f"https://{host}:{port}/"
+        try:
+            leaf_ctx = self._mitm_leaf_context(host)
+        except Exception as exc:
+            self.recorder.record_error(
+                request_id=request_id, url=url,
+                error_type=type(exc).__name__, message=str(exc))
+            try:
+                upstream.close()
+            except OSError:
+                pass
+            self._send_json(handler, 502, {
+                "error": "mitm_unavailable", "message": str(exc)[:300]})
+            return
+        client_buf = bytearray()
+        upstream_buf = bytearray()
+        truncated = False
+        up_tls: ssl.SSLSocket | None = None
+        cl_tls: ssl.SSLSocket | None = None
+        try:
+            handler.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            handler.wfile.flush()
+            # Scope, DNS pinning and never-list were already enforced for
+            # this CONNECT; upstream verification stays with the pinned
+            # destination (recording proxy, not a validating client).
+            up_tls = ssl._create_unverified_context().wrap_socket(
+                upstream, server_hostname=host)
+            cl_tls = leaf_ctx.wrap_socket(client, server_side=True)
+            self.recorder.record_tunnel_started(
+                request_id=request_id, host=host, port=port)
+            cl_tls.settimeout(self.timeout)
+            up_tls.settimeout(self.timeout)
+            while True:
+                try:
+                    readable, _, _ = select.select([cl_tls, up_tls], [], [],
+                                                   self.timeout)
+                except (OSError, ValueError):
+                    break
+                if not readable:
+                    break
+                closed = False
+                for sock in readable:
+                    try:
+                        data = sock.recv(65536)
+                    except OSError:
+                        data = b""
+                    if not data:
+                        closed = True
+                        break
+                    target = up_tls if sock is cl_tls else cl_tls
+                    try:
+                        target.sendall(data)
+                    except OSError:
+                        closed = True
+                        break
+                    if sock is cl_tls:
+                        client_buf.extend(data)
+                    else:
+                        upstream_buf.extend(data)
+                    if (len(client_buf) + len(upstream_buf)
+                            > self.max_tunnel_bytes):
+                        truncated = True
+                        closed = True
+                        break
+                if closed:
+                    break
+        except (OSError, ssl.SSLError) as exc:
+            self.recorder.record_error(
+                request_id=request_id, url=url,
+                error_type=type(exc).__name__, message=str(exc))
+        finally:
+            for sock in (cl_tls, up_tls, upstream):
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+            duration_ms = (time.monotonic() - started) * 1000.0
+            self.recorder.record_tunnel_closed(
+                request_id=request_id, host=host, port=port,
+                bytes_client_to_upstream=len(client_buf),
+                bytes_upstream_to_client=len(upstream_buf),
+                duration_ms=duration_ms, truncated=truncated)
+            handler.close_connection = True
+            try:
+                self._record_mitm_exchanges(
+                    request_id, host, port, bytes(client_buf),
+                    bytes(upstream_buf), truncated, duration_ms)
+            except Exception:
+                pass
+
 
 class ForcedProxyHandler(urllib.request.ProxyHandler):
     """Route urllib requests through a proxy even when no_proxy is set."""

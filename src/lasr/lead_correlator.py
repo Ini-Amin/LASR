@@ -1561,6 +1561,7 @@ def correlate_run_signals(
         "correlation_count": len(correlations),
         "correlations": correlations,
         "unexplored_leads": unexplored_leads,
+        "ranked_expansions": [],
         "recommended_intents": recommended_intents,
         "summary": {
             "signals_by_source": dict(sorted(signals_by_source.items())),
@@ -1586,7 +1587,14 @@ def correlate_store_run(store: Any, run_id: str) -> dict[str, Any]:
         coverage_data = adapter.coverage(run_id)
     except HarnessError as exc:
         raise LeadCorrelationError(str(exc)) from exc
-    return correlate_run_signals(status_data, coverage_data=coverage_data)
+    report = correlate_run_signals(status_data, coverage_data=coverage_data)
+    try:
+        from .frontier import rank_expansions
+        report["ranked_expansions"] = rank_expansions(
+            store, run_id=run_id, limit=10)["ranked"]
+    except Exception:
+        report["ranked_expansions"] = []
+    return report
 
 
 def add_lead_correlator_parser(sub: argparse._SubParsersAction[Any]) -> None:

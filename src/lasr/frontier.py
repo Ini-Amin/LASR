@@ -391,3 +391,76 @@ def build_frontier(store: Any = None, run_id: str | None = None, *,
         "reachability": reachability,
         "frontier": actionable[:limit],
     }
+
+
+def rank_expansions(store: Any = None, run_id: str | None = None, *,
+                    events: list[Any] | None = None,
+                    limit: int = 10) -> dict[str, Any]:
+    """Bounded best-first expansion order over untested/blocked frontier cells.
+
+    Scores each actionable cell by vulnerability-class priority, blocked
+    visibility (WAF/policy surface worth a browser retry), host starvation
+    (hosts holding a disproportionate share of untested cells are spread
+    out), identity scarcity, and class rarity. This is the deterministic
+    state-space expansion order the planner/correlator consume; it makes
+    no network calls.
+    """
+    result = build_frontier(store, run_id, events=events,
+                            frontier_limit=1_000_000)
+    cells = list(result.get("frontier") or [])
+    if not cells:
+        return {"run_id": result.get("run_id"), "ranked": [],
+                "counts": result.get("counts") or {}}
+
+    def _host(row: str) -> str:
+        text = str(row or "")
+        rest = text.split(" ", 1)[1] if " " in text else text
+        return rest.split("/", 1)[0].strip().lower()
+
+    host_counts: dict[str, int] = {}
+    class_counts: dict[str, int] = {}
+    identity_counts: dict[str, int] = {}
+    for c in cells:
+        h = _host(str(c.get("endpoint") or ""))
+        host_counts[h] = host_counts.get(h, 0) + 1
+        k = str(c.get("vuln_class") or "")
+        class_counts[k] = class_counts.get(k, 0) + 1
+        i = str(c.get("identity") or "")
+        identity_counts[i] = identity_counts.get(i, 0) + 1
+    max_host = max(host_counts.values()) or 1
+    max_class = max(class_counts.values()) or 1
+    max_identity = max(identity_counts.values()) or 1
+
+    ranked: list[dict[str, Any]] = []
+    for c in cells:
+        host = _host(str(c.get("endpoint") or ""))
+        vclass = str(c.get("vuln_class") or "")
+        ident = str(c.get("identity") or "")
+        reasons: list[str] = []
+        score = float(6 - _CLASS_PRIORITY.get(vclass, 5))
+        reasons.append(f"class_priority={vclass}")
+        if c.get("verdict") == "blocked":
+            score += 2.0
+            reasons.append(f"blocked_by={c.get('blocked_by') or 'unknown'}")
+        host_share = host_counts.get(host, 0) / max_host
+        if host_share < 1.0:
+            score += 1.5 * (1.0 - host_share)
+            reasons.append("host_starvation")
+        class_share = class_counts.get(vclass, 0) / max_class
+        if class_share < 1.0:
+            score += 1.0 * (1.0 - class_share)
+            reasons.append("class_rarity")
+        identity_share = identity_counts.get(ident, 0) / max_identity
+        if identity_share < 1.0:
+            score += 1.0 * (1.0 - identity_share)
+            reasons.append("identity_scarcity")
+        ranked.append({
+            "endpoint": c.get("endpoint"), "identity": ident,
+            "vuln_class": vclass, "verdict": c.get("verdict"),
+            "score": round(score, 4), "reasons": reasons,
+        })
+    ranked.sort(key=lambda r: (-r["score"], str(r["endpoint"]),
+                               str(r["identity"]), str(r["vuln_class"])))
+    return {"run_id": result.get("run_id"),
+            "ranked": ranked[:max(0, int(limit))],
+            "counts": result.get("counts") or {}}

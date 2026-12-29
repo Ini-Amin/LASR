@@ -1965,6 +1965,76 @@ def _prepare_hunt_config(
     return config, extra_headers, secret_header_names, goal_set
 
 
+def _add_soak_parser(sub: argparse._SubParsersAction[Any]) -> None:
+    p = sub.add_parser(
+        "soak",
+        help="run the bounded soak harness repeatedly for --minutes and "
+             "record every run (bounded local soak, not a multi-hour cert)",
+        description=("Repeat the scripts/soak_lasr.py core loop (events, "
+                     "evidence, budgets, graph, snapshots, dashboard, "
+                     "tool calls) until --minutes elapses or one run "
+                     "fails its ok gate. Each run summary is emitted as "
+                     "JSON; exit code is non-zero when any run fails."),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    g = p.add_argument_group("Soak Options")
+    g.add_argument("--minutes", type=float, default=0.0,
+                   help="repeat runs until this many minutes elapsed "
+                        "(0 = single run)")
+    g.add_argument("--iterations", type=int, default=200,
+                   help="core loop iterations per run (default 200)")
+    g.add_argument("--tool-calls", type=int, default=0,
+                   help="loopback http_request tool calls per run")
+    g.add_argument("--db", default="",
+                   help="SQLite ledger path (default: temporary directory)")
+    g.add_argument("--json", action="store_true", dest="as_json",
+                   help="full JSON output (default)")
+
+
+def _load_soak_module() -> Any:
+    import importlib.util
+    candidates = [
+        Path(__file__).resolve().parents[2] / "scripts" / "soak_lasr.py",
+        Path.cwd() / "scripts" / "soak_lasr.py",
+    ]
+    for path in candidates:
+        if path.is_file():
+            spec = importlib.util.spec_from_file_location("lasr_soak_script", path)
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                return module
+    raise RuntimeError(
+        "scripts/soak_lasr.py not found (expected a source checkout); "
+        "run it directly from a repository checkout")
+
+
+def cmd_soak(args: argparse.Namespace) -> int:
+    import time
+    module = _load_soak_module()
+    deadline = time.monotonic() + max(0.0, float(args.minutes)) * 60.0
+    summaries: list[dict[str, Any]] = []
+    while True:
+        ns = module._parse_args([
+            "--iterations", str(int(args.iterations)),
+            "--tool-calls", str(int(args.tool_calls)),
+            *(["--db", str(args.db)] if args.db else []),
+        ])
+        summary = module.run_soak(ns)
+        summaries.append(summary)
+        if not summary.get("ok"):
+            break
+        if time.monotonic() >= deadline:
+            break
+    ok = bool(summaries) and all(bool(x.get("ok")) for x in summaries)
+    print(json.dumps({
+        "soak_runs": len(summaries),
+        "ok": ok,
+        "minutes_requested": float(args.minutes),
+        "runs": summaries,
+    }, indent=2, sort_keys=True, default=str))
+    return 0 if ok else 1
+
+
 def build_parser() -> LasrArgumentParser:
     """Construct the full top-level LASR CLI argument parser."""
     parser = LasrArgumentParser(
@@ -2297,6 +2367,7 @@ def build_parser() -> LasrArgumentParser:
     add_js_audit_parser(sub)
     add_probe_recipe_parser(sub)
     add_lead_correlator_parser(sub)
+    _add_soak_parser(sub)
     add_schema_audit_parser(sub)
     add_compliance_audit_parser(sub)
     add_hygiene_audit_parser(sub)
@@ -2405,6 +2476,8 @@ def main() -> None:
         cmd_probe_recipe(args)
     elif args.command == "correlate-leads":
         cmd_correlate_leads(args)
+    elif args.command == "soak":
+        raise SystemExit(cmd_soak(args))
     elif args.command == "schema-audit":
         cmd_schema_audit(args)
     elif args.command == "compliance-audit":

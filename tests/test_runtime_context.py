@@ -220,3 +220,17 @@ def test_usage_tracker_records_estimate_delta_and_diagnostics(tmp_path):
     assert accounting["status"] == "mixed_estimated"
     assert accounting["estimated_calls"] == 1
     store.close()
+
+
+def test_compile_state_buckets_hybrid_hashing_retrieval_active():
+    buckets = {"notes": [
+        {"id": "a", "text": "tls certificate expiry on admin endpoint"},
+        {"id": "b", "text": "admin endpoint returns 403 waf blocked"},
+        {"id": "c", "text": "unrelated cooking recipe for pasta"},
+    ]}
+    _sel, _findings, stats = compile_state_buckets(
+        buckets, [], char_budget=400,
+        query="admin endpoint tls certificate audit")
+    assert stats["retrieval"] == "hybrid-hashing"
+    _sel2, _f2, stats2 = compile_state_buckets(buckets, [], char_budget=400)
+    assert stats2["retrieval"] == "none"

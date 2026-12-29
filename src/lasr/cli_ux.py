@@ -39,7 +39,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "sessions", "report", "poc-package", "delivery", "triage",
         "diff-oracle", "surface-diff", "correlate-leads", "access-graph",
         "coverage", "threat-model", "host-attention", "blackboard",
-        "state-graph", "chains", "memory", "trace-search", "usage",
+        "state-graph", "chains", "memory", "trace-search", "usage", "soak",
     )),
     ("Knowledge & Rules", (
         "research", "packs", "skills", "vulnintel", "defensive-pack",

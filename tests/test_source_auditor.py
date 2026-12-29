@@ -181,3 +181,26 @@ def test_analyze_source_path_cli_and_mcp(tmp_path: Path, capsys) -> None:
         assert recorded["finding_count"] == 2
     finally:
         store.close()
+
+
+def test_js_taint_flow_into_dom_and_eval_sinks():
+    from lasr.source_auditor import analyze_source_text
+    src = (
+        "function show() {\n"
+        "  const q = new URLSearchParams(location.search).get('name');\n"
+        "  document.getElementById('out').innerHTML = q;\n"
+        "  eval(location.hash);\n"
+        "}\n"
+        "function clean() {\n"
+        "  document.getElementById('out2').textContent = 'static';\n"
+        "}\n"
+        "function run(cmd) { exec(cmd); }\n"
+    )
+    res = analyze_source_text(src, filename="app.js", language="javascript")
+    hits = {(f["rule_id"], f["line"]) for f in res["findings"]
+            if f.get("engine") == "js_taint"}
+    assert ("js_tainted_xss_sink", 3) in hits
+    assert ("js_tainted_eval", 4) in hits
+    assert ("js_tainted_command", 9) in hits
+    assert all(f["line"] != 7 for f in res["findings"]
+               if f.get("engine") == "js_taint")

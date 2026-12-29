@@ -270,3 +270,118 @@ def test_redact_headers_handles_mapping_and_pairs():
     assert cleaned == {"Cookie": "[REDACTED]", "X-Test": "plain"}
     assert redact_headers({"Proxy-Authorization": "Basic x"}) == {
         "Proxy-Authorization": "[REDACTED]"}
+
+
+def _openssl_cert(tmp_path, name, host, ca=None):
+    import subprocess as _sp
+    d = tmp_path / name
+    d.mkdir(parents=True, exist_ok=True)
+    key, crt = d / "key.pem", d / "crt.pem"
+    if ca is None:
+        _sp.run(["openssl", "req", "-x509", "-newkey", "rsa:2048",
+                 "-keyout", str(key), "-out", str(crt), "-days", "3650",
+                 "-nodes", "-subj", f"/CN={host}",
+                 "-addext", f"subjectAltName=IP:{host}"],
+                check=True, capture_output=True, timeout=60)
+        return crt, key
+    ca_crt, ca_key = ca
+    csr, ext = d / "req.csr", d / "ext.cnf"
+    ext.write_text(f"subjectAltName=IP:{host}\n", encoding="utf-8")
+    _sp.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", str(key), "-out", str(csr), "-subj", f"/CN={host}"],
+            check=True, capture_output=True, timeout=60)
+    _sp.run(["openssl", "x509", "-req", "-in", str(csr),
+             "-CA", str(ca_crt), "-CAkey", str(ca_key), "-CAcreateserial",
+             "-out", str(crt), "-days", "3650", "-extfile", str(ext)],
+            check=True, capture_output=True, timeout=60)
+    return crt, key
+
+
+def test_proxy_mitm_records_https_exchanges(tmp_path):
+    import ssl as _ssl
+    if not shutil.which("openssl"):
+        pytest.skip("openssl unavailable")
+    # Upstream TLS lab (self-signed CA) echoing the request body.
+    up_crt, up_key = _openssl_cert(tmp_path, "upstream", "127.0.0.1")
+    seen = {}
+
+    class EchoHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            seen["body"] = self.rfile.read(length) if length else b""
+            payload = b"echo:" + seen["body"]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), EchoHandler)
+    upstream.daemon_threads = True
+    up_port = upstream.server_address[1]
+    ctx_up = _ssl.SSLContext(_ssl.PROTOCOL_TLS_SERVER)
+    ctx_up.load_cert_chain(str(up_crt), str(up_key))
+    upstream.socket = ctx_up.wrap_socket(upstream.socket, server_side=True)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    store = EventStore(tmp_path / "lasr.db")
+    scope = HuntScope.build(f"https://127.0.0.1:{up_port}")
+    ca_dir = tmp_path / "mitm-ca"
+    proxy = RecordingProxy(
+        store=store, run_id="mitm-test", scope=scope,
+        identify=("X-Bug-Bounty", "Ini-Amin"),
+        mitm=True, mitm_ca_dir=ca_dir).start()
+    try:
+        ca_crt, _ca_key = proxy._mitm_ca()
+        ctx = _ssl.create_default_context(cafile=str(ca_crt))
+        sock = socket.create_connection(("127.0.0.1", proxy.port), timeout=10)
+        try:
+            sock.sendall(
+                f"CONNECT 127.0.0.1:{up_port} HTTP/1.1\r\n"
+                f"Host: 127.0.0.1:{up_port}\r\n\r\n".encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = sock.recv(1024)
+                assert chunk
+                head += chunk
+            assert head.startswith(b"HTTP/1.1 200")
+            tls = ctx.wrap_socket(sock, server_hostname="127.0.0.1")
+            try:
+                body = b"secret-payload-123"
+                tls.sendall(
+                    b"POST /echo HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                    b"Content-Type: text/plain\r\n"
+                    b"Content-Length: " + str(len(body)).encode() +
+                    b"\r\nConnection: close\r\n\r\n" + body)
+                raw = b""
+                while True:
+                    chunk = tls.recv(4096)
+                    if not chunk:
+                        break
+                    raw += chunk
+            finally:
+                tls.close()
+        finally:
+            sock.close()
+        assert b"echo:secret-payload-123" in raw
+        for _ in range(100):
+            if _events(store, "proxy.request"):
+                break
+            import time
+            time.sleep(0.02)
+        requests = _events(store, "proxy.request")
+        responses = _events(store, "proxy.response")
+        assert requests and requests[0]["method"] == "POST"
+        assert requests[0]["body_bytes"] == len(b"secret-payload-123")
+        assert requests[0]["body_sha256"]
+        assert responses and responses[0]["status"] == 200
+        assert seen.get("body") == b"secret-payload-123"
+    finally:
+        proxy.close()
+        upstream.shutdown()
+        upstream.server_close()
+        store.close()

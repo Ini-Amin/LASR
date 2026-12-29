@@ -387,7 +387,8 @@ class PlannerMixin(TeamEngineState):
             findings,
             char_budget=max(1, int(self.config.snapshot_char_cap * 0.75)),
             mandatory_buckets={"delta"} if intent is None else set(),
-            tokenizer=self.tokenizer)
+            tokenizer=self.tokenizer,
+            query=str(getattr(self.config, "goal", "") or ""))
         facts = selected["facts"]
         hints = selected["hints"]
         reasons = selected["reasons"]

@@ -1259,7 +1259,8 @@ class HuntEngine:
         selected, selected_findings, stats = compile_state_buckets(
             {"notes": entries}, findings,
             char_budget=max(1, int(self.config.snapshot_char_cap * 0.75)),
-            tokenizer=self.tokenizer)
+            tokenizer=self.tokenizer,
+            query=str(getattr(self.config, "goal", "") or ""))
         chosen = selected.get("notes", [])
         if not chosen and not selected_findings:
             return "", stats

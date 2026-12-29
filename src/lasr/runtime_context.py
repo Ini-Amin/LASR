@@ -6,6 +6,7 @@ optional dependencies.
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Mapping
@@ -131,6 +132,7 @@ def compile_state_buckets(
     mandatory_buckets: set[str] | None = None,
     compiler: ContextCompiler | None = None,
     tokenizer: Tokenizer | None = None,
+    query: str = "",
 ) -> tuple[dict[str, list[dict[str, Any]]], list[dict[str, Any]], dict[str, Any]]:
     """Select blackboard/finding entries through ContextCompiler.
 
@@ -213,7 +215,23 @@ def compile_state_buckets(
 
     token_budget = tokens_for_chars(char_budget)
     if items:
-        plan = compiler.compile(items, token_budget)
+        retrieval_scores: dict[str, float] | None = None
+        retrieval_method = "none"
+        if str(query or "").strip() and os.environ.get(
+                "LASR_EMBEDDING", "").strip().lower() != "none":
+            try:
+                from .retrieval import HybridRetriever, LocalHashingEmbeddingBackend
+                hits = HybridRetriever(
+                    embedding_backend=LocalHashingEmbeddingBackend()
+                ).retrieve(str(query), items, limit=len(items))
+                scores = {hit.item_id: float(hit.score) for hit in hits}
+                if scores:
+                    retrieval_scores = scores
+                    retrieval_method = "hybrid-hashing"
+            except Exception:
+                retrieval_scores = None
+        plan = compiler.compile(items, token_budget,
+                                retrieval_scores=retrieval_scores)
         selected_ids = {item.item_id for item in plan.selected}
         stats: dict[str, Any] = {
             "method": "ContextCompiler",
@@ -225,6 +243,7 @@ def compile_state_buckets(
             "warnings": list(plan.warnings),
             "tokenizer": plan.tokenizer_name,
             "tokenizer_exact": plan.tokenizer_exact,
+            "retrieval": retrieval_method,
         }
     else:
         selected_ids = set()
