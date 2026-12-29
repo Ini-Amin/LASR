@@ -142,10 +142,15 @@ def _read_bounded(response: Any, max_bytes: int) -> tuple[bytes, bool]:
 
 def _pinned_curl_options(host: str, port: int, addresses: list[str],
                          curl_option: Any) -> dict[Any, Any]:
-    entries: list[str] = []
-    for address in addresses:
-        rendered = f"[{address}]" if ":" in address else address
-        entries.append(f"{host}:{port}:{rendered}")
+    # libcurl aborts the whole connect (curl (7) after 0 ms) when the
+    # RESOLVE list contains an IPv6 literal, even alongside valid IPv4
+    # entries - every AAAA-publishing host (e.g. all Cloudflare-fronted
+    # Hivelocity hosts) then failed tls_impersonate connects outright.
+    # Pin IPv4 addresses when present; fall back to bare IPv6 entries
+    # only for IPv6-only hosts.
+    ipv4 = [a for a in addresses if ":" not in a]
+    chosen = ipv4 or list(addresses)
+    entries = [f"{host}:{port}:{address}" for address in chosen]
     if not entries:
         return {}
     return {curl_option: entries}
