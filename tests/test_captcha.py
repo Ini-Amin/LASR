@@ -688,3 +688,62 @@ def test_headed_v3_skipped_for_fake_backend(tmp_path):
     finally:
         tool.close()
         store.close()
+
+
+class _BridgeBackend(_ScriptedBackend):
+    """Simulates a page whose main world already loaded grecaptcha:
+    bridge setup reports exec available, injected program produces a
+    token in the DOM attribute the poll reads."""
+
+    def __init__(self, *, bridge_error: str | None = None):
+        super().__init__()
+        self.bridge_error = bridge_error
+        self.injected = False
+        self.mint_calls = 0
+
+    def eval(self, page, js):
+        if "data-lastr-g" in js and "setAttribute" in js:
+            return '{"exec": true, "ent": false}'
+        if "data-lastr-token" in js and "createElement" in js:
+            self.injected = True
+            return True
+        if "getAttribute('data-lastr-token')" in js:
+            if self.bridge_error:
+                return {"token": None, "error": self.bridge_error}
+            return {"token": "bridge-token-value-0123456789", "error": None}
+        if "_loadApi" in js:
+            self.mint_calls += 1
+        return super().eval(page, js)
+
+
+def test_mint_bridge_main_world_token(tmp_path):
+    backend = _BridgeBackend()
+    tool, store = _browser(tmp_path, backend)
+    try:
+        minted = tool.execute({"action": "captcha", "op": "mint",
+                               "url": "http://127.0.0.1:9999/page",
+                               "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                               "version": "v3"}, {"role": "worker"})
+        assert minted["minted"] is True, minted
+        assert backend.injected is True
+        assert backend.mint_calls == 0  # bridge short-circuits evaluate mint
+        assert tool.captcha_vault.get("127.0.0.1") == "bridge-token-value-0123456789"
+    finally:
+        tool.close()
+        store.close()
+
+
+def test_mint_bridge_error_surfaces(tmp_path):
+    backend = _BridgeBackend(bridge_error="Invalid site key")
+    tool, store = _browser(tmp_path, backend)
+    try:
+        minted = tool.execute({"action": "captcha", "op": "mint",
+                               "url": "http://127.0.0.1:9999/page",
+                               "sitekey": "6LcExampleSiteKey_abcdefghijklmnop",
+                               "version": "v3"}, {"role": "worker"})
+        assert minted["minted"] is False
+        assert minted["error"] == "grecaptcha_bridge_failed"
+        assert "Invalid site key" in minted["message"]
+    finally:
+        tool.close()
+        store.close()

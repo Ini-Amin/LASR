@@ -240,3 +240,18 @@ def test_pinned_curl_options_skip_ipv6_when_ipv4_present():
         "v6.example.test", 443, ["2606:4700:3035::ac43:df80"], _Opt.RESOLVE)
     assert v6_only == {_Opt.RESOLVE: [
         "v6.example.test:443:2606:4700:3035::ac43:df80"]}
+
+
+def test_impersonate_for_user_agent_mapping():
+    from lasr.tls_fingerprint import impersonate_for_user_agent
+    assert impersonate_for_user_agent(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36") == "chrome"
+    assert impersonate_for_user_agent(
+        "Mozilla/5.0 (X11; Linux x86_64; rv:158.0) Gecko/20100101 Firefox/158.0") == "firefox"
+    assert impersonate_for_user_agent(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+        "(KHTML, like Gecko) Version/17.4 Safari/605.1.15") == "safari"
+    assert impersonate_for_user_agent("SomeRandomBot/1.0") is None
+    assert impersonate_for_user_agent("") is None
+    assert impersonate_for_user_agent(None) is None

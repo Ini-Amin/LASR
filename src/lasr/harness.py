@@ -1812,6 +1812,16 @@ class HarnessAdapter:
             if identity_label is not None and str(identity_label).strip()
             else None
         )
+        # Browser-synced sessions carry their transport identity (UA ->
+        # TLS impersonation + proxy) so HTTP replay from the session
+        # presents the same IP/TLS/UA stack as the browser did.
+        if clean_session and (clean_tls is None
+                              or not str(proxy_url or "").strip()):
+            _transport = self._session_transport(run_id, clean_session)
+            if clean_tls is None and _transport.get("tls_impersonate"):
+                clean_tls = str(_transport["tls_impersonate"])
+            if not str(proxy_url or "").strip() and _transport.get("proxy_url"):
+                proxy_url = str(_transport["proxy_url"])
         try:
             clean_headers = validate_headers(headers)
         except ObservationError as exc:
@@ -4183,6 +4193,19 @@ class HarnessAdapter:
             return pstore.hydrate_jar(self.sessions, run_id, session_id, session_id)
         return dict(prof.get("headers") or {})
 
+    def _session_transport(
+        self, run_id: str, session_id: str,
+    ) -> dict[str, Any]:
+        """Persisted transport identity (UA/TLS/proxy) for a session, if any."""
+        pstore = self._session_profile_store(run_id)
+        if pstore is None:
+            return {}
+        prof = pstore.get_profile(session_id)
+        if not prof:
+            return {}
+        transport = prof.get("transport")
+        return dict(transport) if isinstance(transport, dict) else {}
+
     def import_session(
         self, *, run_id: str,
         session_id: str | None = None,
@@ -4193,6 +4216,9 @@ class HarnessAdapter:
         har: dict[str, Any] | str | None = None,
         burp_xml: str | None = None,
         curl: str | None = None,
+        tls_impersonate: str | None = None,
+        user_agent: str | None = None,
+        proxy_url: str | None = None,
     ) -> dict[str, Any]:
         """Import persistent actor sessions or captured traffic (HAR/Burp/cURL/storageState)."""
         from .traffic_replay import (
@@ -4239,9 +4265,22 @@ class HarnessAdapter:
                 if cookies:
                     merged_cookies.extend(dict(c) for c in cookies)
                 if pstore is not None:
+                    _transport: dict[str, Any] = {}
+                    if tls_impersonate:
+                        _transport["tls_impersonate"] = str(tls_impersonate)
+                    elif user_agent:
+                        from .tls_fingerprint import impersonate_for_user_agent
+                        _ua_tls = impersonate_for_user_agent(str(user_agent))
+                        if _ua_tls:
+                            _transport["tls_impersonate"] = _ua_tls
+                    if user_agent:
+                        _transport["user_agent"] = str(user_agent)[:512]
+                    if proxy_url:
+                        _transport["proxy_url"] = str(proxy_url)
                     profile_desc = pstore.save_profile(
                         sid, headers=merged_headers, cookies=merged_cookies,
                         refresh_spec=refresh_spec,
+                        transport=_transport or None,
                     )
                     pstore.hydrate_jar(self.sessions, run_id, sid, sid)
                     self._hydrated_sessions.add((run_id, sid))
@@ -4959,7 +4998,28 @@ class HarnessAdapter:
                             if k.lower() not in lower_new
                         }
                         existing_hdrs.update(extra_sync_headers)
-                    pstore.save_profile(sid, headers=existing_hdrs, cookies=raw_cookies)
+                    _transport: dict[str, Any] = {}
+                    try:
+                        _ua_res = btool.execute(
+                            {"action": "eval",
+                             "js": "() => navigator.userAgent",
+                             "actor": actor_name,
+                             "tab_id": params.get("tab_id")}, ctx)
+                        _ua = (str((_ua_res or {}).get("result") or "")
+                               if isinstance(_ua_res, dict) else "")
+                    except Exception:
+                        _ua = ""
+                    if _ua:
+                        _transport["user_agent"] = _ua[:512]
+                        from .tls_fingerprint import impersonate_for_user_agent
+                        _tls_profile = impersonate_for_user_agent(_ua)
+                        if _tls_profile:
+                            _transport["tls_impersonate"] = _tls_profile
+                    if proxy_url:
+                        _transport["proxy_url"] = str(proxy_url)
+                    pstore.save_profile(
+                        sid, headers=existing_hdrs, cookies=raw_cookies,
+                        transport=_transport or None)
                     pstore.hydrate_jar(self.sessions, run_id, sid, sid)
                     self._hydrated_sessions.add((run_id, sid))
                 else:
@@ -4990,6 +5050,7 @@ class HarnessAdapter:
                         str(c.get("name") or "") for c in raw_cookies if c.get("name")
                     }),
                     "header_names": sorted(existing_hdrs.keys()),
+                    "transport_tls": _transport.get("tls_impersonate"),
                     "synced_to_http_jar": True,
                 }
             else:

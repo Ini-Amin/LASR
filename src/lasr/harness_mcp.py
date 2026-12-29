@@ -450,7 +450,10 @@ TOOLS = [
            },
            "har": {},
            "burp_xml": _STR,
-           "curl": _STR},
+           "curl": _STR,
+           "tls_impersonate": _STR,
+           "user_agent": _STR,
+           "proxy_url": _STR},
           ["run_id"]),
     _tool("replay_matrix",
           "Autorize-in-LASR: replay captured requests across named actor profiles, "
@@ -1447,6 +1450,9 @@ class HarnessMCPServer:
                 har=args.get("har"),
                 burp_xml=args.get("burp_xml"),
                 curl=args.get("curl"),
+                tls_impersonate=args.get("tls_impersonate"),
+                user_agent=args.get("user_agent"),
+                proxy_url=args.get("proxy_url"),
             )
         if name == "replay_matrix":
             return adapter.replay_matrix(

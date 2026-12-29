@@ -106,6 +106,30 @@ def normalize_impersonate(value: Any) -> str | None:
     return profile
 
 
+def impersonate_for_user_agent(user_agent: Any) -> str | None:
+    """Map a browser User-Agent string to a curl_cffi impersonation profile.
+
+    Used to keep non-browser replay on the same TLS/browser identity as
+    the originating browser session (IP + UA + TLS consistency).
+    Returns None when the UA family is unknown or the profile is not
+    supported by the installed curl_cffi build.
+    """
+    text = str(user_agent or "")
+    candidate: str | None = None
+    if "Firefox/" in text:
+        candidate = "firefox"
+    elif "CriOS/" in text or "Chrome/" in text:
+        candidate = "chrome"
+    elif "Safari/" in text and "Version/" in text:
+        candidate = "safari"
+    if candidate is None:
+        return None
+    try:
+        return normalize_impersonate(candidate)
+    except ValueError:
+        return None
+
+
 def impersonate_candidates(vendor: Any) -> list[str]:
     """Ordered advisory profiles for a WAF vendor; never proof of passing."""
     name = str(vendor or "").strip().lower()

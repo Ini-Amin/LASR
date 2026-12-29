@@ -435,6 +435,7 @@ class PersistentSessionStore:
         headers: Mapping[str, str] | None = None,
         cookies: Sequence[Mapping[str, Any]] | None = None,
         refresh_spec: Mapping[str, Any] | None = None,
+        transport: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         clean_name = str(name or "").strip()
         if not clean_name:
@@ -450,6 +451,16 @@ class PersistentSessionStore:
             entry["refresh_spec"] = dict(refresh_spec)
         elif isinstance(data.get(clean_name), Mapping) and data[clean_name].get("refresh_spec"):
             entry["refresh_spec"] = dict(data[clean_name]["refresh_spec"])
+        if transport is not None:
+            if not isinstance(transport, Mapping):
+                raise TrafficReplayError("transport must be an object")
+            entry["transport"] = {
+                str(k): str(v) for k, v in transport.items()
+                if v not in (None, "")
+            }
+        elif isinstance(data.get(clean_name), Mapping) \
+                and isinstance(data[clean_name].get("transport"), Mapping):
+            entry["transport"] = dict(data[clean_name]["transport"])
         data[clean_name] = entry
         self._save(data)
         return self.describe_profile(clean_name)
@@ -488,6 +499,11 @@ class PersistentSessionStore:
             }),
             "cookie_count": len(prof.get("cookies") or ()),
             "has_refresh_spec": bool(prof.get("refresh_spec")),
+            "transport": {
+                field: str((prof.get("transport") or {}).get(field) or "")
+                for field in ("tls_impersonate", "user_agent")
+                if (prof.get("transport") or {}).get(field)
+            },
         }
 
     def list_profiles(self) -> list[dict[str, Any]]:

@@ -33,6 +33,7 @@ import hashlib
 import json
 import os
 import queue
+import random
 import re
 import secrets
 import select
@@ -855,23 +856,107 @@ class CamoufoxBackend:
                 "status": response.status if response else None,
                 "wait_until": wait_until}
 
+    def _element_point(
+        self, page: Any, selector: str,
+    ) -> tuple[dict[str, Any] | None, Any]:
+        """Centre point (+size) of selector in page coordinates.
+
+        Searches the main frame and child frames via evaluate (no
+        actionability gates), scrolling the element into view first.
+        """
+        frames = list(getattr(page, "frames", []) or [page])
+        for frame in frames:
+            try:
+                pt = frame.evaluate(
+                    "(sel) => { const el = document.querySelector(sel);"
+                    " if (!el) return null;"
+                    " el.scrollIntoView({block: 'center', inline: 'center'});"
+                    " const r = el.getBoundingClientRect();"
+                    " if (!r.width && !r.height) return null;"
+                    " return {x: r.left + r.width / 2,"
+                    " y: r.top + r.height / 2, w: r.width, h: r.height}; }",
+                    selector)
+            except Exception:
+                continue
+            if not isinstance(pt, dict) or pt.get("x") is None:
+                continue
+            try:
+                handle = frame.frame_element()
+                box = handle.bounding_box() if handle is not None else None
+            except Exception:
+                box = None
+            if box:
+                return {
+                    "x": float(box["x"]) + float(pt["x"]),
+                    "y": float(box["y"]) + float(pt["y"]),
+                    "w": pt.get("w") or 0, "h": pt.get("h") or 0,
+                }, frame
+            return pt, frame
+        return None, None
+
+    def _poll_element(
+        self, page: Any, selector: str, timeout_ms: int,
+    ) -> tuple[dict[str, Any] | None, Any]:
+        deadline = time.monotonic() + max(0.05, timeout_ms / 1000.0)
+        while True:
+            pt, frame = self._element_point(page, selector)
+            if pt is not None:
+                return pt, frame
+            if time.monotonic() >= deadline:
+                return None, None
+            time.sleep(0.1)
+
+    def _mouse_click_at(self, page: Any, pt: Mapping[str, Any]) -> None:
+        """Humanized mouse approach: stepped move, jitter, brief pause."""
+        bound_x = min(3.0, (float(pt.get("w") or 0) / 4) or 1.0)
+        bound_y = min(3.0, (float(pt.get("h") or 0) / 4) or 1.0)
+        jx = random.uniform(-bound_x, bound_x) if bound_x > 0 else 0.0
+        jy = random.uniform(-bound_y, bound_y) if bound_y > 0 else 0.0
+        x = float(pt["x"]) + jx
+        y = float(pt["y"]) + jy
+        page.mouse.move(x, y, steps=random.randint(10, 18))
+        time.sleep(random.uniform(0.05, 0.28))
+        page.mouse.click(x, y)
+
     def click(self, page: Any, selector: str, *,
               timeout_ms: int = 30_000) -> dict[str, Any]:
-        page.click(selector,
-                   timeout=max(1_000, min(int(timeout_ms or 30_000), 120_000)))
+        bounded = max(1_000, min(int(timeout_ms or 30_000), 120_000))
+        pt, _frame = self._poll_element(page, selector, bounded)
+        humanized = pt is not None
+        if humanized:
+            self._mouse_click_at(page, pt)
+        else:
+            # Geometry unavailable (e.g. detached/svg): locator fallback.
+            page.locator(selector).first.click(timeout=bounded)
         # Click may navigate; wait bounded so a following text read sees
         # the new page. Non-navigating clicks just time out here.
         try:
             page.wait_for_load_state("domcontentloaded", timeout=5_000)
         except Exception:
             pass
-        return {"url": page.url, "title": page.title()}
+        return {"url": page.url, "title": page.title(),
+                "humanized": humanized}
 
     def fill(self, page: Any, selector: str, value: str, *,
              timeout_ms: int = 30_000) -> dict[str, Any]:
-        page.fill(selector, value,
-                  timeout=max(1_000, min(int(timeout_ms or 30_000), 120_000)))
-        return {"filled": selector}
+        bounded = max(1_000, min(int(timeout_ms or 30_000), 120_000))
+        pt, frame = self._poll_element(page, selector, bounded)
+        if pt is not None:
+            self._mouse_click_at(page, pt)
+            delay = random.randint(25, 75)
+            page.keyboard.type(value, delay=delay)
+            current: Any = None
+            try:
+                current = frame.evaluate(
+                    "(sel) => { const el = document.querySelector(sel);"
+                    " return el ? (el.value ?? el.innerText ?? '') : null; }",
+                    selector)
+            except Exception:
+                current = None
+            if current == value:
+                return {"filled": selector, "humanized": True}
+        page.fill(selector, value, timeout=bounded)
+        return {"filled": selector, "humanized": False}
 
     def select(self, page: Any, selector: str, value: str, *,
                timeout_ms: int = 30_000) -> dict[str, Any]:
@@ -2192,6 +2277,112 @@ class BrowserTool:
             "tab_id": tab_id,
         }
 
+    def _captcha_bridge_mint(
+        self, *, context: dict[str, Any], args: dict[str, Any],
+        sitekey: str, action_name: str, version: str, mode: str,
+    ) -> dict[str, Any] | None:
+        """Mint via the page MAIN world when it already loaded grecaptcha.
+
+        Camoufox/Playwright evaluate() runs in an isolated world whose
+        ``window`` does not see main-world globals set by page scripts
+        (verified empirically: parser scripts mutate the DOM but their
+        window properties stay invisible to evaluate). So when the page
+        itself loaded api.js, execute() must run in the main world: a
+        small injected script calls it there and parks the token/error
+        in a DOM attribute that evaluate can poll.
+        """
+        setup_js = (
+            "() => { const s = document.createElement('script');"
+            " s.textContent = \"document.documentElement.setAttribute("
+            "'data-lastr-g', JSON.stringify({exec: !!"
+            "(window.grecaptcha && window.grecaptcha.execute), ent: !!"
+            "(window.grecaptcha && window.grecaptcha.enterprise"
+            " && window.grecaptcha.enterprise.execute)}));\";"
+            " document.head.appendChild(s);"
+            " return document.documentElement.getAttribute('data-lastr-g'); }"
+        )
+        try:
+            state_raw = self._call("eval", context, args, setup_js)
+        except Exception:
+            return None
+        if not isinstance(state_raw, str) or not state_raw:
+            return None
+        try:
+            state = json.loads(state_raw)
+        except Exception:
+            return None
+        if not isinstance(state, dict):
+            return None
+        if mode == "enterprise":
+            if not state.get("ent"):
+                return None
+        elif not state.get("exec"):
+            return None
+        sitekey_js = json.dumps(sitekey)
+        action_js = json.dumps(action_name) if action_name else '""'
+        if mode == "enterprise":
+            _core = (
+                f"const t = await window.grecaptcha.enterprise.execute("
+                f"{sitekey_js}, {{action: {action_js}}});")
+        elif version == "v3":
+            _core = (
+                f"const t = await window.grecaptcha.execute({sitekey_js},"
+                f" {{action: {action_js}}});")
+        else:
+            _core = (
+                "const t = await new Promise((resolve, reject) => {"
+                " try {"
+                "  const d = document.createElement('div');"
+                "  d.style.display = 'none';"
+                "  document.body.appendChild(d);"
+                f"  const wid = window.grecaptcha.render(d,"
+                f"   {{sitekey: {sitekey_js}, size: 'invisible',"
+                "    callback: (tok) => resolve(tok),"
+                "    'error-callback': () =>"
+                "      reject(new Error('render_error')),"
+                "    'expired-callback': () =>"
+                "      reject(new Error('render_expired'))});"
+                "  window.grecaptcha.execute(wid);"
+                " } catch (e) { reject(e); }"
+                " });")
+        program = (
+            "(async () => { try {"
+            + _core
+            + " document.documentElement.setAttribute('data-lastr-token', String(t));"
+            " } catch (e) {"
+            "  document.documentElement.setAttribute('data-lastr-error',"
+            "   String((e && e.message) || e));"
+            " } })();")
+        inject_js = (
+            "() => { const s = document.createElement('script');"
+            f" s.textContent = {json.dumps(program)};"
+            " document.head.appendChild(s); return true; }"
+        )
+        try:
+            self._call("eval", context, args, inject_js)
+        except Exception:
+            return None
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline:
+            try:
+                polled = self._call(
+                    "eval", context, args,
+                    "() => ({token: document.documentElement"
+                    ".getAttribute('data-lastr-token'),"
+                    " error: document.documentElement"
+                    ".getAttribute('data-lastr-error')})")
+            except Exception:
+                polled = None
+            if isinstance(polled, dict):
+                if polled.get("token"):
+                    return {"token": str(polled["token"])}
+                if polled.get("error"):
+                    return {"error": "grecaptcha_bridge_failed",
+                            "message": str(polled["error"])[:300]}
+            time.sleep(0.5)
+        return {"error": "grecaptcha_bridge_failed",
+                "message": "mint_timeout"}
+
     def _captcha_anchor_flow(
         self, context: dict[str, Any], args: dict[str, Any], url: str,
     ) -> dict[str, Any]:
@@ -2674,6 +2865,13 @@ class BrowserTool:
                 outcome = _v3_outcome
         if outcome is None and version != "v3":
             challenge_info = self._captcha_anchor_flow(context, args, url)
+        if outcome is None:
+            _bridge = self._captcha_bridge_mint(
+                context=context, args=args, sitekey=sitekey,
+                action_name=action_name, version=version, mode=mode)
+            if isinstance(_bridge, dict) and (
+                    _bridge.get("token") or _bridge.get("error")):
+                outcome = _bridge
         if outcome is None:
             try:
                 outcome = self._call("eval", context, args, mint_call_js)

@@ -194,3 +194,87 @@ def test_camoufox_backend_stores_user_agent():
     backend = CamoufoxBackend(user_agent="Mozilla/5.0 ChromeTest/1.0")
     assert backend.user_agent == "Mozilla/5.0 ChromeTest/1.0"
     assert CamoufoxBackend().user_agent is None
+
+
+class _FakeMouse:
+    def __init__(self):
+        self.calls = []
+
+    def move(self, x, y, steps=0):
+        self.calls.append(("move", x, y, steps))
+
+    def click(self, x, y):
+        self.calls.append(("click", x, y))
+
+
+class _HumanFrame:
+    def __init__(self):
+        self.value = ""
+
+    def evaluate(self, js, arg=None):
+        if "scrollIntoView" in js:
+            return {"x": 50.0, "y": 40.0, "w": 20.0, "h": 20.0}
+        if "el.value" in js:
+            return self.value
+        return None
+
+    def frame_element(self):
+        class _El:
+            def bounding_box(self):
+                return {"x": 0.0, "y": 0.0, "width": 400.0, "height": 200.0}
+        return _El()
+
+
+class _HumanKeyboard:
+    def __init__(self, frame):
+        self.frame = frame
+        self.calls = []
+
+    def type(self, text, delay=0):
+        self.calls.append((text, delay))
+        self.frame.value = text
+
+
+class _HumanPage:
+    url = "http://lab.invalid/form"
+    title_text = "Lab"
+
+    def __init__(self):
+        self.frame = _HumanFrame()
+        self.frames = [self.frame]
+        self.mouse = _FakeMouse()
+        self.keyboard = _HumanKeyboard(self.frame)
+
+    def title(self):
+        return self.title_text
+
+    def wait_for_load_state(self, *a, **kw):
+        return None
+
+    def locator(self, *a, **kw):
+        raise AssertionError("locator must not be used when geometry available")
+
+
+def test_backend_click_humanized_mouse_path():
+    from lasr.browser import CamoufoxBackend
+    backend = CamoufoxBackend()
+    page = _HumanPage()
+    out = backend.click(page, "#btn")
+    assert out["humanized"] is True
+    kinds = [c[0] for c in page.mouse.calls]
+    assert kinds == ["move", "click"]
+    move = page.mouse.calls[0]
+    assert move[3] >= 10  # stepped movement
+
+
+def test_backend_fill_humanized_typing_path():
+    from lasr.browser import CamoufoxBackend
+    backend = CamoufoxBackend()
+    page = _HumanPage()
+    out = backend.fill(page, "#name", "alice@example.test")
+    assert out["filled"] == "#name"
+    assert out["humanized"] is True
+    assert page.keyboard.calls
+    text, delay = page.keyboard.calls[0]
+    assert text == "alice@example.test"
+    assert 25 <= delay <= 75

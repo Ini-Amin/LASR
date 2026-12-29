@@ -298,3 +298,54 @@ def test_submit_result_nested_lock_no_deadlock(tmp_path):
     finally:
         adapter.close()
         store.close()
+
+
+def test_observe_http_inherits_session_transport(tmp_path, monkeypatch):
+    store, adapter, token = _adapter_with_intent(tmp_path)
+    captured: dict = {}
+
+    def fake_perform(**kwargs):
+        captured.update(kwargs)
+        body = "lab-ok"
+        return {
+            "method": kwargs["method"], "final_method": kwargs["method"],
+            "request_url": kwargs["url"], "final_url": kwargs["url"],
+            "request_headers": {}, "status": 200,
+            "response_headers": {"Content-Type": "text/plain"},
+            "content_type": "text/plain",
+            "body": body, "body_base64": None,
+            "body_sha256": "ab" * 32, "body_byte_length": len(body),
+            "truncated": False, "redirect_chain": [],
+            "retries_used": 0, "proxy_used": bool(kwargs.get("proxy_url")),
+            "auth_fingerprints": {}, "elapsed_ms": 1,
+            **({"tls_impersonate": kwargs["tls_impersonate"]}
+               if kwargs.get("tls_impersonate") else {}),
+        }
+
+    monkeypatch.setattr("lasr.harness.perform_observation", fake_perform)
+    try:
+        pstore = adapter._session_profile_store("run-1")
+        pstore.save_profile(
+            "browser", headers={}, cookies=[],
+            transport={"tls_impersonate": "chrome",
+                       "user_agent": "Mozilla/5.0 Chrome/131.0.0.0",
+                       "proxy_url": "http://127.0.0.1:9"})
+        result = adapter.observe_http(
+            run_id="run-1", intent_id="intent-1", worker_id="w1",
+            claim_token=token, url="https://lab.invalid/x", method="GET",
+            session_id="browser", timeout=10.0,
+            idempotency_key="obs-transport-inherit-1")
+        assert captured["tls_impersonate"] == "chrome"
+        assert captured["proxy_url"] == "http://127.0.0.1:9"
+        assert result["tls_impersonate"] == "chrome"
+        # Explicit caller values still win over the stored transport.
+        captured.clear()
+        adapter.observe_http(
+            run_id="run-1", intent_id="intent-1", worker_id="w1",
+            claim_token=token, url="https://lab.invalid/x", method="GET",
+            session_id="browser", tls_impersonate="firefox",
+            timeout=10.0, idempotency_key="obs-transport-explicit-1")
+        assert captured["tls_impersonate"] == "firefox"
+    finally:
+        adapter.close()
+        store.close()
