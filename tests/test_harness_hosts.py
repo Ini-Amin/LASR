@@ -132,7 +132,8 @@ def test_mcp_handshake_works_for_host_clients(tmp_path, client_name, version):
             "analyze_js", "run_probe_recipe", "correlate_leads",
             "audit_schema", "audit_compliance",
             "audit_web_hygiene", "analyze_source",
-            "exploit_payloads", "exploit_verify"}
+            "exploit_payloads", "exploit_verify",
+            "poll_mailbox", "sitemap"}
         assert server.handle({"jsonrpc": "2.0", "id": 3,
                                "method": "resources/list"})["result"] == {
             "resources": []}
@@ -321,7 +322,7 @@ def test_stdio_server_runs_without_lasr_llm_env(tmp_path):
     replies = [json.loads(line) for line in proc.stdout.splitlines() if line]
     by_id = {reply["id"]: reply for reply in replies}
     assert by_id[1]["result"]["protocolVersion"] == "2025-06-18"
-    assert len(by_id[2]["result"]["tools"]) == 44
+    assert len(by_id[2]["result"]["tools"]) == 46
     # no token supplied -> coordinator_auth, and the token file was created
     assert by_id[3]["result"]["structuredContent"]["error"] == "coordinator_auth"
     token_path = Path(str(db) + ".coordinator_token")
@@ -333,8 +334,8 @@ def test_stdio_server_runs_without_lasr_llm_env(tmp_path):
 
 def test_mcp_toolset_profiles_filter_and_reject(tmp_path):
     assert len(TOOLSET_PROFILES["core"]) == 13
-    assert len(TOOLSET_PROFILES["web"]) == 34
-    assert len(TOOLSET_PROFILES["full"]) == 44
+    assert len(TOOLSET_PROFILES["web"]) == 36
+    assert len(TOOLSET_PROFILES["full"]) == 46
     store = EventStore(tmp_path / "lasr.db")
     try:
         adapter = HarnessAdapter(store)
@@ -395,7 +396,7 @@ def test_stdio_server_respects_toolset_flag_and_env(tmp_path):
         input=requests, capture_output=True, text=True, timeout=60, env=env_web)
     assert proc_env.returncode == 0, proc_env.stderr
     tools_env = json.loads(proc_env.stdout.strip())["result"]["tools"]
-    assert len(tools_env) == 34
+    assert len(tools_env) == 36
 
 
 def test_observe_http_tls_impersonate_and_401_session_refresh(tmp_path, monkeypatch):

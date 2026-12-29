@@ -424,7 +424,8 @@ class HarnessAdapter:
                  lease_manager: MutationLeaseManager | None = None,
                  clock: Callable[[], float] = time.time,
                  session_store: SessionJarStore | None = None,
-                 browser_backend_factory: Callable[[], Any] | None = None):
+                 browser_backend_factory: Callable[[], Any] | None = None,
+                 imap_client_factory: Callable[[Any], Any] | None = None):
         if str(store.path) == ":memory:" and lease_manager is None:
             raise HarnessError(
                 "harness adapter needs a file-backed EventStore or an "
@@ -434,6 +435,7 @@ class HarnessAdapter:
         self.leases = lease_manager or MutationLeaseManager(store.path)
         self.sessions = session_store or SessionJarStore()
         self._browser_backend_factory = browser_backend_factory
+        self._imap_client_factory = imap_client_factory
         self._browser_tools: dict[str, Any] = {}
         self._hydrated_sessions: set[tuple[str, str]] = set()
         self._host_cooldown_until: dict[str, float] = {}
@@ -4407,6 +4409,7 @@ class HarnessAdapter:
 
         if norm_action == "sync_session":
             sid = _require_id(params.get("session_id") or "browser", "session_id")
+            actor_name = str(params.get("actor") or "default").strip().lower() or "default"
             direction = str(params.get("direction") or "export").strip().lower()
             if direction not in ("export", "import"):
                 raise HarnessError("sync_session direction must be 'export' or 'import'")
@@ -4415,6 +4418,7 @@ class HarnessAdapter:
                 raw_cookies = btool.export_cookies_for_session(
                     worker_key=worker_id,
                     tab_id=str(params.get("tab_id") or "") or None,
+                    actor=actor_name,
                 )
                 existing_hdrs: dict[str, str] = {}
                 if pstore is not None:
@@ -4445,6 +4449,7 @@ class HarnessAdapter:
                 res: dict[str, Any] = {
                     "action": "sync_session",
                     "direction": "export",
+                    "actor": actor_name,
                     "session_id": sid,
                     "cookie_count": len(raw_cookies),
                     "cookie_names": sorted({
@@ -4476,6 +4481,7 @@ class HarnessAdapter:
                 seed_res = btool.execute(
                     {
                         "action": "set_identity",
+                        "actor": actor_name,
                         "cookies": cookies_to_seed,
                         "origin_url": str(params.get("origin_url") or ""),
                         "tab_id": params.get("tab_id"),
@@ -4485,6 +4491,7 @@ class HarnessAdapter:
                 res = {
                     "action": "sync_session",
                     "direction": "import",
+                    "actor": actor_name,
                     "session_id": sid,
                     **(seed_res if isinstance(seed_res, dict) else {}),
                 }
@@ -5472,6 +5479,8 @@ class HarnessAdapter:
         language: str = "",
         path: str | None = None,
         languages: list[str] | None = None,
+        git_diff: str = "",
+        output_format: str = "json",
         max_files: int = 200,
         max_file_bytes: int = 262_144,
         max_findings: int = 200,
@@ -5487,8 +5496,12 @@ class HarnessAdapter:
             SourceAuditError,
             analyze_source_path,
             analyze_source_text,
+            to_sarif,
         )
 
+        fmt = str(output_format or "json").strip().lower()
+        if fmt not in ("json", "sarif"):
+            raise HarnessError("output_format must be 'json' or 'sarif'")
         if source is None and (path is None or not str(path).strip()):
             raise HarnessError("analyze_source requires either 'source' or 'path'")
         try:
@@ -5506,14 +5519,18 @@ class HarnessAdapter:
                     max_files=int(max_files),
                     max_file_bytes=int(max_file_bytes),
                     max_findings=int(max_findings),
+                    git_diff_ref=str(git_diff or ""),
                 )
         except SourceAuditError as exc:
             raise HarnessError(str(exc)) from exc
+
+        extra_sarif = {"sarif": to_sarif(report)} if fmt == "sarif" else {}
 
         if not (run_id and str(run_id).strip()):
             return {
                 "schema_version": SCHEMA_VERSION,
                 **report,
+                **extra_sarif,
             }
 
         req_run_id = _require_id(run_id, "run_id")
@@ -5559,4 +5576,118 @@ class HarnessAdapter:
             "sha256": stored_sha,
             "tool": tool_name,
             **report,
+            **extra_sarif,
+        }
+
+    def poll_mailbox(
+        self, *,
+        mailbox: str,
+        mode: str = "verify",
+        tag: str = "test",
+        to_address: str = "",
+        sender: str = "",
+        subject_contains: str = "",
+        since_seconds: float = 900.0,
+        wait_seconds: float = 0.0,
+        folders: list[str] | None = None,
+        include_spam: bool = True,
+        max_messages: int = 25,
+        vault_path: str | None = None,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Strictly read-only IMAP/vault mailbox poll for OTPs, activation links, or test aliases."""
+        from .credential_broker import OperatorVault, VaultError
+        from .harness_observation import _BrowserScopeView
+        from .imap_client import ImapReadError, ReadOnlyImapClient
+
+        mb_name = _require_text(mailbox, "mailbox")
+        norm_mode = str(mode or "verify").strip().lower()
+        if norm_mode not in ("verify", "alias", "test"):
+            raise HarnessError("mode must be 'verify', 'alias', or 'test'")
+
+        scope_view: Any = None
+        clean_run_id: str | None = None
+        if run_id is not None and str(run_id).strip():
+            clean_run_id = _require_id(run_id, "run_id")
+            proj = self._require_run(clean_run_id)
+            scope_view = _BrowserScopeView(proj["run"]["scope"], _parse_scope_entry)
+
+        try:
+            vault = OperatorVault(vault_path)
+            cfg = vault.get_mailbox(mb_name)
+        except VaultError as exc:
+            raise HarnessError(str(exc)) from exc
+        if cfg is None:
+            raise HarnessError(
+                f"IMAP mailbox {mb_name!r} not found in operator vault"
+            )
+
+        client = (
+            self._imap_client_factory(cfg)
+            if self._imap_client_factory is not None
+            else ReadOnlyImapClient(cfg)
+        )
+        try:
+            if norm_mode == "test":
+                res = client.test_connection()
+            elif norm_mode == "alias":
+                res = client.generate_alias(tag=str(tag or "test"))
+            else:
+                bounded_wait = max(0.0, min(float(wait_seconds or 0.0), 60.0))
+                if bounded_wait > 0:
+                    res = client.wait_for_verification(
+                        to_address=str(to_address or ""),
+                        sender=str(sender or ""),
+                        subject_contains=str(subject_contains or ""),
+                        since_seconds=float(since_seconds),
+                        timeout_seconds=bounded_wait,
+                        max_messages=int(max_messages),
+                        scope=scope_view,
+                        folders=folders,
+                        include_spam=bool(include_spam),
+                    )
+                else:
+                    res = client.find_verification(
+                        to_address=str(to_address or ""),
+                        sender=str(sender or ""),
+                        subject_contains=str(subject_contains or ""),
+                        since_seconds=float(since_seconds),
+                        max_messages=int(max_messages),
+                        scope=scope_view,
+                        folders=folders,
+                        include_spam=bool(include_spam),
+                    )
+        except (ImapReadError, OSError, ValueError) as exc:
+            raise HarnessError(f"IMAP read failed: {exc}") from exc
+
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "mode": norm_mode,
+            "run_id": clean_run_id,
+            **res,
+        }
+
+    def sitemap(
+        self, *,
+        run_id: str,
+        host: str = "",
+        method: str = "",
+        untested_only: bool = False,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        """Build a deduplicated endpoint catalog for ``run_id`` from EventStore."""
+        from .sitemap import build_run_sitemap
+
+        clean_run_id = _require_id(run_id, "run_id")
+        self._require_run(clean_run_id)
+        return {
+            "schema_version": SCHEMA_VERSION,
+            **build_run_sitemap(
+                self.store,
+                clean_run_id,
+                host=str(host or ""),
+                method=str(method or ""),
+                untested_only=bool(untested_only),
+                limit=int(limit),
+            ),
         }

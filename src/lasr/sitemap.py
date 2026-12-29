@@ -1,0 +1,322 @@
+"""Unified EventStore SiteMap / Endpoint Inventory projection for a harness run.
+
+Pure Python standard library offline aggregator merging discovered and observed
+endpoints across all LASR run artifacts:
+- ``observe_http`` (``harness_http_observation``)
+- ``observe_browser`` (``browser.fetch``, ``browser.network``, ``hunt.browser_navigation``)
+- ``analyze_js`` (``harness_js_audit`` API endpoints & Next.js Server Actions)
+- ``audit_schema`` (``harness_schema_audit`` OpenAPI/Swagger operations)
+- Worker-reported ``coverage_delta`` (``harness.intent_heartbeat`` / ``harness.intent_result``)
+
+Gives downstream workers (authz, business_logic, browser) an instant deduplicated
+catalog of every discovered endpoint, its last observed status, parameter names,
+actor identities seen, and whether authorization testing has covered it.
+"""
+from __future__ import annotations
+
+import json
+import urllib.parse
+from typing import Any
+
+from .secret_hygiene import redact_value
+from .store import EventStore
+
+_LIVE_SOURCES = frozenset({"observe_http", "browser_fetch", "browser_network"})
+
+
+def _parse_url_parts(raw_url: str, default_host: str = "") -> tuple[str, str, list[str]]:
+    text = str(raw_url or "").strip()
+    if not text:
+        return "", "/", []
+    if text.startswith("/"):
+        parsed = urllib.parse.urlsplit(text)
+        host = default_host.lower().strip()
+        path = parsed.path or "/"
+        params = sorted({k for k, _ in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True) if k})
+        return host, path, params
+    parsed = urllib.parse.urlsplit(text)
+    host = (parsed.netloc or parsed.hostname or default_host).lower().strip()
+    path = parsed.path or "/"
+    params = sorted({k for k, _ in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True) if k})
+    return host, path, params
+
+
+def _load_json_blob(store: EventStore, sha256: str) -> dict[str, Any] | None:
+    if not sha256:
+        return None
+    raw = store.get_evidence(sha256)
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8", errors="replace"))
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def build_run_sitemap(
+    store: EventStore,
+    run_id: str,
+    *,
+    host: str = "",
+    method: str = "",
+    untested_only: bool = False,
+    limit: int = 500,
+) -> dict[str, Any]:
+    """Aggregate a deduplicated endpoint catalog for ``run_id`` from EventStore."""
+    events = store.list_events(limit=1_000_000)
+    run_target = ""
+    for ev in events:
+        p = ev.payload or {}
+        if ev.event_type == "harness.run_created" and p.get("run_id") == run_id:
+            run_target = str(p.get("target") or "")
+            break
+    default_host = ""
+    if run_target:
+        tparts = urllib.parse.urlsplit(
+            run_target if "://" in run_target else f"https://{run_target}"
+        )
+        default_host = (tparts.netloc or tparts.hostname or "").lower()
+
+    entries: dict[tuple[str, str, str], dict[str, Any]] = {}
+    by_source_counts: dict[str, int] = {}
+
+    def _record(
+        *,
+        ep_host: str,
+        ep_method: str,
+        ep_path: str,
+        source: str,
+        status: int | None = None,
+        params: list[str] | None = None,
+        identity: str | None = None,
+        test_class: str | None = None,
+        intent_id: str | None = None,
+        requires_auth: bool | None = None,
+    ) -> None:
+        h = str(ep_host or "").strip().lower().rstrip(".")
+        if not h:
+            return
+        m = str(ep_method or "GET").strip().upper()
+        p = "/" + str(ep_path or "/").lstrip("/")
+        if len(p) > 1:
+            p = p.rstrip("/")
+        key = (h, m, p)
+        rec = entries.get(key)
+        if rec is None:
+            rec = {
+                "host": h,
+                "method": m,
+                "path": p,
+                "sources": set(),
+                "statuses_seen": set(),
+                "last_status": None,
+                "query_params": set(),
+                "identities_seen": set(),
+                "test_classes": set(),
+                "intents": set(),
+                "requires_auth": None,
+            }
+            entries[key] = rec
+        if source not in rec["sources"]:
+            by_source_counts[source] = by_source_counts.get(source, 0) + 1
+        rec["sources"].add(source)
+        if isinstance(status, int) and status > 0:
+            rec["statuses_seen"].add(status)
+            rec["last_status"] = status
+        for qp in params or ():
+            if qp:
+                rec["query_params"].add(str(redact_value(qp))[:64])
+        if identity and str(identity).strip():
+            rec["identities_seen"].add(str(identity).strip()[:64])
+        if test_class and str(test_class).strip():
+            rec["test_classes"].add(str(test_class).strip())
+        if intent_id and str(intent_id).strip():
+            rec["intents"].add(str(intent_id).strip())
+        if requires_auth is not None and rec["requires_auth"] is None:
+            rec["requires_auth"] = bool(requires_auth)
+
+    for ev in events:
+        p = ev.payload or {}
+        if p.get("run_id") != run_id:
+            continue
+        etype = ev.event_type
+        iid = str(p.get("intent_id") or "")
+
+        if etype == "harness.evidence_recorded":
+            tool = str(p.get("tool") or "")
+            raw_url = str(p.get("url") or "")
+            if tool == "harness_http_observation" and raw_url:
+                eh, ep, qps = _parse_url_parts(raw_url, default_host)
+                _record(
+                    ep_host=eh,
+                    ep_method=str(p.get("method") or "GET"),
+                    ep_path=ep,
+                    source="observe_http",
+                    status=p.get("http_status"),
+                    params=qps,
+                    identity=p.get("identity_label"),
+                    intent_id=iid,
+                )
+            elif tool == "harness_js_audit":
+                blob = _load_json_blob(store, str(p.get("sha256") or ""))
+                inv = (blob or {}).get("inventory") if isinstance(blob, dict) else None
+                if isinstance(inv, dict):
+                    src_host, _, _ = _parse_url_parts(
+                        str((blob or {}).get("url") or raw_url), default_host
+                    )
+                    for raw_ep in inv.get("api_endpoints") or ():
+                        eh, ep, qps = _parse_url_parts(str(raw_ep), src_host or default_host)
+                        _record(
+                            ep_host=eh, ep_method="GET", ep_path=ep,
+                            source="js_bundle", params=qps, intent_id=iid,
+                        )
+            elif tool == "harness_schema_audit":
+                blob = _load_json_blob(store, str(p.get("sha256") or ""))
+                if isinstance(blob, dict):
+                    spec_base = str(blob.get("base_url") or raw_url or "")
+                    b_host, _, _ = _parse_url_parts(spec_base, default_host)
+                    for op in blob.get("operations") or ():
+                        if not isinstance(op, dict):
+                            continue
+                        op_url = str(op.get("url") or op.get("path") or "")
+                        eh, ep, qps = _parse_url_parts(op_url, b_host or default_host)
+                        _record(
+                            ep_host=eh,
+                            ep_method=str(op.get("method") or "GET"),
+                            ep_path=ep,
+                            source="openapi_schema",
+                            params=qps,
+                            intent_id=iid,
+                            requires_auth=op.get("requires_auth"),
+                        )
+            elif tool == "harness_browser_observation" and raw_url:
+                eh, ep, qps = _parse_url_parts(raw_url, default_host)
+                b_action = str(p.get("browser_action") or "")
+                _record(
+                    ep_host=eh,
+                    ep_method=str(p.get("method") or "GET"),
+                    ep_path=ep,
+                    source="browser_fetch" if b_action == "fetch" else "browser_network",
+                    status=p.get("http_status"),
+                    params=qps,
+                    intent_id=iid,
+                )
+
+        elif etype == "browser.fetch":
+            eh, ep, qps = _parse_url_parts(str(p.get("url") or ""), default_host)
+            _record(
+                ep_host=eh,
+                ep_method=str(p.get("method") or "GET"),
+                ep_path=ep,
+                source="browser_fetch",
+                status=p.get("status"),
+                params=qps,
+                intent_id=iid,
+            )
+
+        elif etype == "browser.network":
+            for rec in p.get("records") or ():
+                if not isinstance(rec, dict):
+                    continue
+                r_url = str(rec.get("url") or "")
+                if not r_url:
+                    continue
+                eh, ep, qps = _parse_url_parts(r_url, default_host)
+                r_meth = str(rec.get("method") or rec.get("request_method") or "GET")
+                _record(
+                    ep_host=eh,
+                    ep_method=r_meth,
+                    ep_path=ep,
+                    source="browser_network",
+                    status=rec.get("status"),
+                    params=qps,
+                    intent_id=iid,
+                )
+
+        elif etype == "hunt.browser_navigation":
+            eh, ep, qps = _parse_url_parts(str(p.get("url") or ""), default_host)
+            _record(
+                ep_host=eh, ep_method="GET", ep_path=ep,
+                source="browser_network", status=p.get("status"),
+                params=qps, intent_id=iid,
+            )
+
+        elif etype in ("harness.intent_heartbeat", "harness.intent_result"):
+            cov_list = (
+                (p.get("result") or {}).get("coverage_delta")
+                if etype == "harness.intent_result"
+                else p.get("coverage_delta")
+            )
+            for cov in cov_list or ():
+                if not isinstance(cov, dict):
+                    continue
+                _record(
+                    ep_host=str(cov.get("host") or ""),
+                    ep_method=str(cov.get("method") or "GET"),
+                    ep_path=str(cov.get("path") or "/"),
+                    source="coverage_delta",
+                    test_class=cov.get("test_class"),
+                    intent_id=iid,
+                )
+
+    host_filter = str(host or "").strip().lower().rstrip(".")
+    method_filter = str(method or "").strip().upper()
+    cap = max(1, min(int(limit), 2000))
+
+    items: list[dict[str, Any]] = []
+    hosts_seen: set[str] = set()
+    observed_live_count = 0
+    untested_count = 0
+    authz_untested_count = 0
+
+    for rec in entries.values():
+        if host_filter and rec["host"] != host_filter:
+            continue
+        if method_filter and rec["method"] != method_filter:
+            continue
+        sources = sorted(rec["sources"])
+        identities = sorted(rec["identities_seen"])
+        tclasses = sorted(rec["test_classes"])
+        observed_live = bool(rec["sources"] & _LIVE_SOURCES)
+        authz_tested = ("access_control" in rec["test_classes"]) or (len(identities) >= 2)
+        if observed_live:
+            observed_live_count += 1
+        else:
+            untested_count += 1
+        if not authz_tested:
+            authz_untested_count += 1
+        if untested_only and observed_live:
+            continue
+        hosts_seen.add(rec["host"])
+        items.append({
+            "host": rec["host"],
+            "method": rec["method"],
+            "path": rec["path"],
+            "sources": sources,
+            "statuses_seen": sorted(rec["statuses_seen"]),
+            "last_status": rec["last_status"],
+            "query_params": sorted(rec["query_params"]),
+            "identities_seen": identities,
+            "test_classes": tclasses,
+            "intents": sorted(rec["intents"]),
+            "requires_auth": rec["requires_auth"],
+            "observed_live": observed_live,
+            "authz_tested": authz_tested,
+        })
+
+    # Prioritize undiscovered-live / authz-untested endpoints first for quick handoff
+    items.sort(key=lambda x: (x["observed_live"], x["authz_tested"], x["host"], x["path"], x["method"]))
+    truncated = len(items) > cap
+    return {
+        "run_id": run_id,
+        "total_endpoints": len(items),
+        "returned_endpoints": min(len(items), cap),
+        "truncated": truncated,
+        "hosts": sorted(hosts_seen),
+        "observed_live_count": observed_live_count,
+        "untested_count": untested_count,
+        "authz_untested_count": authz_untested_count,
+        "by_source": dict(sorted(by_source_counts.items())),
+        "endpoints": items[:cap],
+    }

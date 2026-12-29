@@ -631,14 +631,16 @@ TOOLS = [
            "idempotency_key": _STR},
           ["run_id", "intent_id", "worker_id", "claim_token", "url"]),
     _tool("analyze_source",
-          "Offline multi-language static security hygiene linter (Python, JavaScript, "
-          "TypeScript, Go, Java, PHP) over inline source text or a local file/directory. "
-          "Optionally stores findings in EventStore when run_id/intent_id/claim_token are passed.",
+          "Offline multi-language static security hygiene linter (Python + AST taint, "
+          "JavaScript, TypeScript, Go, Java, PHP, Ruby, C#) over inline source text "
+          "or a local file/directory, with optional git_diff filtering and SARIF 2.1.0 output.",
           {"source": _STR,
            "filename": {"type": "string", "default": "snippet.py"},
            "language": _STR,
            "path": _STR,
            "languages": {"type": "array", "items": _STR},
+           "git_diff": {"type": "string", "description": "Optional git ref (e.g. HEAD, main..HEAD, working) to audit only changed lines"},
+           "output_format": {"type": "string", "enum": ["json", "sarif"], "default": "json"},
            "max_files": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 200},
            "max_file_bytes": {"type": "integer", "minimum": 1024, "maximum": 2097152, "default": 262144},
            "max_findings": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 200},
@@ -711,6 +713,34 @@ TOOLS = [
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
           ["run_id", "intent_id", "worker_id", "claim_token", "mode", "url"]),
+    _tool("poll_mailbox",
+          "Strictly read-only IMAP/vault mailbox poll (INBOX + Spam by default) "
+          "to extract verification OTP codes, in-scope activation links, or test "
+          "plus-address aliases without exposing mailbox passwords.",
+          {"mailbox": _STR,
+           "mode": {"type": "string", "enum": ["verify", "alias", "test"], "default": "verify"},
+           "tag": {"type": "string", "default": "test"},
+           "to_address": _STR,
+           "sender": _STR,
+           "subject_contains": _STR,
+           "since_seconds": {"type": "number", "default": 900.0},
+           "wait_seconds": {"type": "number", "minimum": 0.0, "maximum": 60.0, "default": 0.0},
+           "folders": {"type": "array", "items": _STR},
+           "include_spam": {**_BOOL, "default": True},
+           "max_messages": {"type": "integer", "minimum": 1, "maximum": 100, "default": 25},
+           "vault_path": _STR,
+           "run_id": _STR},
+          ["mailbox"]),
+    _tool("sitemap",
+          "Unified offline EventStore SiteMap / endpoint inventory aggregating "
+          "all discovered and observed endpoints across observe_http, browser "
+          "network/fetch, analyze_js, audit_schema, and coverage_delta.",
+          {"run_id": _STR,
+           "host": _STR,
+           "method": _STR,
+           "untested_only": {**_BOOL, "default": False},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 500}},
+          ["run_id"]),
 ]
 
 
@@ -724,6 +754,24 @@ _CORE_TOOLSET = frozenset({
     "complete_intent", "reopen", "record_finding", "status",
     "coverage",
 })
+_WORKER_BASE = frozenset({
+    "claim", "release_claim", "heartbeat", "record_evidence",
+    "observe_http", "submit_result", "complete_intent",
+    "status", "coverage", "get_evidence", "sitemap",
+})
+_RECON_TOOLSET = _WORKER_BASE | frozenset({
+    "surface_diff", "analyze_js", "audit_schema", "audit_web_hygiene",
+    "research_knowledge", "correlate_leads",
+})
+_AUTHZ_TOOLSET = _WORKER_BASE | frozenset({
+    "import_session", "poll_mailbox", "replay_matrix", "diff_evidence",
+    "race_check", "verify_workflow", "run_probe_recipe", "auth_audit",
+    "audit_compliance", "audit_graphql", "track_marker",
+})
+_BROWSER_TOOLSET = _WORKER_BASE | frozenset({
+    "import_session", "poll_mailbox", "observe_browser",
+    "analyze_js", "audit_compliance", "track_marker",
+})
 _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "import_session", "replay_matrix", "diff_evidence", "race_check",
     "verify_workflow", "auth_audit", "audit_graphql", "audit_cache",
@@ -731,11 +779,14 @@ _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "analyze_js", "run_probe_recipe", "correlate_leads",
     "audit_schema", "audit_compliance",
     "audit_web_hygiene", "analyze_source", "exploit_payloads",
-    "exploit_verify",
+    "exploit_verify", "poll_mailbox", "sitemap",
 })
 _FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
 TOOLSET_PROFILES: dict[str, frozenset[str]] = {
     "core": _CORE_TOOLSET,
+    "recon": _RECON_TOOLSET,
+    "authz": _AUTHZ_TOOLSET,
+    "browser": _BROWSER_TOOLSET,
     "web": _WEB_TOOLSET,
     "full": _FULL_TOOLSET,
 }
@@ -794,6 +845,8 @@ class HarnessMCPServer:
         if name == "audit_schema" and not arguments.get("url") and not arguments.get("run_id"):
             return None
         if name == "analyze_source" and not arguments.get("run_id"):
+            return None
+        if name == "poll_mailbox" and not arguments.get("run_id"):
             return None
         if name == "exploit_payloads":
             return None
@@ -1460,6 +1513,8 @@ class HarnessMCPServer:
                 language=str(args.get("language") or ""),
                 path=args.get("path"),
                 languages=args.get("languages"),
+                git_diff=str(args.get("git_diff") or ""),
+                output_format=str(args.get("output_format") or "json"),
                 max_files=(
                     int(args["max_files"])
                     if args.get("max_files") is not None else 200
@@ -1549,6 +1604,42 @@ class HarnessMCPServer:
                 ),
                 kind=args.get("kind") or "response",
                 idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "poll_mailbox":
+            return adapter.poll_mailbox(
+                mailbox=args["mailbox"],
+                mode=str(args.get("mode") or "verify"),
+                tag=str(args.get("tag") or "test"),
+                to_address=str(args.get("to_address") or ""),
+                sender=str(args.get("sender") or ""),
+                subject_contains=str(args.get("subject_contains") or ""),
+                since_seconds=(
+                    float(args["since_seconds"])
+                    if args.get("since_seconds") is not None else 900.0
+                ),
+                wait_seconds=(
+                    float(args["wait_seconds"])
+                    if args.get("wait_seconds") is not None else 0.0
+                ),
+                folders=args.get("folders"),
+                include_spam=bool(args.get("include_spam", True)),
+                max_messages=(
+                    int(args["max_messages"])
+                    if args.get("max_messages") is not None else 25
+                ),
+                vault_path=args.get("vault_path"),
+                run_id=args.get("run_id"),
+            )
+        if name == "sitemap":
+            return adapter.sitemap(
+                run_id=args["run_id"],
+                host=str(args.get("host") or ""),
+                method=str(args.get("method") or ""),
+                untested_only=bool(args.get("untested_only", False)),
+                limit=(
+                    int(args["limit"])
+                    if args.get("limit") is not None else 500
+                ),
             )
         raise HarnessError(f"unknown tool: {name}")
 

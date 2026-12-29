@@ -606,7 +606,7 @@ def test_harness_mcp_phase5_end_to_end(http_lab, h2c_lab, ws_lab, tmp_path, caps
             browser_backend_factory=lambda: _FakeBrowserBackend(),
         )
         server = HarnessMCPServer(adapter, coordinator_token="coord-p5")
-        assert len(TOOLS) == 44
+        assert len(TOOLS) == 46
 
         scope = [
             f"http://127.0.0.1:{http_port}",

@@ -1,6 +1,6 @@
 ---
 name: lasr-harness-driver
-description: Drive LASR v0.7.0 from an external agent host with coordinator and subagent workers, frozen scope, claim leases, mutating HTTP/multipart/TLS observation, persistent sessions with auto-refresh, 44 MCP verification/replay/protocol/analysis tools (--toolset core|web|full), coverage, budgets, and the deterministic coordinator finding gate. Use when running a LASR harness hunt, orchestrating campaigns, delegating intents to subagents, recording evidence, or verifying and packaging findings.
+description: Drive LASR v0.7.0 from an external agent host with coordinator and subagent workers, frozen scope, claim leases, mutating HTTP/multipart/TLS observation, persistent sessions with auto-refresh, 46 MCP verification/replay/protocol/analysis tools (--toolset core|recon|authz|browser|web|full), read-only IMAP/vault polling, unified SiteMap, coverage, budgets, and the deterministic coordinator finding gate. Use when running a LASR harness hunt, orchestrating campaigns, delegating intents to subagents, recording evidence, or verifying and packaging findings.
 ---
 
 # LASR Harness Driver (v0.7.0)
@@ -8,7 +8,7 @@ description: Drive LASR v0.7.0 from an external agent host with coordinator and 
 LASR is the durable state, observation, verification, and finding gate.
 The host agent is the brain and loop. Do not rebuild planner, scope,
 evidence, session, coverage, budget, or verifier state in chat. Every
-state change goes through the LASR harness CLI or the 42-tool MCP server
+state change goes through the LASR harness CLI or the 46-tool MCP server
 over the same `HarnessAdapter` service.
 
 ## Roles
@@ -76,26 +76,31 @@ lasr harness export-report --db lasr.db --run-id run-1 --format markdown --out r
 lasr harness export-bundle --db lasr.db --run-id run-1 --out bundle.json
 ```
 
-### MCP stdio JSON-RPC (44 tools, `--toolset core|web|full`)
+### MCP stdio JSON-RPC (46 tools, `--toolset core|recon|authz|browser|web|full`)
 
 ```bash
-lasr harness mcp --db lasr.db [--toolset core|web|full] \
+lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full] \
   [--bound-run <run-id>] [--bound-intent <intent-id>] [--bound-worker <worker-id>]
 ```
 
 Toolset profiles (also configurable via `LASR_HARNESS_TOOLSET`):
-- `core`: minimal run/intent/lease/evidence/observation/status/report
+- `core` (13): minimal run/intent/lease/evidence/observation/status/report
   surface for low-token hosts.
-- `web`: `core` plus web/API verification, session/replay, auth,
-  GraphQL, cache, concurrency, workflow, OOB, WebSocket, browser, and
-  PoC packaging tools.
-- `full` (default): all **44 MCP tools**, adding multi-host campaign
-  orchestration and local-first knowledge research.
+- `recon` (17): focused worker preset for surface discovery, JS/schema/hygiene
+  auditing, and unified `sitemap`.
+- `authz` (22): focused worker preset for multi-actor replay, workflow/race
+  checks, `poll_mailbox`, and compliance/auth audits.
+- `browser` (17): focused worker preset for multi-actor `observe_browser`
+  flows, `sync_session`, `poll_mailbox`, JS/CSPT, and `sitemap`.
+- `web` (36): `core` plus web/API verification, session/replay, mailbox,
+  sitemap, auth, GraphQL, cache, concurrency, workflow, and packaging tools.
+- `full` (default): all **46 MCP tools**, adding multi-host campaign
+  orchestration, browser automation, WebSocket, OOB, and knowledge research.
 
 Prefer MCP when the host has an MCP client; otherwise use CLI JSON.
 Never mix a second state store.
 
-#### Full 44-tool inventory
+#### Full 46-tool inventory
 
 - **Coordinator (5, require `coordinator_token` from `<db>.coordinator_token`)**:
   `create_run`, `add_intent`, `reopen` (`force=True` releases stuck running
@@ -103,14 +108,16 @@ Never mix a second state store.
 - **Worker core & lifecycle (7, require `claim_token` except `claim`)**:
   `claim`, `heartbeat`, `record_evidence`, `observe_http`,
   `submit_result`, `release_claim`, `complete_intent`.
-- **Projections, evidence & export (7)**:
-  `status`, `coverage`, `list_runs`, `get_evidence`, `export_report`
-  (`markdown|json|sarif`), `export_bundle`, `campaign_status`.
-- **Knowledge, static analysis & surface intelligence (7)**:
+- **Projections, evidence & export (8)**:
+  `status`, `coverage`, `sitemap`, `list_runs`, `get_evidence`,
+  `export_report` (`markdown|json|sarif`), `export_bundle`, `campaign_status`.
+- **Knowledge, static analysis & surface intelligence (8)**:
   `research_knowledge`, `surface_diff`, `track_marker`, `analyze_js`
   (+ multi-chunk & source-map discovery), `analyze_source` (offline
-  multi-language static security hygiene linter), `audit_schema`
-  (OpenAPI/Swagger coverage-gap + recipe generator), `correlate_leads`.
+  multi-language static security hygiene linter + Python AST taint,
+  `--git-diff`, SARIF 2.1.0), `audit_schema`
+  (OpenAPI/Swagger coverage-gap + recipe generator), `correlate_leads`,
+  `poll_mailbox` (read-only IMAP/vault INBOX+Spam OTP/link lookup).
 - **Phase 4 & 5 verification, compliance, replay, recipes, protocol & packaging engines (16)**:
   `import_session`, `replay_matrix`, `diff_evidence`, `race_check`
   (HTTP/1.1 & HTTP/2 single-packet), `verify_workflow`,

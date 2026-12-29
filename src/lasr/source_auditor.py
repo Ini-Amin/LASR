@@ -8,13 +8,15 @@ text without executing target code.
 from __future__ import annotations
 
 import argparse
+import ast
 import bisect
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import re
-from typing import Any, Sequence
+import subprocess
+from typing import Any, Mapping, Sequence
 
 from .secret_hygiene import redact_value
 
@@ -37,9 +39,13 @@ _EXT_TO_LANG: dict[str, str] = {
     ".java": "java",
     ".php": "php",
     ".phtml": "php",
+    ".rb": "ruby",
+    ".cs": "csharp",
 }
 
-SUPPORTED_LANGUAGES = frozenset({"python", "javascript", "typescript", "go", "java", "php"})
+SUPPORTED_LANGUAGES = frozenset({
+    "python", "javascript", "typescript", "go", "java", "php", "ruby", "csharp",
+})
 
 
 class SourceAuditError(ValueError):
@@ -309,7 +315,483 @@ _RULES: tuple[LintRule, ...] = (
         message="Outbound HTTP request URL appears derived from incoming request input",
         remediation="Validate scheme, allowlisted hostnames, and block private IP ranges after DNS resolution.",
     ),
+    # --- NoSQL query operator hygiene ---
+    LintRule(
+        rule_id="js_nosql_where_or_req_object",
+        languages=frozenset({"javascript", "typescript"}),
+        severity="high",
+        category="nosql_query",
+        pattern=re.compile(
+            r"(?:\$where\s*:\s*(?:`[^`]*\$\{|[\"'][^\"']*[\"']\s*\+|[a-zA-Z_$][\w$.]*\b)|"
+            r"\.(?:find|findOne|deleteOne|updateOne)\s*\(\s*req\.(?:body|query)\b)"
+        ),
+        message="NoSQL query uses $where expression or passes raw req.body/req.query directly as filter",
+        remediation="Validate and coerce expected scalar fields before constructing NoSQL filter objects.",
+    ),
+    LintRule(
+        rule_id="py_nosql_where_or_request_filter",
+        languages=frozenset({"python"}),
+        severity="high",
+        category="nosql_query",
+        pattern=re.compile(
+            r"(?:[\"']\$where[\"']\s*:|\.(?:find|find_one|delete_one|update_one)\s*\(\s*request\.(?:json|get_json\(\)|args|form)\b)"
+        ),
+        message="NoSQL query uses $where or passes unvalidated request dict directly into collection filter",
+        remediation="Extract explicit typed fields and reject keys starting with '$' in user input.",
+    ),
+    # --- Additional SSTI template engines ---
+    LintRule(
+        rule_id="py_mako_template_string",
+        languages=frozenset({"python"}),
+        severity="medium",
+        category="template_engine",
+        pattern=re.compile(r"\bmako\.template\.Template\s*\(|\bTemplate\s*\([^)]*\brequest\."),
+        message="Dynamic Mako/Jinja Template() constructed with runtime string input",
+        remediation="Load static template files from a trusted directory and pass user data as context only.",
+    ),
+    LintRule(
+        rule_id="php_twig_create_template",
+        languages=frozenset({"php"}),
+        severity="high",
+        category="template_engine",
+        pattern=re.compile(r"->createTemplate\s*\("),
+        message="Twig createTemplate() compiles a string as a template at runtime",
+        remediation="Render pre-defined template files via render('file.twig', $context) instead.",
+    ),
+    LintRule(
+        rule_id="java_template_dynamic_eval",
+        languages=frozenset({"java"}),
+        severity="high",
+        category="template_engine",
+        pattern=re.compile(r"\b(?:Velocity\.evaluate|new\s+Template\s*\([^,]+,\s*new\s+StringReader)\s*\("),
+        message="Java template engine evaluates a dynamic runtime string template",
+        remediation="Use static template resources with strict sandboxed context variables.",
+    ),
+    LintRule(
+        rule_id="js_template_render_req_input",
+        languages=frozenset({"javascript", "typescript"}),
+        severity="high",
+        category="template_engine",
+        pattern=re.compile(
+            r"\b(?:ejs|pug|nunjucks|handlebars)\.(?:render|renderString|compile)\s*\([^)]*\breq\.(?:body|query|params)\b"
+        ),
+        message="JS template engine compiles or renders untrusted req.body/query/params as template source",
+        remediation="Keep template source static and pass user input strictly as template data.",
+    ),
+    LintRule(
+        rule_id="rb_erb_dynamic_template",
+        languages=frozenset({"ruby"}),
+        severity="high",
+        category="template_engine",
+        pattern=re.compile(r"\bERB\.new\s*\("),
+        message="Ruby ERB.new() compiles string input as executable template",
+        remediation="Render static ERB view templates rather than compiling untrusted strings.",
+    ),
+    # --- Additional XML parser hardening ---
+    LintRule(
+        rule_id="php_libxml_noent",
+        languages=frozenset({"php"}),
+        severity="high",
+        category="xml_parser",
+        pattern=re.compile(r"\bLIBXML_NOENT\b"),
+        message="PHP XML parser enables LIBXML_NOENT external entity substitution",
+        remediation="Remove LIBXML_NOENT and keep external entity loading disabled.",
+    ),
+    LintRule(
+        rule_id="java_xml_factory_hardening",
+        languages=frozenset({"java"}),
+        severity="medium",
+        category="xml_parser",
+        pattern=re.compile(
+            r"\b(?:SAXParserFactory|XMLInputFactory|TransformerFactory)\.newInstance\s*\("
+        ),
+        message="Java XML factory instantiated; verify disallow-doctype-decl / external-entity restrictions",
+        remediation="Enable XMLConstants.FEATURE_SECURE_PROCESSING and disable external DTDs/entities.",
+    ),
+    LintRule(
+        rule_id="js_libxmljs_noent",
+        languages=frozenset({"javascript", "typescript"}),
+        severity="high",
+        category="xml_parser",
+        pattern=re.compile(r"\bparseXml\s*\([^)]*noent\s*:\s*true"),
+        message="libxmljs parseXml enables noent: true (external entity expansion)",
+        remediation="Set noent: false and disable network/DTD loading.",
+    ),
+    # --- Additional deserialization sinks ---
+    LintRule(
+        rule_id="java_jackson_default_typing",
+        languages=frozenset({"java"}),
+        severity="high",
+        category="deserialization",
+        pattern=re.compile(r"\.(?:enableDefaultTyping|activateDefaultTyping)\s*\("),
+        message="Jackson polymorphic default typing enabled; verify strict PolymorphicTypeValidator allowlist",
+        remediation="Disable default typing or enforce a narrow class allowlist via BasicPolymorphicTypeValidator.",
+    ),
+    LintRule(
+        rule_id="java_xstream_or_snakeyaml",
+        languages=frozenset({"java"}),
+        severity="high",
+        category="deserialization",
+        pattern=re.compile(r"\b(?:new\s+XStream\s*\(|new\s+Yaml\s*\(\s*\)\.load\s*\()"),
+        message="XStream or SnakeYAML default constructor used without SafeConstructor / type allowlist",
+        remediation="Use SnakeYAML SafeConstructor or configure XStream.allowTypes(...) explicitly.",
+    ),
+    LintRule(
+        rule_id="rb_marshal_or_yaml_load",
+        languages=frozenset({"ruby"}),
+        severity="high",
+        category="deserialization",
+        pattern=re.compile(r"\b(?:Marshal\.load|YAML\.load)\s*\("),
+        message="Ruby Marshal.load / YAML.load can instantiate arbitrary classes from untrusted input",
+        remediation="Use JSON.parse or YAML.safe_load with permitted_classes.",
+    ),
+    LintRule(
+        rule_id="cs_binary_formatter",
+        languages=frozenset({"csharp"}),
+        severity="high",
+        category="deserialization",
+        pattern=re.compile(r"\bBinaryFormatter\b"),
+        message=".NET BinaryFormatter is obsolete and unsafe for untrusted payloads",
+        remediation="Replace BinaryFormatter with System.Text.Json or protobuf serializers.",
+    ),
 )
+
+_PY_TAINT_ATTRS = frozenset({
+    "args", "form", "values", "json", "GET", "POST", "data",
+    "cookies", "headers", "files", "query_params",
+})
+_PY_TAINT_CALL_ATTRS = frozenset({"get_json", "get_data"})
+
+
+def _dotted_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = _dotted_name(node.value)
+        return f"{parent}.{node.attr}" if parent else node.attr
+    return ""
+
+
+def _expr_taint_vars(node: ast.AST, tainted: Mapping[str, str]) -> set[str]:
+    """Return set of taint source variable/origin labels referenced by ``node``."""
+    found: set[str] = set()
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name) and sub.id in tainted:
+            found.add(sub.id)
+        elif isinstance(sub, ast.Attribute):
+            root_name = _dotted_name(sub.value)
+            if (
+                root_name in ("request", "flask.request", "req")
+                and sub.attr in _PY_TAINT_ATTRS
+            ):
+                found.add(f"{root_name}.{sub.attr}")
+            elif root_name == "sys" and sub.attr == "argv":
+                found.add("sys.argv")
+        elif isinstance(sub, ast.Call):
+            fn_name = _dotted_name(sub.func)
+            if fn_name in ("request.get_json", "request.get_data", "flask.request.get_json"):
+                found.add(fn_name)
+    return found
+
+
+def _call_has_kw_bool(call: ast.Call, kw_name: str, expected: bool) -> bool:
+    for kw in call.keywords:
+        if kw.arg == kw_name and isinstance(kw.value, ast.Constant):
+            return kw.value.value is expected
+    return False
+
+
+def _call_uses_safe_yaml_loader(call: ast.Call) -> bool:
+    for kw in call.keywords:
+        if kw.arg == "Loader":
+            lname = _dotted_name(kw.value)
+            if lname.endswith(("SafeLoader", "CSafeLoader", "BaseLoader")):
+                return True
+    return False
+
+
+def _analyze_python_ast(
+    source: str,
+    *,
+    filename: str,
+    starts: Sequence[int],
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Intra-procedural Python AST taint tracker (source -> sink inside functions/module)."""
+    try:
+        tree = ast.parse(source, filename=filename)
+    except SyntaxError:
+        return []
+
+    findings: list[dict[str, Any]] = []
+
+    def _emit(
+        node: ast.AST,
+        *,
+        rule_id: str,
+        severity: str,
+        category: str,
+        message: str,
+        remediation: str,
+        taint_vars: set[str],
+    ) -> None:
+        if len(findings) >= limit:
+            return
+        line = int(getattr(node, "lineno", 1) or 1)
+        offset = starts[line - 1] if 1 <= line <= len(starts) else 0
+        findings.append({
+            "rule_id": rule_id,
+            "language": "python",
+            "severity": severity,
+            "category": category,
+            "file": filename,
+            "line": line,
+            "snippet": _line_snippet(source, offset, starts),
+            "message": message,
+            "remediation": remediation,
+            "engine": "python_ast",
+            "taint_vars": sorted(taint_vars),
+        })
+
+    def _scan_stmts(stmts: Sequence[ast.stmt], tainted: dict[str, str]) -> None:
+        for stmt in stmts:
+            if len(findings) >= limit:
+                return
+            if isinstance(stmt, ast.Assign):
+                tv = _expr_taint_vars(stmt.value, tainted)
+                for tgt in stmt.targets:
+                    if isinstance(tgt, ast.Name):
+                        if tv:
+                            tainted[tgt.id] = ",".join(sorted(tv))
+                        else:
+                            tainted.pop(tgt.id, None)
+            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+                tv = _expr_taint_vars(stmt.value, tainted)
+                if isinstance(stmt.target, ast.Name):
+                    if tv:
+                        tainted[stmt.target.id] = ",".join(sorted(tv))
+                    else:
+                        tainted.pop(stmt.target.id, None)
+            elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+                tv = _expr_taint_vars(stmt.value, tainted)
+                if tv:
+                    tainted[stmt.target.id] = ",".join(sorted(tv))
+
+            # Inspect all calls inside this statement (excluding nested function defs)
+            for sub in ast.walk(stmt):
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub is not stmt:
+                    continue
+                if not isinstance(sub, ast.Call):
+                    continue
+                fn = _dotted_name(sub.func)
+                tail = fn.rsplit(".", 1)[-1] if fn else ""
+                first_arg = sub.args[0] if sub.args else None
+                first_taint = _expr_taint_vars(first_arg, tainted) if first_arg is not None else set()
+
+                if tail in ("execute", "executemany", "raw") and first_taint:
+                    # Only flag SQL sink when query arg is dynamically composed or tainted variable
+                    if not isinstance(first_arg, ast.Constant):
+                        _emit(
+                            sub,
+                            rule_id="ast_py_tainted_sql",
+                            severity="high",
+                            category="sql_query",
+                            message=(
+                                f"Tainted input ({', '.join(sorted(first_taint))}) "
+                                f"flows into database {tail}() query argument"
+                            ),
+                            remediation="Pass a static SQL string with bound parameters instead.",
+                            taint_vars=first_taint,
+                        )
+                elif fn in ("os.system", "os.popen") and first_taint:
+                    _emit(
+                        sub,
+                        rule_id="ast_py_tainted_command",
+                        severity="high",
+                        category="subprocess_shell",
+                        message=f"Tainted input ({', '.join(sorted(first_taint))}) reaches {fn}()",
+                        remediation="Use subprocess.run([...], shell=False) with allowlisted arguments.",
+                        taint_vars=first_taint,
+                    )
+                elif fn.startswith("subprocess.") and _call_has_kw_bool(sub, "shell", True) and first_taint:
+                    _emit(
+                        sub,
+                        rule_id="ast_py_tainted_command",
+                        severity="high",
+                        category="subprocess_shell",
+                        message=f"Tainted input ({', '.join(sorted(first_taint))}) reaches {fn}(..., shell=True)",
+                        remediation="Pass an explicit argv list with shell=False.",
+                        taint_vars=first_taint,
+                    )
+                elif tail in ("render_template_string", "Template") and first_taint:
+                    _emit(
+                        sub,
+                        rule_id="ast_py_tainted_template",
+                        severity="high",
+                        category="template_engine",
+                        message=f"Tainted input ({', '.join(sorted(first_taint))}) compiled as template in {tail}()",
+                        remediation="Use static template files and pass untrusted data via context variables.",
+                        taint_vars=first_taint,
+                    )
+                elif fn in ("eval", "exec") and first_taint:
+                    _emit(
+                        sub,
+                        rule_id="ast_py_tainted_eval",
+                        severity="high",
+                        category="code_eval",
+                        message=f"Tainted input ({', '.join(sorted(first_taint))}) passed to {fn}()",
+                        remediation="Remove dynamic eval/exec on untrusted data.",
+                        taint_vars=first_taint,
+                    )
+                elif (
+                    fn in ("pickle.loads", "pickle.load", "dill.loads", "marshal.loads")
+                    or (fn == "yaml.load" and not _call_uses_safe_yaml_loader(sub))
+                ) and first_taint:
+                    _emit(
+                        sub,
+                        rule_id="ast_py_tainted_deserialization",
+                        severity="high",
+                        category="deserialization",
+                        message=f"Tainted input ({', '.join(sorted(first_taint))}) deserialized by {fn}()",
+                        remediation="Use JSON or yaml.safe_load() for untrusted payloads.",
+                        taint_vars=first_taint,
+                    )
+                elif fn in ("open", "builtins.open") and first_taint:
+                    _emit(
+                        sub,
+                        rule_id="ast_py_tainted_path",
+                        severity="medium",
+                        category="path_handling",
+                        message=f"Tainted path ({', '.join(sorted(first_taint))}) passed to open()",
+                        remediation="Canonicalize path and verify Path.is_relative_to(base_dir).",
+                        taint_vars=first_taint,
+                    )
+                elif (
+                    fn in (
+                        "requests.get", "requests.post", "requests.put",
+                        "requests.delete", "requests.head", "requests.request",
+                        "httpx.get", "httpx.post", "urllib.request.urlopen",
+                    )
+                    and first_taint
+                ):
+                    _emit(
+                        sub,
+                        rule_id="ast_py_tainted_outbound_http",
+                        severity="medium",
+                        category="outbound_http",
+                        message=f"Tainted URL ({', '.join(sorted(first_taint))}) passed to {fn}()",
+                        remediation="Enforce scheme/host allowlist and block private IPs after DNS resolution.",
+                        taint_vars=first_taint,
+                    )
+
+            # Recurse into control-flow bodies with a copy of current taint state
+            for branch in (
+                getattr(stmt, "body", None),
+                getattr(stmt, "orelse", None),
+                getattr(stmt, "finalbody", None),
+            ):
+                if isinstance(branch, list) and not isinstance(
+                    stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+                ):
+                    _scan_stmts(branch, dict(tainted))
+
+    # Module-level scan
+    _scan_stmts(tree.body, {})
+    # Function-level scan (each function starts with clean local taint table)
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            _scan_stmts(node.body, {})
+    return findings
+
+
+_HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def _changed_lines_from_git_diff(
+    root: Path, git_diff_ref: str,
+) -> dict[str, set[int]]:
+    """Parse ``git diff -U0`` output into ``{rel_path: set(added_or_modified_lines)}``."""
+    ref = str(git_diff_ref or "").strip()
+    if not ref:
+        return {}
+    cmd = ["git", "-C", str(root), "diff", "-U0", "--no-color"]
+    if ref.lower() not in ("working", "unstaged"):
+        cmd.append(ref)
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=30, check=False,
+    )
+    if proc.returncode != 0:
+        raise SourceAuditError(
+            f"git diff failed for {ref!r}: {(proc.stderr or '').strip()[:200]}"
+        )
+    changed: dict[str, set[int]] = {}
+    current_file: str | None = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            current_file = line[6:].strip()
+            changed.setdefault(current_file, set())
+        elif line.startswith("+++ /dev/null"):
+            current_file = None
+        elif current_file and line.startswith("@@ "):
+            m = _HUNK_HEADER_RE.match(line)
+            if not m:
+                continue
+            start = int(m.group(1))
+            count = int(m.group(2)) if m.group(2) is not None else 1
+            if count > 0:
+                changed[current_file].update(range(start, start + count))
+    return changed
+
+
+def to_sarif(report: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert a source_auditor report into a SARIF 2.1.0 document."""
+    sev_to_level = {
+        "critical": "error",
+        "high": "error",
+        "medium": "warning",
+        "low": "note",
+        "info": "note",
+    }
+    rules_by_id: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+    for item in report.get("findings") or ():
+        if not isinstance(item, Mapping):
+            continue
+        rid = str(item.get("rule_id") or "lasr_rule")
+        if rid not in rules_by_id:
+            rules_by_id[rid] = {
+                "id": rid,
+                "shortDescription": {"text": str(item.get("message") or rid)},
+                "help": {"text": str(item.get("remediation") or "")},
+                "properties": {
+                    "category": str(item.get("category") or ""),
+                    "severity": str(item.get("severity") or "medium"),
+                },
+            }
+        results.append({
+            "ruleId": rid,
+            "level": sev_to_level.get(str(item.get("severity") or "medium").lower(), "warning"),
+            "message": {"text": str(item.get("message") or "")},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": str(item.get("file") or "snippet")},
+                    "region": {"startLine": max(1, int(item.get("line") or 1))},
+                }
+            }],
+        })
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "LASR source_auditor",
+                    "rules": [rules_by_id[k] for k in sorted(rules_by_id)],
+                }
+            },
+            "results": results,
+        }],
+    }
 
 
 def _line_starts(text: str) -> list[int]:
@@ -340,7 +822,10 @@ def _line_snippet(text: str, offset: int, starts: Sequence[int], limit: int = 16
 def detect_language(filename: str, explicit_language: str = "") -> str:
     if explicit_language and explicit_language.strip():
         lang = explicit_language.strip().lower()
-        aliases = {"py": "python", "js": "javascript", "ts": "typescript"}
+        aliases = {
+            "py": "python", "js": "javascript", "ts": "typescript",
+            "rb": "ruby", "cs": "csharp", "c#": "csharp",
+        }
         lang = aliases.get(lang, lang)
         if lang not in SUPPORTED_LANGUAGES:
             raise SourceAuditError(
@@ -396,6 +881,20 @@ def analyze_source_text(
         if truncated:
             break
 
+    if lang == "python" and not truncated and len(findings) < limit:
+        ast_hits = _analyze_python_ast(
+            source, filename=filename, starts=starts, limit=limit - len(findings),
+        )
+        seen_ast = {(f["rule_id"], f["line"]) for f in findings}
+        for hit in ast_hits:
+            k = (hit["rule_id"], hit["line"])
+            if k not in seen_ast:
+                seen_ast.add(k)
+                findings.append(hit)
+                if len(findings) >= limit:
+                    truncated = True
+                    break
+
     by_severity: dict[str, int] = {}
     for item in findings:
         sev = str(item["severity"])
@@ -420,11 +919,17 @@ def analyze_source_path(
     max_files: int = 200,
     max_file_bytes: int = 262_144,
     max_findings: int = 200,
+    git_diff_ref: str = "",
 ) -> dict[str, Any]:
     """Scan a local source file or directory tree with bounded I/O limits."""
     root = Path(target_path).expanduser().resolve()
     if not root.exists():
         raise SourceAuditError(f"path does not exist: {target_path}")
+
+    diff_lines: dict[str, set[int]] | None = None
+    if git_diff_ref and str(git_diff_ref).strip():
+        diff_root = root if root.is_dir() else root.parent
+        diff_lines = _changed_lines_from_git_diff(diff_root, str(git_diff_ref))
 
     allowed_langs: frozenset[str]
     if languages:
@@ -449,6 +954,10 @@ def analyze_source_path(
                     continue
                 lang = _EXT_TO_LANG.get(fpath.suffix.lower(), "")
                 if lang and lang in allowed_langs:
+                    if diff_lines is not None:
+                        rel_key = str(fpath.relative_to(root)).replace("\\", "/")
+                        if rel_key not in diff_lines:
+                            continue
                     candidates.append(fpath)
 
     findings: list[dict[str, Any]] = []
@@ -476,7 +985,8 @@ def analyze_source_path(
             continue
 
         rel_name = (
-            str(fpath.relative_to(root)) if root.is_dir() else fpath.name
+            str(fpath.relative_to(root)).replace("\\", "/")
+            if root.is_dir() else fpath.name
         )
         res = analyze_source_text(
             text,
@@ -486,7 +996,14 @@ def analyze_source_path(
         )
         files_scanned += 1
         languages_seen.add(lang)
-        findings.extend(res["findings"])
+        file_findings = res["findings"]
+        if diff_lines is not None:
+            allowed_line_set = diff_lines.get(rel_name, set())
+            file_findings = [
+                f for f in file_findings
+                if int(f.get("line") or 0) in allowed_line_set
+            ]
+        findings.extend(file_findings)
         if res["truncated"]:
             truncated = True
             break
@@ -499,7 +1016,7 @@ def analyze_source_path(
         by_severity[sev] = by_severity.get(sev, 0) + 1
         by_category[cat] = by_category.get(cat, 0) + 1
 
-    return {
+    out: dict[str, Any] = {
         "mode": "path",
         "target_path": str(root),
         "languages_scanned": sorted(languages_seen),
@@ -511,6 +1028,9 @@ def analyze_source_path(
         "by_category": by_category,
         "truncated": truncated,
     }
+    if diff_lines is not None:
+        out["git_diff_ref"] = str(git_diff_ref)
+    return out
 
 
 def add_source_audit_parser(sub: argparse._SubParsersAction[Any]) -> None:
@@ -521,10 +1041,13 @@ def add_source_audit_parser(sub: argparse._SubParsersAction[Any]) -> None:
     )
     p.add_argument("--path", required=True, help="local source file or repository directory")
     p.add_argument("--lang", action="append", default=[],
-                   help="filter language (python, javascript, typescript, go, java, php)")
+                   help="filter language (python, javascript, typescript, go, java, php, ruby, csharp)")
+    p.add_argument("--git-diff", default="",
+                   help="only report findings on lines changed vs git ref (e.g. HEAD, main..HEAD, working)")
     p.add_argument("--max-files", type=int, default=200)
     p.add_argument("--max-findings", type=int, default=200)
     p.add_argument("--json", action="store_true", dest="as_json")
+    p.add_argument("--sarif", action="store_true", help="emit SARIF 2.1.0 JSON report")
 
 
 def cmd_source_audit(args: argparse.Namespace) -> None:
@@ -533,7 +1056,11 @@ def cmd_source_audit(args: argparse.Namespace) -> None:
         languages=args.lang or None,
         max_files=int(args.max_files),
         max_findings=int(args.max_findings),
+        git_diff_ref=str(getattr(args, "git_diff", "") or ""),
     )
+    if getattr(args, "sarif", False):
+        print(json.dumps(to_sarif(report), indent=2, sort_keys=True))
+        return
     if args.as_json:
         print(json.dumps(report, indent=2, sort_keys=True))
         return

@@ -353,6 +353,9 @@ class CamoufoxBackend:
         self.extra_headers: dict[str, str] = dict(extra_headers or {})
         self._camoufox: Any = None
         self._context: Any = None
+        self._contexts: dict[str, Any] = {}
+        self._page_context: dict[int, str] = {}
+        self._route_guard: Callable[[Any], None] | None = None
         self._pinning_proxy: _PinningProxy | None = None
         # Per-page buffers keyed by id(page): concurrent tabs must never
         # drain each other's dialog/console/network records.
@@ -470,10 +473,41 @@ class CamoufoxBackend:
                 return
             route.continue_()
 
+        self._route_guard = _guard
+        self._contexts = {"default": self._context}
+        self._page_context = {}
         self._context.route("**/*", _guard)
 
-    def new_page(self, worker_key: str) -> Any:
-        page = self._context.new_page()
+    def _resolve_context(
+        self,
+        *,
+        actor: str | None = None,
+        page: Any = None,
+    ) -> Any:
+        if self._context is None:
+            return None
+        name = str(actor or "").strip().lower()
+        if not name and page is not None:
+            name = self._page_context.get(id(page), "default")
+        if not name:
+            name = "default"
+        existing = self._contexts.get(name)
+        if existing is not None:
+            return existing
+        browser = getattr(self._context, "browser", None)
+        if browser is None or not hasattr(browser, "new_context"):
+            return self._context
+        ctx = browser.new_context()
+        if self._route_guard is not None:
+            ctx.route("**/*", self._route_guard)
+        self._contexts[name] = ctx
+        return ctx
+
+    def new_page(self, worker_key: str, actor: str = "default") -> Any:
+        norm_actor = str(actor or "default").strip().lower() or "default"
+        ctx = self._resolve_context(actor=norm_actor)
+        page = ctx.new_page()
+        self._page_context[id(page)] = norm_actor
         self._attach_network_listeners(page)
         self._attach_page_listeners(page)
         return page
@@ -772,32 +806,49 @@ class CamoufoxBackend:
     def current_url(self, page: Any) -> str:
         return page.url if page else ""
 
-    def cookies(self, page: Any = None) -> list[dict[str, Any]]:
-        """Export context cookies (shared context, so page is optional)."""
-        if self._context is None:
+    def cookies(
+        self, page: Any = None, actor: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Export cookies for the specified actor/page context."""
+        ctx = self._resolve_context(actor=actor, page=page)
+        if ctx is None:
             return []
         try:
-            return list(self._context.cookies() or [])
+            return list(ctx.cookies() or [])
         except Exception:
             return []
 
-    def clear_cookies(self) -> None:
-        if self._context is None:
+    def clear_cookies(self, actor: str | None = None) -> None:
+        ctx = self._resolve_context(actor=actor)
+        if ctx is None:
             return
         try:
-            self._context.clear_cookies()
+            ctx.clear_cookies()
         except Exception:
             pass
 
-    def add_cookies(self, cookies: list[dict[str, Any]]) -> None:
-        if self._context is None or not cookies:
+    def add_cookies(
+        self, cookies: list[dict[str, Any]], actor: str | None = None,
+    ) -> None:
+        ctx = self._resolve_context(actor=actor)
+        if ctx is None or not cookies:
             return
         try:
-            self._context.add_cookies(cookies)
+            ctx.add_cookies(cookies)
         except Exception:
             pass
 
     def close(self) -> None:
+        for name, ctx in list(self._contexts.items()):
+            if name == "default" or ctx is self._context:
+                continue
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        self._contexts.clear()
+        self._page_context.clear()
+        self._route_guard = None
         try:
             if self._context is not None:
                 self._context.close()
@@ -916,6 +967,7 @@ class BrowserTool:
         # Tab pool in the ONE shared context. Only touched on the browser
         # thread (inside queued jobs), so no extra locking is needed.
         self._tabs: dict[str, Any] = {}
+        self._tab_actor: dict[str, str] = {}
         self._current_tab: dict[str, str] = {}
         self._tab_counter = 0
         self._network_log: list[dict[str, Any]] = []
@@ -1086,15 +1138,35 @@ class BrowserTool:
         return str(context.get("worker_id") or context.get("intent_id")
                    or context.get("role") or "default")
 
+    @staticmethod
+    def _actor_name(args: dict[str, Any] | None) -> str:
+        raw = str((args or {}).get("actor") or "default").strip().lower()
+        return raw or "default"
+
+    @staticmethod
+    def _slot_key(worker_key: str, actor: str) -> str:
+        return worker_key if actor == "default" else f"{worker_key}::{actor}"
+
+    @staticmethod
+    def _backend_new_page(backend: Any, worker_key: str, actor: str) -> Any:
+        try:
+            return backend.new_page(worker_key, actor=actor)
+        except TypeError:
+            return backend.new_page(worker_key)
+
     def _resolve_tab(self, backend: Any, worker_key: str,
-                     tab_id: str | None, *, create: bool = True) -> tuple[str, Any]:
+                     tab_id: str | None, *, create: bool = True,
+                     actor: str = "default") -> tuple[str, Any]:
         """Browser-thread only: get or create a tab, recreating dead ones."""
+        norm_actor = str(actor or "default").strip().lower() or "default"
+        slot = self._slot_key(worker_key, norm_actor)
         if tab_id:
             page = self._tabs.get(tab_id)
             if page is None:
                 raise BrowserPageLimit(f"unknown tab_id {tab_id!r}; list_tabs first")
+            norm_actor = self._tab_actor.get(tab_id, norm_actor)
         else:
-            tab_id = self._current_tab.get(worker_key)
+            tab_id = self._current_tab.get(slot)
             page = self._tabs.get(tab_id) if tab_id else None
             if page is None:
                 if not create:
@@ -1105,38 +1177,46 @@ class BrowserTool:
                         "browser); close_tab before opening more")
                 self._tab_counter += 1
                 tab_id = f"tab-{self._tab_counter}"
-                page = backend.new_page(worker_key)
+                page = self._backend_new_page(backend, worker_key, norm_actor)
                 self._tabs[tab_id] = page
+                self._tab_actor[tab_id] = norm_actor
             assert tab_id is not None
-            self._current_tab[worker_key] = tab_id
+            self._current_tab[slot] = tab_id
         assert tab_id is not None
         if not backend.page_alive(page):
             try:
                 backend.close_page(page)
             except Exception:
                 pass
-            page = backend.new_page(worker_key)
+            page = self._backend_new_page(backend, worker_key, norm_actor)
             self._tabs[tab_id] = page
+            self._tab_actor[tab_id] = norm_actor
         return tab_id, page
 
     def _call(self, method: str, context: dict[str, Any] | None,
               args: dict[str, Any], *call_args: Any) -> Any:
         backend = self._ensure_backend()
         worker_key = self._worker_key(context)
+        actor = self._actor_name(args)
         wanted_tab = str(args.get("tab_id") or "") or None
 
         def dispatch() -> tuple[str, Any]:
-            tab_id, page = self._resolve_tab(backend, worker_key, wanted_tab)
+            tab_id, page = self._resolve_tab(
+                backend, worker_key, wanted_tab, actor=actor)
             return tab_id, getattr(backend, method)(page, *call_args)
 
         tab_id, result = self._thread.call(dispatch)
         if isinstance(result, dict):
             result.setdefault("tab_id", tab_id)
+            if actor != "default":
+                result.setdefault("actor", actor)
         return result
 
     def _new_tab(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         backend = self._ensure_backend()
         worker_key = self._worker_key(context)
+        actor = self._actor_name(args)
+        slot = self._slot_key(worker_key, actor)
 
         def dispatch() -> str:
             if len(self._tabs) >= self.max_tabs:
@@ -1145,16 +1225,17 @@ class BrowserTool:
                     "browser); close_tab before opening more")
             self._tab_counter += 1
             tab_id = f"tab-{self._tab_counter}"
-            self._tabs[tab_id] = backend.new_page(worker_key)
-            self._current_tab[worker_key] = tab_id
+            self._tabs[tab_id] = self._backend_new_page(backend, worker_key, actor)
+            self._tab_actor[tab_id] = actor
+            self._current_tab[slot] = tab_id
             return tab_id
 
         tab_id = self._thread.call(dispatch)
         url = str(args.get("url") or "")
         if url:
-            result = self._goto({**args, "tab_id": tab_id}, context)
-            return {"action": "new_tab", **result, "tab_id": tab_id}
-        return {"action": "new_tab", "tab_id": tab_id,
+            result = self._goto({**args, "tab_id": tab_id, "actor": actor}, context)
+            return {"action": "new_tab", **result, "tab_id": tab_id, "actor": actor}
+        return {"action": "new_tab", "tab_id": tab_id, "actor": actor,
                 "open_tabs": self._open_tab_count()}
 
     def _open_tab_count(self) -> int:
@@ -1163,13 +1244,16 @@ class BrowserTool:
     def _close_tab(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         backend = self._ensure_backend()
         worker_key = self._worker_key(context)
+        actor = self._actor_name(args)
+        slot = self._slot_key(worker_key, actor)
         wanted = str(args.get("tab_id") or "") or None
 
         def dispatch() -> dict[str, Any]:
-            tab_id = wanted or self._current_tab.get(worker_key)
+            tab_id = wanted or self._current_tab.get(slot)
             page = self._tabs.pop(tab_id, None) if tab_id else None
-            if page is None:
+            if page is None or tab_id is None:
                 return {"error": "unknown_tab", "tab_id": tab_id}
+            self._tab_actor.pop(tab_id, None)
             try:
                 backend.close_page(page)
             except Exception:
@@ -1185,14 +1269,19 @@ class BrowserTool:
     def _list_tabs(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         backend = self._ensure_backend()
         worker_key = self._worker_key(context)
+        actor = self._actor_name(args)
+        slot = self._slot_key(worker_key, actor)
 
         def dispatch() -> dict[str, Any]:
-            tabs = [{"tab_id": tab_id, "url": backend.current_url(page),
+            tabs = [{"tab_id": tab_id,
+                     "actor": self._tab_actor.get(tab_id, "default"),
+                     "url": backend.current_url(page),
                      "alive": backend.page_alive(page),
-                     "current_for_you": self._current_tab.get(worker_key) == tab_id}
+                     "current_for_you": self._current_tab.get(slot) == tab_id}
                     for tab_id, page in self._tabs.items()]
-            return {"action": "list_tabs", "tabs": tabs, "open_tabs": len(tabs),
-                    "max_tabs": self.max_tabs}
+            actors = sorted({t["actor"] for t in tabs})
+            return {"action": "list_tabs", "tabs": tabs, "actors": actors,
+                    "open_tabs": len(tabs), "max_tabs": self.max_tabs}
 
         return self._thread.call(dispatch)
 
@@ -1434,17 +1523,31 @@ class BrowserTool:
         except Exception:
             return 0
 
-    def _export_browser_cookies(self, backend: Any, worker_key: str,
-                                tab_id: str | None) -> list[dict[str, Any]]:
+    def _export_browser_cookies(
+        self,
+        backend: Any,
+        worker_key: str,
+        tab_id: str | None,
+        *,
+        actor: str = "default",
+    ) -> list[dict[str, Any]]:
         fn = getattr(backend, "cookies", None)
         if fn is None:
             return []
+        norm_actor = str(actor or "default").strip().lower() or "default"
 
         def dispatch() -> list[dict[str, Any]]:
-            _resolved, page = self._resolve_tab(
-                backend, worker_key, tab_id, create=False)
-            return [dict(item) for item in (fn(page) or [])
-                    if isinstance(item, dict)]
+            page = None
+            try:
+                _resolved, page = self._resolve_tab(
+                    backend, worker_key, tab_id, create=False, actor=norm_actor)
+            except BrowserPageLimit:
+                page = None
+            try:
+                raw = fn(page, actor=norm_actor)
+            except TypeError:
+                raw = fn(page)
+            return [dict(item) for item in (raw or []) if isinstance(item, dict)]
 
         try:
             return list(self._thread.call(dispatch))
@@ -1822,6 +1925,7 @@ class BrowserTool:
             timeout_ms = 10_000
 
         backend = self._ensure_backend()
+        actor = self._actor_name(args)
         result: dict[str, Any] = {}
         if selector or url_contains or wait_until:
             if hasattr(backend, "wait_for"):
@@ -1829,7 +1933,8 @@ class BrowserTool:
                 wanted_tab = str(args.get("tab_id") or "") or None
 
                 def dispatch() -> tuple[str, Any]:
-                    tab_id, page = self._resolve_tab(backend, worker_key, wanted_tab)
+                    tab_id, page = self._resolve_tab(
+                        backend, worker_key, wanted_tab, actor=actor)
                     return tab_id, backend.wait_for(
                         page,
                         selector=selector,
@@ -1858,17 +1963,21 @@ class BrowserTool:
         *,
         worker_key: str = "default",
         tab_id: str | None = None,
+        actor: str = "default",
     ) -> list[dict[str, Any]]:
         """Internal helper for HarnessAdapter session sync (never logs raw values)."""
         if not self._started or self._backend is None:
             return []
-        return self._export_browser_cookies(self._backend, worker_key, tab_id)
+        return self._export_browser_cookies(
+            self._backend, worker_key, tab_id, actor=actor)
 
     def _cookies_summary(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         backend = self._ensure_backend()
         worker_key = self._worker_key(context)
+        actor = self._actor_name(args)
         raw = self._export_browser_cookies(
-            backend, worker_key, str(args.get("tab_id") or "") or None
+            backend, worker_key, str(args.get("tab_id") or "") or None,
+            actor=actor,
         )
         safe = [
             {
@@ -1882,6 +1991,7 @@ class BrowserTool:
         ]
         return {
             "action": "cookies",
+            "actor": actor,
             "cookie_count": len(safe),
             "cookie_names": sorted({c["name"] for c in safe if c["name"]}),
             "cookies": safe,
@@ -2007,6 +2117,7 @@ class BrowserTool:
         if len(steps) > 25:
             return {"error": "too_many_steps", "action": "run_flow", "max_steps": 25}
         stop_on_error = bool(args.get("stop_on_error", True))
+        flow_actor = self._actor_name(args)
         active_tab = str(args.get("tab_id") or "") or None
         step_handlers = {
             "goto": self._goto, "click": self._click, "fill": self._fill,
@@ -2038,19 +2149,22 @@ class BrowserTool:
                     break
                 continue
             step_args = dict(raw_step)
-            if active_tab and not step_args.get("tab_id"):
+            step_actor = self._actor_name(step_args) if step_args.get("actor") else flow_actor
+            step_args["actor"] = step_actor
+            if active_tab and not step_args.get("tab_id") and step_actor == flow_actor:
                 step_args["tab_id"] = active_tab
             try:
                 out = fn(step_args, context)
             except Exception as exc:
                 out = {"error": f"{type(exc).__name__}: {exc}"}
-            if isinstance(out, dict) and out.get("tab_id"):
+            if isinstance(out, dict) and out.get("tab_id") and step_actor == flow_actor:
                 active_tab = str(out["tab_id"])
             has_err = isinstance(out, dict) and bool(out.get("error") or out.get("denied"))
             results.append({
                 "step": idx,
                 "name": step_name,
                 "action": step_action,
+                "actor": step_actor,
                 "ok": not has_err,
                 "result": out,
             })
@@ -2062,12 +2176,16 @@ class BrowserTool:
         try:
             if self._started:
                 final_url = str(
-                    self._call("current_url", context, {"tab_id": active_tab}) or ""
+                    self._call(
+                        "current_url", context,
+                        {"tab_id": active_tab, "actor": flow_actor},
+                    ) or ""
                 )
         except Exception:
             final_url = ""
         return {
             "action": "run_flow",
+            "actor": flow_actor,
             "steps_requested": len(steps),
             "steps_executed": len(results),
             "ok": failed_step is None,
@@ -2339,21 +2457,28 @@ class BrowserTool:
             if denial is not None:
                 return denial
         backend = self._ensure_backend()
+        actor = self._actor_name(args)
         clear = getattr(backend, "clear_cookies", None)
         add = getattr(backend, "add_cookies", None)
 
         def dispatch() -> None:
             if clear is not None:
-                clear()
+                try:
+                    clear(actor=actor)
+                except TypeError:
+                    clear()
             if add is not None and cookies:
-                add(cookies)
+                try:
+                    add(cookies, actor=actor)
+                except TypeError:
+                    add(cookies)
 
         self._thread.call(dispatch)
         storage_cleared = False
         if origin_url:
             goto_result = self._goto(
                 {"action": "goto", "url": origin_url,
-                 "tab_id": args.get("tab_id")}, context)
+                 "tab_id": args.get("tab_id"), "actor": actor}, context)
             if isinstance(goto_result, dict)                     and not goto_result.get("error"):
                 try:
                     seed_js = (
@@ -2367,11 +2492,12 @@ class BrowserTool:
                     seed_js += " return true; }"
                     self._call(
                         "eval", context,
-                        {"tab_id": goto_result.get("tab_id")}, seed_js)
+                        {"tab_id": goto_result.get("tab_id"), "actor": actor}, seed_js)
                     storage_cleared = True
                 except Exception:
                     storage_cleared = False
         return {"action": "set_identity",
+                "actor": actor,
                 "cookie_names": sorted(str(c["name"]) for c in cookies),
                 "cookie_count": len(cookies),
                 "local_storage_keys": sorted(local_storage),

@@ -484,6 +484,14 @@ def _default_connection_factory(config: MailboxConfig, timeout: float) -> Any:
     return conn
 
 
+_SPAM_FOLDER_CANDIDATES: tuple[str, ...] = (
+    "[Gmail]/Spam",
+    "Spam",
+    "Junk",
+    "[Gmail]/All Mail",
+)
+
+
 class ReadOnlyImapClient:
     """Strictly read-only IMAP client for verification emails and triager threads.
 
@@ -503,19 +511,20 @@ class ReadOnlyImapClient:
         self.timeout = max(2.0, min(float(timeout), 60.0))
         self._factory = connection_factory or _default_connection_factory
 
-    def _connect(self) -> Any:
+    def _connect(self, *, folder: str | None = None) -> Any:
         password = self.config.resolve_password(self._env)
         if not password:
             raise ImapReadError(
                 f"IMAP mailbox {self.config.name!r} has no configured password")
+        target_folder = str(folder or self.config.folder or "INBOX")
         conn = self._factory(self.config, self.timeout)
         try:
             conn.login(self.config.username, password)
             status, _data = conn.select(
-                _quote_mailbox(self.config.folder), readonly=True)
+                _quote_mailbox(target_folder), readonly=True)
             if status != "OK":
                 raise ImapReadError(
-                    f"could not select folder {self.config.folder!r} read-only")
+                    f"could not select folder {target_folder!r} read-only")
             return conn
         except Exception:
             try:
@@ -587,30 +596,84 @@ class ReadOnlyImapClient:
             "read_only": True,
         }
 
-    def fetch_recent(self, *, max_messages: int = 25) -> list[ParsedEmail]:
-        """Fetch up to ``max_messages`` most recent messages in read-only mode."""
+    def _fetch_from_open_folder(
+        self, conn: Any, *, cap: int,
+    ) -> list[ParsedEmail]:
+        status, data = conn.search(None, "ALL")
+        if status != "OK" or not data or not data[0]:
+            return []
+        raw_ids = list(data[0].split())[-cap:]
+        messages: list[ParsedEmail] = []
+        for raw_id in reversed(raw_ids):
+            uid = (
+                raw_id.decode("ascii", "replace")
+                if isinstance(raw_id, bytes) else str(raw_id)
+            )
+            f_status, fetched = conn.fetch(
+                raw_id, f"(BODY.PEEK[]<0.{MAX_FETCH_BYTES}>)")
+            if f_status != "OK" or not fetched:
+                continue
+            raw_bytes: bytes | None = None
+            for item in fetched:
+                if (
+                    isinstance(item, tuple)
+                    and len(item) >= 2
+                    and isinstance(item[1], (bytes, bytearray))
+                ):
+                    raw_bytes = bytes(item[1])
+                    break
+            if raw_bytes:
+                messages.append(parse_rfc822_message(raw_bytes, uid=uid))
+        return messages
+
+    def fetch_recent(
+        self,
+        *,
+        max_messages: int = 25,
+        folders: Sequence[str] | None = None,
+        include_spam: bool = False,
+    ) -> list[ParsedEmail]:
+        """Fetch up to ``max_messages`` most recent messages in read-only mode.
+
+        Optionally inspects additional folders (e.g. ``[Gmail]/Spam``) on the
+        same read-only IMAP connection, silently skipping folders that do not
+        exist on the server.
+        """
         cap = max(1, min(int(max_messages), MAX_MESSAGES_CAP))
-        conn = self._connect()
+        primary = str(self.config.folder or "INBOX")
+        ordered_folders: list[str] = []
+        if folders:
+            for name in folders:
+                clean = str(name or "").strip()
+                if clean and clean not in ordered_folders:
+                    ordered_folders.append(clean)
+        if not ordered_folders:
+            ordered_folders.append(primary)
+        if include_spam:
+            for candidate in _SPAM_FOLDER_CANDIDATES:
+                if candidate not in ordered_folders:
+                    ordered_folders.append(candidate)
+
+        conn = self._connect(folder=ordered_folders[0])
         try:
-            status, data = conn.search(None, "ALL")
-            if status != "OK" or not data or not data[0]:
-                return []
-            raw_ids = list(data[0].split())[-cap:]
-            messages: list[ParsedEmail] = []
-            for raw_id in reversed(raw_ids):
-                uid = raw_id.decode("ascii", "replace") if isinstance(raw_id, bytes) else str(raw_id)
-                f_status, fetched = conn.fetch(
-                    raw_id, f"(BODY.PEEK[]<0.{MAX_FETCH_BYTES}>)")
-                if f_status != "OK" or not fetched:
+            messages = self._fetch_from_open_folder(conn, cap=cap)
+            seen_ids = {m.message_id for m in messages if m.message_id}
+            for extra in ordered_folders[1:]:
+                try:
+                    sel_status, _sel_data = conn.select(
+                        _quote_mailbox(extra), readonly=True)
+                except Exception:
                     continue
-                raw_bytes: bytes | None = None
-                for item in fetched:
-                    if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], (bytes, bytearray)):
-                        raw_bytes = bytes(item[1])
-                        break
-                if raw_bytes:
-                    messages.append(parse_rfc822_message(raw_bytes, uid=uid))
-            return messages
+                if sel_status != "OK":
+                    continue
+                for msg in self._fetch_from_open_folder(conn, cap=cap):
+                    if msg.message_id and msg.message_id in seen_ids:
+                        continue
+                    if msg.message_id:
+                        seen_ids.add(msg.message_id)
+                    messages.append(msg)
+            messages.sort(key=lambda m: (m.timestamp, _uid_key(m.uid)), reverse=True)
+            return messages[:cap]
         finally:
             self._close(conn)
 
@@ -623,6 +686,8 @@ class ReadOnlyImapClient:
         since_seconds: float = 900.0,
         max_messages: int = 25,
         scope: Any = None,
+        folders: Sequence[str] | None = None,
+        include_spam: bool = False,
     ) -> dict[str, Any]:
         """Search recent emails read-only for test-account OTPs & verification links."""
         to_filter = str(to_address or "").strip().lower()
@@ -630,7 +695,11 @@ class ReadOnlyImapClient:
         subj_filter = str(subject_contains or "").strip().lower()
         cutoff = time.time() - max(0.0, float(since_seconds)) if since_seconds > 0 else 0.0
 
-        messages = self.fetch_recent(max_messages=max_messages)
+        messages = self.fetch_recent(
+            max_messages=max_messages,
+            folders=folders,
+            include_spam=include_spam,
+        )
         matches: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         for msg in messages:
@@ -685,6 +754,8 @@ class ReadOnlyImapClient:
         poll_interval: float = 2.0,
         max_messages: int = 25,
         scope: Any = None,
+        folders: Sequence[str] | None = None,
+        include_spam: bool = False,
     ) -> dict[str, Any]:
         """Bounded read-only poll until a matching OTP or verification link arrives."""
         bounded_timeout = max(0.0, min(float(timeout_seconds), MAX_WAIT_SECONDS))
@@ -697,6 +768,8 @@ class ReadOnlyImapClient:
             since_seconds=since_seconds,
             max_messages=max_messages,
             scope=scope,
+            folders=folders,
+            include_spam=include_spam,
         )
         while not last["found"] and time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
@@ -708,6 +781,8 @@ class ReadOnlyImapClient:
                 since_seconds=since_seconds,
                 max_messages=max_messages,
                 scope=scope,
+                folders=folders,
+                include_spam=include_spam,
             )
         return last
 

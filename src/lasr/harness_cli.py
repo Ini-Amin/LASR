@@ -238,6 +238,16 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     common(coverage)
     coverage.add_argument("--run-id", required=True)
 
+    smap = hsub.add_parser(
+        "sitemap",
+        help="print unified endpoint inventory from EventStore for a run")
+    common(smap)
+    smap.add_argument("--run-id", required=True)
+    smap.add_argument("--host", default="")
+    smap.add_argument("--method", default="")
+    smap.add_argument("--untested-only", action="store_true")
+    smap.add_argument("--limit", type=int, default=500)
+
     list_runs = hsub.add_parser("list-runs", help="list all runs in EventStore")
     common(list_runs)
 
@@ -280,7 +290,7 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     mcp.add_argument("--bound-worker", default=None,
                      help="reject tool calls outside this worker id")
     mcp.add_argument("--toolset", default=None,
-                     choices=["core", "web", "full"],
+                     choices=["authz", "browser", "core", "full", "recon", "web"],
                      help="active MCP toolset profile (default: LASR_HARNESS_TOOLSET or full)")
 
 
@@ -383,6 +393,14 @@ def _dispatch(adapter: HarnessAdapter,
         return adapter.status(args.run_id)
     if command == "coverage":
         return adapter.coverage(args.run_id)
+    if command == "sitemap":
+        return adapter.sitemap(
+            run_id=args.run_id,
+            host=str(args.host or ""),
+            method=str(args.method or ""),
+            untested_only=bool(args.untested_only),
+            limit=int(args.limit),
+        )
     if command == "list-runs":
         return adapter.list_runs()
     if command == "get-evidence":
