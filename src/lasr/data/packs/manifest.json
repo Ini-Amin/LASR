@@ -227,7 +227,7 @@
     {
       "id": "lasr-specialists",
       "title": "LASR Specialist Extension Pack",
-      "description": "21 original cross-domain specialist playbooks and 5 workflow/guided skills with versioned metadata, prerequisites, and verification contracts.",
+      "description": "22 original cross-domain specialist playbooks and 5 workflow/guided skills with versioned metadata, prerequisites, and verification contracts.",
       "license": "LASR-Original",
       "attribution": "LASR contributors",
       "source_repo": "https://github.com/Ini-Amin/LASR",
@@ -244,6 +244,8 @@
         "php",
         "python",
         "wordpress",
+        "sfcc",
+        "ecommerce",
         "websocket",
         "jwt",
         "secrets",
@@ -264,8 +266,8 @@
       ],
       "license_files": [],
       "notice_files": [],
-      "item_count": 27,
-      "version": "1.2.0"
+      "item_count": 28,
+      "version": "1.2.1"
     },
     {
       "id": "lasr-rules",
@@ -7779,6 +7781,42 @@
         "declared test accounts"
       ],
       "verification_contract": "pinned plugin version with two-identity capability gap and restored fixture"
+    },
+    {
+      "id": "lasr-specialists/playbooks/sfcc-ecommerce-audit.md",
+      "pack": "lasr-specialists",
+      "kind": "playbook",
+      "title": "SFCC / Demandware and E-Commerce Audit Specialist",
+      "description": "SFRA/SiteGenesis controllers, OCAPI Shop/Data API client_id scoping, FluidCheckout/basket/promo invariants, DWCONT CSRF binding, and WAF vs origin separation.",
+      "domain": "sfcc",
+      "tags": [
+        "sfcc",
+        "demandware",
+        "sfra",
+        "ocapi",
+        "ecommerce",
+        "fluidcheckout",
+        "dwcont",
+        "playbook",
+        "lasr-specialists"
+      ],
+      "path": "lasr-specialists/playbooks/sfcc-ecommerce-audit.md",
+      "source_path": "src/lasr/data/packs/lasr-specialists/playbooks/sfcc-ecommerce-audit.md",
+      "source_url": "https://github.com/Ini-Amin/LASR/blob/main/src/lasr/data/packs/lasr-specialists/playbooks/sfcc-ecommerce-audit.md",
+      "source_commit": "lasr-original-v1",
+      "license": "LASR-Original",
+      "attribution": "LASR contributors",
+      "sha256": "94450a91b6dfba85c7d00936ae113379f69a7da2f3f957a04a32b8d40588ef0f",
+      "bytes": 2858,
+      "media_type": "text/markdown",
+      "version": "1.0.0",
+      "stage": "guided",
+      "prerequisites": [
+        "written authorization",
+        "approved SFCC or e-commerce target",
+        "declared test accounts"
+      ],
+      "verification_contract": "origin behavior separated from edge WAF with hash-bound two-actor or state-invariant evidence and negative control"
     },
     {
       "id": "lasr-specialists/playbooks/websocket-hunter.md",

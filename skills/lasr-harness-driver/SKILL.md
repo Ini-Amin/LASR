@@ -280,6 +280,14 @@ Never mix a second state store.
 - Scope denial is a stop signal for that URL, never a prompt to try a
   synonym, alternate host, or direct socket.
 
+## Field Playbook (WAF, Multi-Step Browser, Intent Hygiene)
+
+- Split hypotheses into focused intents via `add_intent` or `add_intents_batch(from_sitemap_untested=True)` rather than reopening one intent across many rounds; send `usage_delta` and set `allow_over_budget: true` on `held`/`blocked` handoffs.
+- Map stack & surface first (`research_knowledge` with `allow_online=True` or `urls` when local packs lack a stack, `analyze_js(discover_chunks=True)`, `audit_schema`, `sitemap`).
+- Separate edge WAF blocks (`waf_blocked: true`) from origin negatives: retry with `tls_impersonate="chrome"` + `include_lasr_headers=False` (supported across `observe_http`, `replay_matrix`, `verify_workflow`, `run_probe_recipe`, `analyze_js`), or run authenticated / TLS-bound multi-step flows inside LASR's shared Camoufox via `observe_browser` (`run_flow`, `fetch`, `select`, `wait_for`, `sync_session`, multi-`actor`).
+- Use `follow_redirects: false` on `observe_http` when inspecting endpoints that redirect to out-of-scope hosts (e.g. SSO/registration).
+- Ingest external HAR/Burp/`storageState` captures via `import_session` so endpoints enter `sitemap` and `replay_matrix`.
+
 ## Honest limits
 
 - Budget accounting in `heartbeat`/`submit_result` is self-reported by

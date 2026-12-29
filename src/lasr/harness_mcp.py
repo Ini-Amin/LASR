@@ -36,14 +36,32 @@ SERVER_INFO = {
     "pid": _BUILD["pid"],
 }
 INSTRUCTIONS = (
-    "LASR harness MCP server (any MCP host: OpenCode, Claude Code, "
-    "Antigravity, ...). The host agent and its model are the brain; LASR "
-    "needs no LASR LLM key in harness mode. Freeze scope with create_run, "
-    "add_intent, claim, then record_evidence / observe_http and "
-    "submit_result; read status / coverage. Coordinator tools (create_run, "
-    "add_intent, reopen, record_finding) require the coordinator_token "
-    "argument: read the token from the file named <db>.coordinator_token "
-    "next to the --db database (mode 600)."
+    "LASR v0.7.0 harness MCP server (49 tools). The host agent is the brain; "
+    "LASR owns frozen scope, claim leases, EventStore evidence, verifiers, "
+    "and the deterministic finding gate. Coordinator tools (create_run, "
+    "create_campaign, add_intent, add_intents_batch, reopen, record_finding) "
+    "require coordinator_token from <db>.coordinator_token (mode 600). "
+    "Operational rules: "
+    "(1) Split hypotheses into focused intents via add_intent / add_intents_batch "
+    "(including from_sitemap_untested=True) instead of repeatedly reopening one "
+    "intent; send incremental usage_delta and set allow_over_budget=true on "
+    "held/blocked handoffs. "
+    "(2) Map stack & surface first using research_knowledge (set allow_online=true "
+    "or pass urls when local packs lack a stack), analyze_js (discover_chunks=true), "
+    "audit_schema, and sitemap before running targeted verifiers. "
+    "(3) If observe_http returns waf_blocked=true (DataDome/Cloudflare/Akamai), "
+    "do NOT record it as an application negative: retry with "
+    "tls_impersonate='chrome' + include_lasr_headers=false, or run authenticated / "
+    "TLS-bound multi-step flows directly inside LASR's shared Camoufox via "
+    "observe_browser (actions: run_flow, fetch, select, wait_for, cookies, "
+    "sync_session, isolated actor='alice'/'bob') so evidence lands in EventStore "
+    "and sitemap. "
+    "(4) Use follow_redirects=false on observe_http when inspecting endpoints "
+    "that redirect to out-of-scope hosts (e.g. SSO/registration). "
+    "(5) Prefer built-in verifiers (replay_matrix, diff_evidence, verify_workflow, "
+    "race_check, run_probe_recipe, auth_audit, audit_compliance, audit_web_hygiene, "
+    "poll_mailbox, track_marker, correlate_leads, search_evidence, export_har, "
+    "export_poc); ingest any external HAR or browser storageState via import_session."
 )
 
 
@@ -302,7 +320,7 @@ TOOLS = [
           "cross-slice promoted leads, and starved hosts.",
           {"campaign_id": _STR}, ["campaign_id"]),
     _tool("research_knowledge",
-          "Local-first security research over bundled 287-item packs and local scraped "
+          "Local-first security research over bundled 288-item packs and local scraped "
           "writeup cache, with optional SSRF-safe live writeup/advisory fallback "
           "(GHSA/NVD/URL). Output is nonce-framed untrusted reference data.",
           {"query": _STR,
@@ -354,6 +372,7 @@ TOOLS = [
            "timeout": {"type": "number", "default": 10.0},
            "max_bytes": {"type": "integer", "default": 65536},
            "include_lasr_headers": {**_BOOL, "default": True},
+           "tls_impersonate": _STR,
            "proxy_url": _STR,
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
@@ -426,6 +445,9 @@ TOOLS = [
            "method_overrides": {"type": "array", "items": _STR},
            "timeout": {"type": "number", "default": 10.0},
            "max_bytes": {"type": "integer", "default": 65536},
+           "include_lasr_headers": {**_BOOL, "default": True},
+           "tls_impersonate": _STR,
+           "proxy_url": _STR,
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
           ["run_id", "intent_id", "worker_id", "claim_token", "requests", "actors"]),
@@ -532,6 +554,8 @@ TOOLS = [
            "discover_chunks": {**_BOOL, "default": False},
            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 15, "default": 8},
            "inspect_sourcemaps": {**_BOOL, "default": True},
+           "include_lasr_headers": {**_BOOL, "default": True},
+           "tls_impersonate": _STR,
            "timeout": {"type": "number", "default": 10.0},
            "max_findings": {"type": "integer", "minimum": 1, "maximum": 250, "default": 100},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
@@ -551,6 +575,7 @@ TOOLS = [
            "max_bytes": {"type": "integer", "default": 65536},
            "proxy_url": _STR,
            "include_lasr_headers": {**_BOOL, "default": True},
+           "tls_impersonate": _STR,
            "stop_on_assertion_failure": {**_BOOL, "default": False},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
@@ -1263,6 +1288,7 @@ class HarnessMCPServer:
                 max_bytes=int(args.get("max_bytes") or 65536),
                 include_lasr_headers=bool(
                     args.get("include_lasr_headers", True)),
+                tls_impersonate=args.get("tls_impersonate"),
                 proxy_url=args.get("proxy_url"),
                 kind=args.get("kind") or "response",
                 idempotency_key=args.get("idempotency_key"),
@@ -1320,6 +1346,10 @@ class HarnessMCPServer:
                 method_overrides=args.get("method_overrides"),
                 timeout=float(args.get("timeout") or 10.0),
                 max_bytes=int(args.get("max_bytes") or 65536),
+                include_lasr_headers=bool(
+                    args.get("include_lasr_headers", True)),
+                tls_impersonate=args.get("tls_impersonate"),
+                proxy_url=args.get("proxy_url"),
                 kind=args.get("kind") or "response",
                 idempotency_key=args.get("idempotency_key"),
             )
@@ -1433,6 +1463,9 @@ class HarnessMCPServer:
                     if args.get("max_chunks") is not None else 8
                 ),
                 inspect_sourcemaps=bool(args.get("inspect_sourcemaps", True)),
+                include_lasr_headers=bool(
+                    args.get("include_lasr_headers", True)),
+                tls_impersonate=args.get("tls_impersonate"),
                 timeout=(
                     float(args["timeout"])
                     if args.get("timeout") is not None else 10.0
@@ -1461,6 +1494,7 @@ class HarnessMCPServer:
                 proxy_url=args.get("proxy_url"),
                 include_lasr_headers=bool(
                     args.get("include_lasr_headers", True)),
+                tls_impersonate=args.get("tls_impersonate"),
                 stop_on_assertion_failure=bool(
                     args.get("stop_on_assertion_failure", False)),
                 kind=args.get("kind") or "response",

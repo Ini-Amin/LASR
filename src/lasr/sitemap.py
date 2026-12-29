@@ -21,7 +21,9 @@ from typing import Any
 from .secret_hygiene import redact_value
 from .store import EventStore
 
-_LIVE_SOURCES = frozenset({"observe_http", "browser_fetch", "browser_network"})
+_LIVE_SOURCES = frozenset({
+    "observe_http", "browser_fetch", "browser_network", "imported_traffic",
+})
 
 
 def _parse_url_parts(raw_url: str, default_host: str = "") -> tuple[str, str, list[str]]:
@@ -158,14 +160,15 @@ def build_run_sitemap(
                     identity=p.get("identity_label"),
                     intent_id=iid,
                 )
-            elif tool == "harness_js_audit":
+            elif tool in ("harness_js_analysis", "harness_js_audit"):
                 blob = _load_json_blob(store, str(p.get("sha256") or ""))
                 inv = (blob or {}).get("inventory") if isinstance(blob, dict) else None
                 if isinstance(inv, dict):
                     src_host, _, _ = _parse_url_parts(
                         str((blob or {}).get("url") or raw_url), default_host
                     )
-                    for raw_ep in inv.get("api_endpoints") or ():
+                    js_eps = inv.get("api_paths") or inv.get("api_endpoints") or ()
+                    for raw_ep in js_eps:
                         eh, ep, qps = _parse_url_parts(str(raw_ep), src_host or default_host)
                         _record(
                             ep_host=eh, ep_method="GET", ep_path=ep,
@@ -241,6 +244,27 @@ def build_run_sitemap(
                 source="browser_network", status=p.get("status"),
                 params=qps, intent_id=iid,
             )
+
+        elif etype == "harness.traffic_imported":
+            for rec in p.get("endpoints") or ():
+                if not isinstance(rec, dict):
+                    continue
+                r_url = str(rec.get("url") or "")
+                if not r_url:
+                    continue
+                eh, ep, qps = _parse_url_parts(r_url, default_host)
+                raw_status = rec.get("status")
+                st_int = int(raw_status) if isinstance(raw_status, int) and raw_status > 0 else None
+                _record(
+                    ep_host=eh,
+                    ep_method=str(rec.get("method") or "GET"),
+                    ep_path=ep,
+                    source="imported_traffic",
+                    status=st_int,
+                    params=qps,
+                    identity=rec.get("identity_label"),
+                    intent_id=iid,
+                )
 
         elif etype in ("harness.intent_heartbeat", "harness.intent_result"):
             cov_list = (

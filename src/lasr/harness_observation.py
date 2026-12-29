@@ -642,6 +642,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _compose_send_headers(
     current_headers: dict[str, str], *, include_lasr_headers: bool,
+    tls_impersonate: str | None = None,
 ) -> dict[str, str]:
     """Build outbound headers without silently overwriting caller User-Agent."""
     send: dict[str, str] = {}
@@ -653,18 +654,21 @@ def _compose_send_headers(
     has_ua = any(k.lower() == "user-agent" for k in current_headers) or any(
         k.lower() == "user-agent" for k in send)
     if not has_ua:
-        default_ua = str(
-            os.environ.get("LASR_HARNESS_USER_AGENT") or DEFAULT_USER_AGENT
-        ).strip()
-        if default_ua:
-            send["User-Agent"] = default_ua
+        env_ua = str(os.environ.get("LASR_HARNESS_USER_AGENT") or "").strip()
+        if env_ua:
+            send["User-Agent"] = env_ua
+        elif not tls_impersonate:
+            send["User-Agent"] = DEFAULT_USER_AGENT
     # Caller headers apply cleanly; explicit empty X-LASR-Observation omits it.
-    op_lower = {k.lower() for k in (op_headers or {})}
+    op_lower_map = {k.lower(): v for k, v in (op_headers or {}).items()}
     for name, value in current_headers.items():
         lowered = name.lower()
-        if lowered in op_lower:
+        if lowered in op_lower_map:
+            if value == op_lower_map[lowered]:
+                continue
             raise ObservationError(
-                f"cannot override operator-pinned header: {name}")
+                f"cannot override operator-pinned header: {name} "
+                "(already pinned by LASR_HARNESS_IDENTIFY_HEADERS)")
         if lowered == "x-lasr-observation" and value == "":
             send.pop("X-LASR-Observation", None)
             continue
@@ -673,6 +677,83 @@ def _compose_send_headers(
             del send[existing_key]
         send[name] = value
     return send
+
+
+def _detect_waf_block(
+    status: int,
+    response_headers: dict[str, str],
+    body_text: str | None,
+) -> dict[str, Any] | None:
+    """Detect common edge WAF / bot-protection block responses for diagnostics."""
+    if status not in (403, 406, 429, 503):
+        return None
+    low_hdrs = {k.lower(): str(v).lower() for k, v in response_headers.items()}
+    server = low_hdrs.get("server", "")
+    set_cookie = low_hdrs.get("set-cookie", "")
+    sample = (body_text or "")[:4096].lower()
+
+    vendor = ""
+    if (
+        "x-datadome" in low_hdrs
+        or "x-dd-b" in low_hdrs
+        or "datadome" in server
+        or "datadome=" in set_cookie
+        or "captcha-delivery.com" in sample
+        or "datadome.co" in sample
+    ):
+        vendor = "datadome"
+    elif (
+        low_hdrs.get("cf-mitigated") == "challenge"
+        or (
+            "cloudflare" in server
+            and (
+                "cf-chl" in sample
+                or "just a moment" in sample
+                or "attention required! | cloudflare" in sample
+                or "challenge-platform" in sample
+            )
+        )
+    ):
+        vendor = "cloudflare"
+    elif (
+        "x-amzn-waf-action" in low_hdrs
+        or "awswaf" in sample
+        or "aws-waf-token" in set_cookie
+    ):
+        vendor = "aws_waf"
+    elif (
+        "x-iinfo" in low_hdrs
+        or "imperva" in low_hdrs.get("x-cdn", "")
+        or "incapsula" in sample
+        or "_incapsula_resource" in sample
+    ):
+        vendor = "imperva"
+    elif (
+        any(k.startswith("x-px-") for k in low_hdrs)
+        or "perimeterx" in sample
+        or "_pxhd=" in set_cookie
+    ):
+        vendor = "perimeterx"
+    elif (
+        ("akamai" in server or "akamaighost" in server)
+        and ("access denied" in sample or "reference #" in sample)
+    ):
+        vendor = "akamai"
+
+    if not vendor:
+        return None
+    return {
+        "waf_blocked": True,
+        "waf_vendor": vendor,
+        "waf_hint": (
+            f"Edge WAF/bot filter ({vendor}) returned HTTP {status}. "
+            "Do not count this as an application-layer negative result. "
+            "Retry with tls_impersonate='chrome' and include_lasr_headers=False "
+            "(with a browser User-Agent if needed), or run TLS-bound/authenticated "
+            "requests inside Camoufox via observe_browser(action='fetch') or "
+            "observe_browser(action='run_flow')."
+        ),
+    }
 
 
 def _retry_delay(attempt: int, retry_after: str | None,
@@ -787,7 +868,10 @@ def perform_observation(
             raise ObservationScopeError(
                 f"network guard blocked observation destination: {reason}")
         send_headers = _compose_send_headers(
-            current_headers, include_lasr_headers=include_lasr_headers)
+            current_headers,
+            include_lasr_headers=include_lasr_headers,
+            tls_impersonate=tls_profile,
+        )
         auth_fps = _compute_auth_fingerprints(
             send_headers, salt=fingerprint_salt or parsed.host,
             cookie_jar=cookie_jar)
@@ -989,5 +1073,8 @@ def perform_observation(
             result["tls_impersonate"] = tls_profile
         elif tls_fallback:
             result["tls_impersonate_fallback"] = tls_fallback
+        waf_diag = _detect_waf_block(status, response_headers, body_text)
+        if waf_diag is not None:
+            result.update(waf_diag)
         return result
     raise ObservationError("observation redirect limit exceeded")

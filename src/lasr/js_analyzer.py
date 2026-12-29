@@ -233,8 +233,19 @@ _KNOWN_API_PATH_RE = re.compile(
     r"""["'`](/(?:api|v[0-9]+|graphql|gql|rest|auth|oauth|oauth2|oidc|admin|internal|"""
     r"""rpc|trpc|webhooks?|_next/data|accounts?|users?|sessions?|tokens?|billing|"""
     r"""payments?|orders?|orgs?|tenants?|workspaces?|projects?|uploads?|exports?|"""
-    r"""imports?|search|profile|settings)(?:/[A-Za-z0-9_\-~%.:${}]*)*)"""
+    r"""imports?|search|profile|settings|cart|checkout|wishlist|address|customer|"""
+    r"""on/demandware\.store|dw/(?:shop|data))(?:/[A-Za-z0-9_\-~%.:${}]*)*)"""
     r"""(?:\?[^"'`\s]*)?["'`]"""
+)
+_SFCC_ROUTE_RE = re.compile(
+    r"""["'`](/s/[A-Za-z0-9_-]+/(?:dw/(?:shop|data)/[A-Za-z0-9_\-~%./${}]+|[A-Za-z0-9_-]+-[A-Za-z0-9_-]+(?:/[A-Za-z0-9_\-~%.:${}]*)?))(?:\?[^"'`\s]*)?["'`]"""
+)
+_URL_MAP_ASSIGN_RE = re.compile(
+    r"""(?:[A-Za-z_$][A-Za-z0-9_$.]*\.)?(?:urls|endpoints|routes|apiUrls|apiEndpoints)\s*[:=]\s*\{""",
+    re.I,
+)
+_URL_MAP_ENTRY_RE = re.compile(
+    r"""["'`]?(?:[A-Za-z_][A-Za-z0-9_-]{0,60})["'`]?\s*:\s*["'`]((?:https?://[^"'`\s]+)?/[A-Za-z0-9_\-~%./:${}-]{2,200})(?:\?[^"'`\s]*)?["'`]"""
 )
 _HEADER_KEY_X_RE = re.compile(r"""["'](X-[A-Za-z0-9-]+)["']\s*:""", re.I)
 _KNOWN_HEADER_KEY_RE = re.compile(
@@ -304,6 +315,12 @@ def _line_offsets(text: str) -> list[int]:
 
 def _offset_to_line(offset: int, line_starts: list[int]) -> int:
     return bisect.bisect_right(line_starts, max(0, offset))
+
+
+def _offset_to_line_col(offset: int, line_starts: list[int]) -> tuple[int, int]:
+    pos = max(0, offset)
+    idx = max(0, bisect.bisect_right(line_starts, pos) - 1)
+    return idx + 1, (pos - line_starts[idx]) + 1
 
 
 def _bound_snippet(text: str) -> str:
@@ -665,10 +682,13 @@ def _check_dynamic_fetch(
                 api_paths.add(api_path)
             if is_dynamic:
                 abs_offset = base_offset + m.start()
+                line_no, col_no = _offset_to_line_col(abs_offset, line_starts)
                 findings.append({
                     "check": "dynamic_fetch_path_template",
                     "severity": "medium",
-                    "line": _offset_to_line(abs_offset, line_starts),
+                    "line": line_no,
+                    "column": col_no,
+                    "offset": abs_offset,
                     "snippet": _extract_line_snippet(source, abs_offset, line_starts),
                     "detail": (
                         f"Network call ({call_text.rstrip('(').strip()}) uses a "
@@ -775,7 +795,7 @@ def _check_postmessage(
         if handler_body is None:
             continue
         abs_offset = base_offset + m.start()
-        line = _offset_to_line(abs_offset, line_starts)
+        line, col = _offset_to_line_col(abs_offset, line_starts)
         snippet = _extract_line_snippet(source, abs_offset, line_starts)
 
         weak_m = _WEAK_ORIGIN_RE.search(handler_body)
@@ -784,6 +804,8 @@ def _check_postmessage(
                 "check": "postmessage_weak_origin_check",
                 "severity": "medium",
                 "line": line,
+                "column": col,
+                "offset": abs_offset,
                 "snippet": snippet,
                 "detail": (
                     f"postMessage handler validates origin with a weak substring/prefix "
@@ -801,6 +823,8 @@ def _check_postmessage(
                 "check": "postmessage_missing_origin_check",
                 "severity": "high",
                 "line": line,
+                "column": col,
+                "offset": abs_offset,
                 "snippet": snippet,
                 "detail": (
                     "postMessage event handler does not validate event.origin; "
@@ -823,10 +847,13 @@ def _check_unsafe_dom_sinks(
             if _in_string_span(m.start(), str_starts, str_ends):
                 continue
             abs_offset = base_offset + m.start()
+            line_no, col_no = _offset_to_line_col(abs_offset, line_starts)
             findings.append({
                 "check": "unsafe_dom_sink",
                 "severity": severity,
-                "line": _offset_to_line(abs_offset, line_starts),
+                "line": line_no,
+                "column": col_no,
+                "offset": abs_offset,
                 "snippet": _extract_line_snippet(source, abs_offset, line_starts),
                 "detail": (
                     f"Use of unsafe DOM/execution sink '{sink_name}'; ensure input "
@@ -835,8 +862,24 @@ def _check_unsafe_dom_sinks(
             })
 
 
-def _collect_url_derived_vars(code: str, str_starts: list[int], str_ends: list[int]) -> set[str]:
-    """Identify local variables derived from location.search/hash or URLSearchParams."""
+_MINIFIED_GENERIC_NAMES = frozenset({
+    "el", "fn", "cb", "id", "to", "op", "ok", "re", "js", "ui",
+    "location", "href", "window", "document",
+})
+
+
+def _collect_url_derived_vars(
+    code: str, str_starts: list[int], str_ends: list[int],
+    *, allow_short_names: bool = False,
+) -> set[str]:
+    """Identify local variables derived from location.search/hash or URLSearchParams.
+
+    When scanning a whole bundle (``allow_short_names=False``), 1-character and
+    common minified identifiers (e.g. ``e``, ``t``, ``n``, ``r``) are excluded
+    from file-wide taint to avoid cross-function false positives in minified JS.
+    Short identifiers are instead resolved inside a local window immediately
+    preceding each redirect sink.
+    """
     assignments: list[tuple[str, str]] = []
     for m in _VAR_ASSIGN_RE.finditer(code):
         if _in_string_span(m.start(), str_starts, str_ends):
@@ -844,6 +887,10 @@ def _collect_url_derived_vars(code: str, str_starts: list[int], str_ends: list[i
         var_name = m.group(1)
         rhs = m.group(2)
         if var_name in ("location", "href", "window", "document"):
+            continue
+        if not allow_short_names and (
+            len(var_name) < 2 or var_name in _MINIFIED_GENERIC_NAMES
+        ):
             continue
         assignments.append((var_name, rhs))
 
@@ -863,12 +910,27 @@ def _collect_url_derived_vars(code: str, str_starts: list[int], str_ends: list[i
 
 
 def _expr_references_url_source(
-    expr: str, tainted_re: re.Pattern[str] | None,
+    expr: str,
+    tainted_re: re.Pattern[str] | None,
+    *,
+    local_prefix: str = "",
 ) -> bool:
     if _URL_SOURCE_RE.search(expr):
         return True
     if tainted_re is not None and tainted_re.search(expr):
         return True
+    if local_prefix:
+        local_vars = _collect_url_derived_vars(
+            local_prefix, [], [], allow_short_names=True
+        )
+        if local_vars:
+            local_re = re.compile(
+                r"(?<!\.)\b(?:"
+                + "|".join(re.escape(v) for v in sorted(local_vars))
+                + r")\b"
+            )
+            if local_re.search(expr):
+                return True
     return False
 
 
@@ -881,7 +943,9 @@ def _check_client_redirects(
     line_starts: list[int],
     findings: list[dict[str, Any]],
 ) -> None:
-    tainted_vars = _collect_url_derived_vars(code, str_starts, str_ends)
+    tainted_vars = _collect_url_derived_vars(
+        code, str_starts, str_ends, allow_short_names=False
+    )
     tainted_re = (
         re.compile(
             r"(?<!\.)\b(?:"
@@ -905,12 +969,16 @@ def _check_client_redirects(
             if idx != -1 and idx < rhs_end:
                 rhs_end = idx
         rhs = code[rhs_start : min(rhs_end, rhs_start + 300)].strip()
-        if _expr_references_url_source(rhs, tainted_re):
+        local_prefix = code[max(0, m.start() - 450) : m.start()]
+        if _expr_references_url_source(rhs, tainted_re, local_prefix=local_prefix):
             abs_offset = base_offset + m.start()
+            line_no, col_no = _offset_to_line_col(abs_offset, line_starts)
             findings.append({
                 "check": "client_redirect_from_url",
                 "severity": "medium",
-                "line": _offset_to_line(abs_offset, line_starts),
+                "line": line_no,
+                "column": col_no,
+                "offset": abs_offset,
                 "snippet": _extract_line_snippet(source, abs_offset, line_starts),
                 "detail": (
                     "Client-side navigation assigns a URL derived from location.search, "
@@ -928,12 +996,16 @@ def _check_client_redirects(
         if extracted is None:
             continue
         arg_text, _ = extracted
-        if _expr_references_url_source(arg_text, tainted_re):
+        local_prefix = code[max(0, m.start() - 450) : m.start()]
+        if _expr_references_url_source(arg_text, tainted_re, local_prefix=local_prefix):
             abs_offset = base_offset + m.start()
+            line_no, col_no = _offset_to_line_col(abs_offset, line_starts)
             findings.append({
                 "check": "client_redirect_from_url",
                 "severity": "medium",
-                "line": _offset_to_line(abs_offset, line_starts),
+                "line": line_no,
+                "column": col_no,
+                "offset": abs_offset,
                 "snippet": _extract_line_snippet(source, abs_offset, line_starts),
                 "detail": (
                     "Client-side navigation call (location.assign/replace) uses a URL "
@@ -972,6 +1044,25 @@ def _extract_inventory_from_js(
         norm = _normalize_api_path(m.group(1))
         if norm:
             api_paths.add(norm)
+
+    for m in _SFCC_ROUTE_RE.finditer(code):
+        norm = _normalize_api_path(m.group(1))
+        if norm:
+            api_paths.add(norm)
+
+    for m in _URL_MAP_ASSIGN_RE.finditer(code):
+        if _in_string_span(m.start(), str_starts, str_ends):
+            continue
+        extracted = _extract_balanced(
+            code, m.end() - 1, "{", "}", max_len=8192
+        )
+        if extracted is None:
+            continue
+        block, _ = extracted
+        for entry_m in _URL_MAP_ENTRY_RE.finditer(block):
+            norm = _normalize_api_path(entry_m.group(1))
+            if norm:
+                api_paths.add(norm)
 
     for m in _HEADER_KEY_X_RE.finditer(code):
         hdr = _canonicalize_header_name(m.group(1))
@@ -1054,11 +1145,13 @@ def _check_unsafe_object_merge(
         if _PROTO_GUARD_RE.search(lookback):
             continue
         abs_offset = base_offset + match.start()
-        line_no = _offset_to_line(abs_offset, line_starts)
+        line_no, col_no = _offset_to_line_col(abs_offset, line_starts)
         findings.append({
             "check": "unsafe_object_merge",
             "severity": "medium",
             "line": line_no,
+            "column": col_no,
+            "offset": abs_offset,
             "snippet": _extract_line_snippet(raw_source, abs_offset, line_starts),
             "detail": (
                 f"Dynamic property copy ({match.group(1)}[{match.group(2)}] = "
@@ -1135,27 +1228,38 @@ def analyze_js_source(
         )
 
     # Deduplicate, redact, sort deterministically, and cap at max_findings
-    seen_keys: set[tuple[str, int, str, str]] = set()
+    seen_keys: set[tuple[str, int, int, str, str]] = set()
     deduped: list[dict[str, Any]] = []
     for item in sorted(
         raw_findings,
-        key=lambda f: (int(f["line"]), str(f["check"]), str(f["detail"]), str(f["snippet"])),
+        key=lambda f: (
+            int(f["line"]),
+            int(f.get("column", 1)),
+            str(f["check"]),
+            str(f["detail"]),
+            str(f["snippet"]),
+        ),
     ):
         if len(deduped) >= max_findings:
             break
         redacted_snippet = _bound_snippet(str(item["snippet"]))
         redacted_detail = str(redact_value(str(item["detail"])))
-        key = (str(item["check"]), int(item["line"]), redacted_snippet, redacted_detail)
+        col_val = int(item.get("column", 1))
+        key = (str(item["check"]), int(item["line"]), col_val, redacted_snippet, redacted_detail)
         if key in seen_keys:
             continue
         seen_keys.add(key)
-        deduped.append({
+        entry_out: dict[str, Any] = {
             "check": str(item["check"]),
             "severity": str(item["severity"]),
             "line": int(item["line"]),
+            "column": col_val,
             "snippet": redacted_snippet,
             "detail": redacted_detail,
-        })
+        }
+        if "offset" in item:
+            entry_out["offset"] = int(item["offset"])
+        deduped.append(entry_out)
 
     summary_by_check: dict[str, int] = {}
     for finding in deduped:
@@ -1170,10 +1274,17 @@ def analyze_js_source(
         }
         return sorted(redacted)[:MAX_INVENTORY_ITEMS]
 
+    byte_len = len(source.encode("utf-8"))
+    line_cnt = len(source.splitlines())
+    minified_suspected = bool(
+        byte_len > 2048 and (line_cnt <= 5 or (byte_len / max(1, line_cnt)) > 500)
+    )
+
     return {
         "source_name": clean_name,
-        "byte_length": len(source.encode("utf-8")),
-        "line_count": len(source.splitlines()),
+        "byte_length": byte_len,
+        "line_count": line_cnt,
+        "minified_suspected": minified_suspected,
         "findings": deduped,
         "finding_count": len(deduped),
         "inventory": {
@@ -1199,6 +1310,8 @@ def analyze_js_url(
     network_guard: NetworkGuard | None = None,
     timeout: float = 10.0,
     max_bytes: int = 262_144,
+    include_lasr_headers: bool = True,
+    tls_impersonate: str | None = None,
 ) -> dict[str, Any]:
     """Fetch an in-scope JS/HTML URL via ``perform_observation`` and analyze it."""
     if not isinstance(url, str) or not url.strip():
@@ -1219,6 +1332,8 @@ def analyze_js_url(
         network_guard=network_guard,
         timeout=timeout,
         max_bytes=max_bytes,
+        include_lasr_headers=include_lasr_headers,
+        tls_impersonate=tls_impersonate,
     )
 
     body_text = obs.get("body")
@@ -1298,6 +1413,8 @@ def analyze_js_chunks(
     network_guard: NetworkGuard | None = None,
     timeout: float = 10.0,
     max_bytes: int = 262_144,
+    include_lasr_headers: bool = True,
+    tls_impersonate: str | None = None,
 ) -> dict[str, Any]:
     """Fetch a seed HTML/JS URL, follow bounded in-scope JS chunks, and inspect .map files."""
     cap = max(1, min(int(max_chunks), 15))
@@ -1316,6 +1433,8 @@ def analyze_js_chunks(
         network_guard=network_guard,
         timeout=timeout,
         max_bytes=max_bytes,
+        include_lasr_headers=include_lasr_headers,
+        tls_impersonate=tls_impersonate,
     )
     seed_url = str(seed_report.get("url") or url)
     visited: set[str] = {seed_url}
@@ -1343,6 +1462,8 @@ def analyze_js_chunks(
                 network_guard=network_guard,
                 timeout=timeout,
                 max_bytes=max_bytes,
+                include_lasr_headers=include_lasr_headers,
+                tls_impersonate=tls_impersonate,
             )
         except Exception as exc:
             chunk_errors.append({"url": str(redact_value(next_url)), "error": str(exc)[:160]})
@@ -1413,6 +1534,8 @@ def analyze_js_chunks(
                         network_guard=network_guard,
                         timeout=timeout,
                         max_bytes=524_288,
+                        include_lasr_headers=include_lasr_headers,
+                        tls_impersonate=tls_impersonate,
                     )
                     if 200 <= int(map_obs.get("status") or 0) < 300 and map_obs.get("body"):
                         sm = _inspect_sourcemap_body(str(map_obs["body"]), map_url=map_url)

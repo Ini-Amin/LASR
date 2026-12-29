@@ -3652,6 +3652,7 @@ class HarnessAdapter:
         timeout: float = 10.0,
         max_bytes: int = 65536,
         include_lasr_headers: bool = True,
+        tls_impersonate: str | None = None,
         proxy_url: str | None = None,
         kind: str = "response",
         idempotency_key: str | None = None,
@@ -3692,6 +3693,7 @@ class HarnessAdapter:
                 timeout=float(timeout),
                 max_bytes=int(max_bytes),
                 include_lasr_headers=bool(include_lasr_headers),
+                tls_impersonate=tls_impersonate,
                 proxy_url=proxy_url,
                 session_store=self.sessions,
                 run_id=run_id,
@@ -3987,6 +3989,35 @@ class HarnessAdapter:
                 result["requests"] = [r.to_redacted_dict() for r in captured[:40]]
                 result["harvested_ids"] = harvest_object_ids(captured)
                 result["_untrusted"] = True
+                # Persist redacted endpoint summary into EventStore so sitemap
+                # immediately reflects imported HAR / Burp / cURL traffic.
+                imported_eps: list[dict[str, Any]] = []
+                seen_ep: set[tuple[str, str, int | None]] = set()
+                for req in captured[:500]:
+                    red_url = _redact_url(req.url)
+                    st_val = getattr(req, "baseline_status", None)
+                    st_int = int(st_val) if isinstance(st_val, int) and st_val > 0 else None
+                    key_ep = (req.method.upper(), red_url, st_int)
+                    if key_ep in seen_ep:
+                        continue
+                    seen_ep.add(key_ep)
+                    ep_rec: dict[str, Any] = {
+                        "method": req.method.upper(),
+                        "url": red_url,
+                    }
+                    if st_int is not None:
+                        ep_rec["status"] = st_int
+                    if session_id:
+                        ep_rec["identity_label"] = str(session_id)
+                    imported_eps.append(ep_rec)
+                if imported_eps:
+                    self.store.append("harness.traffic_imported", {
+                        "run_id": run_id,
+                        "session_id": str(session_id or ""),
+                        "endpoint_count": len(imported_eps),
+                        "endpoints": imported_eps,
+                    })
+                    result["sitemap_endpoints_recorded"] = len(imported_eps)
         except TrafficReplayError as exc:
             raise HarnessError(str(exc)) from exc
 
@@ -4007,6 +4038,9 @@ class HarnessAdapter:
         method_overrides: list[str] | None = None,
         timeout: float = 10.0,
         max_bytes: int = 65536,
+        include_lasr_headers: bool = True,
+        tls_impersonate: str | None = None,
+        proxy_url: str | None = None,
         kind: str = "response",
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
@@ -4054,6 +4088,9 @@ class HarnessAdapter:
                 session_store=self.sessions,
                 timeout=float(timeout),
                 max_bytes=int(max_bytes),
+                include_lasr_headers=bool(include_lasr_headers),
+                tls_impersonate=tls_impersonate,
+                proxy_url=proxy_url,
                 run_id=run_id,
             )
         except ObservationScopeError as exc:
@@ -4774,6 +4811,8 @@ class HarnessAdapter:
         discover_chunks: bool = False,
         max_chunks: int = 8,
         inspect_sourcemaps: bool = True,
+        include_lasr_headers: bool = True,
+        tls_impersonate: str | None = None,
         timeout: float = 10.0,
         max_findings: int = 100,
         kind: str = "response",
@@ -4860,6 +4899,8 @@ class HarnessAdapter:
                     normalize_scope_path=_normalize_scope_path,
                     network_guard=NetworkGuard(),
                     timeout=float(timeout),
+                    include_lasr_headers=bool(include_lasr_headers),
+                    tls_impersonate=tls_impersonate,
                 )
             else:
                 report = analyze_js_url(
@@ -4871,6 +4912,8 @@ class HarnessAdapter:
                     normalize_scope_path=_normalize_scope_path,
                     network_guard=NetworkGuard(),
                     timeout=float(timeout),
+                    include_lasr_headers=bool(include_lasr_headers),
+                    tls_impersonate=tls_impersonate,
                 )
         except ObservationScopeError as exc:
             raise HarnessScopeError(str(exc)) from exc
@@ -4923,6 +4966,7 @@ class HarnessAdapter:
         max_bytes: int = 65536,
         proxy_url: str | None = None,
         include_lasr_headers: bool = True,
+        tls_impersonate: str | None = None,
         stop_on_assertion_failure: bool = False,
         kind: str = "response",
         idempotency_key: str | None = None,
@@ -4990,6 +5034,7 @@ class HarnessAdapter:
                 max_bytes=int(max_bytes),
                 proxy_url=proxy_url,
                 include_lasr_headers=bool(include_lasr_headers),
+                tls_impersonate=tls_impersonate,
                 stop_on_assertion_failure=bool(stop_on_assertion_failure),
                 observer=_observe_step,
             )
