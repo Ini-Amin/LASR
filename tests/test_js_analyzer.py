@@ -564,3 +564,15 @@ def test_edge_cases_empty_html_snippet_window_open_and_single_expr_arrows() -> N
         "postmessage_missing_origin_check": 1,
     }
 
+
+
+def test_js_findings_carry_offset_context():
+    from lasr.js_analyzer import analyze_js_source
+    code = "var x=1;$(s).html(userInput);eval(location.hash);"
+    res = analyze_js_source(code)
+    hits = [f for f in res["findings"] if f.get("check") == "unsafe_dom_sink"]
+    assert hits
+    first = hits[0]
+    assert first["offset"] == 12
+    assert ">>>" in first["context"] and "<<<" in first["context"]
+    assert "html(userInput)" in first["context"]

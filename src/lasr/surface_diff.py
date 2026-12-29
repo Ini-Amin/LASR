@@ -103,6 +103,131 @@ def _extract_snapshot_sets(snapshot: Mapping[str, Any]) -> dict[str, set[str]]:
     }
 
 
+def _extract_chunk_inventory(
+    snapshot: Mapping[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Normalize chunk inventory entries {url/path -> {sha256, api_paths}}."""
+    inventory: dict[str, dict[str, Any]] = {}
+
+    def _add(url: Any, sha: Any = "", api_paths: Any = ()) -> None:
+        key = str(url or "").strip()
+        if not key:
+            return
+        entry = inventory.setdefault(
+            key, {"sha256": "", "api_paths": set()})
+        if sha:
+            entry["sha256"] = str(sha)
+        for item in api_paths or ():
+            entry["api_paths"].add(str(item))
+
+    for item in snapshot.get("chunk_inventory") or ():
+        if isinstance(item, Mapping):
+            _add(item.get("url") or item.get("path"),
+                 item.get("sha256"), item.get("api_paths") or ())
+        else:
+            _add(item)
+    spa = snapshot.get("spa_metadata")
+    if isinstance(spa, Mapping):
+        for item in spa.get("chunks") or ():
+            if isinstance(item, Mapping):
+                _add(item.get("url") or item.get("path"),
+                     item.get("sha256"), item.get("api_paths") or ())
+            else:
+                _add(item)
+    return {
+        url: {"sha256": entry["sha256"],
+              "api_paths": sorted(entry["api_paths"])}
+        for url, entry in inventory.items()
+    }
+
+
+def diff_chunk_inventories(
+    baseline: Mapping[str, Mapping[str, Any]],
+    current: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Diff content-hashed chunk inventories (deploy early-warning).
+
+    A changed hash on the same chunk URL means the client code changed
+    since the baseline run — new endpoints frequently land in the bundle
+    before the old API is retired.
+    """
+    base_urls = set(baseline)
+    curr_urls = set(current)
+    added = sorted(curr_urls - base_urls)
+    removed = sorted(base_urls - curr_urls)
+    changed: list[dict[str, Any]] = []
+    new_api_paths: set[str] = set()
+    for url in added:
+        new_api_paths.update(current[url].get("api_paths") or ())
+    for url in sorted(base_urls & curr_urls):
+        base_sha = str(baseline[url].get("sha256") or "")
+        curr_sha = str(current[url].get("sha256") or "")
+        if base_sha and curr_sha and base_sha != curr_sha:
+            fresh = sorted(
+                set(current[url].get("api_paths") or ())
+                - set(baseline[url].get("api_paths") or ()))
+            changed.append({
+                "url": url,
+                "baseline_sha256": base_sha,
+                "current_sha256": curr_sha,
+                "new_api_paths": fresh,
+            })
+            new_api_paths.update(fresh)
+    return {
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+        "new_api_paths": sorted(new_api_paths),
+        "summary": {
+            "added_count": len(added),
+            "removed_count": len(removed),
+            "changed_count": len(changed),
+            "unchanged_count": len(base_urls & curr_urls) - len(changed),
+            "new_api_paths_count": len(new_api_paths),
+        },
+    }
+
+
+def harvest_run_chunk_inventory(
+    store: EventStore, run_id: str,
+) -> dict[str, dict[str, Any]]:
+    """Collect the latest per-URL chunk inventory from a run's JS analyses."""
+    merged: dict[str, dict[str, Any]] = {}
+    for ev in store.list_events(limit=1_000_000):
+        payload = ev.payload or {}
+        if payload.get("run_id") != run_id:
+            continue
+        if ev.event_type != "harness.evidence_recorded":
+            continue
+        if str(payload.get("tool") or "") != "harness_js_analysis":
+            continue
+        sha = str(payload.get("sha256") or "")
+        if not sha:
+            continue
+        try:
+            raw = store.get_evidence(sha)
+            parsed = json.loads(raw.decode("utf-8")) if raw else None
+        except Exception:
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        for url, entry in _extract_chunk_inventory(parsed).items():
+            merged[url] = entry
+    return merged
+
+
+def diff_run_chunk_inventories(
+    store: EventStore, baseline_run_id: str, current_run_id: str,
+) -> dict[str, Any]:
+    """Diff chunk inventories harvested from two runs' JS analyses."""
+    result = diff_chunk_inventories(
+        harvest_run_chunk_inventory(store, baseline_run_id),
+        harvest_run_chunk_inventory(store, current_run_id))
+    result["baseline_run_id"] = baseline_run_id
+    result["current_run_id"] = current_run_id
+    return result
+
+
 def diff_surface_snapshots(
     baseline: Mapping[str, Any],
     current: Mapping[str, Any],
@@ -146,9 +271,12 @@ def diff_surface_snapshots(
 
     total_added = sum(len(v) for v in added.values())
     total_removed = sum(len(v) for v in removed.values())
+    chunk_diff = diff_chunk_inventories(
+        _extract_chunk_inventory(baseline), _extract_chunk_inventory(current))
     return {
         "added": added,
         "removed": removed,
+        "chunk_diff": chunk_diff,
         "summary": {
             "total_added": total_added,
             "total_removed": total_removed,
@@ -156,6 +284,7 @@ def diff_surface_snapshots(
             "new_params": len(added["params"]),
             "new_graphql_ops": len(added["graphql_ops"]),
             "new_chunks": len(added["chunks"]),
+            "changed_chunks": chunk_diff["summary"]["changed_count"],
             "high_priority_count": len(high_priority_new),
         },
         "high_priority_new": high_priority_new[:40],

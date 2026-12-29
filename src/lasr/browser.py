@@ -28,6 +28,7 @@ different tabs never drain each other's events; page=None drains all.
 """
 from __future__ import annotations
 
+import inspect
 import hashlib
 import json
 import os
@@ -686,13 +687,21 @@ class CamoufoxBackend:
         except Exception:
             return False
 
-    def goto(self, page: Any, url: str) -> dict[str, Any]:
-        response = page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+    def goto(self, page: Any, url: str, *, wait_until: str = "load",
+             timeout_ms: int = 60_000) -> dict[str, Any]:
+        bounded = max(1_000, min(int(timeout_ms or 60_000), 180_000))
+        if wait_until not in ("load", "domcontentloaded", "networkidle",
+                              "commit"):
+            wait_until = "load"
+        response = page.goto(url, wait_until=wait_until, timeout=bounded)
         return {"url": page.url, "title": page.title(),
-                "status": response.status if response else None}
+                "status": response.status if response else None,
+                "wait_until": wait_until}
 
-    def click(self, page: Any, selector: str) -> dict[str, Any]:
-        page.click(selector, timeout=10_000)
+    def click(self, page: Any, selector: str, *,
+              timeout_ms: int = 30_000) -> dict[str, Any]:
+        page.click(selector,
+                   timeout=max(1_000, min(int(timeout_ms or 30_000), 120_000)))
         # Click may navigate; wait bounded so a following text read sees
         # the new page. Non-navigating clicks just time out here.
         try:
@@ -701,12 +710,17 @@ class CamoufoxBackend:
             pass
         return {"url": page.url, "title": page.title()}
 
-    def fill(self, page: Any, selector: str, value: str) -> dict[str, Any]:
-        page.fill(selector, value, timeout=10_000)
+    def fill(self, page: Any, selector: str, value: str, *,
+             timeout_ms: int = 30_000) -> dict[str, Any]:
+        page.fill(selector, value,
+                  timeout=max(1_000, min(int(timeout_ms or 30_000), 120_000)))
         return {"filled": selector}
 
-    def select(self, page: Any, selector: str, value: str) -> dict[str, Any]:
-        selected = page.select_option(selector, value, timeout=10_000)
+    def select(self, page: Any, selector: str, value: str, *,
+               timeout_ms: int = 30_000) -> dict[str, Any]:
+        selected = page.select_option(
+            selector, value,
+            timeout=max(1_000, min(int(timeout_ms or 30_000), 120_000)))
         return {"selected": selector, "values": list(selected or [value]),
                 "url": page.url}
 
@@ -759,7 +773,58 @@ class CamoufoxBackend:
             " value: i.value || ''}))}))")
 
     def eval(self, page: Any, js: str) -> Any:
+        # A following step may run before the previous navigation has
+        # rendered; settle on DOMContentLoaded first so DOM queries see
+        # the real document instead of about:blank/partial state.
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=5_000)
+        except Exception:
+            pass
         return page.evaluate(js)
+
+    def title(self, page: Any) -> str:
+        return page.title()
+
+    def exists(self, page: Any, selector: str, *,
+               timeout_ms: int = 3_000) -> bool:
+        try:
+            page.wait_for_selector(
+                selector, state="attached",
+                timeout=max(50, min(int(timeout_ms or 3_000), 10_000)))
+            return True
+        except Exception:
+            return False
+
+    def actor_context_names(self) -> list[str]:
+        names = sorted(self._contexts)
+        if self._context is not None and "default" not in names:
+            names = ["default", *names]
+        return names
+
+    def close_actor_context(self, actor: str) -> bool:
+        """Destroy one actor context (cookies/storage); fresh on next use."""
+        name = str(actor or "default").strip().lower() or "default"
+        ctx = self._contexts.pop(name, None)
+        existed = ctx is not None
+        if ctx is None and name == "default":
+            ctx = self._context
+        if ctx is None:
+            return existed
+        try:
+            pages = list(getattr(ctx, "pages", []) or [])
+        except Exception:
+            pages = []
+        for page in pages:
+            try:
+                page.close()
+            except Exception:
+                pass
+        if existed:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        return existed
 
     def challenge_click(self, page: Any) -> str:
         """Try clicking common Cloudflare/Turnstile challenge controls.
@@ -1117,6 +1182,8 @@ class BrowserTool:
             "xss_postmessage_probe": self._xss_postmessage_probe,
             "set_identity": self._set_identity,
             "captcha": self._captcha,
+            "actor_status": self._actor_status,
+            "reset_actor": self._reset_actor,
         }.get(action)
         if handler is None:
             return {"error": "unknown_browser_action", "action": action,
@@ -1127,7 +1194,8 @@ class BrowserTool:
                                 "network", "solve", "xss_probe",
                                 "xss_post_probe", "xss_header_probe",
                                 "xss_postmessage_probe",
-                                "set_identity", "captcha"]}
+                                "set_identity", "captcha",
+                                "actor_status", "reset_actor"]}
         if action == "network":
             self._drain_network(action, context)
         try:
@@ -1234,7 +1302,7 @@ class BrowserTool:
         return tab_id, page
 
     def _call(self, method: str, context: dict[str, Any] | None,
-              args: dict[str, Any], *call_args: Any) -> Any:
+              args: dict[str, Any], *call_args: Any, **call_kwargs: Any) -> Any:
         backend = self._ensure_backend()
         worker_key = self._worker_key(context)
         actor = self._actor_name(args)
@@ -1243,7 +1311,16 @@ class BrowserTool:
         def dispatch() -> tuple[str, Any]:
             tab_id, page = self._resolve_tab(
                 backend, worker_key, wanted_tab, actor=actor)
-            return tab_id, getattr(backend, method)(page, *call_args)
+            fn = getattr(backend, method)
+            if call_kwargs:
+                params = inspect.signature(fn).parameters
+                accepts = (
+                    any(prm.kind == inspect.Parameter.VAR_KEYWORD
+                        for prm in params.values())
+                    or set(call_kwargs) <= set(params))
+                if accepts:
+                    return tab_id, fn(page, *call_args, **call_kwargs)
+            return tab_id, fn(page, *call_args)
 
         tab_id, result = self._thread.call(dispatch)
         if isinstance(result, dict):
@@ -1892,6 +1969,14 @@ class BrowserTool:
         if denial is not None or parsed is None:
             return denial or {"error": "invalid_url", "url": url}
         host = (parsed.host or "").lower().rstrip(".")
+        wait_until = str(args.get("wait_until") or "load").strip().lower()
+        if wait_until not in ("load", "domcontentloaded", "networkidle",
+                              "commit"):
+            wait_until = "load"
+        try:
+            goto_timeout_ms = max(1_000, min(int(args.get("timeout_ms") or 60_000), 180_000))
+        except (TypeError, ValueError):
+            goto_timeout_ms = 60_000
         if self.pacer is not None:
             paused = self.pacer.paused(host)
             if paused is not None:
@@ -1901,9 +1986,9 @@ class BrowserTool:
                         "message": (f"host {host} is paused after repeated "
                                     f"blocks; retry in {paused['retry_after_seconds']}s")}
             with self.pacer.slot(host):
-                result = self._call("goto", context, args, url)
+                result = self._call("goto", context, args, url, wait_until=wait_until, timeout_ms=goto_timeout_ms)
         else:
-            result = self._call("goto", context, args, url)
+            result = self._call("goto", context, args, url, wait_until=wait_until, timeout_ms=goto_timeout_ms)
         final_url = str(result.get("url") or url) if isinstance(result, dict) else url
         if final_url:
             _final_parsed, final_denial = self._check_navigation_url(final_url)
@@ -1919,7 +2004,12 @@ class BrowserTool:
         selector = str(args.get("selector") or "")
         if not selector:
             return {"error": "selector_required"}
-        result = self._call("click", context, args, selector)
+        try:
+            click_timeout_ms = max(1_000, min(int(args.get("timeout_ms") or 30_000), 120_000))
+        except (TypeError, ValueError):
+            click_timeout_ms = 30_000
+        result = self._call("click", context, args, selector,
+                            timeout_ms=click_timeout_ms)
         url = str(result.get("url") or "") if isinstance(result, dict) else ""
         if url:
             _parsed, denial = self._check_navigation_url(url)
@@ -1932,7 +2022,13 @@ class BrowserTool:
         selector = str(args.get("selector") or "")
         if not selector:
             return {"error": "selector_required"}
-        result = self._call("fill", context, args, selector, str(args.get("value") or ""))
+        try:
+            fill_timeout_ms = max(1_000, min(int(args.get("timeout_ms") or 30_000), 120_000))
+        except (TypeError, ValueError):
+            fill_timeout_ms = 30_000
+        result = self._call("fill", context, args, selector,
+                            str(args.get("value") or ""),
+                            timeout_ms=fill_timeout_ms)
         return {"action": "fill", "selector": selector,
                 **(result if isinstance(result, dict) else {})}
 
@@ -1943,7 +2039,12 @@ class BrowserTool:
         value = str(args.get("value") or "")
         backend = self._ensure_backend()
         if hasattr(backend, "select"):
-            result = self._call("select", context, args, selector, value)
+            try:
+                select_timeout_ms = max(1_000, min(int(args.get("timeout_ms") or 30_000), 120_000))
+            except (TypeError, ValueError):
+                select_timeout_ms = 30_000
+            result = self._call("select", context, args, selector, value,
+                                timeout_ms=select_timeout_ms)
         else:
             sel_js = (
                 "() => {"
@@ -2160,6 +2261,80 @@ class BrowserTool:
         })
         return {**record, "evidence_sha256": digest}
 
+    def _actor_status(self, args: dict[str, Any],
+                      context: dict[str, Any]) -> dict[str, Any]:
+        backend = self._ensure_backend()
+
+        def dispatch() -> dict[str, Any]:
+            actors: dict[str, dict[str, Any]] = {}
+            names_fn = getattr(backend, "actor_context_names", None)
+            if callable(names_fn):
+                try:
+                    for name in names_fn() or []:
+                        actors[str(name)] = {"actor": str(name), "tabs": [],
+                                             "urls": [], "context": True}
+                except Exception:
+                    pass
+            for tab_id, page in self._tabs.items():
+                actor_name = self._tab_actor.get(tab_id, "default")
+                entry = actors.setdefault(
+                    actor_name,
+                    {"actor": actor_name, "tabs": [], "urls": [],
+                     "context": False})
+                entry["tabs"].append(tab_id)
+                try:
+                    entry["urls"].append(backend.current_url(page))
+                except Exception:
+                    entry["urls"].append("")
+            return {
+                "action": "actor_status",
+                "actors": [actors[k] for k in sorted(actors)],
+                "persistent": True,
+                "note": ("Actor contexts (cookies/storage) persist across "
+                         "calls until reset_actor; check here before "
+                         "assuming a logged-out state."),
+            }
+
+        return self._thread.call(dispatch)
+
+    def _reset_actor(self, args: dict[str, Any],
+                     context: dict[str, Any]) -> dict[str, Any]:
+        backend = self._ensure_backend()
+        actor = self._actor_name(args)
+
+        def dispatch() -> dict[str, Any]:
+            closed: list[str] = []
+            for tab_id, tab_actor in list(self._tab_actor.items()):
+                if tab_actor != actor:
+                    continue
+                page = self._tabs.pop(tab_id, None)
+                self._tab_actor.pop(tab_id, None)
+                closed.append(tab_id)
+                if page is not None:
+                    try:
+                        backend.close_page(page)
+                    except Exception:
+                        pass
+            for key, current in list(self._current_tab.items()):
+                if current in closed:
+                    del self._current_tab[key]
+            existed = False
+            closer = getattr(backend, "close_actor_context", None)
+            if callable(closer):
+                try:
+                    existed = bool(closer(actor))
+                except Exception:
+                    existed = False
+            return {
+                "action": "reset_actor", "actor": actor,
+                "closed_tabs": closed, "context_existed": existed,
+                "open_tabs": len(self._tabs),
+                "note": ("Actor context destroyed; next use creates a "
+                         "fresh logged-out context."),
+            }
+
+        return self._thread.call(dispatch)
+
     def _run_flow(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         """Run a bounded multi-step browser sequence on one tab in a single call."""
         steps = args.get("steps")
@@ -2204,6 +2379,29 @@ class BrowserTool:
             step_args["actor"] = step_actor
             if active_tab and not step_args.get("tab_id") and step_actor == flow_actor:
                 step_args["tab_id"] = active_tab
+            when_exists = str(raw_step.get("when_exists") or "")
+            optional = bool(raw_step.get("optional"))
+            if when_exists:
+                present = False
+                exists_fn = getattr(self._ensure_backend(), "exists", None)
+                try:
+                    if callable(exists_fn):
+                        present = bool(self._call(
+                            "exists", context, step_args, when_exists))
+                    else:
+                        present = bool(self._call(
+                            "eval", context, step_args,
+                            f"() => !!document.querySelector({json.dumps(when_exists)})"))
+                except Exception:
+                    present = False
+                if not present:
+                    results.append({
+                        "step": idx, "name": step_name, "action": step_action,
+                        "actor": step_actor, "ok": True, "skipped": True,
+                        "reason": "when_exists_false", "selector": when_exists,
+                        "result": {"skipped": True, "selector": when_exists},
+                    })
+                    continue
             try:
                 out = fn(step_args, context)
             except Exception as exc:
@@ -2211,15 +2409,18 @@ class BrowserTool:
             if isinstance(out, dict) and out.get("tab_id") and step_actor == flow_actor:
                 active_tab = str(out["tab_id"])
             has_err = isinstance(out, dict) and bool(out.get("error") or out.get("denied"))
-            results.append({
+            entry: dict[str, Any] = {
                 "step": idx,
                 "name": step_name,
                 "action": step_action,
                 "actor": step_actor,
                 "ok": not has_err,
                 "result": out,
-            })
-            if has_err and failed_step is None:
+            }
+            if optional:
+                entry["optional"] = True
+            results.append(entry)
+            if has_err and not optional and failed_step is None:
                 failed_step = idx
                 if stop_on_error:
                     break
@@ -2281,7 +2482,18 @@ class BrowserTool:
             or value is None else str(value)
         if isinstance(rendered, str) and len(rendered) > MAX_TEXT_CHARS:
             rendered = rendered[:MAX_TEXT_CHARS]
-        return {"action": "eval", "result": rendered}
+        page_url = ""
+        page_title = ""
+        try:
+            page_url = str(self._call("current_url", context, args) or "")
+        except Exception:
+            page_url = ""
+        try:
+            page_title = str(self._call("title", context, args) or "")
+        except Exception:
+            page_title = ""
+        return {"action": "eval", "result": rendered,
+                "url": page_url, "title": page_title}
 
     def _save_screenshot(self, raw: bytes, context: dict[str, Any],
                          prefix: str = "shot") -> dict[str, Any]:

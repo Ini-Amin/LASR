@@ -747,9 +747,94 @@ def match_components(
         "match_count": len(matches),
         "matches": matches,
         "allow_online": bool(allow_online),
+        "sink_linked_candidates": [],
+        "sink_linked_count": 0,
         "errors": errors,
         "_untrusted": True,
     }
+
+
+_SINK_LINK_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...], str], ...] = (
+    (("jquery",), ("jquery_html", "jquery_append_dynamic"),
+     "jQuery HTML/append sink reachable with a vulnerable jQuery version"),
+    (("lodash", "underscore"), ("unsafe_object_merge",),
+     "unsafe merge/copy sink reachable with a vulnerable lodash/underscore version"),
+)
+_SINK_NAME_RE = re.compile(r"sink '([^']+)'")
+
+
+def link_advisories_to_js_sinks(
+    matches: Sequence[Mapping[str, Any]],
+    findings: Sequence[Mapping[str, Any]],
+    *,
+    max_candidates: int = 50,
+) -> list[dict[str, Any]]:
+    """Link component advisories to dangerous sinks found in analyzed JS.
+
+    A vulnerable library version alone is a candidate; the same version
+    plus a reachable sink (e.g. jQuery ``.html(userInput)``) in analyzed
+    bundles is a far stronger, still-to-verify candidate. Pure offline
+    join over already-produced matches/findings.
+    """
+    linked: list[dict[str, Any]] = []
+    seen: set[tuple[Any, ...]] = set()
+    for match in matches or ():
+        if not isinstance(match, Mapping):
+            continue
+        comp = str(match.get("component") or "").strip().lower()
+        if not comp:
+            continue
+        for comp_names, sink_checks, reason in _SINK_LINK_RULES:
+            if comp not in comp_names and not any(
+                    name in comp for name in comp_names):
+                continue
+            for finding in findings or ():
+                if not isinstance(finding, Mapping):
+                    continue
+                detail = str(finding.get("detail") or "")
+                sink_match = _SINK_NAME_RE.search(detail)
+                sink_name = sink_match.group(1) if sink_match else ""
+                check = str(finding.get("check") or "")
+                haystack = " ".join([
+                    detail,
+                    str(finding.get("snippet") or ""),
+                    str(finding.get("context") or ""),
+                ]).lower()
+                is_sink = (
+                    sink_name in sink_checks
+                    or check in sink_checks
+                    or (comp == "jquery" and (".html(" in haystack
+                                              or ".append(" in haystack)))
+                if not is_sink:
+                    continue
+                key = (
+                    comp, str(match.get("version") or ""),
+                    str(match.get("cve") or match.get("advisory_id") or ""),
+                    check, sink_name, str(finding.get("line") or ""),
+                    str(finding.get("source_url")
+                        or finding.get("source_file") or ""),
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                linked.append({
+                    "component": comp,
+                    "version": match.get("version"),
+                    "cve": match.get("cve") or match.get("advisory_id"),
+                    "severity": match.get("severity"),
+                    "title": match.get("title"),
+                    "sink_check": check,
+                    "sink_name": sink_name or None,
+                    "sink_line": finding.get("line"),
+                    "sink_detail": detail[:240],
+                    "source_url": str(finding.get("source_url")
+                                      or finding.get("source_file") or ""),
+                    "confidence": "advisory_plus_sink_candidate",
+                    "reason": reason,
+                })
+                if len(linked) >= max_candidates:
+                    return linked
+    return linked
 
 
 def add_component_matcher_parser(sub: argparse._SubParsersAction[Any]) -> None:

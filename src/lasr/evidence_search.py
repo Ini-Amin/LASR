@@ -116,6 +116,49 @@ def search_run_evidence(
     matches: list[dict[str, Any]] = []
     truncated = False
 
+    # Harvest blob references from *every* event in this run, not only
+    # harness.evidence_recorded / browser.network: browser fetch/screenshot
+    # and hunt tool events store blobs under their own event types
+    # (browser.fetch, browser.xss_probe, hunt.tool_call results, ...).
+    # evidence.stored events carry sha + provenance for every put_evidence.
+    hint_by_sha: dict[str, dict[str, Any]] = {}
+
+    def _hint(sha: str) -> dict[str, Any]:
+        return hint_by_sha.setdefault(sha, {})
+
+    for ev in events:
+        p0 = ev.payload or {}
+        if p0.get("run_id") != run_id:
+            continue
+        for key in ("evidence_sha256", "sha256", "body_sha256"):
+            sha0 = str(p0.get(key) or "")
+            if not sha0:
+                continue
+            hint = _hint(sha0)
+            for src_key, dst_key in (("url", "url"), ("final_url", "url"),
+                                     ("page_url", "url"),
+                                     ("method", "method"),
+                                     ("status", "status"),
+                                     ("http_status", "status"),
+                                     ("tool", "tool"),
+                                     ("intent_id", "intent_id"),
+                                     ("kind", "kind")):
+                if p0.get(src_key) not in (None, "") and not hint.get(dst_key):
+                    hint[dst_key] = p0.get(src_key)
+            if not hint.get("tool"):
+                hint["tool"] = str(p0.get("action") or ev.event_type)
+        if ev.event_type == "evidence.stored":
+            sha0 = str(p0.get("sha256") or "")
+            if sha0:
+                hint = _hint(sha0)
+                if p0.get("tool") and not hint.get("tool"):
+                    hint["tool"] = p0.get("tool")
+
+    extra_candidates: list[dict[str, Any]] = [
+        {"sha256": sha, **hint} for sha, hint in hint_by_sha.items()
+        if sha not in seen_sha
+    ]
+
     for ev in events:
         p = ev.payload or {}
         if p.get("run_id") != run_id:
@@ -204,6 +247,80 @@ def search_run_evidence(
             "identity_label": p.get("identity_label"),
             "match_count": len(hit_spans),
             "snippets": snippets,
+        })
+
+    # Second pass: blobs referenced by any other event type in this run
+    # (browser.fetch, tool results, evidence.stored provenance, ...).
+    for cand in extra_candidates:
+        sha = str(cand.get("sha256") or "")
+        if not sha or sha in seen_sha:
+            continue
+        seen_sha.add(sha)
+        ev_url = str(cand.get("url") or "")
+        ev_method = str(cand.get("method") or "").upper()
+        ev_status = cand.get("status")
+        ev_tool = str(cand.get("tool") or "")
+        ev_kind = str(cand.get("kind") or "")
+        if not ev_tool:
+            try:
+                prov = store.evidence_provenance(sha)
+            except Exception:
+                prov = []
+            ev_tool = str(prov[0].get("tool") or "") if prov else ""
+        ev_host = (urllib.parse.urlsplit(ev_url).netloc or "").lower()
+        if host_filter and ev_host != host_filter \
+                and not ev_host.startswith(host_filter + ":"):
+            continue
+        if method_filter and ev_method != method_filter:
+            continue
+        if status is not None and ev_status != int(status):
+            continue
+        if tool_filter and ev_tool.lower() != tool_filter:
+            continue
+        raw = store.get_evidence(sha)
+        if not raw:
+            continue
+        blobs_scanned += 1
+        haystack = _extract_searchable_text(raw)
+        hit_spans2: list[tuple[int, int]] = []
+        if pattern is not None:
+            for m in pattern.finditer(haystack):
+                hit_spans2.append((m.start(), m.end()))
+                if len(hit_spans2) >= 20:
+                    break
+        else:
+            hay_lower = haystack.lower()
+            pos = hay_lower.find(needle_lower)
+            while pos != -1:
+                hit_spans2.append((pos, pos + len(needle_lower)))
+                if len(hit_spans2) >= 20:
+                    break
+                pos = hay_lower.find(needle_lower, pos + max(1, len(needle_lower)))
+        if not hit_spans2:
+            continue
+        if len(matches) >= cap:
+            truncated = True
+            break
+        snippets2: list[str] = []
+        for start, end in hit_spans2[:_MAX_SNIPPETS_PER_BLOB]:
+            lo = max(0, start - half)
+            hi = min(len(haystack), end + half)
+            chunk = haystack[lo:hi].replace("\r", " ").replace("\n", " ")
+            prefix = "..." if lo > 0 else ""
+            suffix = "..." if hi < len(haystack) else ""
+            snippets2.append(redact_secrets(f"{prefix}{chunk}{suffix}")[:snip_cap + 6])
+        matches.append({
+            "evidence_ref": f"sha256:{sha}",
+            "sha256": sha,
+            "intent_id": str(cand.get("intent_id") or ""),
+            "kind": ev_kind,
+            "tool": ev_tool,
+            "url": _redact_url(ev_url) if ev_url else "",
+            "method": ev_method or None,
+            "http_status": ev_status,
+            "identity_label": None,
+            "match_count": len(hit_spans2),
+            "snippets": snippets2,
         })
 
     return {

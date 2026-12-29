@@ -1,0 +1,167 @@
+"""Browser run_flow fixes: goto wait_until/timeout plumbing, conditional
+and optional steps, actor_status/reset_actor visibility."""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lasr.browser import BrowserTool
+from lasr.store import EventStore
+
+
+class _Page:
+    def __init__(self) -> None:
+        self.url = "about:blank"
+        self.title = ""
+
+
+class _FakeScope:
+    allowed_hosts = ("lab.invalid",)
+
+    @staticmethod
+    def allows(host: str | None) -> bool:
+        return bool(host) and host.endswith("lab.invalid")
+
+
+class _FakeBackend:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+        self.contexts: set[str] = {"default"}
+        self.closed_contexts: list[str] = []
+
+    def start(self, *args: Any, **kwargs: Any) -> None:
+        return
+
+    def new_page(self, worker_key: str, actor: str = "default") -> _Page:
+        self.contexts.add(actor)
+        return _Page()
+
+    def close_page(self, page: Any) -> None:
+        return
+
+    def page_alive(self, page: Any) -> bool:
+        return True
+
+    def goto(self, page: Any, url: str, *, wait_until: str = "load",
+             timeout_ms: int = 60_000) -> dict[str, Any]:
+        self.calls.append(("goto", {"wait_until": wait_until,
+                                     "timeout_ms": timeout_ms}))
+        page.url = url
+        page.title = "Lab"
+        return {"url": url, "title": "Lab", "status": 200}
+
+    def click(self, page: Any, selector: str, *,
+              timeout_ms: int = 30_000) -> dict[str, Any]:
+        self.calls.append(("click", timeout_ms))
+        if selector == "#btn":
+            raise RuntimeError("no such element")
+        return {"url": page.url, "title": page.title}
+
+    def fill(self, page: Any, selector: str, value: str, *,
+             timeout_ms: int = 30_000) -> dict[str, Any]:
+        self.calls.append(("fill", timeout_ms))
+        return {"filled": selector}
+
+    def eval(self, page: Any, js: str) -> Any:
+        self.calls.append(("eval", js))
+        if "document.querySelector(" in js:
+            return "#login-form" in js
+        return {"inputs": 2}
+
+    def title(self, page: Any) -> str:
+        return page.title
+
+    def current_url(self, page: Any) -> str:
+        return page.url
+
+    def actor_context_names(self) -> list[str]:
+        return sorted(self.contexts)
+
+    def close_actor_context(self, actor: str) -> bool:
+        existed = actor in self.contexts
+        self.contexts.discard(actor)
+        self.closed_contexts.append(actor)
+        return existed
+
+    def drain_network(self, page: Any = None) -> list[dict[str, Any]]:
+        return []
+
+    def close(self) -> None:
+        return
+
+
+@pytest.fixture()
+def harness(tmp_path: Path):
+    store = EventStore(tmp_path / "lasr.db")
+    backend = _FakeBackend()
+    tool = BrowserTool(
+        store=store, run_id="run-flow", workspace=tmp_path,
+        scope=_FakeScope(), backend=backend)
+    try:
+        yield tool, backend, store
+    finally:
+        tool.close()
+        store.close()
+
+
+def test_goto_defaults_to_load_with_long_timeout(harness):
+    tool, backend, _store = harness
+    out = tool.execute({"action": "goto", "url": "https://lab.invalid/login"},
+                       {"worker_id": "w1"})
+    assert out["status"] == 200
+    assert ("goto", {"wait_until": "load", "timeout_ms": 60_000}) in backend.calls
+
+
+def test_goto_honours_explicit_wait_until_and_timeout(harness):
+    tool, backend, _store = harness
+    tool.execute({"action": "goto", "url": "https://lab.invalid/login",
+                  "wait_until": "networkidle", "timeout_ms": 5000},
+                 {"worker_id": "w1"})
+    assert ("goto", {"wait_until": "networkidle",
+                     "timeout_ms": 5000}) in backend.calls
+
+
+def test_run_flow_conditional_and_optional_steps(harness):
+    tool, backend, _store = harness
+    out = tool.execute({"action": "run_flow", "steps": [
+        {"action": "goto", "url": "https://lab.invalid/login"},
+        {"action": "fill", "selector": "#missing", "value": "x",
+         "when_exists": "#missing-form"},
+        {"action": "fill", "selector": "#login", "value": "alice",
+         "when_exists": "#login-form"},
+        {"action": "click", "selector": "#btn", "optional": True},
+        {"action": "eval", "js": "() => document.title"},
+    ]}, {"worker_id": "w1"})
+    assert out["ok"] is True, out
+    assert out["failed_step"] is None
+    by_step = {r["step"]: r for r in out["results"]}
+    assert by_step[1]["skipped"] is True
+    assert by_step[1]["reason"] == "when_exists_false"
+    assert by_step[2]["ok"] is True
+    assert by_step[3]["ok"] is False  # click raised in the fake backend
+    assert by_step[3]["optional"] is True
+    assert by_step[4]["ok"] is True
+    assert ("fill", 30_000) in backend.calls
+
+
+def test_actor_status_and_reset(harness):
+    tool, backend, _store = harness
+    tool.execute({"action": "goto", "url": "https://lab.invalid/account",
+                  "actor": "alice"}, {"worker_id": "w1"})
+    status = tool.execute({"action": "actor_status"}, {"worker_id": "w1"})
+    actors = {a["actor"]: a for a in status["actors"]}
+    assert "alice" in actors
+    assert actors["alice"]["tabs"]
+    assert "https://lab.invalid/account" in actors["alice"]["urls"]
+
+    reset = tool.execute({"action": "reset_actor", "actor": "alice"},
+                         {"worker_id": "w1"})
+    assert reset["context_existed"] is True
+    assert reset["closed_tabs"]
+    assert "alice" in backend.closed_contexts
+
+    status2 = tool.execute({"action": "actor_status"}, {"worker_id": "w1"})
+    assert all(a["actor"] != "alice" or not a["tabs"]
+               for a in status2["actors"])

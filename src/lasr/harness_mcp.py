@@ -41,7 +41,8 @@ INSTRUCTIONS = (
     "and the deterministic finding gate (with auto OWASP/CWE/WSTG taxonomy). "
     "Coordinator tools (create_run, create_campaign, add_intent, "
     "add_intents_batch, reopen, record_finding) require coordinator_token "
-    "from <db>.coordinator_token (mode 600). "
+    "from <db>.coordinator_token (mode 600); on a --bound-run local session "
+    "the token may be omitted and is filled in server-side. "
     "Operational rules: "
     "(1) Split hypotheses into focused intents via add_intent / add_intents_batch "
     "(from_sitemap_untested=true or from_correlate_leads=true, which auto-skip "
@@ -153,6 +154,9 @@ _RESULT_PACKET_SCHEMA = {
         "next_intent": {"type": ["string", "null"]},
         "usage": _USAGE_OBJ,
         "usage_delta": _USAGE_OBJ,
+        "usage_scope": {"type": "string", "enum": ["attempt", "run"],
+                        "default": "attempt",
+                        "description": "attempt (default) = usage cumulative per attempt; run = usage cumulative across all attempts"},
         "allow_over_budget": {
             **_BOOL,
             "default": False,
@@ -202,6 +206,9 @@ TOOLS = [
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR, "idempotency_key": _STR, "usage": _USAGE_OBJ,
            "usage_delta": _USAGE_OBJ,
+           "usage_scope": {"type": "string", "enum": ["attempt", "run"],
+                           "default": "attempt",
+                           "description": "attempt = usage is cumulative for the current attempt; run = usage is cumulative across all attempts of the intent (converted server-side)"},
            "coverage_delta": {"type": "array", "items": _COVERAGE_ITEM},
            "lease_seconds": {"type": "integer"}},
           ["run_id", "intent_id", "worker_id", "claim_token",
@@ -295,7 +302,9 @@ TOOLS = [
           {"run_id": _STR, "evidence_ref": _STR,
            "offset": {"type": "integer", "minimum": 0, "default": 0},
            "max_bytes": {"type": "integer", "minimum": 1, "default": 16384},
-           "unwrap_body": {**_BOOL, "default": True}},
+           "unwrap_body": {**_BOOL, "default": True},
+           "step_index": {"type": "integer", "minimum": 0},
+           "step_name": _STR},
           ["run_id", "evidence_ref"]),
     _tool("export_report",
           "Export a redacted report over a harness run (markdown, json, or sarif).",
@@ -370,6 +379,7 @@ TOOLS = [
            "swap_with": _STR,
            "repeat_count": {"type": "integer", "minimum": 2, "maximum": 5, "default": 2},
            "alt_session_id": _STR,
+           "session_id": _STR,
            "alt_identity_label": _STR,
            "alt_headers": _OBJ,
            "initial_vars": _OBJ,
@@ -547,7 +557,9 @@ TOOLS = [
           "Static JS/HTML code-hygiene analyzer (dynamic fetch path templates, "
           "postMessage origin checks, unsafe DOM/merge sinks, client redirects, "
           "Next.js Server Actions, API/header inventory). Supports offline source "
-          "or in-scope URL with optional bounded multi-chunk & source-map discovery.",
+          "or in-scope URL with optional bounded multi-chunk discovery (script "
+          "sources + webpack runtime registry), referenced + orphaned source-map "
+          "recovery, and logic-defined auth-sink tracing.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR,
            "source": _STR,
@@ -558,6 +570,7 @@ TOOLS = [
            "discover_chunks": {**_BOOL, "default": False},
            "max_chunks": {"type": "integer", "minimum": 1, "maximum": 15, "default": 8},
            "inspect_sourcemaps": {**_BOOL, "default": True},
+           "probe_orphaned_sourcemaps": {**_BOOL, "default": True},
            "include_lasr_headers": {**_BOOL, "default": True},
            "tls_impersonate": _STR,
            "timeout": {"type": "number", "default": 10.0},
@@ -1048,6 +1061,11 @@ class HarnessMCPServer:
         try:
             if name in COORDINATOR_TOOLS and self.coordinator_token is not None:
                 presented = str(arguments.get("coordinator_token") or "")
+                if not presented and self.bound_run:
+                    # Local bound worker session: the server already holds
+                    # the token from <db>.coordinator_token; never force
+                    # the literal secret through the agent transcript.
+                    presented = self.coordinator_token
                 if not hmac.compare_digest(presented, self.coordinator_token):
                     return self._tool_error(
                         request_id, "coordinator_auth",
@@ -1136,6 +1154,7 @@ class HarnessMCPServer:
                 idempotency_key=args["idempotency_key"],
                 usage=args.get("usage"),
                 usage_delta=args.get("usage_delta"),
+                usage_scope=str(args.get("usage_scope") or "attempt"),
                 coverage_delta=args.get("coverage_delta"),
                 lease_seconds=args.get("lease_seconds"))
         if name == "record_evidence":
@@ -1230,7 +1249,9 @@ class HarnessMCPServer:
                 max_bytes=(args["max_bytes"]
                            if args.get("max_bytes") is not None else 16384),
                 unwrap_body=(args["unwrap_body"]
-                             if "unwrap_body" in args else True))
+                             if "unwrap_body" in args else True),
+                step_index=args.get("step_index"),
+                step_name=args.get("step_name"))
         if name == "export_report":
             return adapter.export_report(
                 run_id=args["run_id"],
@@ -1306,6 +1327,7 @@ class HarnessMCPServer:
                 swap_with=args.get("swap_with"),
                 repeat_count=int(args.get("repeat_count") or 2),
                 alt_session_id=args.get("alt_session_id"),
+                default_session_id=args.get("session_id"),
                 alt_identity_label=args.get("alt_identity_label"),
                 alt_headers=args.get("alt_headers"),
                 initial_vars=args.get("initial_vars"),
@@ -1488,6 +1510,8 @@ class HarnessMCPServer:
                     if args.get("max_chunks") is not None else 8
                 ),
                 inspect_sourcemaps=bool(args.get("inspect_sourcemaps", True)),
+                probe_orphaned_sourcemaps=bool(
+                    args.get("probe_orphaned_sourcemaps", True)),
                 include_lasr_headers=bool(
                     args.get("include_lasr_headers", True)),
                 tls_impersonate=args.get("tls_impersonate"),
@@ -1914,9 +1938,12 @@ def _main(argv: list[str] | None = None) -> int:
                         choices=sorted(TOOLSET_PROFILES),
                         help="active MCP toolset profile (default: LASR_HARNESS_TOOLSET or full)")
     args = parser.parse_args(argv)
-    serve_stdio(args.db, bound_run=args.bound_run,
-                 bound_intent=args.bound_intent,
-                 bound_worker=args.bound_worker,
+    serve_stdio(args.db,
+                 bound_run=args.bound_run or os.environ.get("LASR_BOUND_RUN") or None,
+                 bound_intent=(args.bound_intent
+                               or os.environ.get("LASR_BOUND_INTENT") or None),
+                 bound_worker=(args.bound_worker
+                               or os.environ.get("LASR_BOUND_WORKER") or None),
                  toolset=args.toolset)
     return 0
 

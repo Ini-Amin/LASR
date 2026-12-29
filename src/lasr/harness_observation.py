@@ -789,6 +789,7 @@ def perform_observation(
     proxy_url: str | None = None,
     tls_impersonate: str | None = None,
     fingerprint_salt: str = "",
+    _waf_diagnostic: bool = False,
 ) -> dict[str, Any]:
     """Perform one bounded HTTP observation, validating every redirect hop."""
     method = str(method or "GET").upper()
@@ -1076,5 +1077,52 @@ def perform_observation(
         waf_diag = _detect_waf_block(status, response_headers, body_text)
         if waf_diag is not None:
             result.update(waf_diag)
+            if not _waf_diagnostic:
+                # Split fingerprint blocks from payload-pattern blocks with
+                # one diagnostic retry under a neutral client profile
+                # (chrome TLS impersonation, no LASR identification
+                # headers). The original blocked response stays the
+                # recorded evidence; the retry only classifies the cause
+                # so a fingerprint block is never recorded as an
+                # application-level negative.
+                if tls_impersonate == "chrome" and not include_lasr_headers:
+                    result["waf_trigger"] = "payload_or_ip"
+                    result["waf_diagnostic"] = {
+                        "attempted": False,
+                        "reason": "already-neutral-profile",
+                    }
+                else:
+                    diag: dict[str, Any] = {
+                        "attempted": True, "tls_impersonate": "chrome",
+                        "status": None, "blocked": None,
+                    }
+                    trigger = "unknown"
+                    try:
+                        retry = perform_observation(
+                            method=method, url=url, headers=headers,
+                            timeout=timeout, max_bytes=max_bytes,
+                            run_scope=run_scope, intent_scope=intent_scope,
+                            parse_scope_entry=parse_scope_entry,
+                            normalize_scope_path=normalize_scope_path,
+                            network_guard=network_guard, body=body,
+                            json_body=json_body, body_base64=body_base64,
+                            multipart=multipart, cookie_jar=cookie_jar,
+                            session_id=session_id,
+                            identity_label=identity_label,
+                            follow_redirects=follow_redirects,
+                            include_lasr_headers=False, retries=0,
+                            proxy_url=proxy_url,
+                            tls_impersonate="chrome",
+                            fingerprint_salt=fingerprint_salt,
+                            _waf_diagnostic=True,
+                        )
+                        diag["status"] = retry.get("status")
+                        diag["blocked"] = bool(retry.get("waf_blocked"))
+                        trigger = ("payload_or_ip" if diag["blocked"]
+                                   else "fingerprint")
+                    except Exception:
+                        diag["blocked"] = None
+                    result["waf_trigger"] = trigger
+                    result["waf_diagnostic"] = diag
         return result
     raise ObservationError("observation redirect limit exceeded")

@@ -16,6 +16,7 @@ import base64
 import hashlib
 import json
 import math
+import re
 import time
 import urllib.parse
 from pathlib import Path
@@ -180,6 +181,24 @@ def audit_oauth_authorize_url(url: str) -> dict[str, Any]:
         raise AuthAuditError("OAuth authorize URL must be an absolute http(s) URL")
     params = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
     findings: list[dict[str, str]] = []
+    url_warnings: list[str] = []
+    raw_url = str(url or "")
+    if "..." in raw_url:
+        url_warnings.append(
+            "URL contains '...' (ellipsis) — it was likely copied truncated; "
+            "missing-parameter findings below may be false positives")
+    if re.search(r"%[0-9a-fA-F]?$", raw_url.strip()):
+        url_warnings.append(
+            "URL ends with an incomplete percent-escape — the copied URL "
+            "was likely truncated mid-value; treat missing-parameter "
+            "findings as unreliable")
+    for _key in ("state", "redirect_uri", "code_challenge", "client_id"):
+        if _key in params and not params.get(_key):
+            url_warnings.append(
+                f"parameter '{_key}' is present but empty — the URL may "
+                "have been truncated at that parameter")
+    if parsed.fragment and not parsed.fragment.strip():
+        url_warnings.append("URL fragment marker present but empty")
 
     if parsed.scheme == "http" and parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
         findings.append({
@@ -272,6 +291,7 @@ def audit_oauth_authorize_url(url: str) -> dict[str, Any]:
         "has_pkce": bool(challenge),
         "pkce_method": challenge_method,
         "redirect_uri": redirect_uri,
+        "url_warnings": url_warnings,
         "findings": findings,
         "finding_count": len(findings),
     }
@@ -515,5 +535,7 @@ def cmd_auth_audit(args: argparse.Namespace) -> None:
     for section, payload in report.items():
         count = payload.get("finding_count", 0)
         print(f"auth-audit [{section}]: {count} finding(s)")
+        for warning in payload.get("url_warnings") or ():
+            print(f"  [warning] oauth_url: {warning}")
         for item in payload.get("findings") or ():
             print(f"  [{item['severity']}] {item['check']}: {item['detail']}")

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -25,6 +26,22 @@ from .secret_hygiene import redact_value
 
 MAX_WORKFLOW_STEPS = 25
 _TEMPLATE_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+# Minimal forged Next.js router state tree: routes that only authorize
+# inside a server layout can still serialize their RSC payload when the
+# request carries a router-state-tree header for a deeper path than the
+# client would normally request.
+_DEFAULT_RSC_STATE_TREE = '["",{"children":["__PAGE__",{},null,null]},null,null,true]'
+
+
+def forge_rsc_headers(path: str, state_tree: str = "") -> dict[str, str]:
+    """Build Next.js RSC fetch headers with a forged router state tree."""
+    tree = str(state_tree or "").strip() or _DEFAULT_RSC_STATE_TREE
+    return {
+        "RSC": "1",
+        "Next-Router-State-Tree": urllib.parse.quote(tree, safe=""),
+        "Next-Url": str(path or "/"),
+    }
 
 
 class WorkflowError(ValueError):
@@ -46,6 +63,8 @@ class WorkflowStep:
     extract: dict[str, str] = field(default_factory=dict)
     expect_status: tuple[int, ...] = ()
     follow_redirects: bool = True
+    rsc_forge: bool = False
+    rsc_state_tree: str = ""
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> WorkflowStep:
@@ -96,6 +115,8 @@ class WorkflowStep:
             extract=extract,
             expect_status=expect_status,
             follow_redirects=bool(raw.get("follow_redirects", True)),
+            rsc_forge=bool(raw.get("rsc_forge", False)),
+            rsc_state_tree=str(raw.get("rsc_state_tree") or ""),
         )
 
 
@@ -463,6 +484,7 @@ def run_workflow_check(
     swap_with: str | None = None,
     repeat_count: int = 2,
     alt_session_id: str | None = None,
+        default_session_id: str | None = None,
     alt_identity_label: str | None = None,
     alt_headers: Mapping[str, str] | None = None,
     initial_vars: Mapping[str, Any] | None = None,
@@ -514,6 +536,11 @@ def run_workflow_check(
             _render_str(k, variables): _render_str(v, variables)
             for k, v in step.headers.items()
         }
+        if step.rsc_forge:
+            rendered_headers.update(forge_rsc_headers(
+                urllib.parse.urlsplit(rendered_url).path or "/",
+                _render_str(step.rsc_state_tree, variables)
+                if step.rsc_state_tree else ""))
         rendered_body = (
             _render_str(step.body, variables) if step.body is not None else None
         )
@@ -533,9 +560,10 @@ def run_workflow_check(
                 from .harness import _normalize_scope_path, _parse_scope_entry
                 p_entry = p_entry or _parse_scope_entry
                 n_path = n_path or _normalize_scope_path
+            effective_session_id = step.session_id or default_session_id
             cookie_jar = None
-            if session_store is not None and step.session_id:
-                cookie_jar = session_store.get(run_id, step.session_id)
+            if session_store is not None and effective_session_id:
+                cookie_jar = session_store.get(run_id, effective_session_id)
             obs = perform_observation(
                 method=step.method,
                 url=rendered_url,
@@ -554,7 +582,7 @@ def run_workflow_check(
                 tls_impersonate=tls_impersonate,
                 proxy_url=proxy_url,
                 cookie_jar=cookie_jar,
-                session_id=step.session_id,
+                session_id=effective_session_id,
                 identity_label=step.identity_label,
                 fingerprint_salt=run_id,
             )
@@ -576,7 +604,8 @@ def run_workflow_check(
             "body_sha256": obs.get("body_sha256", ""),
             "body_preview": str(redact_value(str(obs.get("body") or "")[:240])),
             "identity_label": obs.get("identity_label") or step.identity_label,
-            "session_id": obs.get("session_id") or step.session_id,
+            "session_id": obs.get("session_id") or effective_session_id,
+            "rsc_forge": bool(step.rsc_forge),
             "auth_fingerprints": obs.get("auth_fingerprints") or {},
             "extracted": redact_value(extracted),
         })

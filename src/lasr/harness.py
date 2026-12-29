@@ -1189,12 +1189,28 @@ class HarnessAdapter:
             raise LeaseConflict(self._resource(run_id, intent_id),
                                 str(lease["owner"]),
                                 float(lease["expires_at"]))
+        # Activity-based lease renewal: every claimed call (observe,
+        # evidence, heartbeat, submit) extends the lease by the intent's
+        # configured TTL, so an actively working worker is not forced
+        # through expiry -> reopen -> reclaim (new attempt) cycles.
+        try:
+            _ttl_raw = (intent.get("packet") or {}).get("lease_seconds")
+            _ttl = float(_ttl_raw) if _ttl_raw else 180.0
+        except (TypeError, ValueError):
+            _ttl = 180.0
+        if _ttl > 0:
+            try:
+                self.leases.renew(self._resource(run_id, intent_id),
+                                  claim_token, _ttl, now=self.clock())
+            except Exception:
+                pass
         return projection, intent
 
     def heartbeat(self, *, run_id: str, intent_id: str, worker_id: str,
                   claim_token: str, idempotency_key: str,
                   usage: dict[str, Any] | None = None,
                   usage_delta: dict[str, Any] | None = None,
+                  usage_scope: str = "attempt",
                   coverage_delta: list[Any] | None = None,
                   lease_seconds: int | None = None) -> dict[str, Any]:
         run_id = _require_id(run_id, "run_id")
@@ -1263,7 +1279,7 @@ class HarnessAdapter:
 
         resolved_usage, norm_delta = self._resolve_usage_input(
             intent, usage=usage, usage_delta=usage_delta,
-        )
+            usage_scope=str(usage_scope or "attempt"))
         payload: dict[str, Any] = {
             "run_id": run_id, "intent_id": intent_id,
             "worker_id": worker_id, "attempt": attempt_num,
@@ -1359,6 +1375,7 @@ class HarnessAdapter:
         *,
         usage: dict[str, Any] | None = None,
         usage_delta: dict[str, Any] | None = None,
+        usage_scope: str = "attempt",
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Resolve either cumulative-per-attempt usage or incremental usage_delta."""
         if usage is not None and usage_delta is not None:
@@ -1367,7 +1384,26 @@ class HarnessAdapter:
                 "usage_delta (incremental), not both"
             )
         if usage_delta is None:
-            return self._validate_usage(usage), None
+            validated = self._validate_usage(usage)
+            if str(usage_scope or "attempt").strip().lower() == "run":
+                # Caller reported run-cumulative usage; convert to the
+                # per-attempt cumulative form the ledger stores by
+                # subtracting prior attempts (never below zero).
+                _att, prior_u = self._split_attempt_usage(intent)
+                converted: dict[str, Any] = {
+                    "tool_calls": max(
+                        0, int(validated.get("tool_calls", 0))
+                        - int(prior_u.get("tool_calls", 0))),
+                    "minutes": round(max(
+                        0.0, float(validated.get("minutes", 0.0))
+                        - float(prior_u.get("minutes", 0.0))), 6),
+                    "tokens": (
+                        None if validated.get("tokens") is None else max(
+                            0, int(validated["tokens"])
+                            - int(prior_u.get("tokens") or 0))),
+                }
+                return converted, None
+            return validated, None
         delta = self._validate_usage(usage_delta)
         attempt_u, _ = self._split_attempt_usage(intent)
         merged_tokens: int | None = None
@@ -2105,6 +2141,10 @@ class HarnessAdapter:
                     intent, usage_delta=normalized["usage_delta"],
                 )
                 normalized["usage"] = resolved_u
+            elif str((packet or {}).get("usage_scope") or "").strip().lower() == "run":
+                normalized["usage"], _ = self._resolve_usage_input(
+                    intent, usage=normalized.get("usage"), usage_scope="run",
+                )
             if normalized["status"] in ("held", "blocked") and normalized.get("allow_over_budget"):
                 rem = self._remaining_budget(intent, normalized["usage"])
                 budget_exceeded = bool(rem.get("over_budget"))
@@ -2353,6 +2393,10 @@ class HarnessAdapter:
             if "usage_delta" in normalized:
                 normalized["usage"], _ = self._resolve_usage_input(
                     intent, usage_delta=normalized["usage_delta"],
+                )
+            elif str((packet or {}).get("usage_scope") or "").strip().lower() == "run":
+                normalized["usage"], _ = self._resolve_usage_input(
+                    intent, usage=normalized.get("usage"), usage_scope="run",
                 )
             if allow_over:
                 rem = self._remaining_budget(intent, normalized["usage"])
@@ -3163,6 +3207,8 @@ class HarnessAdapter:
         offset: int = 0,
         max_bytes: int = 16384,
         unwrap_body: bool = True,
+        step_index: int | None = None,
+        step_name: str | None = None,
     ) -> dict[str, Any]:
         """Read back an evidence blob for a run, verifying SHA-256 and provenance."""
         run_id = _require_id(run_id, "run_id")
@@ -3176,6 +3222,14 @@ class HarnessAdapter:
                 f"max_bytes must be an integer between 1 and {MAX_EVIDENCE_BYTES}")
         if not isinstance(unwrap_body, bool):
             raise HarnessError("unwrap_body must be a boolean")
+        if step_index is not None and step_name is not None:
+            raise HarnessError("provide either step_index or step_name, not both")
+        if step_index is not None and (
+                isinstance(step_index, bool) or not isinstance(step_index, int)
+                or step_index < 0):
+            raise HarnessError("step_index must be a non-negative integer")
+        if step_name is not None and not str(step_name).strip():
+            raise HarnessError("step_name must be a non-empty string")
 
         projection = self._require_run(run_id)
         linked_entries: list[dict[str, Any]] = []
@@ -3241,6 +3295,57 @@ class HarnessAdapter:
                         if parsed.get(k) is not None
                     })
 
+        selected_step: dict[str, Any] | None = None
+        if step_index is not None or step_name is not None:
+            try:
+                parsed_all = json.loads(raw_bytes.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                parsed_all = None
+            entries = None
+            if isinstance(parsed_all, dict):
+                for _key in ("results", "steps"):
+                    if isinstance(parsed_all.get(_key), list):
+                        entries = parsed_all[_key]
+                        break
+                if entries is None and isinstance(
+                        parsed_all.get("result"), dict):
+                    for _key in ("results", "steps"):
+                        if isinstance(parsed_all["result"].get(_key), list):
+                            entries = parsed_all["result"][_key]
+                            break
+            if entries is None:
+                raise HarnessError(
+                    "evidence blob has no steps/results list to select from")
+            chosen_index: int | None = None
+            if step_index is not None:
+                if step_index >= len(entries):
+                    raise HarnessError(
+                        f"step_index {step_index} out of range "
+                        f"(blob has {len(entries)} step(s))")
+                chosen_index = int(step_index)
+            else:
+                for _i, _entry in enumerate(entries):
+                    if isinstance(_entry, dict) and \
+                            str(_entry.get("name") or "") == str(step_name):
+                        chosen_index = _i
+                        break
+                if chosen_index is None:
+                    raise HarnessError(
+                        f"no step named {step_name!r} in evidence blob")
+            chosen = entries[chosen_index]
+            target_bytes = json.dumps(
+                chosen, ensure_ascii=False, sort_keys=True).encode("utf-8")
+            effective_media_type = "application/json"
+            unwrapped = False
+            selected_step = {
+                "step_index": chosen_index,
+                "step_name": (str(chosen.get("name"))
+                              if isinstance(chosen, dict) else None),
+                "action": (str(chosen.get("action"))
+                           if isinstance(chosen, dict) else None),
+                "steps_total": len(entries),
+            }
+
         total_bytes = len(target_bytes)
         sliced = target_bytes[offset:offset + max_bytes]
         has_more = (offset + len(sliced)) < total_bytes
@@ -3263,6 +3368,7 @@ class HarnessAdapter:
             "blob_media_type": blob_media_type,
             "media_type": effective_media_type,
             "unwrapped_body": unwrapped,
+            **({"selected_step": selected_step} if selected_step else {}),
             "offset": offset,
             "max_bytes": max_bytes,
             "byte_length": len(sliced),
@@ -3781,6 +3887,7 @@ class HarnessAdapter:
         swap_with: str | None = None,
         repeat_count: int = 2,
         alt_session_id: str | None = None,
+        default_session_id: str | None = None,
         alt_identity_label: str | None = None,
         alt_headers: dict[str, str] | None = None,
         initial_vars: dict[str, Any] | None = None,
@@ -3818,6 +3925,7 @@ class HarnessAdapter:
                 swap_with=swap_with,
                 repeat_count=int(repeat_count),
                 alt_session_id=alt_session_id,
+                default_session_id=default_session_id,
                 alt_identity_label=alt_identity_label,
                 alt_headers=alt_headers,
                 initial_vars=initial_vars,
@@ -3931,9 +4039,21 @@ class HarnessAdapter:
         if baseline_run_id and current_run_id:
             b_id = _require_id(baseline_run_id, "baseline_run_id")
             c_id = _require_id(current_run_id, "current_run_id")
+            _diff = diff_runs_surface(self.store, b_id, c_id)
+            try:
+                from .surface_diff import diff_run_chunk_inventories
+                _chunk_diff = diff_run_chunk_inventories(
+                    self.store, b_id, c_id)
+                if _chunk_diff.get("summary", {}).get(
+                        "added_count", 0) or _chunk_diff.get(
+                        "summary", {}).get("changed_count", 0) or _chunk_diff.get(
+                        "summary", {}).get("removed_count", 0):
+                    _diff["chunk_diff"] = _chunk_diff
+            except Exception:
+                pass
             return {
                 "schema_version": SCHEMA_VERSION,
-                **diff_runs_surface(self.store, b_id, c_id),
+                **_diff,
             }
         raise HarnessError(
             "surface_diff requires baseline_run_id/current_run_id "
@@ -4946,6 +5066,7 @@ class HarnessAdapter:
         discover_chunks: bool = False,
         max_chunks: int = 8,
         inspect_sourcemaps: bool = True,
+        probe_orphaned_sourcemaps: bool = True,
         include_lasr_headers: bool = True,
         tls_impersonate: str | None = None,
         timeout: float = 10.0,
@@ -5030,6 +5151,8 @@ class HarnessAdapter:
                     headers=effective_headers or None,
                     max_chunks=int(max_chunks),
                     inspect_sourcemaps=bool(inspect_sourcemaps),
+                    probe_orphaned_sourcemaps=bool(probe_orphaned_sourcemaps),
+                    capture_recovered_sources=True,
                     parse_scope_entry=_parse_scope_entry,
                     normalize_scope_path=_normalize_scope_path,
                     network_guard=NetworkGuard(),
@@ -5058,8 +5181,52 @@ class HarnessAdapter:
         _, intent = self._assert_claim(
             req_run_id, req_intent_id, req_worker_id, req_claim_token)
         tool_name = "harness_js_analysis"
+        # Persist recovered sourcemap sources as their own searchable blob,
+        # then strip raw contents from the main report (agent-visible copy
+        # keeps names/hashes/sizes only).
+        recovered_refs: list[dict[str, Any]] = []
+        for _sm in report.get("sourcemaps") or ():
+            _recovered = _sm.get("recovered_sources") or []
+            if not _recovered:
+                continue
+            _payload = {
+                "source": "sourcemap_recovery",
+                "map_url": str(_sm.get("url") or ""),
+                "sources": _recovered,
+            }
+            _content = json.dumps(
+                _payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            _sha = self.store.put_evidence(
+                _content, "application/json", run_id=req_run_id,
+                tool="harness_js_sourcemap_recovery",
+                tool_call_id=req_intent_id)
+            self.store.append("harness.evidence_recorded", {
+                "run_id": req_run_id, "intent_id": req_intent_id,
+                "worker_id": req_worker_id,
+                "kind": kind, "media_type": "application/json",
+                "source": "sourcemap_recovery",
+                "tool": "harness_js_sourcemap_recovery",
+                "sha256": _sha,
+                "source_sha256": hashlib.sha256(_content).hexdigest(),
+                "byte_length": len(_content),
+                "attempt": int(intent["attempt"]),
+                "url": str(_sm.get("url") or ""),
+                "finding_count": 0,
+            }, idempotency_key=f"{derived}:sourcemap:{_sha[:16]}")
+            recovered_refs.append({
+                "map_url": str(_sm.get("url") or ""),
+                "evidence_ref": f"sha256:{_sha}",
+                "source_count": len(_recovered),
+            })
+            _sm["recovered_sources"] = [
+                {"name": r.get("name"), "sha256": r.get("sha256"),
+                 "byte_length": len(str(r.get("content") or "").encode("utf-8"))}
+                for r in _recovered
+            ]
         safe_url = _redact_url(str(report.get("url") or req_url))
         safe_report = {**report, "url": safe_url}
+        if recovered_refs:
+            safe_report["recovered_source_evidence"] = recovered_refs
         content = json.dumps(
             {"schema_version": SCHEMA_VERSION, "source": "http_observation",
              "tool": tool_name, "run_id": req_run_id,
@@ -6252,6 +6419,38 @@ class HarnessAdapter:
             )
         except (ComponentMatchError, ValueError) as exc:
             raise HarnessError(str(exc)) from exc
+        if clean_run_id and report.get("matches"):
+            try:
+                from .component_matcher import link_advisories_to_js_sinks
+                _js_findings: list[dict[str, Any]] = []
+                for _ev in self.store.list_events(limit=1_000_000):
+                    _p = _ev.payload or {}
+                    if _p.get("run_id") != clean_run_id:
+                        continue
+                    if _ev.event_type != "harness.evidence_recorded":
+                        continue
+                    if str(_p.get("tool") or "") != "harness_js_analysis":
+                        continue
+                    _sha = str(_p.get("sha256") or "")
+                    if not _sha:
+                        continue
+                    try:
+                        _raw = self.store.get_evidence(_sha)
+                        _parsed = json.loads(_raw.decode("utf-8")) if _raw else None
+                    except Exception:
+                        continue
+                    if isinstance(_parsed, dict):
+                        _js_findings.extend(
+                            f for f in (_parsed.get("findings") or ())
+                            if isinstance(f, dict))
+                    if len(_js_findings) >= 500:
+                        break
+                _linked = link_advisories_to_js_sinks(
+                    report.get("matches") or (), _js_findings)
+                report["sink_linked_candidates"] = _linked
+                report["sink_linked_count"] = len(_linked)
+            except Exception:
+                pass
         return {
             "schema_version": SCHEMA_VERSION,
             "run_id": clean_run_id,

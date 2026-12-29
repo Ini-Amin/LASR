@@ -209,6 +209,16 @@ _UNSAFE_SINK_SPECS: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         "high",
         re.compile(r"\bnew\s+(?:(?:window|globalThis|self)\s*\.\s*)?Function\s*\("),
     ),
+    (
+        "jquery_html",
+        "high",
+        re.compile(r"\.\s*html\s*\((?!\s*(?:\"\"|'')\s*\))"),
+    ),
+    (
+        "jquery_append_dynamic",
+        "medium",
+        re.compile(r"\.\s*append\s*\((?=[^)]*(?:\+|\$\{))"),
+    ),
 )
 
 # Check 5: client-side redirects referencing URL search/hash/URLSearchParams
@@ -341,6 +351,84 @@ def _extract_line_snippet(source: str, offset: int, line_starts: list[int]) -> s
         win_start = max(0, rel - 40)
         raw_line = raw_line[win_start : win_start + MAX_SNIPPET_CHARS + 32]
     return _bound_snippet(raw_line)
+
+
+def _offset_context(source: str, offset: int, radius: int = 90) -> str:
+    """Offset-centered context window with the matched span marked.
+
+    Line-based snippets are useless on one-line minified bundles (every
+    finding would point at line 1 with the same truncated line), so
+    findings also carry this window: ``before>>>matched<<<after``.
+    """
+    pos = max(0, min(int(offset), len(source)))
+    start = max(0, pos - radius)
+    end = min(len(source), pos + 60 + radius)
+    chunk = (source[start:pos] + ">>>" + source[pos:pos + 60] + "<<<"
+             + source[pos + 60:end])
+    chunk = " ".join(chunk.split())
+    redacted = str(redact_value(chunk))
+    prefix = "..." if start > 0 else ""
+    suffix = "..." if end < len(source) else ""
+    text = prefix + redacted + suffix
+    return text[:520]
+
+
+# Webpack / Next.js runtime chunk registry: {id: "hash", ...} maps embedded
+# in the runtime bundle. The runtime must know every on-demand chunk, so
+# parsing this map enumerates lazy/feature-flagged chunks that no visited
+# page references (several hundred on large apps vs <100 from HTML crawl).
+_WEBPACK_MAP_RE = re.compile(
+    r"\{((?:\s*\"?\d{1,6}\"?\s*:\s*\"[0-9A-Za-z_-]{8,64}\"\s*,?){3,})\}")
+_WEBPACK_PAIR_RE = re.compile(r"\"?([0-9]{1,6})\"?\s*:\s*\"([0-9A-Za-z_-]{8,64})\"")
+_WEBPACK_PREFIX_RE = re.compile(r"""["'`]([^"'`]*?(?:static/chunks|/chunks|assets/)[^"'`]*)["'`]""")
+
+
+def extract_webpack_chunk_candidates(
+    source: str,
+    *,
+    base_url: str = "",
+    max_candidates: int = 300,
+) -> list[str]:
+    """Resolve candidate chunk URLs from webpack runtime ``id -> hash`` maps.
+
+    Pure offline parsing: finds ``{2934: "a1b2c3d4", ...}`` registries,
+    infers the URL template (prefix literal + ``.js`` / ``.chunk.js``
+    suffix) from the surrounding runtime code, and returns candidate
+    paths (absolute when ``base_url`` is given). No network traffic.
+    """
+    text = str(source or "")
+    if not text:
+        return []
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for match in _WEBPACK_MAP_RE.finditer(text):
+        pairs = _WEBPACK_PAIR_RE.findall(match.group(1))
+        if len(pairs) < 3:
+            continue
+        window = text[max(0, match.start() - 4000):match.end() + 4000]
+        suffix = ".chunk.js" if ".chunk.js" in window else ".js"
+        prefix = ""
+        pm = _WEBPACK_PREFIX_RE.search(window)
+        if pm is not None:
+            prefix = pm.group(1)
+            # Template literals may embed the id expression at the end
+            # (e.g. `/_next/static/chunks/${id}`); keep only the literal
+            # prefix before any interpolation.
+            prefix = prefix.split("${", 1)[0]
+        for chunk_id, chunk_hash in pairs:
+            if prefix:
+                rel = f"{prefix}{chunk_id}.{chunk_hash}{suffix}"
+            elif "/_next/" in window:
+                rel = f"/_next/static/chunks/{chunk_id}.{chunk_hash}{suffix}"
+            else:
+                rel = f"{chunk_id}.{chunk_hash}{suffix}"
+            resolved = urllib.parse.urljoin(base_url, rel) if base_url else rel
+            if resolved not in seen:
+                seen.add(resolved)
+                candidates.append(resolved)
+                if len(candidates) >= max_candidates:
+                    return candidates
+    return candidates
 
 
 def _is_html_document(source: str, source_name: str) -> bool:
@@ -690,6 +778,7 @@ def _check_dynamic_fetch(
                     "column": col_no,
                     "offset": abs_offset,
                     "snippet": _extract_line_snippet(source, abs_offset, line_starts),
+                    "context": _offset_context(source, abs_offset),
                     "detail": (
                         f"Network call ({call_text.rstrip('(').strip()}) uses a "
                         f"{reason}; validate and encode path parameters to avoid "
@@ -807,6 +896,7 @@ def _check_postmessage(
                 "column": col,
                 "offset": abs_offset,
                 "snippet": snippet,
+                "context": _offset_context(source, abs_offset),
                 "detail": (
                     f"postMessage handler validates origin with a weak substring/prefix "
                     f"method ({weak_m.group(0).strip()}); use strict equality or an exact "
@@ -826,10 +916,94 @@ def _check_postmessage(
                 "column": col,
                 "offset": abs_offset,
                 "snippet": snippet,
+                "context": _offset_context(source, abs_offset),
                 "detail": (
                     "postMessage event handler does not validate event.origin; "
                     "untrusted cross-origin frames may deliver arbitrary messages."
                 ),
+            })
+
+
+# Backward sink tracing (logic-defined exposures): start from auth /
+# signing / crypto sinks and report any nearby string literal that may
+# be an embedded key or credential, plus client-side role gates that a
+# crafted request can skip. Format scanners miss these because the
+# value is only sensitive because of how the code uses it.
+_AUTH_SINK_SPECS: tuple[tuple[str, str, Any, str], ...] = (
+    (
+        "signing_key", "high",
+        re.compile(
+            r"(?:\bcreateHmac\s*\(|\bcreateSign\s*\("
+            r"|CryptoJS\s*\.\s*Hmac\w*\s*\(|\bHmacSHA\d+\s*\("
+            r"|\.\s*sign\s*\()"),
+        "Signing/HMAC call: trace backward for an embedded key literal "
+        "used to sign requests (offline-forgery candidate)",
+    ),
+    (
+        "auth_header_construction", "medium",
+        re.compile(
+            r"""["']Authorization["']\s*:\s*(?:["'`][^"'`]*\$\{|["'`][^"'`]*["'`]\s*\+)"""
+            r"""|\bAuthorization\b\s*=\s*(?:["'`][^"'`]*\$\{|["'`][^"'`]*["'`]\s*\+)"""),
+        "Authorization header built by interpolation/concatenation: "
+        "trace backward for a hardcoded credential or signing material",
+    ),
+    (
+        "webcrypto_key_material", "high",
+        re.compile(
+            r"(?:crypto\s*\.\s*subtle\s*\.\s*importKey\s*\("
+            r"|\bcreateCipheriv\s*\(|\bcreateDecipheriv\s*\("
+            r"|\bpbkdf2\s*\(|\.\s*importKey\s*\()"),
+        "WebCrypto/Node crypto key material call: check for an embedded "
+        "or hardcoded key/nonce literal",
+    ),
+    (
+        "client_side_role_gate", "medium",
+        re.compile(
+            r"\b(?:isAdmin|is_admin|hasRole|hasPermission|checkPermission)\b"
+            r"|\.(?:role|userRole|user_type)\s*(?:===|!==|==|!=)\s*[\"']"
+            r"|\brole\s*(?:===|==)\s*[\"'][A-Za-z_-]*admin"),
+        "Client-side role/permission gate: server must re-check; a "
+        "crafted request skipping this check is an authorization candidate",
+    ),
+)
+_QUOTED_LITERAL_RE2 = re.compile(r"""["'`]([^"'`]{8,})["'`]""")
+
+
+def _check_auth_signing_sinks(
+    code: str,
+    base_offset: int,
+    str_starts: list[int],
+    str_ends: list[int],
+    source: str,
+    line_starts: list[int],
+    findings: list[dict[str, Any]],
+) -> None:
+    for subtype, severity, pattern, hint in _AUTH_SINK_SPECS:
+        for m in pattern.finditer(code):
+            # The Authorization-header pattern legitimately starts at the
+            # header-name string literal, so span membership alone must
+            # not suppress it (the regex requires concatenation/${ after
+            # the value string, which cannot occur inside a plain literal).
+            if subtype != "auth_header_construction" and \
+                    _in_string_span(m.start(), str_starts, str_ends):
+                continue
+            abs_offset = base_offset + m.start()
+            line_no, col_no = _offset_to_line_col(abs_offset, line_starts)
+            window = code[max(0, m.start() - 320):m.end() + 200]
+            has_literal = bool(_QUOTED_LITERAL_RE2.search(window))
+            detail = hint
+            if has_literal:
+                detail += ("; nearby string literal present "
+                           "(possible embedded key/credential material)")
+            findings.append({
+                "check": "logic_defined_auth_sink",
+                "severity": severity,
+                "line": line_no,
+                "column": col_no,
+                "offset": abs_offset,
+                "snippet": _extract_line_snippet(source, abs_offset, line_starts),
+                "context": _offset_context(source, abs_offset),
+                "detail": f"[{subtype}] {detail} (sink: {m.group(0).strip()[:60]})",
             })
 
 
@@ -855,6 +1029,7 @@ def _check_unsafe_dom_sinks(
                 "column": col_no,
                 "offset": abs_offset,
                 "snippet": _extract_line_snippet(source, abs_offset, line_starts),
+                "context": _offset_context(source, abs_offset),
                 "detail": (
                     f"Use of unsafe DOM/execution sink '{sink_name}'; ensure input "
                     f"is strictly sanitized or replaced with safe DOM APIs."
@@ -980,6 +1155,7 @@ def _check_client_redirects(
                 "column": col_no,
                 "offset": abs_offset,
                 "snippet": _extract_line_snippet(source, abs_offset, line_starts),
+                "context": _offset_context(source, abs_offset),
                 "detail": (
                     "Client-side navigation assigns a URL derived from location.search, "
                     "location.hash, or URLSearchParams; validate against an origin/path allowlist."
@@ -1007,6 +1183,7 @@ def _check_client_redirects(
                 "column": col_no,
                 "offset": abs_offset,
                 "snippet": _extract_line_snippet(source, abs_offset, line_starts),
+                "context": _offset_context(source, abs_offset),
                 "detail": (
                     "Client-side navigation call (location.assign/replace) uses a URL "
                     "derived from location.search, location.hash, or URLSearchParams; "
@@ -1153,6 +1330,7 @@ def _check_unsafe_object_merge(
             "column": col_no,
             "offset": abs_offset,
             "snippet": _extract_line_snippet(raw_source, abs_offset, line_starts),
+            "context": _offset_context(raw_source, abs_offset),
             "detail": (
                 f"Dynamic property copy ({match.group(1)}[{match.group(2)}] = "
                 f"{match.group(3)}[{match.group(2)}]) inside loop lacks "
@@ -1212,6 +1390,10 @@ def analyze_js_source(
             clean_code, base_offset, str_starts, str_ends,
             source, line_starts, raw_findings,
         )
+        _check_auth_signing_sinks(
+            clean_code, base_offset, str_starts, str_ends,
+            source, line_starts, raw_findings,
+        )
         _check_client_redirects(
             clean_code, base_offset, str_starts, str_ends,
             source, line_starts, raw_findings,
@@ -1259,6 +1441,8 @@ def analyze_js_source(
         }
         if "offset" in item:
             entry_out["offset"] = int(item["offset"])
+        if item.get("context"):
+            entry_out["context"] = str(redact_value(str(item["context"])))[:560]
         deduped.append(entry_out)
 
     summary_by_check: dict[str, int] = {}
@@ -1273,6 +1457,8 @@ def analyze_js_source(
             if str(val).strip()
         }
         return sorted(redacted)[:MAX_INVENTORY_ITEMS]
+
+    webpack_chunks = extract_webpack_chunk_candidates(source)
 
     byte_len = len(source.encode("utf-8"))
     line_cnt = len(source.splitlines())
@@ -1294,6 +1480,7 @@ def analyze_js_source(
             "script_sources": _clean_inventory(script_sources),
             "next_actions": _clean_inventory(next_actions),
             "source_maps": [str(redact_value(u)) for u in source_maps[:20]],
+            "webpack_chunks": [str(redact_value(u)) for u in webpack_chunks[:MAX_INVENTORY_ITEMS]],
         },
         "summary_by_check": dict(sorted(summary_by_check.items())),
     }
@@ -1368,6 +1555,8 @@ def _inspect_sourcemap_body(
     *,
     map_url: str,
     max_sources_analyzed: int = 8,
+    include_contents: bool = False,
+    max_content_chars: int = 200_000,
 ) -> dict[str, Any]:
     try:
         parsed = json.loads(map_text)
@@ -1379,6 +1568,11 @@ def _inspect_sourcemap_body(
     contents = parsed.get("sourcesContent")
     sub_findings: list[dict[str, Any]] = []
     analyzed = 0
+    recovered_api: set[str] = set()
+    recovered_headers: set[str] = set()
+    recovered_gql: set[str] = set()
+    recovered_sources: list[dict[str, Any]] = []
+    import hashlib as _hashlib
     if isinstance(contents, list):
         for idx, body in enumerate(contents):
             if analyzed >= max_sources_analyzed:
@@ -1390,12 +1584,33 @@ def _inspect_sourcemap_body(
             sub = analyze_js_source(body, source_name=src_name, max_findings=25)
             for item in sub["findings"]:
                 sub_findings.append({**item, "source_file": src_name})
+            _sub_inv = sub.get("inventory") or {}
+            recovered_api.update(str(v) for v in (_sub_inv.get("api_paths") or ()))
+            recovered_headers.update(
+                str(v) for v in (_sub_inv.get("custom_headers") or ()))
+            recovered_gql.update(
+                str(v) for v in (_sub_inv.get("graphql_operations") or ()))
+            if include_contents:
+                chunk = str(body)[:max_content_chars]
+                recovered_sources.append({
+                    "name": str(redact_value(src_name)),
+                    "sha256": _hashlib.sha256(
+                        str(body).encode("utf-8", errors="replace")).hexdigest(),
+                    "content": chunk,
+                })
+                max_content_chars = max(0, max_content_chars - len(chunk))
+                if max_content_chars <= 0:
+                    include_contents = False
     return {
         "url": map_url,
         "valid": True,
         "source_count": len(sources),
         "sources": [str(redact_value(s)) for s in sources[:50]],
         "sources_content_analyzed": analyzed,
+        "recovered_api_paths": sorted(recovered_api)[:MAX_INVENTORY_ITEMS],
+        "recovered_custom_headers": sorted(recovered_headers)[:MAX_INVENTORY_ITEMS],
+        "recovered_graphql_operations": sorted(recovered_gql)[:MAX_INVENTORY_ITEMS],
+        "recovered_sources": recovered_sources,
         "findings": sub_findings,
     }
 
@@ -1415,8 +1630,17 @@ def analyze_js_chunks(
     max_bytes: int = 262_144,
     include_lasr_headers: bool = True,
     tls_impersonate: str | None = None,
+    probe_orphaned_sourcemaps: bool = True,
+    capture_recovered_sources: bool = False,
 ) -> dict[str, Any]:
-    """Fetch a seed HTML/JS URL, follow bounded in-scope JS chunks, and inspect .map files."""
+    """Fetch a seed HTML/JS URL, follow bounded in-scope JS chunks, and inspect .map files.
+
+    Chunk discovery follows ``<script src>`` references *and* webpack
+    runtime registry candidates (id->hash maps) found in fetched
+    bundles. When ``probe_orphaned_sourcemaps`` is set, every fetched
+    ``.js`` URL also gets a ``+.map`` probe (orphaned maps whose
+    ``sourceMappingURL`` comment was stripped still leak full source).
+    """
     cap = max(1, min(int(max_chunks), 15))
     p_entry, n_path = _resolve_scope_helpers(parse_scope_entry, normalize_scope_path)
     r_scope = list(run_scope)
@@ -1439,10 +1663,16 @@ def analyze_js_chunks(
     seed_url = str(seed_report.get("url") or url)
     visited: set[str] = {seed_url}
     queue: list[str] = []
-    for raw_src in seed_report["inventory"].get("script_sources") or ():
-        resolved = urllib.parse.urljoin(seed_url, str(raw_src))
-        if resolved.startswith(("http://", "https://")) and resolved not in visited:
-            queue.append(resolved)
+
+    def _enqueue(report_url: str, inventory: Mapping[str, Any]) -> None:
+        for key in ("script_sources", "webpack_chunks"):
+            for raw_src in inventory.get(key) or ():
+                resolved = urllib.parse.urljoin(report_url, str(raw_src))
+                if resolved.startswith(("http://", "https://")) \
+                        and resolved not in visited and resolved not in queue:
+                    queue.append(resolved)
+
+    _enqueue(seed_url, seed_report["inventory"])
 
     chunk_reports: list[dict[str, Any]] = [seed_report]
     chunk_errors: list[dict[str, str]] = []
@@ -1469,10 +1699,7 @@ def analyze_js_chunks(
             chunk_errors.append({"url": str(redact_value(next_url)), "error": str(exc)[:160]})
             continue
         chunk_reports.append(rep)
-        for raw_src in rep["inventory"].get("script_sources") or ():
-            resolved = urllib.parse.urljoin(str(rep.get("url") or next_url), str(raw_src))
-            if resolved.startswith(("http://", "https://")) and resolved not in visited:
-                queue.append(resolved)
+        _enqueue(str(rep.get("url") or next_url), rep["inventory"])
 
     merged_findings: list[dict[str, Any]] = []
     merged_inv: dict[str, set[str]] = {
@@ -1482,6 +1709,7 @@ def analyze_js_chunks(
         "script_sources": set(),
         "next_actions": set(),
         "source_maps": set(),
+        "webpack_chunks": set(),
     }
     sourcemaps_found: list[dict[str, Any]] = []
     seen_maps: set[str] = set()
@@ -1501,7 +1729,7 @@ def analyze_js_chunks(
                         try:
                             b64_part = str(map_ref).split(";base64,", 1)[1]
                             decoded = base64.b64decode(b64_part).decode("utf-8", errors="replace")
-                            sm = _inspect_sourcemap_body(decoded, map_url=f"{rep_url}#inline.map")
+                            sm = _inspect_sourcemap_body(decoded, map_url=f"{rep_url}#inline.map", include_contents=capture_recovered_sources)
                             if sm["valid"]:
                                 sourcemaps_found.append(sm)
                                 merged_findings.append({
@@ -1515,6 +1743,12 @@ def analyze_js_chunks(
                                     "source_url": rep_url,
                                 })
                                 merged_findings.extend(sm["findings"])
+                                merged_inv["api_paths"].update(
+                                    str(v) for v in (sm.get("recovered_api_paths") or ()))
+                                merged_inv["custom_headers"].update(
+                                    str(v) for v in (sm.get("recovered_custom_headers") or ()))
+                                merged_inv["graphql_operations"].update(
+                                    str(v) for v in (sm.get("recovered_graphql_operations") or ()))
                         except Exception:
                             pass
                     continue
@@ -1538,7 +1772,7 @@ def analyze_js_chunks(
                         tls_impersonate=tls_impersonate,
                     )
                     if 200 <= int(map_obs.get("status") or 0) < 300 and map_obs.get("body"):
-                        sm = _inspect_sourcemap_body(str(map_obs["body"]), map_url=map_url)
+                        sm = _inspect_sourcemap_body(str(map_obs["body"]), map_url=map_url, include_contents=capture_recovered_sources)
                         if sm["valid"]:
                             sourcemaps_found.append(sm)
                             merged_findings.append({
@@ -1553,8 +1787,73 @@ def analyze_js_chunks(
                                 "source_url": map_url,
                             })
                             merged_findings.extend(sm["findings"])
+                            merged_inv["api_paths"].update(
+                                str(v) for v in (sm.get("recovered_api_paths") or ()))
+                            merged_inv["custom_headers"].update(
+                                str(v) for v in (sm.get("recovered_custom_headers") or ()))
+                            merged_inv["graphql_operations"].update(
+                                str(v) for v in (sm.get("recovered_graphql_operations") or ()))
                 except Exception:
                     continue
+
+            if probe_orphaned_sourcemaps:
+                _rep_path = urllib.parse.urlsplit(rep_url).path or ""
+                if _rep_path.lower().endswith((".js", ".mjs", ".cjs")):
+                    orphan_url = urllib.parse.urlsplit(rep_url)._replace(
+                        query="", fragment="").geturl() + ".map"
+                    if orphan_url not in seen_maps:
+                        seen_maps.add(orphan_url)
+                        _referenced = {
+                            urllib.parse.urljoin(rep_url, str(r))
+                            for r in (inv.get("source_maps") or ())
+                            if not str(r).startswith("data:")
+                        }
+                        if orphan_url not in _referenced:
+                            try:
+                                map_obs = perform_observation(
+                                    method="GET",
+                                    url=orphan_url,
+                                    headers=base_hdrs,
+                                    run_scope=r_scope,
+                                    intent_scope=i_scope,
+                                    parse_scope_entry=p_entry,
+                                    normalize_scope_path=n_path,
+                                    network_guard=network_guard,
+                                    timeout=timeout,
+                                    max_bytes=524_288,
+                                    include_lasr_headers=include_lasr_headers,
+                                    tls_impersonate=tls_impersonate,
+                                )
+                                if 200 <= int(map_obs.get("status") or 0) < 300 \
+                                        and map_obs.get("body"):
+                                    sm = _inspect_sourcemap_body(
+                                        str(map_obs["body"]),
+                                        map_url=orphan_url,
+                                        include_contents=capture_recovered_sources)
+                                    if sm["valid"]:
+                                        sourcemaps_found.append(sm)
+                                        merged_findings.append({
+                                            "check": "orphaned_source_map",
+                                            "severity": "medium",
+                                            "line": 1,
+                                            "snippet": str(redact_value(orphan_url))[:MAX_SNIPPET_CHARS],
+                                            "detail": (
+                                                f"Orphaned source map {orphan_url} is publicly "
+                                                f"fetchable with no sourceMappingURL reference in "
+                                                f"the bundle; exposes {sm['source_count']} "
+                                                f"original source file(s)"
+                                            ),
+                                            "source_url": orphan_url,
+                                        })
+                                        merged_findings.extend(sm["findings"])
+                                        merged_inv["api_paths"].update(
+                                            str(v) for v in (sm.get("recovered_api_paths") or ()))
+                                        merged_inv["custom_headers"].update(
+                                            str(v) for v in (sm.get("recovered_custom_headers") or ()))
+                                        merged_inv["graphql_operations"].update(
+                                            str(v) for v in (sm.get("recovered_graphql_operations") or ()))
+                            except Exception:
+                                pass
 
     summary_by_check: dict[str, int] = {}
     for finding in merged_findings:
@@ -1569,6 +1868,17 @@ def analyze_js_chunks(
         "chunk_errors": chunk_errors,
         "sourcemaps": sourcemaps_found,
         "sourcemap_count": len(sourcemaps_found),
+        "orphaned_sourcemap_count": sum(
+            1 for f in merged_findings if f.get("check") == "orphaned_source_map"),
+        "chunk_inventory": [
+            {
+                "url": str(r.get("url") or ""),
+                "sha256": str(r.get("body_sha256") or ""),
+                "api_paths": sorted(
+                    str(v) for v in ((r.get("inventory") or {}).get("api_paths") or ())),
+            }
+            for r in chunk_reports
+        ],
         "findings": merged_findings[:250],
         "finding_count": len(merged_findings[:250]),
         "inventory": {
@@ -1612,6 +1922,7 @@ def add_js_audit_parser(sub: argparse._SubParsersAction[Any]) -> None:
     p.add_argument("--discover-chunks", action="store_true", help="follow in-scope JS chunks and inspect source maps")
     p.add_argument("--max-chunks", type=int, default=8, help="max JS chunks to fetch with --discover-chunks (1..15)")
     p.add_argument("--no-sourcemaps", action="store_true", help="skip fetching .map files during chunk discovery")
+    p.add_argument("--no-orphan-maps", action="store_true", help="skip probing orphaned .map files (no sourceMappingURL) during chunk discovery")
     p.add_argument("--timeout", type=float, default=10.0, help="HTTP request timeout seconds")
     p.add_argument("--json", action="store_true", help="emit structured JSON")
 
@@ -1640,6 +1951,7 @@ def cmd_js_audit(args: argparse.Namespace) -> None:
                 headers=headers or None,
                 max_chunks=int(getattr(args, "max_chunks", 8)),
                 inspect_sourcemaps=not bool(getattr(args, "no_sourcemaps", False)),
+                probe_orphaned_sourcemaps=not bool(getattr(args, "no_orphan_maps", False)),
                 network_guard=NetworkGuard(allow_private=bool(getattr(args, "allow_private", False))),
                 timeout=float(getattr(args, "timeout", 10.0)),
             )
