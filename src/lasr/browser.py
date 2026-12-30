@@ -157,6 +157,21 @@ _BROWSER_CHALLENGE_HOSTS: frozenset[str] = frozenset({
     "api-js.datadome.co",
 })
 
+# Tenant-prefixed WAF/widget SDK domains (leading dot enforces label boundary).
+_BROWSER_CHALLENGE_SUFFIXES: tuple[str, ...] = (
+    ".awswaf.com",
+    ".captcha-delivery.com",
+    ".datadome.co",
+    ".hcaptcha.com",
+    ".arkoselabs.com",
+    ".funcaptcha.com",
+    ".geetest.com",
+    ".px-cdn.net",
+    ".px-cloud.net",
+    ".perimeterx.net",
+    ".kasada.io",
+)
+
 
 def _extra_browser_asset_hosts() -> frozenset[str]:
     raw = os.environ.get("LASR_BROWSER_ASSET_HOSTS", "").strip()
@@ -166,6 +181,43 @@ def _extra_browser_asset_hosts() -> frozenset[str]:
         h.strip().lower().rstrip(".")
         for h in raw.split(",")
         if h.strip()
+    )
+
+
+def _host_matches_subresource_pattern(norm_host: str, pattern: str) -> bool:
+    pat = str(pattern or "").strip().lower().rstrip(".")
+    if not pat or not norm_host:
+        return False
+    if pat.startswith("*."):
+        suffix = pat[1:]
+    elif pat.startswith("."):
+        suffix = pat
+    else:
+        return norm_host == pat
+    # Require at least two domain labels (e.g. ".awswaf.com") so broad TLD
+    # wildcards like "*.com" or ".net" are never accepted.
+    if suffix.count(".") < 2 or suffix.endswith(".") or ".." in suffix:
+        return False
+    return norm_host.endswith(suffix) and len(norm_host) > len(suffix)
+
+
+def _is_allowed_browser_subresource(
+    norm_host: str,
+    *,
+    allow_challenge_hosts: bool,
+    extra_patterns: frozenset[str],
+) -> bool:
+    if allow_challenge_hosts and (
+        norm_host in _BROWSER_CHALLENGE_HOSTS
+        or any(
+            norm_host.endswith(sfx) and len(norm_host) > len(sfx)
+            for sfx in _BROWSER_CHALLENGE_SUFFIXES
+        )
+    ):
+        return True
+    return any(
+        _host_matches_subresource_pattern(norm_host, pat)
+        for pat in extra_patterns
     )
 
 
@@ -317,9 +369,10 @@ class _PinningProxy:
         # navigations remain strictly bounded by Playwright's _guard and
         # never_list / NetworkGuard still apply to every destination.
         norm_host = host.lower().rstrip(".")
-        allowed_subresource = (
-            (self.allow_challenge_hosts and norm_host in _BROWSER_CHALLENGE_HOSTS)
-            or norm_host in self.extra_subresource_hosts
+        allowed_subresource = _is_allowed_browser_subresource(
+            norm_host,
+            allow_challenge_hosts=self.allow_challenge_hosts,
+            extra_patterns=self.extra_subresource_hosts,
         )
         if self.scope is not None and not self.scope.allows(host) \
                 and not allowed_subresource:

@@ -312,8 +312,55 @@ def test_pinning_proxy_allows_challenge_hosts_and_blocks_arbitrary_hosts() -> No
             resp2 = s.recv(1024)
         assert b"403 Forbidden" in resp2  # blocked by stub _Guard
         assert "www.google.com" in seen_hosts
+
+        # Tenant-prefixed AWS WAF SDK subdomain passes scope gate, while lookalike stays blocked.
+        aws_host = "ec1f5b747ca1.edge.captcha-sdk.awswaf.com"
+        with _socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as s:
+            s.sendall(
+                f"CONNECT {aws_host}:443 HTTP/1.1\r\n"
+                f"Host: {aws_host}:443\r\n\r\n".encode("ascii"))
+            resp3 = s.recv(1024)
+        assert b"403 Forbidden" in resp3  # blocked by stub _Guard
+        assert aws_host in seen_hosts
+
+        with _socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as s:
+            s.sendall(
+                b"CONNECT evil-awswaf.com:443 HTTP/1.1\r\n"
+                b"Host: evil-awswaf.com:443\r\n\r\n")
+            resp4 = s.recv(1024)
+        assert b"403 Forbidden" in resp4
+        assert "evil-awswaf.com" not in seen_hosts
     finally:
         proxy.close()
+
+    # Wildcard patterns in extra_subresource_hosts work safely and reject TLD wildcards.
+    seen_extra: list[str] = []
+
+    class _Guard2:
+        def resolve_checked(self, host: str, port: int | None, scope: Any = None):
+            seen_extra.append(host)
+            return False, "guard_reached", []
+
+    proxy2 = _PinningProxy(
+        _Guard2(), scope=scope,
+        extra_subresource_hosts={"*.cdn.example.test", "*.test"},
+    ).start()
+    try:
+        with _socket.create_connection(("127.0.0.1", proxy2.port), timeout=5) as s:
+            s.sendall(
+                b"CONNECT static.cdn.example.test:443 HTTP/1.1\r\n"
+                b"Host: static.cdn.example.test:443\r\n\r\n")
+            s.recv(1024)
+        assert "static.cdn.example.test" in seen_extra
+
+        with _socket.create_connection(("127.0.0.1", proxy2.port), timeout=5) as s:
+            s.sendall(
+                b"CONNECT random.test:443 HTTP/1.1\r\n"
+                b"Host: random.test:443\r\n\r\n")
+            s.recv(1024)
+        assert "random.test" not in seen_extra
+    finally:
+        proxy2.close()
 
 
 def test_camoufox_browser_fetch_falls_back_to_context_request_cross_origin() -> None:
