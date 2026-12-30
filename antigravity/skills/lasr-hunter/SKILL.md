@@ -1,6 +1,6 @@
 ---
 name: lasr-hunter
-description: Drive a LASR v0.7.0 harness hunt through the 50-tool lasr MCP server (--toolset core|recon|authz|browser|web|full): frozen scope, campaigns, intents & closed-loop batch seeding, claim leases, mutating HTTP/multipart/TLS observation with WAF diagnostics, persistent sessions with auto-refresh & interactive capture, read-only IMAP/vault mailbox polling, multi-actor browser flows with HTTPS body capture, unified EventStore sitemap with TTDA quarantine, full-text evidence search, sanitized HAR export, component/CVE matching, Phase 4/5 verification, compliance & web hygiene engines, cross-file Python AST & multi-language static source linter, OpenAPI schema auditing with recipe execution, declarative probe recipes, multi-chunk JS/SFCC analysis, offline lead correlation, auto OWASP/CWE/WSTG taxonomy, coverage, budgets, and the deterministic finding gate.
+description: Drive a LASR v0.7.0 harness hunt through the 52-tool lasr MCP server (--toolset core|recon|authz|browser|web|full): frozen scope, kill switch, cross-hunt lessons, campaigns, intents & closed-loop batch seeding, claim leases, mutating HTTP/multipart/TLS observation with WAF diagnostics, persistent sessions with auto-refresh & interactive capture, read-only IMAP/vault mailbox polling, multi-actor browser flows with HTTPS body capture, unified EventStore sitemap with TTDA quarantine, full-text evidence search, sanitized HAR export, component/CVE matching, safe write-and-restore IDOR verification, Phase 4/5 verification, compliance & web hygiene engines, cross-file Python AST & multi-language static source linter, OpenAPI schema auditing with recipe execution, declarative probe recipes, multi-chunk JS/SFCC analysis, offline lead correlation, auto OWASP/CWE/WSTG taxonomy, coverage, budgets, and the deterministic finding gate.
 ---
 
 # LASR hunter skill (v0.7.0)
@@ -10,7 +10,7 @@ scope, observation, verification, and finding gate. Never rebuild LASR
 state in chat.
 
 Start the MCP server with optional toolset scoping (`--toolset core|recon|authz|browser|web|full`,
-default `full` = all 50 tools; or `LASR_HARNESS_TOOLSET`):
+default `full` = all 52 tools; or `LASR_HARNESS_TOOLSET`):
 
 ```bash
 lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full] \
@@ -20,7 +20,7 @@ lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full] \
 The coordinator token is the content of `<db>.coordinator_token` next to
 the `--db` database (mode 600).
 
-## Tools (50 total)
+## Tools (52 total)
 
 ### Coordinator (6 — require `coordinator_token`)
 
@@ -45,12 +45,13 @@ the `--db` database (mode 600).
 | `complete_intent` | Atomically validate, store inline `evidence_items`, submit result & release lease |
 | `submit_result` | Submit one result packet (`confirmed|held|rejected|blocked`) with `leads`, `usage`/`usage_delta`, and optional `allow_over_budget: true` on `held`/`blocked` handoff |
 
-### Phase 4 & 5 verification, compliance, replay, recipes, protocol & packaging (16)
+### Phase 4 & 5 verification, compliance, replay, recipes, protocol & packaging (17)
 
 | Tool | Role |
 |---|---|
 | `import_session` | Persist mode-0600 actor profiles (Playwright `storageState`/headers/cookies + optional `refresh_spec` auto-refresh) & ingest HAR / Burp XML / cURL with object-ID harvesting |
 | `replay_matrix` | Autorize-in-LASR cross-actor replay (+ `stripped_anon` & `method_overrides`) with soft-200/SPA noise filtering |
+| `verify_write_restore` | Safe cross-actor write-IDOR proof: snapshot owner field, mutate as attacker, verify persistence, and always restore original value |
 | `diff_evidence` | Normalize UUIDs/timestamps/tokens/volatile headers and semantically diff stored observations |
 | `race_check` | Synchronized HTTP/1.1 last-byte barrier (`http11`) or HTTP/2 single-packet burst (`h2`), 2..20 requests |
 | `verify_workflow` | Multi-step state-machine workflow checks (`normal|skip_step|replay_step|reorder_steps|cross_actor_step`) + invariants |
@@ -82,6 +83,7 @@ the `--db` database (mode 600).
 | `surface_diff` | Compare runs or surface snapshots to prioritize new routes, params, GraphQL ops, JS chunks & Server Actions |
 | `track_marker` | `issue`/`scan`/`summary` benign `lasrmk_<hex>` markers for second-order & cross-actor propagation |
 | `research_knowledge` | Local-first research over bundled 288-item packs (incl. SFCC/e-commerce) + optional SSRF-safe live advisory fallback (`allow_online=True` / `urls`) |
+| `lessons` | Cross-hunt redacted persistent lessons store (`recall`/`record`/`list`, auto-recalled on `create_run` and auto-recorded on confirmed findings) |
 
 ## Loop
 

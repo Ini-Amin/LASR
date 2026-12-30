@@ -945,7 +945,7 @@ class CamoufoxBackend:
         bounded = max(1_000, min(int(timeout_ms or 30_000), 120_000))
         pt, _frame = self._poll_element(page, selector, bounded)
         humanized = pt is not None
-        if humanized:
+        if pt is not None:
             self._mouse_click_at(page, pt)
         else:
             # Geometry unavailable (e.g. detached/svg): locator fallback.
@@ -1521,12 +1521,13 @@ class _HeadedMintGate:
             lock_dir = Path.home() / ".local" / "share" / "lasr"
             lock_dir.mkdir(parents=True, exist_ok=True)
             lock_path = lock_dir / "headed-captcha.lock"
-            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            raw_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            fd: int | None = raw_fd
             acquired = False
             try:
                 while time.monotonic() < deadline:
                     try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(raw_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                         acquired = True
                         break
                     except BlockingIOError:
@@ -1755,7 +1756,13 @@ class BrowserTool:
     # -- dispatch ------------------------------------------------------------
     def execute(self, args: dict[str, Any],
                 context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .kill_switch import KillSwitchActive, assert_not_killed
         action = str(args.get("action") or "").strip().lower()
+        try:
+            assert_not_killed(f"browser:{action or 'execute'}")
+        except KillSwitchActive as exc:
+            return {"error": "kill_switch_active", "action": action,
+                    "message": str(exc)}
         context = context or {}
         handler = {
             "goto": self._goto, "click": self._click, "fill": self._fill,

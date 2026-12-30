@@ -92,6 +92,11 @@ class HttpToolsMixin(ToolExecutorState):
         return result
 
     def _http_request(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
+        from .kill_switch import KillSwitchActive, assert_not_killed
+        try:
+            assert_not_killed("http_request")
+        except KillSwitchActive as exc:
+            return {"error": "kill_switch_active", "message": str(exc)}
         method = str(args.get("method") or "GET").upper()
         url = str(args.get("url") or "")
         parsed = urlsplit(url)

@@ -28,7 +28,8 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "completion",
     )),
     ("Hunt & Scan", (
-        "hunt", "campaign", "replay-matrix", "race-check", "workflow-check",
+        "hunt", "campaign", "replay-matrix", "write-restore-check",
+        "race-check", "workflow-check",
         "probe-recipe", "auth-audit", "compliance-audit", "hygiene-audit",
         "exploit",
         "source-audit", "match-components", "schema-audit", "graphql-audit", "cache-audit",
@@ -42,15 +43,16 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "state-graph", "chains", "memory", "trace-search", "usage", "soak",
     )),
     ("Knowledge & Rules", (
-        "research", "packs", "skills", "vulnintel", "defensive-pack",
+        "research", "lessons", "packs", "skills", "vulnintel", "defensive-pack",
     )),
     ("Safety, Scope & Network", (
-        "scope", "bundle", "opplan", "honeyguard", "egress-proxy",
+        "scope", "kill-switch", "bundle", "opplan", "honeyguard", "egress-proxy",
         "transparent-egress", "cleanup", "waf-live", "waf-evasion",
         "mcp-client",
     )),
     ("Labs & Benchmarks", (
         "safety-demo", "safety-lab", "lab", "demo", "benchmark",
+        "benchmark-access",
         "hunt-benchmark", "waf-bench", "lab-eval", "evaluate", "sec-ace",
         "benchmark-records", "replay", "coldgraph", "diff-identity",
         "migrations", "xss-eval", "xss-gui",

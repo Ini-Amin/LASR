@@ -68,6 +68,10 @@ from .probe_recipe import add_probe_recipe_parser, cmd_probe_recipe
 from .schema_auditor import add_schema_audit_parser, cmd_schema_audit
 from .source_auditor import add_source_audit_parser, cmd_source_audit
 from .component_matcher import add_component_matcher_parser, cmd_match_components
+from .kill_switch import add_kill_switch_subcommand, cmd_kill_switch
+from .lessons import add_lessons_subcommand, cmd_lessons
+from .write_restore_verifier import add_write_restore_subcommand, cmd_write_restore
+from .access_benchmark import add_access_benchmark_subcommand, cmd_access_benchmark
 from .web_compliance import add_compliance_audit_parser, cmd_compliance_audit
 from .web_hygiene import add_hygiene_audit_parser, cmd_hygiene_audit
 from .exploit_verifier import add_exploit_parser, cmd_exploit
@@ -2378,6 +2382,10 @@ def build_parser() -> LasrArgumentParser:
     add_exploit_parser(sub)
     add_source_audit_parser(sub)
     add_component_matcher_parser(sub)
+    add_kill_switch_subcommand(sub)
+    add_lessons_subcommand(sub)
+    add_write_restore_subcommand(sub)
+    add_access_benchmark_subcommand(sub)
 
     captcha = sub.add_parser(
         "captcha",
@@ -2494,6 +2502,14 @@ def main() -> None:
         cmd_source_audit(args)
     elif args.command == "match-components":
         cmd_match_components(args)
+    elif args.command == "kill-switch":
+        cmd_kill_switch(args)
+    elif args.command == "lessons":
+        cmd_lessons(args)
+    elif args.command == "write-restore-check":
+        cmd_write_restore(args)
+    elif args.command == "benchmark-access":
+        cmd_access_benchmark(args)
     elif args.command == "demo":
         run_demo(args.db, args.token_budget)
     elif args.command == "benchmark":

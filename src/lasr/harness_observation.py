@@ -793,6 +793,8 @@ def perform_observation(
     _waf_diagnostic: bool = False,
 ) -> dict[str, Any]:
     """Perform one bounded HTTP observation, validating every redirect hop."""
+    from .kill_switch import assert_not_killed
+    assert_not_killed("observe_http")
     method = str(method or "GET").upper()
     if method not in ALLOWED_METHODS:
         raise ObservationError(

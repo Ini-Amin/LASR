@@ -705,7 +705,15 @@ class HarnessAdapter:
         # EventStore.append, which is what makes the scope immutable.
         self.store.append("harness.run_created", payload,
                           idempotency_key=f"harness:run:{run_id}")
-        return {**payload, "status": "created"}
+        reply: dict[str, Any] = {**payload, "status": "created"}
+        try:
+            recalled = self._lesson_store().recall(
+                f"{target} {' '.join(snapshot)}", limit=4)
+            if recalled:
+                reply["recalled_lessons"] = recalled
+        except Exception:
+            pass
+        return reply
 
     def add_intent(self, packet: dict[str, Any], *,
                    idempotency_key: str | None = None) -> dict[str, Any]:
@@ -1196,6 +1204,8 @@ class HarnessAdapter:
         # unnecessary SQLite writes on rapid calls and skipping renewal on
         # terminal/release paths (submit_result, complete_intent, release_claim).
         if auto_renew:
+            from .kill_switch import assert_not_killed
+            assert_not_killed(f"harness:{run_id}:{intent_id}")
             try:
                 _ttl_raw = (intent.get("packet") or {}).get("lease_seconds")
                 _ttl = float(_ttl_raw) if _ttl_raw else 180.0
@@ -1953,7 +1963,6 @@ class HarnessAdapter:
                     include_lasr_headers=include_lasr_headers,
                     proxy_url=proxy_url,
                     tls_impersonate=clean_tls,
-                chunked_body=bool(chunked_body),
                     timeout=float(timeout),
                     fp_salt=fp_salt,
                     pstore=pstore,
@@ -2883,6 +2892,24 @@ class HarnessAdapter:
         }
         self.store.append("hunt.finding", event_payload,
                           idempotency_key=derived)
+        if status == "confirmed":
+            try:
+                self._lesson_store().record(
+                    title=normalized["title"],
+                    lesson=(
+                        f"Verified via {normalized['verification_method']}: "
+                        f"{normalized['description'] or normalized['title']}"
+                    ),
+                    tags=[*(cwe_ids[:4]), *(owasp_ids[:2])],
+                    bug_class=cwe_ids[0] if cwe_ids else "",
+                    outcome="confirmed",
+                    target_hint=str(projection["run"].get("target") or ""),
+                    run_id=run_id,
+                    finding_id=normalized["finding_id"],
+                    evidence_ref=normalized["evidence_ref"],
+                )
+            except Exception:
+                pass
         reply_find: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION, "run_id": run_id,
             "intent_id": intent_id,
@@ -4943,17 +4970,17 @@ class HarnessAdapter:
         if _req_ua and len(_req_ua) > 512:
             raise HarnessError("user_agent must be at most 512 characters")
         ua_ignored = False
+        proxy_url = (
+            str(params.get("proxy_url") or "").strip()
+            or os.environ.get("LASR_HARNESS_PROXY", "").strip()
+            or None
+        )
         btool = self._browser_tools.get(run_id)
         if btool is None:
             ws_dir = (
                 Path(str(self.store.path)).parent / f"browser-{run_id}"
                 if str(self.store.path) != ":memory:"
                 else Path(".")
-            )
-            proxy_url = (
-                str(params.get("proxy_url") or "").strip()
-                or os.environ.get("LASR_HARNESS_PROXY", "").strip()
-                or None
             )
             btool = BrowserTool(
                 store=self.store,
@@ -4966,8 +4993,11 @@ class HarnessAdapter:
                 user_agent=_req_ua or None,
             )
             self._browser_tools[run_id] = btool
-        elif _req_ua and _req_ua != (getattr(btool, "user_agent", None) or ""):
-            ua_ignored = True
+        else:
+            if not proxy_url:
+                proxy_url = getattr(btool, "proxy_url", None)
+            if _req_ua and _req_ua != (getattr(btool, "user_agent", None) or ""):
+                ua_ignored = True
 
         ctx = {"worker_id": worker_id, "intent_id": intent_id, "role": "harness_worker"}
 
@@ -6589,4 +6619,230 @@ class HarnessAdapter:
             "schema_version": SCHEMA_VERSION,
             "run_id": clean_run_id,
             **report,
+        }
+
+    def _lesson_store(self) -> Any:
+        from .lessons import LessonStore, default_lessons_path
+        return LessonStore(default_lessons_path(self.store.path))
+
+    def lessons(
+        self, *,
+        action: str = "recall",
+        query: str = "",
+        title: str = "",
+        lesson: str = "",
+        tags: list[str] | str | None = None,
+        stack: list[str] | str | None = None,
+        bug_class: str = "",
+        outcome: str = "confirmed",
+        target_hint: str = "",
+        run_id: str | None = None,
+        limit: int = 6,
+    ) -> dict[str, Any]:
+        """Record, recall, or list redacted cross-hunt lessons."""
+        norm = str(action or "recall").strip().lower()
+        store = self._lesson_store()
+        if norm == "record":
+            try:
+                saved = store.record(
+                    title=title,
+                    lesson=lesson,
+                    tags=tags,
+                    stack=stack,
+                    bug_class=bug_class,
+                    outcome=outcome,
+                    target_hint=target_hint,
+                    run_id=str(run_id or ""),
+                )
+            except ValueError as exc:
+                raise HarnessError(str(exc)) from exc
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "action": "record",
+                "lesson": saved,
+                **store.summary(),
+            }
+        if norm == "list":
+            rows = store.list_all(limit=limit, outcome=outcome if outcome != "confirmed" else "")
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "action": "list",
+                "count": len(rows),
+                "lessons": rows,
+                **store.summary(),
+            }
+        if norm == "recall":
+            matches = store.recall(
+                query,
+                tags=tags,
+                stack=stack,
+                bug_class=bug_class,
+                outcome="",
+                limit=limit,
+            )
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "action": "recall",
+                "count": len(matches),
+                "lessons": matches,
+                **store.summary(),
+            }
+        raise HarnessError("lessons action must be 'recall', 'record', or 'list'")
+
+    def verify_write_restore(
+        self, *,
+        run_id: str,
+        intent_id: str,
+        worker_id: str,
+        claim_token: str,
+        read_url: str,
+        write_url: str,
+        field_path: str,
+        owner_session_id: str | None = None,
+        attacker_session_id: str | None = None,
+        owner_headers: dict[str, Any] | None = None,
+        attacker_headers: dict[str, Any] | None = None,
+        write_method: str = "PATCH",
+        restore_method: str | None = None,
+        body_template: dict[str, Any] | str | None = None,
+        probe_value: str | None = None,
+        include_lasr_headers: bool = True,
+        tls_impersonate: str | None = None,
+        proxy_url: str | None = None,
+        timeout: float = 10.0,
+        max_bytes: int = 65536,
+        kind: str = "response",
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """Verify cross-actor write IDOR safely and always restore the original value."""
+        from .network_guard import NetworkGuard
+        from .write_restore_verifier import (
+            WriteRestoreError,
+            verify_write_restore as _run_write_restore,
+        )
+
+        run_id = _require_id(run_id, "run_id")
+        intent_id = _require_id(intent_id, "intent_id")
+        worker_id = _require_text(worker_id, "worker_id")
+        claim_token = _require_text(claim_token, "claim_token")
+        read_url = _require_text(read_url, "read_url")
+        write_url = _require_text(write_url, "write_url")
+        field_path = _require_text(field_path, "field_path")
+        if kind not in EVIDENCE_KINDS:
+            raise HarnessError(f"unknown evidence kind: {kind}")
+        key = (
+            _require_key(idempotency_key)
+            if idempotency_key and str(idempotency_key).strip()
+            else f"writerestore-{secrets.token_hex(8)}"
+        )
+        derived = f"harness:write_restore:{key}"
+        projection, intent = self._assert_claim(
+            run_id, intent_id, worker_id, claim_token)
+
+        def _hydrate_actor(
+            sid_raw: str | None,
+            raw_hdrs: dict[str, Any] | None,
+            fallback_label: str,
+        ) -> tuple[dict[str, str], Any, str]:
+            try:
+                eff = validate_headers(raw_hdrs)
+            except ObservationError as exc:
+                raise HarnessError(str(exc)) from exc
+            clean_sid = (
+                _require_id(sid_raw, "session_id")
+                if sid_raw is not None and str(sid_raw).strip() else None
+            )
+            jar = self.sessions.get(run_id, clean_sid) if clean_sid else None
+            if clean_sid:
+                prof_hdrs = self._hydrate_persisted_session(run_id, clean_sid)
+                if prof_hdrs:
+                    lower_existing = {k.lower() for k in eff}
+                    for pk, pv in prof_hdrs.items():
+                        if pk.lower() not in lower_existing:
+                            eff[pk] = pv
+            return eff, jar, clean_sid or fallback_label
+
+        o_hdrs, o_jar, o_label = _hydrate_actor(owner_session_id, owner_headers, "owner")
+        a_hdrs, a_jar, a_label = _hydrate_actor(attacker_session_id, attacker_headers, "actor_b")
+
+        try:
+            report = _run_write_restore(
+                read_url=read_url,
+                write_url=write_url,
+                field_path=field_path,
+                owner_headers=o_hdrs,
+                attacker_headers=a_hdrs,
+                owner_cookie_jar=o_jar,
+                attacker_cookie_jar=a_jar,
+                owner_label=o_label,
+                attacker_label=a_label,
+                write_method=write_method,
+                restore_method=restore_method,
+                body_template=body_template,
+                probe_value=probe_value,
+                run_scope=projection["run"]["scope"],
+                intent_scope=intent["packet"]["scope"],
+                parse_scope_entry=_parse_scope_entry,
+                normalize_scope_path=_normalize_scope_path,
+                network_guard=NetworkGuard(),
+                include_lasr_headers=bool(include_lasr_headers),
+                tls_impersonate=tls_impersonate,
+                proxy_url=proxy_url,
+                timeout=float(timeout),
+                max_bytes=int(max_bytes),
+            )
+        except ObservationScopeError as exc:
+            raise HarnessScopeError(str(exc)) from exc
+        except (WriteRestoreError, ObservationError) as exc:
+            raise HarnessError(str(exc)) from exc
+
+        _, intent = self._assert_claim(run_id, intent_id, worker_id, claim_token)
+        tool_name = "harness_write_restore"
+        content = json.dumps(
+            {
+                "schema_version": SCHEMA_VERSION,
+                "source": "http_observation",
+                "tool": tool_name,
+                "run_id": run_id,
+                "intent_id": intent_id,
+                "kind": kind,
+                **report,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode("utf-8")
+        stored_sha = self.store.put_evidence(
+            content, "application/json", run_id=run_id,
+            tool=tool_name, tool_call_id=intent_id)
+        self.store.append(
+            "harness.evidence_recorded",
+            {
+                "run_id": run_id,
+                "intent_id": intent_id,
+                "worker_id": worker_id,
+                "kind": kind,
+                "media_type": "application/json",
+                "source": "http_observation",
+                "tool": tool_name,
+                "sha256": stored_sha,
+                "source_sha256": hashlib.sha256(content).hexdigest(),
+                "byte_length": len(content),
+                "attempt": int(intent["attempt"]),
+                "url": _redact_url(write_url),
+                "method": str(report.get("write_method") or "PATCH"),
+                "confirmed": bool(report.get("confirmed")),
+                "restored": bool(report.get("restored")),
+            },
+            idempotency_key=derived,
+        )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": run_id,
+            "intent_id": intent_id,
+            "idempotency_key": key,
+            "evidence_ref": f"sha256:{stored_sha}",
+            "sha256": stored_sha,
+            "tool": tool_name,
+            **{k: v for k, v in report.items() if k != "observations"},
+            "_untrusted": True,
         }

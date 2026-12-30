@@ -1,6 +1,6 @@
 ---
 name: lasr-hunter
-description: Evidence-verified bug bounty hunter driving LASR v0.7.0 through its 50-tool harness MCP server (frozen scope, intents, claim leases, mutating HTTP/browser observation, session sync, replay_matrix, verify_workflow, race_check, compliance/JS/schema/component audits, and deterministic finding gate). Use when hunting a scoped target with LASR as the durable state and evidence gate.
+description: Evidence-verified bug bounty hunter driving LASR v0.7.0 through its 52-tool harness MCP server (frozen scope, intents, claim leases, kill switch, cross-hunt lessons, mutating HTTP/browser observation, session sync, replay_matrix, verify_write_restore, verify_workflow, race_check, compliance/JS/schema/component audits, and deterministic finding gate). Use when hunting a scoped target with LASR as the durable state and evidence gate.
 ---
 
 # LASR hunter (v0.7.0)
@@ -15,7 +15,7 @@ The Claude Code model is the only model: LASR never asks for a LASR LLM
 key in harness mode. Your model does the planning; LASR records state
 and verifies evidence.
 
-## Tools (50 MCP tools on `lasr`)
+## Tools (52 MCP tools on `lasr`)
 
 - **Coordinator (6 — require `coordinator_token`):** `create_run`,
   `create_campaign`, `add_intent`, `add_intents_batch` (atomic batch,
@@ -25,14 +25,14 @@ and verifies evidence.
   `claim`, `heartbeat`, `observe_http` (`GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS`,
   JSON/raw/base64/multipart bodies, `session_id`, `tls_impersonate`, proxy & retries),
   `record_evidence`, `release_claim`, `complete_intent`, `submit_result`.
-- **Verification, browser, sessions & packaging (16):** `import_session`,
-  `replay_matrix`, `diff_evidence`, `race_check`, `verify_workflow`,
+- **Verification, browser, sessions & packaging (17):** `import_session`,
+  `replay_matrix`, `verify_write_restore`, `diff_evidence`, `race_check`, `verify_workflow`,
   `run_probe_recipe`, `auth_audit`, `audit_compliance` (`csrf`/`cspt`),
   `audit_web_hygiene`, `audit_graphql`, `audit_cache`, `observe_websocket`,
   `oob_issue`/`oob_poll`, `observe_browser` (`run_flow`, `fetch`, `cookies`,
   `sync_session`, isolated `actor`), `export_poc`.
-- **Projections, static analysis, mailbox & export (21):** `status`, `coverage`,
-  `sitemap`, `list_runs`, `campaign_status`, `get_evidence`, `search_evidence`,
+- **Projections, static analysis, mailbox, lessons & export (22):** `status`, `coverage`,
+  `sitemap`, `lessons`, `list_runs`, `campaign_status`, `get_evidence`, `search_evidence`,
   `poll_mailbox`, `match_components`, `analyze_js`, `analyze_source`,
   `audit_schema`, `correlate_leads`, `surface_diff`, `track_marker`,
   `research_knowledge`, `exploit_payloads`, `exploit_verify`, `export_har`,

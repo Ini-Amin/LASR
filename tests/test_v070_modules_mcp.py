@@ -97,7 +97,7 @@ def test_mcp_analyze_js_probe_recipe_and_correlate_leads_end_to_end(
     try:
         adapter = HarnessAdapter(store)
         server = HarnessMCPServer(adapter, coordinator_token="coord-v070")
-        assert len(TOOLS) == 50
+        assert len(TOOLS) == 52
 
         # 1. Offline analyze_js works without claim/run
         offline_js = _mcp(server, "analyze_js", {

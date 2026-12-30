@@ -283,7 +283,8 @@ def _curl_chunked_request(
         if verify:
             curl.setopt(CurlOpt.CAINFO, verify.encode("utf-8"))
         curl.perform()
-        status = int(curl.getinfo(CurlInfo.RESPONSE_CODE))
+        raw_status: Any = curl.getinfo(CurlInfo.RESPONSE_CODE)
+        status = int(raw_status)
     finally:
         curl.close()
     # Last header block wins (1xx interim responses may precede it).

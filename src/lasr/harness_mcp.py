@@ -21,6 +21,7 @@ from .harness import (COVERAGE_STATUSES, EVIDENCE_KINDS, HarnessAdapter,
                       HarnessConflict, HarnessError, HarnessScopeError,
                       runtime_build_info, scope_entry_allowed)
 from .harness_observation import ALLOWED_METHODS
+from .kill_switch import KillSwitchActive
 from .leases import LeaseConflict
 from .output import frame_untrusted
 from .store import EventStore, IdempotencyConflict
@@ -36,7 +37,7 @@ SERVER_INFO = {
     "pid": _BUILD["pid"],
 }
 INSTRUCTIONS = (
-    "LASR v0.7.0 harness MCP server (50 tools). The host agent is the brain; "
+    "LASR v0.7.0 harness MCP server (52 tools). The host agent is the brain; "
     "LASR owns frozen scope, claim leases, EventStore evidence, verifiers, "
     "and the deterministic finding gate (with auto OWASP/CWE/WSTG taxonomy). "
     "Coordinator tools (create_run, create_campaign, add_intent, "
@@ -852,6 +853,48 @@ TOOLS = [
            "allow_online": {**_BOOL, "default": False},
            "timeout": {"type": "number", "default": 10.0}},
           []),
+    _tool("lessons",
+          "Cross-hunt persistent lessons store (mode 0600, auto-redacted): "
+          "recall prior verified takeaways & pitfalls for a target/stack, "
+          "record a new lesson, or list stored lessons.",
+          {"action": {"type": "string", "enum": ["recall", "record", "list"], "default": "recall"},
+           "query": _STR,
+           "title": _STR,
+           "lesson": _STR,
+           "tags": {"type": "array", "items": _STR},
+           "stack": {"type": "array", "items": _STR},
+           "bug_class": _STR,
+           "outcome": {"type": "string", "enum": ["confirmed", "pitfall", "technique", "negative"], "default": "confirmed"},
+           "target_hint": _STR,
+           "run_id": _STR,
+           "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 6}},
+          []),
+    _tool("verify_write_restore",
+          "Safe cross-actor write-IDOR verifier: snapshots owner's benign field "
+          "(GET read_url), attempts mutation as attacker (write_url), verifies "
+          "persistence on owner GET, and always restores the original value in "
+          "a finally block with full EventStore evidence.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "read_url": _STR,
+           "write_url": _STR,
+           "field_path": _STR,
+           "owner_session_id": _STR,
+           "attacker_session_id": _STR,
+           "owner_headers": _OBJ,
+           "attacker_headers": _OBJ,
+           "write_method": {"type": "string", "enum": ["POST", "PUT", "PATCH"], "default": "PATCH"},
+           "restore_method": {"type": "string", "enum": ["POST", "PUT", "PATCH"]},
+           "body_template": {},
+           "probe_value": _STR,
+           "include_lasr_headers": {**_BOOL, "default": True},
+           "tls_impersonate": _STR,
+           "proxy_url": _STR,
+           "timeout": {"type": "number", "default": 10.0},
+           "max_bytes": {"type": "integer", "default": 65536},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "read_url", "write_url", "field_path"]),
 ]
 
 
@@ -873,16 +916,17 @@ _WORKER_BASE = frozenset({
 })
 _RECON_TOOLSET = _WORKER_BASE | frozenset({
     "surface_diff", "analyze_js", "audit_schema", "audit_web_hygiene",
-    "research_knowledge", "correlate_leads", "match_components",
+    "research_knowledge", "correlate_leads", "match_components", "lessons",
 })
 _AUTHZ_TOOLSET = _WORKER_BASE | frozenset({
     "import_session", "poll_mailbox", "replay_matrix", "diff_evidence",
     "race_check", "verify_workflow", "run_probe_recipe", "auth_audit",
     "audit_compliance", "audit_graphql", "track_marker",
+    "verify_write_restore", "lessons",
 })
 _BROWSER_TOOLSET = _WORKER_BASE | frozenset({
     "import_session", "poll_mailbox", "observe_browser",
-    "analyze_js", "audit_compliance", "track_marker",
+    "analyze_js", "audit_compliance", "track_marker", "lessons",
 })
 _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "import_session", "replay_matrix", "diff_evidence", "race_check",
@@ -893,6 +937,7 @@ _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "audit_web_hygiene", "analyze_source", "exploit_payloads",
     "exploit_verify", "poll_mailbox", "sitemap",
     "search_evidence", "export_har", "match_components",
+    "lessons", "verify_write_restore",
 })
 _FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
 TOOLSET_PROFILES: dict[str, frozenset[str]] = {
@@ -955,6 +1000,8 @@ class HarnessMCPServer:
             return "list_runs is disabled on bound worker sessions without bound_run"
         if name == "research_knowledge":
             return None
+        if name == "lessons" and not arguments.get("run_id"):
+            return None
         if name in {"create_campaign", "campaign_status"}:
             return f"{name} is disabled on bound worker sessions"
         if name == "surface_diff" and self.bound_run:
@@ -1000,7 +1047,7 @@ class HarnessMCPServer:
             "verify_workflow", "replay_matrix", "audit_graphql",
             "audit_cache", "observe_websocket",
             "observe_browser", "run_probe_recipe", "audit_compliance",
-            "audit_web_hygiene", "exploit_verify",
+            "audit_web_hygiene", "exploit_verify", "verify_write_restore",
             "submit_result", "complete_intent", "reopen", "record_finding"}
         worker_tools = {
             "claim", "release_claim", "heartbeat", "record_evidence",
@@ -1008,7 +1055,7 @@ class HarnessMCPServer:
             "replay_matrix", "audit_graphql", "audit_cache",
             "observe_websocket", "observe_browser", "run_probe_recipe",
             "audit_compliance", "audit_web_hygiene", "exploit_verify",
-            "submit_result", "complete_intent"}
+            "verify_write_restore", "submit_result", "complete_intent"}
         if name in {"analyze_js", "audit_schema"} and arguments.get("url"):
             intent_tools = intent_tools | {name}
             worker_tools = worker_tools | {name}
@@ -1159,6 +1206,8 @@ class HarnessMCPServer:
         except KeyError as exc:
             return self._tool_error(request_id, "validation",
                                     f"missing argument: {exc.args[0]}")
+        except KillSwitchActive as exc:
+            return self._tool_error(request_id, "kill_switch_active", str(exc))
         except LeaseConflict as exc:
             return self._tool_error(request_id, "lease_lost", str(exc))
         except HarnessScopeError as exc:
@@ -1911,6 +1960,45 @@ class HarnessMCPServer:
                     float(args["timeout"])
                     if args.get("timeout") is not None else 10.0
                 ),
+            )
+        if name == "lessons":
+            return adapter.lessons(
+                action=str(args.get("action") or "recall"),
+                query=str(args.get("query") or ""),
+                title=str(args.get("title") or ""),
+                lesson=str(args.get("lesson") or ""),
+                tags=args.get("tags"),
+                stack=args.get("stack"),
+                bug_class=str(args.get("bug_class") or ""),
+                outcome=str(args.get("outcome") or "confirmed"),
+                target_hint=str(args.get("target_hint") or ""),
+                run_id=args.get("run_id"),
+                limit=int(args["limit"]) if args.get("limit") is not None else 6,
+            )
+        if name == "verify_write_restore":
+            return adapter.verify_write_restore(
+                run_id=args["run_id"],
+                intent_id=args["intent_id"],
+                worker_id=args["worker_id"],
+                claim_token=args["claim_token"],
+                read_url=args["read_url"],
+                write_url=args["write_url"],
+                field_path=args["field_path"],
+                owner_session_id=args.get("owner_session_id"),
+                attacker_session_id=args.get("attacker_session_id"),
+                owner_headers=args.get("owner_headers"),
+                attacker_headers=args.get("attacker_headers"),
+                write_method=str(args.get("write_method") or "PATCH"),
+                restore_method=args.get("restore_method"),
+                body_template=args.get("body_template"),
+                probe_value=args.get("probe_value"),
+                include_lasr_headers=bool(args.get("include_lasr_headers", True)),
+                tls_impersonate=args.get("tls_impersonate"),
+                proxy_url=args.get("proxy_url"),
+                timeout=float(args["timeout"]) if args.get("timeout") is not None else 10.0,
+                max_bytes=int(args["max_bytes"]) if args.get("max_bytes") is not None else 65536,
+                kind=str(args.get("kind") or "response"),
+                idempotency_key=args.get("idempotency_key"),
             )
         raise HarnessError(f"unknown tool: {name}")
 

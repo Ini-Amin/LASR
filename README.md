@@ -14,7 +14,7 @@ LASR is a Python research-runtime prototype centered on immutable evidence, rebu
 
 | Version | Runtime | Delivery |
 |---|---|---|
-| 0.7.0 prototype | Python 3.11+ · SQLite | P0–P8 shipped + v0.7.0 harness & verification engines (50 MCP tools across 6 toolsets, 289 verified pack items); P8 initial GHSA integration with later families partial |
+| 0.7.0 prototype | Python 3.11+ · SQLite | P0–P8 shipped + v0.7.0 harness & verification engines (52 MCP tools across 6 toolsets, 289 verified pack items); P8 initial GHSA integration with later families partial |
 
 | Phase | Status | Focus |
 |---|---|---|
@@ -40,7 +40,7 @@ PLANNED includes partial implementation. A green CI run is not a phase release.
 | Controls | Explicit scope, loopback-only GET/HEAD lab gateway, request limits, kill switch, never-list, POSIX sandbox limits, optional bubblewrap OS sandbox, loopback traffic-recording proxy |
 | Hunt engine | `lasr hunt`: planner/worker team mode (default) or single loop, OpenAI-compatible LLM with per-role model routing, http/shell/file/Camoufox browser tools, host allowlist scope, identification header, shared budgets, USD usage ledger, disk budgets, provider concurrency and fallback circuit breaker, settlement turn, findings held until verified, done_empty write-back gate, skill playbooks and specialists, bundled offline skill/knowledge packs (`search_packs`, `read_pack`, `lasr packs`), pinned source index with hash-verified `fetch_source`, operator identity jars and cross-identity diff, operator policy gate, auth/WAF canary, program-aware polite pacing with Retry-After/backoff and block circuit breaker, rabbit-hole cap, bounded HTTP burst, out-of-band interaction correlator, trace search, semantic finding dedup, typed delivery contract, proof levels, adversarial reviewer, never-list and recording proxy |
 | Reporting | Explicit finalization redaction, auto OWASP/CWE/WSTG + CVSS 3.1 taxonomy enrichment, private POSIX JSON/SARIF/HAR 1.2 export, triager-ready PoC packaging (`lasr poc-package`), output-digest inspection |
-| Verification & harness | 50-tool stdio MCP harness (`lasr harness mcp --toolset core\|recon\|authz\|browser\|web\|full`), mutating HTTP/multipart/TLS observation with WAF diagnostics & persistent sessions (`lasr sessions capture`), Camoufox multi-actor browser flows with HTTPS response-body capture, cross-actor replay matrix (`lasr replay-matrix`), differential oracle (`lasr diff-oracle`), HTTP/1.1 & HTTP/2 single-packet concurrency (`lasr race-check`), workflow state-machine verifier (`lasr workflow-check`), declarative probe recipes (`lasr probe-recipe`), auth/GraphQL/cache/compliance/hygiene auditors, WebSocket (`lasr ws-observe`), OOB & IMAP mailbox bridges, unified EventStore SiteMap with correlation-aware TTDA quarantine (`lasr harness quarantine`), full-text evidence search, sanitized HAR 1.2 export, component/CVE matcher (`lasr match-components`), cross-file Python AST taint source auditor (`lasr source-audit`), multi-chunk JS/SFCC analyzer (`lasr js-audit`), closed-loop OpenAPI schema auditor (`lasr schema-audit`), lead correlator & batch intent seeding, multi-host campaigns (`lasr campaign`), live harness dashboard (`/harness`), triage gate (`lasr triage`), access-mode graph (`lasr access-graph`), and local-first research over 289 pack items (`lasr research`) |
+| Verification & harness | 52-tool stdio MCP harness (`lasr harness mcp --toolset core\|recon\|authz\|browser\|web\|full`), global `~/.lasr/KILL` emergency stop (`lasr kill-switch`), cross-hunt redacted lessons memory (`lasr lessons`), safe write-and-restore IDOR verifier (`lasr write-restore-check`), local 4-app access-control benchmark (`lasr benchmark-access`), mutating HTTP/multipart/TLS observation with WAF diagnostics & persistent sessions (`lasr sessions capture`), Camoufox multi-actor browser flows with HTTPS response-body capture, cross-actor replay matrix (`lasr replay-matrix`), differential oracle (`lasr diff-oracle`), HTTP/1.1 & HTTP/2 single-packet concurrency (`lasr race-check`), workflow state-machine verifier (`lasr workflow-check`), declarative probe recipes (`lasr probe-recipe`), auth/GraphQL/cache/compliance/hygiene auditors, WebSocket (`lasr ws-observe`), OOB & IMAP mailbox bridges, unified EventStore SiteMap with correlation-aware TTDA quarantine (`lasr harness quarantine`), full-text evidence search, sanitized HAR 1.2 export, component/CVE matcher (`lasr match-components`), cross-file Python AST taint source auditor (`lasr source-audit`), multi-chunk JS/SFCC analyzer (`lasr js-audit`), closed-loop OpenAPI schema auditor (`lasr schema-audit`), lead correlator & batch intent seeding, multi-host campaigns (`lasr campaign`), live harness dashboard (`/harness`), triage gate (`lasr triage`), access-mode graph (`lasr access-graph`), and local-first research over 289 pack items (`lasr research`) |
 | Evaluation | Synthetic tests, offline GHSA/Defense result summaries, release-evidence validation, local hash-chained benchmark records |
 | Interface | CLI, loopback safety lab (`lasr safety-lab`), offline safety demo (`lasr safety-demo`), beginner quickstart (`lasr quickstart`), session inspection and resume (`lasr sessions`, `lasr hunt --resume`), diff identity (`lasr diff-identity`), live loopback hunt dashboard (`lasr dashboard`) with SSE, approval queue, decision log, coverage and graph views, bounded state graph (`lasr state-graph`), CLI steering (`lasr steer`), workspace live controls sharing the same queues, and standalone offline finalized-report reader |
 
@@ -1317,7 +1317,7 @@ that errors repeatedly can waste the turns it saves.
 
 External MCP hosts (OpenCode, Claude Code, Antigravity, Muse) can drive
 LASR directly via `lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full]`
-(50 MCP tools over stdlib stdio JSON-RPC, with `--toolset core|recon|authz|browser|web|full`
+(52 MCP tools over stdlib stdio JSON-RPC, with `--toolset core|recon|authz|browser|web|full`
 or `LASR_HARNESS_TOOLSET` for schema scoping; see
 [docs/harness.md](docs/harness.md)). `observe_http` supports all 7 HTTP
 methods (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`),
@@ -1329,7 +1329,7 @@ provenance.
 
 Standalone CLI commands for the v0.7.0 verification and workflow engines:
 
-- `lasr harness ...` — external-agent harness CLI & 50-tool MCP server
+- `lasr harness ...` — external-agent harness CLI & 52-tool MCP server
   (`create-run`, `add-intent`, `claim`, `release-claim`, `heartbeat`,
   `observe-http`, `record-evidence`, `complete-intent`, `submit-result`,
   `reopen [--force]`, `record-finding`, `status`, `coverage`,

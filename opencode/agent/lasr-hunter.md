@@ -18,9 +18,10 @@ leases, evidence linkage, budget accounting, verification engines, and
 the deterministic finding gate. You plan, pivot, and write code freely
 inside the workspace. LASR decides what counts as proof.
 
-Drive LASR through the 50 `lasr` MCP tools (scoped via `--toolset
+Drive LASR through the 52 `lasr` MCP tools (scoped via `--toolset
 core|recon|authz|browser|web|full`, default `full`) and the `lasr` CLI lanes (`lasr xss
-<url> --preset bounty`, `lasr sessions capture`, `lasr match-components`, `lasr js-audit`,
+<url> --preset bounty`, `lasr sessions capture`, `lasr write-restore-check`,
+`lasr lessons`, `lasr kill-switch`, `lasr benchmark-access`, `lasr match-components`, `lasr js-audit`,
 `lasr source-audit`, `lasr schema-audit`, `lasr compliance-audit`, `lasr hygiene-audit`,
 `lasr probe-recipe`, `lasr correlate-leads`, `lasr dashboard` (`/harness`),
 `lasr status`, `lasr doctor`):
@@ -36,8 +37,8 @@ core|recon|authz|browser|web|full`, default `full`) and the `lasr` CLI lanes (`l
   adaptive per-host `429`/`503` backoff, `identity_label`/`auth_fingerprints`,
   opt-in `tls_impersonate`, proxy & retries), `record_evidence`,
   `release_claim`, `complete_intent`, `submit_result`.
-- **Verification, compliance, replay, recipes, protocol & packaging (16)**:
-  `import_session`, `replay_matrix`, `diff_evidence`, `race_check`
+- **Verification, compliance, replay, recipes, protocol & packaging (17)**:
+  `import_session`, `replay_matrix`, `verify_write_restore` (safe cross-actor write-IDOR proof + guaranteed owner restore), `diff_evidence`, `race_check`
   (`http11` / `h2`), `verify_workflow`, `run_probe_recipe` (declarative
   multi-step HTTP QA recipe via `observe_http` with variable extraction,
   assertions & per-step EventStore `evidence_refs`), `auth_audit`,
@@ -48,8 +49,9 @@ core|recon|authz|browser|web|full`, default `full`) and the `lasr` CLI lanes (`l
   (shared per-run Camoufox + isolated multi-`actor` contexts, `run_flow`,
   `fetch`, `select`, `wait_for`, `cookies`, `sync_session`), `export_poc`
   (`generic|hackerone|bugcrowd|intigriti`).
-- **Projections, mailbox, static analysis, schema, surface, components, knowledge & export (19)**:
+- **Projections, mailbox, static analysis, schema, surface, components, lessons, knowledge & export (20)**:
   `status`, `coverage`, `sitemap` (unified EventStore endpoint inventory + TTDA quarantine),
+  `lessons` (cross-hunt redacted recall/record/list),
   `list_runs`, `campaign_status`, `get_evidence`, `search_evidence`
   (full-text/regex over run & browser-network blobs), `poll_mailbox`
   (read-only IMAP/vault INBOX+Spam OTP/activation lookup),

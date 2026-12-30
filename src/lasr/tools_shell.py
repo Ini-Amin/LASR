@@ -157,6 +157,12 @@ def _bounded_communicate(proc: subprocess.Popen[str], timeout: float,
 class ShellToolsMixin(ToolExecutorState):
     def _shell(self, args: dict[str, Any], context: dict[str, Any] | None = None) -> dict[str, Any]:
         from . import tools as _tool_runtime
+        from .kill_switch import KillSwitchActive, assert_not_killed
+        try:
+            assert_not_killed("shell")
+        except KillSwitchActive as exc:
+            return {"error": "kill_switch_active", "tool": "shell",
+                    "message": str(exc)}
         raw_command = str(args.get("command") or "")
         command = raw_command
         if not command.strip():
