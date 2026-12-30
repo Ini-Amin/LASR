@@ -72,16 +72,18 @@ LASR needs no LASR LLM key in harness mode.
 
 ## Workflow
 
-1. **Scope and plan first.** Write down the program scope, the rules
+1. **Scope and fast start.** Write down the program scope, the rules
    binding this run (rate, identification, forbidden actions), and a plan.
-   Create the run with `create_run` (or `create_campaign` for multi-host
-   swarms) so the scope freezes. Intent scope may only narrow run scope.
-2. **Split into intents and claim.** Add testable hypotheses with
-   `add_intent`. Claim one intent via `claim` (keep `claim_token` private).
-   Bootstrap sessions with `import_session` (Playwright `storageState.json`
-   or captured HAR/Burp/cURL; optionally pair with a live browser capture
-   companion such as Twinjar when interactive Chrome login is needed).
-   Use `research_knowledge` and `surface_diff` to prioritize surface.
+   Call `create_run(..., auto_claim_worker="hunter")` (or `create_campaign`
+   for multi-host swarms) to freeze scope, create `explore-1`, claim it,
+   and cache `claim_token` in one MCP call. Intent scope may only narrow
+   run scope.
+2. **Split follow-up hypotheses and bootstrap auth.** Add focused
+   follow-up intents with `add_intent` or `add_intents_batch`. Bootstrap
+   sessions via `lasr sessions capture --url <login_url> --session-id actorA --db <db> --run-id <run_id>`
+   (visible browser for interactive login/SSO) or `import_session`
+   (Playwright `storageState.json`, HAR, Burp, cURL). Use
+   `research_knowledge` and `surface_diff` to prioritize surface.
 3. **Test thoroughly, record like an auditor.** Carry the program's
    identification header, respect rate limits, and use `observe_http` and
    the specialized verifiers (`replay_matrix`, `diff_evidence`,
@@ -109,11 +111,13 @@ LASR needs no LASR LLM key in harness mode.
 
 ## Field Playbook (WAF, Multi-Step Browser, Verification Order & Stop-Loss)
 
-- **Mandatory engine-utilization sequence (never stop at raw `observe_http` alone):**
-  1. **Low-noise surface first:** Run `research_knowledge` (`allow_online: true` or `urls` if a stack isn't in the 288 bundled pack items), `analyze_js(discover_chunks=True)`, `match_components`, `audit_schema` (with `execute_recipes=True` for safe coverage gaps), and `auth_audit` before noisy probes.
-  2. **Bridge browser auth directly into LASR HTTP verifiers:** After authenticating in `observe_browser`, immediately call `observe_browser(action="sync_session", action_args={"direction": "export", "session_id": "actorA", "actor": "alice", "headers": {...}})` (passing SPA `Authorization`/`X-API-KEY` headers when present) so cookies and tokens land in the mode-0600 session store.
-  3. **Run the active verification matrix on real objects:** Once two actors (`actorA`/`actorB`) hold real owned objects, run `replay_matrix` (cross-actor + stripped anon + method overrides), `audit_compliance` (`mode="csrf"` & `mode="cspt"`), `verify_workflow` (skip/replay/reorder/cross-actor), `race_check` (H1/H2 on state transitions), and `audit_web_hygiene` — do not bypass LASR into ad-hoc `/tmp/*.py` scripts.
-- **Split intents per hypothesis & enforce stop-loss:** Use `add_intent` or `add_intents_batch(from_sitemap_untested=True)` instead of reopening one mega-intent across many rounds; send incremental `usage_delta` and set `allow_over_budget: true` on `held`/`blocked` handoffs. If two consecutive rounds on one hypothesis yield zero new evidence or hit a hard business wall (KYC/paid card/staff-only), close the intent and pivot surface.
+- **Mandatory engine-utilization sequence (never stop at raw `observe_http` alone or close `held` shallowly):**
+  1. **Low-noise surface first:** Run `research_knowledge` (`allow_online: true` or `urls` if a stack isn't in the 289 bundled pack items), `analyze_js(discover_chunks=True)`, `match_components`, `audit_web_hygiene`, `audit_schema` (with `execute_recipes=True` for safe coverage gaps), and `auth_audit` before noisy probes.
+  2. **Batch multi-path API probing inside EventStore:** Use `run_probe_recipe` (1..20 steps, `session_id`, custom `headers`, diffs) instead of dropping into ad-hoc `/tmp/*.py` `requests` loops whose responses never enter EventStore or `sitemap`.
+  3. **Fast human-auth handoff (no headless login loops):** Never burn 20+ browser turns fighting interactive SSO/MFA/anti-bot gates. After 2 failed headless login attempts, stop that lane and print the exact `lasr sessions capture --url <login_url> --session-id actorA --db <db> --run-id <run_id>` command so the operator logs in once in a visible window (~20s) and feeds the session back to LASR.
+  4. **Bridge browser auth directly into LASR HTTP verifiers:** After authenticating in `observe_browser`, immediately call `observe_browser(action="sync_session", action_args={"direction": "export", "session_id": "actorA", "actor": "alice", "headers": {...}})` (passing SPA `Authorization`/`X-API-KEY` headers when present) so cookies and tokens land in the mode-0600 session store.
+  5. **Run the active verification matrix on real objects:** Once two actors (`actorA`/`actorB`) hold real owned objects, run `replay_matrix` (cross-actor + stripped anon + method overrides), `verify_write_restore` (safe cross-actor write-IDOR proof + owner restore), `audit_compliance` (`mode="csrf"` & `mode="cspt"`), `verify_workflow` (skip/replay/reorder/cross-actor), `race_check` (H1/H2 on state transitions), and `audit_web_hygiene`.
+- **Split intents per hypothesis & enforce stop-loss:** Use `add_intent` or `add_intents_batch(from_sitemap_untested=True)` instead of reopening one mega-intent across many rounds; send incremental `usage_delta` and set `allow_over_budget: true` on `held`/`blocked` handoffs. Heed `shallow_close_warning`, `loop_warning`, and `recommended_next_action` returned on `submit_result`/`complete_intent`/`reopen`: if two consecutive rounds yield zero new evidence or hit a hard business wall (KYC/paid card/staff-only), close the intent and pivot surface.
 - **Separate edge WAF blocks from origin behavior:** If `observe_http` returns `waf_blocked: true` (DataDome/Cloudflare/Akamai), never log it as an application negative — retry with `tls_impersonate="chrome"` + `include_lasr_headers=false` (also supported on `replay_matrix`, `verify_workflow`, `run_probe_recipe`, `analyze_js`), or run multi-step / TLS-bound authenticated flows inside LASR's shared Camoufox via `observe_browser` (`run_flow`, `fetch`, `select`, `wait_for`, `sync_session`, isolated `actor="alice"`/`"bob"`).
 - **Out-of-scope redirects:** Pass `follow_redirects: false` on `observe_http` so `302` + `Location` evidence is recorded cleanly without leaving frozen scope.
 - **Keep EventStore & `sitemap` complete:** Ingest any external HAR / Burp / `storageState` capture via `import_session` so endpoints and actors flow directly into `sitemap` and `replay_matrix`.

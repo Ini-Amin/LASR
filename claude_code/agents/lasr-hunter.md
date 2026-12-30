@@ -43,26 +43,32 @@ it on coordinator calls (or omit on a `--bound-run` coordinator server).
 
 ## Mandatory Verification Sequence & Workflow
 
-1. **Freeze scope & plan:** Call `create_run` (or `create_campaign`) and split
-   hypotheses into focused intents via `add_intent` / `add_intents_batch`.
-2. **Low-noise surface first:** Run `research_knowledge` (`allow_online=True`
-   when local packs miss a stack), `analyze_js(discover_chunks=True)`,
-   `match_components`, `audit_schema(execute_recipes=True)`, `auth_audit`, and
-   `sitemap` before noisy probing.
-3. **Sync browser auth into HTTP verifiers:** After authenticating in
-   `observe_browser`, immediately call `observe_browser(action="sync_session",
-   action_args={"direction": "export", "session_id": "actorA", "actor": "alice",
-   "headers": {...}})` so cookies and SPA tokens persist in the mode-0600 profile.
+1. **Freeze scope & fast start:** Call `create_run(..., auto_claim_worker="hunter")`
+   (or `create_campaign`) to freeze scope, create `explore-1`, claim it, and
+   cache `claim_token` in one call. Split follow-up hypotheses into focused
+   intents via `add_intent` / `add_intents_batch`.
+2. **Low-noise surface first (depth floor before `held`):** Run
+   `research_knowledge` (`allow_online=True` when local packs miss a stack),
+   `analyze_js(discover_chunks=True)`, `match_components`, `audit_web_hygiene`,
+   `audit_schema(execute_recipes=True)`, `auth_audit`, and `sitemap` before
+   noisy probing. Batch multi-path API probes via `run_probe_recipe` instead of
+   writing ad-hoc `/tmp/*.py` scripts.
+3. **Human-auth handoff & session sync:** Never loop headless login on
+   interactive SSO/MFA/anti-bot gates — after 2 failed attempts, stop and print
+   `lasr sessions capture --url <login_url> --session-id actorA --db <db> --run-id <run_id>`
+   for the operator. After browser login, export cookies and SPA headers via
+   `observe_browser(action="sync_session", action_args={"direction": "export", "session_id": "actorA", "actor": "alice", "headers": {...}})`.
 4. **Exercise built-in active verifiers:** Run `replay_matrix`,
-   `audit_compliance` (`csrf`/`cspt`), `verify_workflow`, `race_check`, and
-   `audit_web_hygiene` on real objects instead of dropping to ad-hoc `/tmp/*.py`
-   scripts. On `waf_blocked=true`, retry with `tls_impersonate="chrome"` +
+   `verify_write_restore`, `audit_compliance` (`csrf`/`cspt`),
+   `verify_workflow`, `race_check`, and `audit_web_hygiene` on real objects. On
+   `waf_blocked=true`, retry with `tls_impersonate="chrome"` +
    `include_lasr_headers=false` or `observe_browser`.
 5. **Proof, two-judge vetting & stop-loss:** Confirmed outcomes need linked
    external observation evidence plus a distinct negative control. Run
    two-judge vetting (reproduction/completeness plus adversarial review) before
-   packaging. Close and pivot after 2 consecutive zero-evidence rounds on a
-   hard business wall (KYC/card/staff-only).
+   packaging. Heed `shallow_close_warning`, `loop_warning`, and
+   `recommended_next_action`: close and pivot after 2 consecutive zero-evidence
+   rounds or a hard business wall (KYC/card/staff-only).
 6. **Never blind-submit:** Submission to a program and spending money are
    human-only. Prepare a triager-ready package via `export_poc` / `export_report`.
 

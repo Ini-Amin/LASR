@@ -48,15 +48,27 @@ INSTRUCTIONS = (
     "also cached in process memory for the same (run_id, intent_id, worker_id) "
     "so subsequent worker calls in the same session may omit claim_token. "
     "Operational rules: "
-    "(1) Split hypotheses into focused intents via add_intent / add_intents_batch "
-    "(from_sitemap_untested=true or from_correlate_leads=true, which auto-skip "
-    "TTDA-quarantined hosts) instead of repeatedly reopening one intent; send "
-    "incremental usage_delta and set allow_over_budget=true on held/blocked handoffs. "
-    "(2) Map stack & surface first using research_knowledge (set allow_online=true "
-    "or pass urls when local packs lack a stack), match_components (fingerprint "
-    "EventStore/manifests -> offline/OSV CVEs), analyze_js (discover_chunks=true), "
+    "(1) Fast start: pass auto_claim_worker='<worker>' on create_run to freeze "
+    "scope, create an initial exploration intent, claim it, and auto-cache "
+    "claim_token in one call. For follow-up work, split hypotheses into focused "
+    "intents via add_intent / add_intents_batch (from_sitemap_untested=true or "
+    "from_correlate_leads=true, which auto-skip TTDA-quarantined hosts) instead "
+    "of reopening one intent repeatedly; send incremental usage_delta and set "
+    "allow_over_budget=true on held/blocked handoffs. "
+    "(2) Depth floor before closing held: map stack & surface first using "
+    "research_knowledge (set allow_online=true or pass urls when local packs "
+    "lack a stack), match_components (fingerprint EventStore/manifests -> "
+    "offline/OSV CVEs), analyze_js (discover_chunks=true), audit_web_hygiene, "
     "audit_schema (execute_recipes=true for safe coverage gaps), and sitemap. "
-    "(3) If observe_http returns waf_blocked=true (DataDome/Cloudflare/Akamai), "
+    "Batch multi-path API probes via run_probe_recipe (1..20 steps, session_id, "
+    "headers, diffs) instead of dropping into ad-hoc /tmp Python scripts. "
+    "(3) Human-auth handoff & stop-loss: never loop headless login or try to "
+    "automate interactive anti-bot/SSO gates. After 2 failed headless login "
+    "attempts or 2 consecutive zero-evidence rounds on one hypothesis, stop and "
+    "print the exact 'lasr sessions capture --url <login_url> --session-id actorA "
+    "--db <db> --run-id <run_id>' command for the operator (visible browser, ~20s), "
+    "or pivot to another in-scope surface. "
+    "(4) If observe_http returns waf_blocked=true (DataDome/Cloudflare/Akamai), "
     "do NOT record it as an application negative: retry with "
     "tls_impersonate='chrome' + include_lasr_headers=false, or run authenticated / "
     "TLS-bound multi-step flows directly inside LASR's shared Camoufox via "
@@ -65,12 +77,13 @@ INSTRUCTIONS = (
     "isolated actor='alice'/'bob') and immediately export the live session to "
     "HTTP verifiers via sync_session so response bodies & evidence land in "
     "EventStore, search_evidence, export_har, and sitemap. "
-    "(4) Use follow_redirects=false on observe_http when inspecting endpoints "
+    "(5) Use follow_redirects=false on observe_http when inspecting endpoints "
     "that redirect to out-of-scope hosts (e.g. SSO/registration). "
-    "(5) Prefer built-in verifiers (replay_matrix, diff_evidence, verify_workflow, "
-    "race_check, run_probe_recipe, auth_audit, audit_compliance, audit_web_hygiene, "
-    "poll_mailbox, track_marker, correlate_leads, search_evidence, export_har, "
-    "export_poc); ingest any external HAR or browser storageState via import_session."
+    "(6) Prefer built-in verifiers (replay_matrix, verify_write_restore, "
+    "diff_evidence, verify_workflow, race_check, run_probe_recipe, auth_audit, "
+    "audit_compliance, audit_web_hygiene, poll_mailbox, track_marker, "
+    "correlate_leads, search_evidence, export_har, export_poc); ingest any "
+    "external HAR or browser storageState via import_session."
 )
 
 
@@ -193,9 +206,17 @@ _FINDING_OBJ = {
                  "evidence_quote", "negative_control_ref"],
 }
 TOOLS = [
-    _tool("create_run", "Create a harness run and freeze its scope.",
+    _tool("create_run",
+          "Create a harness run and freeze its scope. Optionally pass "
+          "auto_claim_worker to atomically create an initial exploration intent, "
+          "claim it, and cache claim_token in one call.",
           {"run_id": _STR, "target": _STR,
            "scope": {"type": "array", "items": _STR}, "budget": _OBJ,
+           "auto_claim_worker": _STR,
+           "auto_intent_id": _STR,
+           "auto_objective": _STR,
+           "auto_budget": _OBJ,
+           "auto_lease_seconds": {"type": "integer"},
            "coordinator_token": _STR},
           ["run_id", "target", "scope"]),
     _tool("add_intent", "Add an intent from a task packet object.",
@@ -1192,6 +1213,16 @@ class HarnessMCPServer:
                         str(result["intent_id"]),
                         str(result["worker_id"]),
                     )] = str(minted)
+            elif name == "create_run" and isinstance(result, dict):
+                ac = result.get("auto_claimed")
+                if (isinstance(ac, dict) and ac.get("claim_token")
+                        and result.get("run_id") and ac.get("intent_id")
+                        and ac.get("worker_id")):
+                    self._session_claim_tokens[(
+                        str(result["run_id"]),
+                        str(ac["intent_id"]),
+                        str(ac["worker_id"]),
+                    )] = str(ac["claim_token"])
             elif name in {"submit_result", "complete_intent", "release_claim"}:
                 ck = self._claim_cache_key(name, dispatch_args)
                 if ck:
@@ -1258,7 +1289,15 @@ class HarnessMCPServer:
         if name == "create_run":
             return adapter.create_run(
                 run_id=args["run_id"], target=args["target"],
-                scope=args["scope"], budget=args.get("budget"))
+                scope=args["scope"], budget=args.get("budget"),
+                auto_claim_worker=args.get("auto_claim_worker"),
+                auto_intent_id=args.get("auto_intent_id"),
+                auto_objective=args.get("auto_objective"),
+                auto_budget=args.get("auto_budget"),
+                auto_lease_seconds=(
+                    int(args["auto_lease_seconds"])
+                    if args.get("auto_lease_seconds") is not None else 300
+                ))
         if name == "add_intent":
             return adapter.add_intent(args["packet"])
         if name == "claim":

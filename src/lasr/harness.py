@@ -518,6 +518,7 @@ class HarnessAdapter:
                     "usage_by_attempt": {}, "claim_worker": None,
                     "reopen_reason": None, "release_reason": None,
                     "leads": [], "lead_keys": set(),
+                    "result_history": [],
                 }
             elif etype == "harness.intent_claimed":
                 intent = intents.get(payload["intent_id"])
@@ -573,6 +574,16 @@ class HarnessAdapter:
                     self._merge_coverage(intent, result)
                     attempt_num = int(
                         payload.get("attempt") or intent["attempt"] or 1)
+                    attempt_ev_count = sum(
+                        1 for ev in intent["evidence"]
+                        if int(ev.get("attempt") or 0) == attempt_num
+                    )
+                    intent["result_history"].append({
+                        "attempt": attempt_num,
+                        "status": str(result.get("status") or ""),
+                        "evidence_count": attempt_ev_count,
+                        "result_refs_count": len(result.get("evidence_refs") or []),
+                    })
                     for lead in result.get("leads") or []:
                         if not isinstance(lead, dict):
                             continue
@@ -671,9 +682,16 @@ class HarnessAdapter:
         return str(intent["status"])
 
     # -- run / intent --------------------------------------------------------
-    def create_run(self, *, run_id: str, target: str, scope: list[str],
-                   idempotency_key: str | None = None,
-                   budget: dict[str, Any] | None = None) -> dict[str, Any]:
+    def create_run(
+        self, *, run_id: str, target: str, scope: list[str],
+        idempotency_key: str | None = None,
+        budget: dict[str, Any] | None = None,
+        auto_claim_worker: str | None = None,
+        auto_intent_id: str | None = None,
+        auto_objective: str | None = None,
+        auto_budget: dict[str, Any] | None = None,
+        auto_lease_seconds: int = 300,
+    ) -> dict[str, Any]:
         run_id = _require_id(run_id, "run_id")
         target = _require_text(target, "target")
         scope = _string_list(scope, "scope", required=True)
@@ -713,6 +731,57 @@ class HarnessAdapter:
                 reply["recalled_lessons"] = recalled
         except Exception:
             pass
+        if auto_claim_worker is not None and str(auto_claim_worker).strip():
+            worker_id = _require_id(auto_claim_worker, "auto_claim_worker")
+            intent_id = _require_id(auto_intent_id or "explore-1", "auto_intent_id")
+            objective = (
+                str(auto_objective or "").strip()
+                or f"Initial scoped exploration and verification on {target}"
+            )
+            default_minutes = 60.0
+            if isinstance(budget, dict):
+                run_mins = budget.get("minutes")
+                if (isinstance(run_mins, (int, float))
+                        and not isinstance(run_mins, bool)
+                        and run_mins > 0):
+                    default_minutes = min(60.0, float(run_mins))
+            intent_budget = (
+                dict(auto_budget)
+                if isinstance(auto_budget, dict) and auto_budget
+                else {"tool_calls": 200, "minutes": default_minutes}
+            )
+            if (not isinstance(auto_lease_seconds, int)
+                    or isinstance(auto_lease_seconds, bool)
+                    or auto_lease_seconds < 1):
+                raise HarnessError("auto_lease_seconds must be a positive integer")
+            bounded_lease = max(60, min(int(auto_lease_seconds), 1800))
+            self.add_intent({
+                "schema_version": SCHEMA_VERSION,
+                "run_id": run_id,
+                "intent_id": intent_id,
+                "idempotency_key": f"auto-intent:{run_id}:{intent_id}",
+                "target": target,
+                "scope": list(snapshot),
+                "objective": objective,
+                "constraints": ["Stay strictly inside frozen run scope"],
+                "budget": intent_budget,
+                "evidence_required": ["response"],
+                "lease_seconds": bounded_lease,
+            })
+            claimed = self.claim(
+                run_id=run_id,
+                intent_id=intent_id,
+                worker_id=worker_id,
+                idempotency_key=f"auto-claim:{run_id}:{intent_id}:{worker_id}",
+                lease_seconds=bounded_lease,
+            )
+            reply["auto_claimed"] = {
+                "intent_id": intent_id,
+                "worker_id": worker_id,
+                "attempt": claimed["attempt"],
+                "claim_token": claimed.get("claim_token"),
+                "lease_expires_at": claimed.get("lease_expires_at"),
+            }
         return reply
 
     def add_intent(self, packet: dict[str, Any], *,
@@ -2201,7 +2270,116 @@ class HarnessAdapter:
         if normalized["status"] == "rejected":
             reply["missing_evidence_required"] = (
                 self._missing_evidence_required(intent, normalized))
+        reply.update(self._intent_depth_diagnostics(
+            intent,
+            intent_id=intent_id,
+            status=normalized["status"],
+            blockers=normalized["blockers"],
+            result_refs_count=len(normalized["evidence_refs"]),
+        ))
         return reply
+
+    @staticmethod
+    def _intent_depth_diagnostics(
+        intent: dict[str, Any],
+        *,
+        intent_id: str,
+        status: str,
+        blockers: list[str],
+        result_refs_count: int = 0,
+        extra_evidence_count: int = 0,
+    ) -> dict[str, Any]:
+        """Non-blocking depth, stop-loss, and interactive-auth diagnostics."""
+        diag: dict[str, Any] = {}
+        attempt_num = int(intent.get("attempt") or 1)
+        evidence = list(intent.get("evidence") or [])
+        total_evidence = len(evidence) + int(extra_evidence_count)
+        current_attempt_ev = (
+            sum(1 for ev in evidence if int(ev.get("attempt") or 0) == attempt_num)
+            + int(extra_evidence_count)
+        )
+        history = list(intent.get("result_history") or [])
+        trailing_zero = 0
+        combined_attempts = history + [{
+            "attempt": attempt_num,
+            "status": status,
+            "evidence_count": current_attempt_ev,
+            "result_refs_count": int(result_refs_count),
+        }]
+        for entry in reversed(combined_attempts):
+            if int(entry.get("evidence_count") or 0) == 0 and int(
+                    entry.get("result_refs_count") or 0) == 0:
+                trailing_zero += 1
+            else:
+                break
+        if trailing_zero >= 2:
+            diag["loop_warning"] = (
+                f"{trailing_zero} consecutive attempts on intent {intent_id!r} "
+                "produced zero new evidence; close this hypothesis and pivot "
+                "surface or capture an operator session instead of reopening."
+            )
+
+        if status not in ("held", "blocked"):
+            return diag
+
+        scope_entries = list((intent.get("packet") or {}).get("scope") or [])
+        is_web_target = any(
+            not str(entry).strip().lower().startswith("repo:")
+            for entry in scope_entries
+        )
+        used_tokens: set[str] = set()
+        for ev in evidence:
+            for field in ("tool", "source", "kind"):
+                val = str(ev.get(field) or "").lower()
+                if val:
+                    used_tokens.add(val)
+        used_blob = " ".join(sorted(used_tokens))
+        lane_markers = (
+            ("analyze_js", ("js_analysis", "analyze_js", "harness_js")),
+            ("match_components", ("component",)),
+            ("audit_web_hygiene", ("hygiene",)),
+            ("audit_schema", ("schema",)),
+            ("replay_matrix", ("replay",)),
+            ("verify_write_restore", ("write_restore",)),
+        )
+        unused_lanes = [
+            lane for lane, markers in lane_markers
+            if not any(m in used_blob for m in markers)
+        ]
+
+        shallow = False
+        if is_web_target and (
+            total_evidence < 5
+            or ("analyze_js" in unused_lanes
+                and "audit_web_hygiene" in unused_lanes
+                and total_evidence < 10)
+        ):
+            shallow = True
+            diag["shallow_close_warning"] = True
+            diag["unused_lanes"] = unused_lanes
+
+        blocker_text = " ".join(str(b) for b in blockers).lower()
+        auth_gate_terms = (
+            "captcha", "recaptcha", "turnstile", "hcaptcha", "datadome",
+            "login", "sso", "oauth", "mfa", "2fa", "totp", "otp",
+            "signup", "sign up", "register", "session", "auth",
+            "401", "403", "consent", "cloudflare",
+        )
+        if any(term in blocker_text for term in auth_gate_terms):
+            diag["recommended_next_action"] = (
+                "Interactive auth or anti-bot gate detected. Stop headless login "
+                "retries and ask the operator to run "
+                "'lasr sessions capture --url <login_url> --session-id actorA "
+                "--db <db> --run-id <run_id>' (visible browser) or import_session, "
+                "then run replay_matrix / verify_write_restore / audit_compliance."
+            )
+        elif shallow and unused_lanes:
+            diag["recommended_next_action"] = (
+                "Low observation depth before hold/block. Exercise unused low-noise "
+                f"lanes first ({', '.join(unused_lanes[:4])}) or batch multi-path "
+                "checks via run_probe_recipe inside EventStore before parking."
+            )
+        return diag
 
     def _prepare_complete_evidence_items(
         self,
@@ -2490,6 +2668,14 @@ class HarnessAdapter:
             reply["missing_evidence_required"] = (
                 self._missing_evidence_required(
                     intent, normalized, extra_items=prepared_items))
+        reply.update(self._intent_depth_diagnostics(
+            intent,
+            intent_id=intent_id,
+            status=normalized["status"],
+            blockers=normalized["blockers"],
+            result_refs_count=len(normalized["evidence_refs"]),
+            extra_evidence_count=len(recorded),
+        ))
         return reply
 
     def _assert_confirmed_evidence(
@@ -2713,8 +2899,22 @@ class HarnessAdapter:
                     f"(status={intent['status']}, outcome={intent['outcome']})")
             self.store.append("harness.intent_reopened", payload,
                               idempotency_key=derived)
-        return {**payload, "forced": force, "status": "pending",
-                "harness_status": "queued"}
+        reopen_reply: dict[str, Any] = {
+            **payload, "forced": force, "status": "pending",
+            "harness_status": "queued",
+        }
+        history = list(intent.get("result_history") or [])
+        if len(history) >= 2 and all(
+            int(h.get("evidence_count") or 0) == 0
+            and int(h.get("result_refs_count") or 0) == 0
+            for h in history[-2:]
+        ):
+            reopen_reply["loop_warning"] = (
+                f"Last 2 attempts on intent {intent_id!r} produced zero new "
+                "evidence; prefer adding a focused new intent on a fresh surface "
+                "or capturing an operator session before retrying."
+            )
+        return reopen_reply
 
     # -- coordinator finding ------------------------------------------------------
     def record_finding(self, *, run_id: str, intent_id: str,

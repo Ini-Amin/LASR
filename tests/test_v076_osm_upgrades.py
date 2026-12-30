@@ -278,3 +278,139 @@ def test_unseen_access_control_benchmark_achieves_full_recall_zero_fp() -> None:
     assert report["precision"] == 1.0
     assert report["all_writes_restored"] is True
     assert report["all_passed"] is True
+
+
+def test_create_run_auto_claim_worker_caches_claim_token_in_mcp(
+    tmp_path: Path,
+) -> None:
+    store = EventStore(tmp_path / "autoboost.db")
+    adapter = HarnessAdapter(store)
+    mcp = HarnessMCPServer(adapter, coordinator_token="tok", local_coordinator=True)
+    try:
+        created = mcp.handle({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "create_run", "arguments": {
+                "run_id": "r-auto",
+                "target": "https://app.example.test",
+                "scope": ["https://app.example.test"],
+                "auto_claim_worker": "hunter-1",
+            }},
+        })
+        assert created is not None
+        sc = created["result"]["structuredContent"]
+        assert sc["ok"] is True
+        ac = sc["auto_claimed"]
+        assert ac["intent_id"] == "explore-1"
+        assert ac["worker_id"] == "hunter-1"
+        assert ac["attempt"] == 1
+        assert ac["claim_token"]
+
+        # Subsequent worker heartbeat succeeds without passing claim_token explicitly.
+        hb = mcp.handle({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "heartbeat", "arguments": {
+                "run_id": "r-auto",
+                "intent_id": "explore-1",
+                "worker_id": "hunter-1",
+                "idempotency_key": "hb-auto-1",
+                "usage_delta": {"tool_calls": 1, "minutes": 0.2},
+            }},
+        })
+        assert hb is not None
+        assert hb["result"]["structuredContent"]["ok"] is True
+
+        # Shallow held close surfaces depth warnings and interactive auth handoff hint.
+        closed = mcp.handle({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "complete_intent", "arguments": {
+                "worker_id": "hunter-1",
+                "packet": {
+                    "schema_version": "0.1.0",
+                    "run_id": "r-auto",
+                    "intent_id": "explore-1",
+                    "idempotency_key": "res-auto-1",
+                    "status": "held",
+                    "summary": "Login page requires SSO",
+                    "evidence_refs": [],
+                    "negative_control_ref": None,
+                    "coverage_delta": [],
+                    "blockers": ["SSO login and interactive gate require operator session"],
+                    "leads": [],
+                    "next_intent": None,
+                    "usage_delta": {"tool_calls": 1, "minutes": 0.5},
+                },
+            }},
+        })
+        assert closed is not None
+        csc = closed["result"]["structuredContent"]
+        assert csc["ok"] is True
+        assert csc["shallow_close_warning"] is True
+        assert "analyze_js" in csc["unused_lanes"]
+        assert "lasr sessions capture" in csc["recommended_next_action"]
+        assert "loop_warning" not in csc
+
+        # Reopen + second zero-evidence close triggers loop_warning on close and next reopen.
+        reopened1 = mcp.handle({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": "reopen", "arguments": {
+                "run_id": "r-auto",
+                "intent_id": "explore-1",
+                "reason": "retry once",
+                "idempotency_key": "reopen-auto-1",
+            }},
+        })
+        assert reopened1 is not None
+        assert "loop_warning" not in reopened1["result"]["structuredContent"]
+
+        claimed2 = mcp.handle({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "claim", "arguments": {
+                "run_id": "r-auto",
+                "intent_id": "explore-1",
+                "worker_id": "hunter-1",
+                "idempotency_key": "claim-auto-2",
+            }},
+        })
+        assert claimed2 is not None
+        assert claimed2["result"]["structuredContent"]["ok"] is True
+
+        closed2 = mcp.handle({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": {"name": "submit_result", "arguments": {
+                "worker_id": "hunter-1",
+                "packet": {
+                    "schema_version": "0.1.0",
+                    "run_id": "r-auto",
+                    "intent_id": "explore-1",
+                    "idempotency_key": "res-auto-2",
+                    "status": "held",
+                    "summary": "Still blocked without new observations",
+                    "evidence_refs": [],
+                    "negative_control_ref": None,
+                    "coverage_delta": [],
+                    "blockers": ["still no credentials"],
+                    "leads": [],
+                    "next_intent": None,
+                    "usage_delta": {"tool_calls": 1, "minutes": 0.5},
+                },
+            }},
+        })
+        assert closed2 is not None
+        csc2 = closed2["result"]["structuredContent"]
+        assert csc2["ok"] is True
+        assert "2 consecutive attempts" in csc2["loop_warning"]
+
+        reopened2 = mcp.handle({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "reopen", "arguments": {
+                "run_id": "r-auto",
+                "intent_id": "explore-1",
+                "reason": "reopen after 2 zero-evidence rounds",
+                "idempotency_key": "reopen-auto-2",
+            }},
+        })
+        assert reopened2 is not None
+        assert "Last 2 attempts" in reopened2["result"]["structuredContent"]["loop_warning"]
+    finally:
+        adapter.close()
+        store.close()
