@@ -295,14 +295,18 @@ def test_pinning_proxy_allows_challenge_hosts_and_blocks_arbitrary_hosts() -> No
     scope = HuntScope.build("https://app.example.test")
     proxy = _PinningProxy(_Guard(), scope=scope).start()
     try:
-        # Arbitrary out-of-scope host is rejected before DNS resolution.
+        # Arbitrary out-of-scope host now reaches NetworkGuard: HTTPS
+        # CONNECT tunnels are opaque to the proxy, so per-request scope
+        # (navigations/WebSockets) is enforced by the Playwright route
+        # guard post-TLS, while the proxy keeps never-list + DNS pinning.
+        # The stub guard still rejects everything with 403.
         with _socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as s:
             s.sendall(
                 b"CONNECT evil.example.test:443 HTTP/1.1\r\n"
                 b"Host: evil.example.test:443\r\n\r\n")
             resp = s.recv(1024)
         assert b"403 Forbidden" in resp
-        assert "evil.example.test" not in seen_hosts
+        assert "evil.example.test" in seen_hosts
 
         # Challenge widget subresource passes scope gate into NetworkGuard.
         with _socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as s:
@@ -313,7 +317,8 @@ def test_pinning_proxy_allows_challenge_hosts_and_blocks_arbitrary_hosts() -> No
         assert b"403 Forbidden" in resp2  # blocked by stub _Guard
         assert "www.google.com" in seen_hosts
 
-        # Tenant-prefixed AWS WAF SDK subdomain passes scope gate, while lookalike stays blocked.
+        # Tenant-prefixed AWS WAF SDK subdomain reaches the guard, and so
+        # does a lookalike host (no proxy-side pattern gating anymore).
         aws_host = "ec1f5b747ca1.edge.captcha-sdk.awswaf.com"
         with _socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as s:
             s.sendall(
@@ -329,11 +334,12 @@ def test_pinning_proxy_allows_challenge_hosts_and_blocks_arbitrary_hosts() -> No
                 b"Host: evil-awswaf.com:443\r\n\r\n")
             resp4 = s.recv(1024)
         assert b"403 Forbidden" in resp4
-        assert "evil-awswaf.com" not in seen_hosts
+        assert "evil-awswaf.com" in seen_hosts
     finally:
         proxy.close()
 
-    # Wildcard patterns in extra_subresource_hosts work safely and reject TLD wildcards.
+    # extra_subresource_hosts is retained for API compatibility; the proxy
+    # no longer gates by pattern, so both hosts reach the guard.
     seen_extra: list[str] = []
 
     class _Guard2:
@@ -358,7 +364,7 @@ def test_pinning_proxy_allows_challenge_hosts_and_blocks_arbitrary_hosts() -> No
                 b"CONNECT random.test:443 HTTP/1.1\r\n"
                 b"Host: random.test:443\r\n\r\n")
             s.recv(1024)
-        assert "random.test" not in seen_extra
+        assert "random.test" in seen_extra
     finally:
         proxy2.close()
 
