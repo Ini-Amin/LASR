@@ -316,14 +316,28 @@ def package_triager_submission(
         })
         packages.append(pkg)
 
+        triage_verdict = str(
+            triage_eval.get("verdict")
+            or triage_eval.get("decision")
+            or "unknown"
+        )
+        triage_score = (
+            triage_eval.get("score")
+            if triage_eval.get("score") is not None
+            else triage_eval.get("readiness_score", 0)
+        )
         md_sections.extend([
             f"## {idx}. [{severity.upper()}] {title} (`{fid}`)",
             "",
-            f"- **Triage Gate:** `{triage_eval.get('decision', 'unknown')}` "
-            f"(score={triage_eval.get('readiness_score', 0)})",
+            f"- **Triage Gate:** `{triage_verdict}` (score={triage_score})",
             f"- **Proof Level:** `{finding.get('proof_level')}` "
             f"({finding.get('proof_level_basis') or 'verified'})",
         ])
+        if triage_verdict != "pass" and triage_eval.get("reasons"):
+            md_sections.append(
+                "- **Triage Warnings:** "
+                + "; ".join(str(r) for r in triage_eval["reasons"])
+            )
         if cvss_info:
             md_sections.append(
                 f"- **CVSS 3.1:** `{cvss_info['base_score']}` "
@@ -341,6 +355,18 @@ def package_triager_submission(
         if finding.get("description"):
             md_sections.extend(["", "### Summary", "", str(redact_value(finding["description"]))])
         if norm_platform != "generic":
+            default_impact = (
+                f"Verified {severity} severity issue backed by LASR proof level "
+                f"{finding.get('proof_level')} "
+                f"({finding.get('proof_level_basis') or 'verified'})."
+            )
+            if diff_summary:
+                default_impact += (
+                    f" Differential check: `{diff_summary.get('classification')}` "
+                    f"(status pair `{diff_summary.get('status_pair')}`, "
+                    f"distinct auth fingerprints: "
+                    f"`{diff_summary.get('distinct_auth_fingerprints')}`)."
+                )
             md_sections.extend([
                 "",
                 "### Evidence & Negative Control Provenance",
@@ -352,11 +378,7 @@ def package_triager_submission(
                 "",
                 "### Impact",
                 "",
-                str(redact_value(
-                    finding.get("impact")
-                    or finding.get("description")
-                    or f"Verified {severity} severity issue backed by LASR proof level {finding.get('proof_level')}."
-                )),
+                str(redact_value(finding.get("impact") or default_impact)),
                 "",
                 "### Remediation",
                 "",

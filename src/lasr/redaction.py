@@ -26,24 +26,23 @@ _TEXT_PATTERNS = (
     # Other authentication header schemes may contain several parameters.
     (re.compile(r"(?im)\b((?:proxy-)?authorization[ \t]*:)(?![ \t]*(?:Bearer|Basic)[ \t])([ \t]*)[^\r\n]+"),
      r"\1\2[REDACTED]"),
-    # Standalone credential assignments, including token fields.
-    (re.compile(r"""(?i)\b((?:session(?:[_-]?(?:id|token))?|sid|token|aws[_-]?secret[_-]?access[_-]?key|signing[_-]?key)\s*[=:]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)"""),
+    # Explicit Authorization header with Bearer/Basic (even short test values).
+    (re.compile(r"(?i)\b((?:proxy-)?authorization[ \t]*[:=][ \t]*(?:Bearer|Basic)[ \t]+)[A-Za-z0-9._~+/=-]+"),
+     r"\1[REDACTED]"),
+    # Standalone credential assignments (= always; : skips prose verbs/HTTP methods/URL paths).
+    (re.compile(r"""(?i)\b((?:session(?:[_-]?(?:id|token))?|sid|token|aws[_-]?secret[_-]?access[_-]?key|signing[_-]?key)\s*=\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&]+)"""),
+     r"\1[REDACTED]"),
+    (re.compile(r"""(?i)\b((?:session(?:[_-]?(?:id|token))?|sid|token|aws[_-]?secret[_-]?access[_-]?key|signing[_-]?key)[ \t]*:[ \t]*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?!(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|none|null|true|false|missing|expired|invalid|required|active|capture|captured|unknown|valid|not|is|was|with|via|for|from|to|and|or|in|on|of|the|a|an)\b)(?!/[A-Za-z0-9_./-]*(?:[\s,;]|$))[^\s,;&]{6,})"""),
      r"\1[REDACTED]"),
     # Entire cookie header values, not just the first semicolon-delimited field.
     (re.compile(r"(?im)\b((?:set-cookie|cookie)[ \t]*:[ \t]*)[^\r\n]*"),
      r"\1[REDACTED]"),
-    # Authorization schemes with short or padded values.
-    (re.compile(r"(?i)\b((?:Bearer|Basic)[ \t]+)[A-Za-z0-9._~+/=-]+"),
-     r"\1[REDACTED]"),
     # Private key blocks, including a truncated block at end of text.
     (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)"),
      "[REDACTED]"),
-    (
-        re.compile(r"(?i)\b(authorization\s*[:=]\s*Bearer\s+)[A-Za-z0-9._~+/-]{8,}"),
-        r"\1[REDACTED]",
-    ),
-    (re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/-]{8,}"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)\b(Basic\s+)[A-Za-z0-9+/=]{8,}"), r"\1[REDACTED]"),
+    # Standalone Bearer/Basic tokens (skip prose nouns like "Bearer JWT tokens").
+    (re.compile(r"(?i)\b(Bearer[ \t]+)(?!(?:jwt|jwts|token|tokens|auth|authentication|authorization|header|headers|scheme|credentials?|access|refresh|flow|based|mode)\b)[A-Za-z0-9._~+/-]{8,}"), r"\1[REDACTED]"),
+    (re.compile(r"(?i)\b(Basic[ \t]+)(?!(?:auth|authentication|authorization|header|headers|scheme|credentials?|access|flow|mode)\b)[A-Za-z0-9+/=]{8,}"), r"\1[REDACTED]"),
     (
         re.compile(
             r"""(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|passphrase|aws[_-]?secret[_-]?key|secret[_-]?key|secret|authorization|cookie)\s*([=:])\s*(?!(?:Bearer|Basic)\s)(?:"[^"]*"|'[^']*'|[^\s,;&]+)"""
@@ -52,6 +51,11 @@ _TEXT_PATTERNS = (
     ),
     (
         re.compile(r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|password|passwd|passphrase|aws[_-]?secret[_-]?key|secret[_-]?key|secret|auth|authorization)=)[^&#\s]*"),
+        r"\1[REDACTED]",
+    ),
+    # High-entropy single-use tokens embedded in URL path segments.
+    (
+        re.compile(r"(?i)(/(?:reset[-_]?password|password[-_]?reset|verify[-_]?email|confirm[-_]?email|activate|activation|magic[-_]?link|invite|sso[-_]?callback|auth[-_]?callback)/)[A-Za-z0-9._~-]{16,}"),
         r"\1[REDACTED]",
     ),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),

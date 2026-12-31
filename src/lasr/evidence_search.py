@@ -502,6 +502,18 @@ def export_run_har(
         elif ev.event_type == "browser.network":
             b_sha = str(p.get("evidence_sha256") or "")
             recs = p.get("records") or []
+            if b_sha and not any(
+                isinstance(r, dict) and (r.get("headers") or r.get("body_preview") or r.get("post_data"))
+                for r in recs
+            ):
+                raw_blob = store.get_evidence(b_sha)
+                if raw_blob:
+                    try:
+                        loaded = json.loads(raw_blob.decode("utf-8", errors="replace"))
+                        if isinstance(loaded, list):
+                            recs = loaded
+                    except Exception:
+                        pass
             req_by_url: dict[str, dict[str, Any]] = {}
             for rec in recs:
                 if isinstance(rec, dict) and rec.get("kind") == "request" and rec.get("url"):

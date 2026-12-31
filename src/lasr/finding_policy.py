@@ -28,10 +28,14 @@ def normalize_stubbed(value: Any) -> list[str]:
     return [text] if text else []
 
 
-_INJECTION_CLASS_TERMS = (
-    "xss", "cross-site scripting", "sql injection", "sqli", "nosqli",
-    "command injection", "cmdi", "ssti", "template injection",
-    "injection", "rce",
+# Client-side XSS / HTML / DOM injection classes that require a verified
+# benign-marker DOM/dialog execution signal rather than static sink presence.
+_INJECTION_CLASS_RE = re.compile(
+    r"\b(?:"
+    r"xss|cross[- ]site\s+scripting|"
+    r"html\s+injection|dom\s+injection|script\s+injection"
+    r")\b",
+    re.I,
 )
 _BENIGN_MARKER_RE = re.compile(r"lasr[0-9a-f]{8,}")
 _EXECUTION_HINTS = (
@@ -49,8 +53,8 @@ def _is_injection_class(finding: dict[str, Any]) -> bool:
     tags = finding.get("tags") or []
     if isinstance(tags, (list, tuple, set)):
         parts.extend(str(t) for t in tags)
-    blob = " ".join(parts).lower()
-    return any(term in blob for term in _INJECTION_CLASS_TERMS)
+    blob = " ".join(parts)
+    return _INJECTION_CLASS_RE.search(blob) is not None
 
 
 def _has_benign_marker_execution(finding: dict[str, Any], store: Any) -> bool:

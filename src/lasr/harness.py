@@ -686,6 +686,7 @@ class HarnessAdapter:
         self, *, run_id: str, target: str, scope: list[str],
         idempotency_key: str | None = None,
         budget: dict[str, Any] | None = None,
+        auth_hosts: list[str] | None = None,
         auto_claim_worker: str | None = None,
         auto_intent_id: str | None = None,
         auto_objective: str | None = None,
@@ -695,6 +696,28 @@ class HarnessAdapter:
         run_id = _require_id(run_id, "run_id")
         target = _require_text(target, "target")
         scope = _string_list(scope, "scope", required=True)
+        norm_auth_hosts: list[str] = []
+        if auth_hosts is not None:
+            raw_auth = _string_list(auth_hosts, "auth_hosts", required=False)
+            seen_ah: set[str] = set()
+            for entry in raw_auth:
+                cleaned = entry.strip().lower()
+                if "://" in cleaned:
+                    cleaned = (urlsplit(cleaned).hostname or "").lower()
+                cleaned = cleaned.rstrip(".")
+                if not cleaned:
+                    raise HarnessScopeError(f"invalid auth_hosts entry: {entry}")
+                if cleaned.startswith("*.") or cleaned.startswith("."):
+                    sfx = cleaned[1:] if cleaned.startswith("*.") else cleaned
+                    if sfx.count(".") < 2 or sfx.endswith(".") or ".." in sfx:
+                        raise HarnessScopeError(
+                            f"auth_hosts wildcard must specify at least two labels: {entry}")
+                elif "." not in cleaned and cleaned != "localhost":
+                    raise HarnessScopeError(f"invalid auth_hosts entry: {entry}")
+                if cleaned not in seen_ah:
+                    seen_ah.add(cleaned)
+                    norm_auth_hosts.append(cleaned)
+            norm_auth_hosts.sort()
         if budget is not None:
             if not isinstance(budget, dict):
                 raise HarnessError("budget must be an object")
@@ -713,11 +736,13 @@ class HarnessAdapter:
             if parsed["kind"] == "repo" and not parsed["repo"]:
                 raise HarnessScopeError(f"invalid run scope entry: {entry}")
         snapshot, scope_hash = _scope_snapshot(scope)
-        payload = {
+        payload: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION, "run_id": run_id,
             "target": target, "scope": snapshot, "scope_hash": scope_hash,
             "budget": dict(budget or {}),
         }
+        if norm_auth_hosts:
+            payload["auth_hosts"] = norm_auth_hosts
         # Derived key: recreating the same run with the same snapshot is a
         # replay; a different snapshot under the same run_id conflicts in
         # EventStore.append, which is what makes the scope immutable.
@@ -3649,10 +3674,40 @@ class HarnessAdapter:
                 enriched["cwe"] = inferred["cwe"]
                 enriched["wstg"] = inferred["wstg"]
             findings.append(_redact_export_value(enriched))
+        # Mark older held drafts that were superseded by a later confirmed
+        # finding (same id, explicit duplicate_of target, or matching numeric
+        # series stem like foo-001 / foo-002 superseded by confirmed foo-003).
+        confirmed_ids: set[str] = set()
+        confirmed_dups: set[str] = set()
+        confirmed_stems: set[str] = set()
+        for f in findings:
+            if f.get("status") == "confirmed":
+                fid = str(f.get("id") or f.get("finding_id") or "")
+                if fid:
+                    confirmed_ids.add(fid)
+                    stem = re.sub(r"-\d+$", "", fid)
+                    if stem and stem != fid:
+                        confirmed_stems.add(stem)
+                dup = str(f.get("duplicate_of") or "").strip()
+                if dup:
+                    confirmed_dups.add(dup)
+        superseded_held = 0
+        for f in findings:
+            if f.get("status") == "confirmed":
+                continue
+            fid = str(f.get("id") or f.get("finding_id") or "")
+            stem = re.sub(r"-\d+$", "", fid) if fid else ""
+            if (
+                (fid and (fid in confirmed_ids or fid in confirmed_dups))
+                or (stem and stem != fid and stem in confirmed_stems)
+            ):
+                f["superseded"] = True
+                superseded_held += 1
         confirmed_count = sum(
             1 for f in findings if f.get("status") == "confirmed")
         held_count = sum(
-            1 for f in findings if f.get("status") != "confirmed")
+            1 for f in findings
+            if f.get("status") != "confirmed" and not f.get("superseded"))
         return _redact_export_value({
             "schema_version": SCHEMA_VERSION,
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -3667,6 +3722,7 @@ class HarnessAdapter:
                 "total": len(findings),
                 "confirmed": confirmed_count,
                 "held": held_count,
+                "superseded_held": superseded_held,
             },
             "findings": findings,
             "leads": st["leads"],
@@ -3695,10 +3751,12 @@ class HarnessAdapter:
             "",
         ]
         findings = report.get("findings") or []
-        if not findings:
+        visible_findings = [f for f in findings if not f.get("superseded")]
+        omitted_superseded = len(findings) - len(visible_findings)
+        if not visible_findings:
             lines.append("No findings recorded.")
         else:
-            for item in findings:
+            for item in visible_findings:
                 fid = item.get("id") or item.get("finding_id") or ""
                 lines.append(
                     f"### [{str(item.get('status') or 'held').upper()}] "
@@ -3724,6 +3782,11 @@ class HarnessAdapter:
                     lines.append(f"- **Held Reason:** {item['held_reason']}")
                 if item.get("description"):
                     lines.append(f"- **Description:** {item['description']}")
+                lines.append("")
+            if omitted_superseded > 0:
+                lines.append(
+                    f"_({omitted_superseded} older held draft(s) superseded by confirmed findings omitted)_"
+                )
                 lines.append("")
         lines.extend(["", "## Leads", ""])
         leads = report.get("leads") or []
@@ -3760,10 +3823,25 @@ class HarnessAdapter:
         mcov = report.get("measured_coverage") or []
         if mcov:
             lines.append("- **Measured Endpoints:**")
+            ep_counts: dict[tuple[str, str, str, Any, str], int] = {}
+            ep_has_status: set[tuple[str, str, str, str]] = set()
             for c in mcov:
+                m_str = str(c.get("method") or "GET").upper()
+                h_str = str(c.get("host") or "")
+                p_str = redact_text_for_model(str(c.get("path") or "/"))
+                st_val = c.get("http_status")
+                i_str = str(c.get("intent_id") or "")
+                if st_val is not None:
+                    ep_has_status.add((m_str, h_str, p_str, i_str))
+                key = (m_str, h_str, p_str, st_val, i_str)
+                ep_counts[key] = ep_counts.get(key, 0) + 1
+            for (m_str, h_str, p_str, st_val, i_str), cnt in ep_counts.items():
+                if st_val is None and (m_str, h_str, p_str, i_str) in ep_has_status:
+                    continue
+                cnt_suffix = f", x{cnt}" if cnt > 1 else ""
                 lines.append(
-                    f"  - `{c.get('method', 'GET')} {c.get('host', '')}{c.get('path', '/')}` "
-                    f"(status={c.get('http_status')}, intent={c.get('intent_id')})")
+                    f"  - `{m_str} {h_str}{p_str}` "
+                    f"(status={st_val}, intent={i_str}{cnt_suffix})")
         scov = report.get("self_reported_coverage") or []
         lines.append(f"- **Self-Reported Coverage Entries:** {len(scov)}")
         for c in scov:
@@ -5133,18 +5211,42 @@ class HarnessAdapter:
             run_id, intent_id, worker_id, claim_token)
 
         run_scope = projection["run"]["scope"]
+        run_auth_hosts = list(projection["run"].get("auth_hosts") or ())
         intent_scope = intent["packet"]["scope"]
         params = dict(action_args or {})
         norm_action = str(action or "").strip().lower()
         params["action"] = norm_action
+        probe_only_actions = {
+            "fetch", "xss_probe", "xss_post_probe",
+            "xss_header_probe", "xss_postmessage_probe",
+        }
 
-        def _check_browser_url(raw_u: Any) -> None:
+        def _host_in_auth_hosts(host: str | None) -> bool:
+            norm_h = str(host or "").strip().lower().rstrip(".")
+            if not norm_h or not run_auth_hosts:
+                return False
+            for pat in run_auth_hosts:
+                p = str(pat).strip().lower().rstrip(".")
+                if p.startswith("*."):
+                    sfx = p[1:]
+                    if norm_h.endswith(sfx) and len(norm_h) > len(sfx):
+                        return True
+                elif p.startswith("."):
+                    if norm_h.endswith(p) and len(norm_h) > len(p):
+                        return True
+                elif norm_h == p:
+                    return True
+            return False
+
+        def _check_browser_url(raw_u: Any, *, allow_auth: bool = True) -> None:
             if not raw_u:
                 return
             try:
                 parsed_u = parse_strict_url(str(raw_u))
             except AmbiguousURLError as exc:
                 raise HarnessScopeError(f"invalid browser URL: {exc}") from exc
+            if allow_auth and _host_in_auth_hosts(parsed_u.host):
+                return
             if (
                 not url_within_scope(
                     parsed_u, run_scope, _parse_scope_entry, _normalize_scope_path
@@ -5155,13 +5257,17 @@ class HarnessAdapter:
             ):
                 raise HarnessScopeError("browser URL is outside frozen run/intent scope")
 
+        allow_auth_nav = norm_action not in probe_only_actions
         for url_key in ("url", "page_url", "action_url", "origin_url"):
-            _check_browser_url(params.get(url_key))
-        if norm_action == "run_flow" and isinstance(params.get("steps"), list):
-            for step in params["steps"]:
+            _check_browser_url(params.get(url_key), allow_auth=allow_auth_nav)
+        flow_steps = params.get("steps") if params.get("steps") is not None else params.get("actions")
+        if norm_action == "run_flow" and isinstance(flow_steps, list):
+            for step in flow_steps:
                 if isinstance(step, dict):
+                    s_act = str(step.get("action") or "").strip().lower()
+                    s_allow_auth = s_act not in probe_only_actions
                     for url_key in ("url", "page_url", "action_url", "origin_url"):
-                        _check_browser_url(step.get(url_key))
+                        _check_browser_url(step.get(url_key), allow_auth=s_allow_auth)
 
         # ONE shared persistent BrowserTool per run_id so login/session cookies
         # survive across intents, while every explicit URL/flow step above is
@@ -5191,6 +5297,7 @@ class HarnessAdapter:
                 proxy_url=proxy_url,
                 network_guard=NetworkGuard(),
                 user_agent=_req_ua or None,
+                auth_hosts=run_auth_hosts or None,
             )
             self._browser_tools[run_id] = btool
         else:

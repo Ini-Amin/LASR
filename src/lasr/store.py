@@ -595,3 +595,247 @@ class EventStore:
 
     def close(self) -> None:
         self._db.close()
+
+
+def _slim_browser_network_records(records: Any) -> tuple[list[dict[str, Any]], bool]:
+    if not isinstance(records, list):
+        return [], False
+    slimmed: list[dict[str, Any]] = []
+    changed = False
+    keep_keys = ("kind", "method", "request_method", "url", "status", "content_type")
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        compact = {k: rec[k] for k in keep_keys if rec.get(k) is not None}
+        if len(compact) < len(rec):
+            changed = True
+        slimmed.append(compact)
+    return slimmed, changed
+
+
+def compact_store_noise(
+    db_path: str | Path,
+    *,
+    dry_run: bool = False,
+    evidence_key: bytes | str | None = None,
+) -> dict[str, Any]:
+    """Safely compact duplicate passive canary events and bloated inline browser.network payloads.
+
+    Preserves 100% of evidence_blobs, provenance, findings, intents, leases,
+    and active blocking/auth signals, then rebuilds a verified append-only
+    hash chain in a temporary SQLite DB before atomically replacing db_path.
+    """
+    from urllib.parse import urlsplit
+
+    src = Path(db_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"EventStore DB not found: {src}")
+
+    def _total_size(p: Path) -> int:
+        total = p.stat().st_size if p.exists() else 0
+        for ext in ("-wal", "-shm"):
+            side = Path(str(p) + ext)
+            if side.exists():
+                total += side.stat().st_size
+        return total
+
+    before_bytes = _total_size(src)
+    src_store = EventStore(src, evidence_key=evidence_key)
+    try:
+        blob_shas: set[str] = {
+            str(r[0])
+            for r in src_store._db.execute("SELECT sha256 FROM evidence_blobs").fetchall()
+        }
+        seen_passive: set[tuple[str, str, str]] = set()
+        events_before = 0
+        canary_dropped = 0
+        browser_network_slimmed = 0
+        kept_rows: list[tuple[str, str, str, dict[str, Any], str | None]] = []
+
+        after_seq = 0
+        while True:
+            batch = src_store._db.execute(
+                "SELECT * FROM events WHERE seq > ? ORDER BY seq ASC LIMIT 2000",
+                (after_seq,),
+            ).fetchall()
+            if not batch:
+                break
+            for row in batch:
+                after_seq = int(row["seq"])
+                events_before += 1
+                etype = str(row["event_type"])
+                payload = src_store._decode_event_row(row)
+                if etype == "canary.detected":
+                    signals = payload.get("signals") or []
+                    if isinstance(signals, list) and signals and all(
+                        isinstance(s, dict)
+                        and str(s.get("signal") or s.get("kind") or "") == "waf_detected"
+                        for s in signals
+                    ):
+                        rid = str(payload.get("run_id") or "")
+                        host = (urlsplit(str(payload.get("url") or "")).hostname or "").lower().rstrip(".")
+                        vendors = sorted({str(s.get("vendor") or "unknown").lower() for s in signals})
+                        all_seen = all((rid, host, v) in seen_passive for v in vendors)
+                        if all_seen:
+                            canary_dropped += 1
+                            continue
+                        for v in vendors:
+                            seen_passive.add((rid, host, v))
+                elif etype == "browser.network":
+                    sha = str(payload.get("evidence_sha256") or "")
+                    if sha and sha in blob_shas and isinstance(payload.get("records"), list):
+                        slimmed, changed = _slim_browser_network_records(payload["records"])
+                        if changed:
+                            payload = {**payload, "records": slimmed}
+                            browser_network_slimmed += 1
+                kept_rows.append((
+                    str(row["event_id"]),
+                    etype,
+                    str(row["created_at"]),
+                    payload,
+                    row["idempotency_key"],
+                ))
+
+        if dry_run:
+            return {
+                "db_path": str(src),
+                "dry_run": True,
+                "before_bytes": before_bytes,
+                "events_before": events_before,
+                "events_after": len(kept_rows),
+                "canary_dropped": canary_dropped,
+                "browser_network_slimmed": browser_network_slimmed,
+            }
+
+        tmp_path = src.parent / f".{src.name}.compact.{os.getpid()}.tmp.db"
+        for leftover in (tmp_path, Path(str(tmp_path) + "-wal"), Path(str(tmp_path) + "-shm")):
+            if leftover.exists():
+                leftover.unlink()
+
+        dst_store = EventStore(tmp_path, evidence_key=evidence_key)
+        try:
+            # Copy auxiliary tables verbatim (preserving blobs, provenance, leases, crypto meta).
+            aux_tables = (
+                "evidence_blobs",
+                "evidence_provenance",
+                "graph_nodes",
+                "graph_edges",
+                "projection_offsets",
+                "state_snapshots",
+                "usage_ledger",
+                "usage_budgets",
+                "budget_reservations",
+                "store_crypto_meta",
+                "mutation_leases",
+                "lease_fence",
+            )
+            dst_db = dst_store._db
+            src_db = src_store._db
+            existing_src_tables = {
+                str(r[0])
+                for r in src_db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            existing_dst_tables = {
+                str(r[0])
+                for r in dst_db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            dst_db.execute("BEGIN IMMEDIATE")
+            try:
+                for tbl in aux_tables:
+                    if tbl not in existing_src_tables or tbl not in existing_dst_tables:
+                        continue
+                    cols = [
+                        str(r[1])
+                        for r in src_db.execute(f"PRAGMA table_info({tbl})").fetchall()
+                    ]
+                    dst_cols = {
+                        str(r[1])
+                        for r in dst_db.execute(f"PRAGMA table_info({tbl})").fetchall()
+                    }
+                    shared = [c for c in cols if c in dst_cols]
+                    if not shared:
+                        continue
+                    col_sql = ", ".join(shared)
+                    placeholders = ", ".join("?" for _ in shared)
+                    dst_db.execute(f"DELETE FROM {tbl}")
+                    cur = src_db.execute(f"SELECT {col_sql} FROM {tbl}")
+                    while True:
+                        chunk = cur.fetchmany(500)
+                        if not chunk:
+                            break
+                        dst_db.executemany(
+                            f"INSERT OR IGNORE INTO {tbl}({col_sql}) VALUES({placeholders})",
+                            [tuple(r) for r in chunk],
+                        )
+
+                # Re-chain kept events preserving event_id, event_type, created_at, idempotency_key.
+                previous_hash = GENESIS
+                ev_key = dst_store._evidence_key
+                master_key = dst_store._master_key
+                for event_id, etype, created_at, payload, idem_key in kept_rows:
+                    payload_json = _canonical(payload)
+                    stored_payload = payload_json
+                    payload_encrypted = 0
+                    if ev_key is not None:
+                        stored_payload = encrypt_event_payload(
+                            payload_json, ev_key,
+                            event_id=event_id, event_type=etype,
+                            created_at=created_at, master_key=master_key,
+                        )
+                        payload_encrypted = 1
+                    material = _event_hash_material(
+                        previous_hash, event_id, etype, created_at,
+                        stored_payload, idem_key,
+                    )
+                    event_hash = hashlib.sha256(material.encode()).hexdigest()
+                    dst_db.execute(
+                        "INSERT INTO events(event_id,event_type,created_at,payload_json,"
+                        "previous_hash,event_hash,idempotency_key,payload_encrypted) "
+                        "VALUES(?,?,?,?,?,?,?,?)",
+                        (event_id, etype, created_at, stored_payload,
+                         previous_hash, event_hash, idem_key, payload_encrypted),
+                    )
+                    previous_hash = event_hash
+                dst_db.commit()
+            except Exception:
+                dst_db.rollback()
+                raise
+
+            # Switch to DELETE journal + VACUUM before atomic swap so no stale WAL accompanies tmp_path.
+            dst_db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            dst_db.execute("PRAGMA journal_mode=DELETE")
+            dst_db.execute("VACUUM")
+            verified, reason = dst_store.verify_chain()
+            if not verified:
+                raise RuntimeError(f"compacted EventStore failed verify_chain: {reason}")
+        finally:
+            dst_store.close()
+    finally:
+        src_store.close()
+
+    try:
+        orig_mode = src.stat().st_mode & 0o777
+        os.chmod(tmp_path, orig_mode or 0o600)
+    except OSError:
+        pass
+    os.replace(tmp_path, src)
+    for ext in ("-wal", "-shm"):
+        side = Path(str(src) + ext)
+        if side.exists():
+            try:
+                side.unlink()
+            except OSError:
+                pass
+    after_bytes = _total_size(src)
+    return {
+        "db_path": str(src),
+        "dry_run": False,
+        "before_bytes": before_bytes,
+        "after_bytes": after_bytes,
+        "saved_bytes": max(0, before_bytes - after_bytes),
+        "events_before": events_before,
+        "events_after": len(kept_rows),
+        "canary_dropped": canary_dropped,
+        "browser_network_slimmed": browser_network_slimmed,
+        "chain_verified": True,
+    }

@@ -208,10 +208,12 @@ _FINDING_OBJ = {
 TOOLS = [
     _tool("create_run",
           "Create a harness run and freeze its scope. Optionally pass "
-          "auto_claim_worker to atomically create an initial exploration intent, "
-          "claim it, and cache claim_token in one call.",
+          "auth_hosts (login-only IdP/SSO hostnames allowed for browser "
+          "session acquisition, never active probing) and auto_claim_worker "
+          "to create explore-1, claim it, and cache claim_token in one call.",
           {"run_id": _STR, "target": _STR,
            "scope": {"type": "array", "items": _STR}, "budget": _OBJ,
+           "auth_hosts": {"type": "array", "items": _STR},
            "auto_claim_worker": _STR,
            "auto_intent_id": _STR,
            "auto_objective": _STR,
@@ -1290,6 +1292,7 @@ class HarnessMCPServer:
             return adapter.create_run(
                 run_id=args["run_id"], target=args["target"],
                 scope=args["scope"], budget=args.get("budget"),
+                auth_hosts=args.get("auth_hosts"),
                 auto_claim_worker=args.get("auto_claim_worker"),
                 auto_intent_id=args.get("auto_intent_id"),
                 auto_objective=args.get("auto_objective"),

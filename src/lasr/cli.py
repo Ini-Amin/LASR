@@ -1435,28 +1435,62 @@ def _cmd_usage(args: argparse.Namespace) -> None:
 
 def _add_cleanup(sub: argparse._SubParsersAction) -> None:
     cleanup = sub.add_parser(
-        "cleanup", help="clean spill temp files and excess spill files in a workspace")
-    cleanup.add_argument("workspace", help="workspace directory to clean")
+        "cleanup",
+        help="clean workspace spill files and optionally compact passive EventStore noise")
+    cleanup.add_argument(
+        "workspace", nargs="?", default=None,
+        help="workspace directory to clean (optional when --compact-db is set)")
     cleanup.add_argument("--max-spill-files", type=int, default=200)
     cleanup.add_argument("--max-spill-bytes", type=int)
     cleanup.add_argument("--stale-tmp-seconds", type=float, default=300.0)
+    cleanup.add_argument(
+        "--compact-db", default=None,
+        help="EventStore SQLite DB to compact (deduplicate passive canary events & slim inline browser.network)")
+    cleanup.add_argument(
+        "--dry-run", action="store_true",
+        help="preview --compact-db savings without modifying the DB")
     cleanup.add_argument("--json", action="store_true", help="emit JSON")
 
 def _cmd_cleanup(args: argparse.Namespace) -> None:
-    budget = DiskBudget(
-        args.workspace, max_spill_files=args.max_spill_files,
-        max_spill_bytes=args.max_spill_bytes,
-        stale_tmp_seconds=args.stale_tmp_seconds)
-    removed = budget.cleanup()
-    status = budget.status().to_dict()
-    payload = {"removed": removed, "status": status}
+    payload: dict[str, Any] = {}
+    if args.workspace:
+        budget = DiskBudget(
+            args.workspace, max_spill_files=args.max_spill_files,
+            max_spill_bytes=args.max_spill_bytes,
+            stale_tmp_seconds=args.stale_tmp_seconds)
+        removed = budget.cleanup()
+        status = budget.status().to_dict()
+        payload["removed"] = removed
+        payload["status"] = status
+    if args.compact_db:
+        from .store import compact_store_noise
+        payload["compact_db"] = compact_store_noise(
+            args.compact_db, dry_run=bool(args.dry_run))
+    if not payload:
+        raise SystemExit("cleanup requires a workspace path or --compact-db <db>")
     if args.json:
         print(json.dumps(payload, indent=2))
         return
-    print(f"removed_files: {removed['files']}")
-    print(f"removed_bytes: {removed['bytes']}")
-    print(f"workspace_bytes: {status['workspace_bytes']}")
-    print(f"spill_files: {status['spill_files']}")
+    if "removed" in payload:
+        removed = payload["removed"]
+        status = payload["status"]
+        print(f"removed_files: {removed['files']}")
+        print(f"removed_bytes: {removed['bytes']}")
+        print(f"workspace_bytes: {status['workspace_bytes']}")
+        print(f"spill_files: {status['spill_files']}")
+    if "compact_db" in payload:
+        c = payload["compact_db"]
+        print(
+            f"compact_db: {c['db_path']} "
+            f"events={c['events_before']}->{c['events_after']} "
+            f"(canary_dropped={c['canary_dropped']}, "
+            f"browser_network_slimmed={c['browser_network_slimmed']})"
+        )
+        if not c.get("dry_run"):
+            print(
+                f"bytes: {c['before_bytes']}->{c['after_bytes']} "
+                f"(saved={c['saved_bytes']}, chain_verified={c.get('chain_verified')})"
+            )
 
 def _add_skills(sub: argparse._SubParsersAction) -> None:
     skills = sub.add_parser(

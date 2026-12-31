@@ -545,7 +545,21 @@ def extract_components_from_run(
                 if isinstance(res.get("body"), str):
                     _merge(extract_components_from_body(res["body"], source=src_url))
         elif ev.event_type == "browser.network":
-            for rec in p.get("records") or ():
+            recs = p.get("records") or ()
+            if not any(
+                isinstance(r, dict) and (r.get("headers") or r.get("body_preview"))
+                for r in recs
+            ):
+                b_sha = str(p.get("evidence_sha256") or "")
+                raw_blob = store.get_evidence(b_sha) if b_sha else None
+                if raw_blob:
+                    try:
+                        loaded = json.loads(raw_blob.decode("utf-8", errors="replace"))
+                        if isinstance(loaded, list):
+                            recs = loaded
+                    except Exception:
+                        pass
+            for rec in recs:
                 if not isinstance(rec, dict) or rec.get("kind") != "response":
                     continue
                 r_url = str(rec.get("url") or "browser.network")

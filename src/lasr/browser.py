@@ -157,6 +157,18 @@ _BROWSER_CHALLENGE_HOSTS: frozenset[str] = frozenset({
     "api-js.datadome.co",
 })
 
+# Dedicated read-only public library/font/telemetry CDN hosts.
+_BROWSER_STATIC_ASSET_HOSTS: frozenset[str] = frozenset({
+    "cdnjs.cloudflare.com",
+    "cdn.jsdelivr.net",
+    "unpkg.com",
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "use.typekit.net",
+    "browser.sentry-cdn.com",
+    "js.sentry-cdn.com",
+})
+
 # Tenant-prefixed WAF/widget SDK domains (leading dot enforces label boundary).
 _BROWSER_CHALLENGE_SUFFIXES: tuple[str, ...] = (
     ".awswaf.com",
@@ -206,14 +218,18 @@ def _is_allowed_browser_subresource(
     *,
     allow_challenge_hosts: bool,
     extra_patterns: frozenset[str],
+    auth_patterns: frozenset[str] = frozenset(),
 ) -> bool:
     if allow_challenge_hosts and (
         norm_host in _BROWSER_CHALLENGE_HOSTS
+        or norm_host in _BROWSER_STATIC_ASSET_HOSTS
         or any(
             norm_host.endswith(sfx) and len(norm_host) > len(sfx)
             for sfx in _BROWSER_CHALLENGE_SUFFIXES
         )
     ):
+        return True
+    if any(_host_matches_subresource_pattern(norm_host, pat) for pat in auth_patterns):
         return True
     return any(
         _host_matches_subresource_pattern(norm_host, pat)
@@ -361,23 +377,17 @@ class _PinningProxy:
         if not host:
             self._deny(client, 400, "Bad Request")
             return
-        # Enforce the scope and never-list at the network layer: Playwright's
-        # route callback is not invoked for redirects, service-worker fetches
-        # or WebSocket handshakes. Standard anti-bot/CAPTCHA widget hosts
-        # (and optional LASR_BROWSER_ASSET_HOSTS) are allowed as read-only
-        # subresources so login/signup forms render cleanly, while main-frame
-        # navigations remain strictly bounded by Playwright's _guard and
-        # never_list / NetworkGuard still apply to every destination.
-        norm_host = host.lower().rstrip(".")
-        allowed_subresource = _is_allowed_browser_subresource(
-            norm_host,
-            allow_challenge_hosts=self.allow_challenge_hosts,
-            extra_patterns=self.extra_subresource_hosts,
-        )
-        if self.scope is not None and not self.scope.allows(host) \
-                and not allowed_subresource:
-            self._deny(client, 403, "Forbidden")
-            return
+        # Scope is enforced per-request by Playwright's route guard (see
+        # CamoufoxBackend.start), which runs after TLS termination and can
+        # distinguish main-frame navigations / WebSocket handshakes from
+        # subresource traffic. This proxy cannot: HTTPS requests arrive as
+        # opaque CONNECT tunnels, so denying out-of-scope hosts here kills
+        # every third-party subresource an in-scope page legitimately needs
+        # (SSO tenant session APIs, CDNs, analytics) and SSO-backed SPAs
+        # stall on blank pages waiting for those responses. The proxy still
+        # enforces the never-list and NetworkGuard private/reserved-address
+        # DNS pinning on every destination before tunneling.
+        _ = _is_allowed_browser_subresource  # retained for API compatibility
         if self.never_list is not None \
                 and self.never_list.check_host(host) is not None:
             self._deny(client, 403, "Forbidden")
@@ -547,7 +557,8 @@ class CamoufoxBackend:
                  never_list: Any = None, roe: Any = None,
                  extra_headers: dict[str, str] | None = None,
                  ignore_https_errors: bool = False,
-                 user_agent: str | None = None):
+                 user_agent: str | None = None,
+                 auth_hosts: list[str] | tuple[str, ...] | set[str] | frozenset[str] | None = None):
         self.headless = _env_flag("LASR_BROWSER_HEADLESS", True) if headless is None else headless
         self.humanize = _env_flag("LASR_BROWSER_HUMANIZE", True) if humanize is None else humanize
         self.proxy_url = proxy_url
@@ -555,6 +566,11 @@ class CamoufoxBackend:
         self.user_agent = (
             user_agent.strip()
             if isinstance(user_agent, str) and user_agent.strip() else None
+        )
+        self.auth_hosts: frozenset[str] = frozenset(
+            str(h).strip().lower().rstrip(".")
+            for h in (auth_hosts or ())
+            if str(h).strip()
         )
         if network_guard is None:
             allow_private = os.environ.get(
@@ -657,8 +673,16 @@ class CamoufoxBackend:
                     route.abort()
                     return
             # Context-wide guard: every tab. Scope & RoE apply to main-frame
-            # navigations; never-list and network guard apply to every http(s) request.
+            # navigations (with optional login-only auth_hosts allowlist for IdP
+            # redirects); never-list and network guard apply to every http(s) request.
             in_scope = bool(host and scope.allows(host))
+            norm_h = (host or "").lower().rstrip(".")
+            in_auth_hosts = bool(
+                norm_h and any(
+                    _host_matches_subresource_pattern(norm_h, pat)
+                    for pat in self.auth_hosts
+                )
+            )
             try:
                 main_frame_nav = (request.is_navigation_request()
                                   and request.frame.parent_frame is None)
@@ -667,15 +691,27 @@ class CamoufoxBackend:
                 route.abort()
                 return
             if main_frame_nav:
-                if not in_scope:
+                if not in_scope and not in_auth_hosts:
                     route.abort()
                     return
-                if self.roe is not None and parts.scheme in {"http", "https"}:
+                if self.roe is not None and in_scope and parts.scheme in {"http", "https"}:
                     decision = self.roe.evaluate(
                         "browser", {"action": "goto", "url": request.url})
                     if not decision.allowed:
                         route.abort()
                         return
+            # WebSocket handshakes establish persistent channels and are
+            # navigation-like; abort out-of-scope ones at the guard. Plain
+            # subresource/XHR traffic to out-of-scope hosts (the app's own
+            # SSO tenants, CDNs, analytics) is allowed through the CONNECT
+            # tunnel and remains subject to never-list + DNS pinning below.
+            try:
+                resource_type = str(request.resource_type or "")
+            except Exception:
+                resource_type = ""
+            if resource_type == "websocket" and not in_scope:
+                route.abort()
+                return
             if parts.scheme in {"http", "https"} and self.network_guard is not None:
                 try:
                     port = parts.port or (
@@ -1678,11 +1714,17 @@ class BrowserTool:
                  roe: Any = None,
                  extra_headers: dict[str, str] | None = None,
                  captcha_vault: CaptchaVault | None = None,
-                 user_agent: str | None = None):
+                 user_agent: str | None = None,
+                 auth_hosts: list[str] | tuple[str, ...] | set[str] | frozenset[str] | None = None):
         self.store = store
         self.run_id = run_id
         self.workspace = Path(workspace)
         self.scope = scope
+        self.auth_hosts: frozenset[str] = frozenset(
+            str(h).strip().lower().rstrip(".")
+            for h in (auth_hosts or ())
+            if str(h).strip()
+        )
         self.host_registry: Any = None
         self.identify = identify
         self.canary_config = canary_config
@@ -1719,6 +1761,7 @@ class BrowserTool:
         self._tab_counter = 0
         self._network_log: list[dict[str, Any]] = []
         self._page_event_log: list[dict[str, Any]] = []
+        self._seen_passive_canaries: set[tuple[str, str]] = set()
         # Single-flight start: one caller starts the backend, concurrent
         # callers wait and share the outcome. The old lockless lazy start
         # let two workers each create a backend; the second sync-API
@@ -1739,6 +1782,8 @@ class BrowserTool:
             kwargs["proxy_url"] = self.proxy_url
         if self.user_agent:
             kwargs["user_agent"] = self.user_agent
+        if self.auth_hosts:
+            kwargs["auth_hosts"] = self.auth_hosts
         return CamoufoxBackend(**kwargs)
 
     # -- lifecycle ---------------------------------------------------------
@@ -1883,6 +1928,9 @@ class BrowserTool:
             "tab_id": result_payload.get("tab_id"),
             "url": result_payload.get("url"),
             "error": result_payload.get("error")}
+        if result_payload.get("error") and result_payload.get("message"):
+            browser_event["error_message"] = redact_secrets(
+                str(result_payload.get("message") or ""))[:400]
         for key in ("evidence_sha256", "path", "byte_length",
                     "executed", "nonce"):
             if result_payload.get(key) is not None:
@@ -2052,10 +2100,21 @@ class BrowserTool:
 
         return self._thread.call(dispatch)
 
-    def _host_allowed(self, host: str | None) -> bool:
+    def _is_auth_host(self, host: str | None) -> bool:
+        norm_h = str(host or "").strip().lower().rstrip(".")
+        if not norm_h or not self.auth_hosts:
+            return False
+        return any(
+            _host_matches_subresource_pattern(norm_h, pat)
+            for pat in self.auth_hosts
+        )
+
+    def _host_allowed(self, host: str | None, *, allow_auth_hosts: bool = True) -> bool:
         if not host:
             return False
         if self.scope.allows(host):
+            return True
+        if allow_auth_hosts and self._is_auth_host(host):
             return True
         registry = self.host_registry
         return bool(registry is not None and registry.is_approved(host))
@@ -2068,7 +2127,9 @@ class BrowserTool:
                           {"run_id": self.run_id, "tool": "browser", **denial})
         return denial
 
-    def _check_navigation_url(self, url: str) -> tuple[StrictURL | None, dict[str, Any] | None]:
+    def _check_navigation_url(
+        self, url: str, *, allow_auth_hosts: bool = True,
+    ) -> tuple[StrictURL | None, dict[str, Any] | None]:
         try:
             parsed = parse_strict_url(url)
         except AmbiguousURLError:
@@ -2077,7 +2138,7 @@ class BrowserTool:
         if not parsed.host:
             return None, {"error": "invalid_url", "url": url,
                           "message": "only absolute http(s) URLs are accepted"}
-        if not self._host_allowed(parsed.host):
+        if not self._host_allowed(parsed.host, allow_auth_hosts=allow_auth_hosts):
             return None, self._scope_denied(url, parsed.host)
         if self.never_list is not None:
             violation = self.never_list.check_host(parsed.host)
@@ -2183,12 +2244,23 @@ class BrowserTool:
             blob, "application/json", run_id=self.run_id, tool="browser",
             tool_call_id=str(context.get("_tool_call_id")
                              or context.get("call_id") or ""))
+        # Keep full records (headers, post_data, body_preview) in content-addressed
+        # evidence_blobs, and append compact metadata-only summaries to the event
+        # log so projection scans never drag tens of megabytes of duplicate JSON.
+        compact_records = [
+            {
+                k: rec[k]
+                for k in ("kind", "method", "request_method", "url", "status", "content_type")
+                if rec.get(k) is not None
+            }
+            for rec in records
+        ]
         self.store.append("browser.network", {
             "run_id": self.run_id, "action": action,
             "role": context.get("role"), "intent_id": context.get("intent_id"),
             "worker_id": context.get("worker_id"),
             "count": len(records), "evidence_sha256": digest,
-            "records": records})
+            "records": compact_records})
         for record in records:
             if record.get("kind") != "response":
                 continue
@@ -2197,19 +2269,33 @@ class BrowserTool:
                 headers=record.get("headers"),
                 url=str(record.get("url") or ""),
                 config=self.canary_config)
+            host = (urlsplit(str(record.get("url") or "")).hostname
+                    or "").lower().rstrip(".")
             if signals:
-                self.store.append("canary.detected", {
-                    "run_id": self.run_id, "source": "browser",
-                    "action": action,
-                    "url": record.get("url"), "status": record.get("status"),
-                    "evidence_sha256": digest,
-                    "signals": public_canary_signals(signals)})
-            if self.pacer is not None:
-                host = (urlsplit(str(record.get("url") or "")).hostname
-                        or "").lower().rstrip(".")
-                if host:
-                    self.pacer.observe(host, record.get("status"),
-                                       record.get("headers"), signals)
+                # Emit passive waf_detected fingerprints at most once per
+                # (host, vendor) so static CDN assets do not flood the event log,
+                # while always recording active blocking/auth signals.
+                emit_signals: list[dict[str, Any]] = []
+                for sig in signals:
+                    sig_kind = str(sig.get("signal") or sig.get("kind") or "")
+                    if sig_kind == "waf_detected":
+                        vendor = str(sig.get("vendor") or "unknown").lower()
+                        key = (host, vendor)
+                        with self._lock:
+                            if key in self._seen_passive_canaries:
+                                continue
+                            self._seen_passive_canaries.add(key)
+                    emit_signals.append(sig)
+                if emit_signals:
+                    self.store.append("canary.detected", {
+                        "run_id": self.run_id, "source": "browser",
+                        "action": action,
+                        "url": record.get("url"), "status": record.get("status"),
+                        "evidence_sha256": digest,
+                        "signals": public_canary_signals(emit_signals)})
+            if self.pacer is not None and host:
+                self.pacer.observe(host, record.get("status"),
+                                   record.get("headers"), signals)
         return {"count": len(records), "evidence_sha256": digest}
 
     # -- page events (dialog / console / pageerror) --------------------------
@@ -3802,7 +3888,7 @@ class BrowserTool:
         url = str(args.get("url") or "").strip()
         if not url:
             return {"error": "url_required", "action": "fetch"}
-        parsed, denial = self._check_navigation_url(url)
+        parsed, denial = self._check_navigation_url(url, allow_auth_hosts=False)
         if denial is not None or parsed is None:
             return denial or {"error": "invalid_url", "url": url}
         method = str(args.get("method") or "GET").strip().upper()
@@ -3859,7 +3945,7 @@ class BrowserTool:
             return {"action": "fetch", "url": url, **raw}
         final_url = str(raw.get("final_url") or url)
         if final_url:
-            _fp, f_denial = self._check_navigation_url(final_url)
+            _fp, f_denial = self._check_navigation_url(final_url, allow_auth_hosts=False)
             if f_denial is not None:
                 return f_denial
         raw_body = str(raw.get("body") or "")
@@ -3989,9 +4075,10 @@ class BrowserTool:
 
     def _run_flow(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         """Run a bounded multi-step browser sequence on one tab in a single call."""
-        steps = args.get("steps")
+        steps = args.get("steps") if args.get("steps") is not None else args.get("actions")
         if not isinstance(steps, list) or not steps:
-            return {"error": "steps_required", "action": "run_flow"}
+            return {"error": "steps_required", "action": "run_flow",
+                    "message": "provide a non-empty 'steps' array of browser actions"}
         if len(steps) > 25:
             return {"error": "too_many_steps", "action": "run_flow", "max_steps": 25}
         stop_on_error = bool(args.get("stop_on_error", True))
@@ -4126,9 +4213,16 @@ class BrowserTool:
                 "total": len(forms)}
 
     def _eval(self, args: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-        js = str(args.get("js") or "")
+        js = str(
+            args.get("js")
+            or args.get("script")
+            or args.get("code")
+            or args.get("expression")
+            or ""
+        )
         if not js.strip():
-            return {"error": "js_required"}
+            return {"error": "js_required",
+                    "message": "provide JavaScript source in 'js' (aliases: script, code, expression)"}
         value = self._call("eval", context, args, js)
         rendered = value if isinstance(value, (str, int, float, bool, list, dict)) \
             or value is None else str(value)
@@ -4505,7 +4599,7 @@ class BrowserTool:
         if not url or not valid_xss_nonce(nonce):
             return {"action": "xss_header_probe", "executed": False,
                     "nonce": nonce, "error": "url_or_nonce_invalid"}
-        _parsed, denial = self._check_navigation_url(url)
+        _parsed, denial = self._check_navigation_url(url, allow_auth_hosts=False)
         if denial is not None:
             return {"action": "xss_header_probe", "executed": False,
                     "nonce": nonce, **denial}
@@ -4567,7 +4661,7 @@ class BrowserTool:
         if not url or not valid_xss_nonce(nonce):
             return {"action": "xss_postmessage_probe", "executed": False,
                     "nonce": nonce, "error": "url_or_nonce_invalid"}
-        _parsed, denial = self._check_navigation_url(url)
+        _parsed, denial = self._check_navigation_url(url, allow_auth_hosts=False)
         if denial is not None:
             return {"action": "xss_postmessage_probe", "executed": False,
                     "nonce": nonce, **denial}

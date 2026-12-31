@@ -143,6 +143,26 @@ _SELF_ONLY_EXEMPT_RE = re.compile(
     re.I,
 )
 
+# Per WHATWG Fetch/CORS, browsers reject Access-Control-Allow-Origin: *
+# whenever credentials: 'include' is requested, even if ACAC: true is sent.
+_CORS_WILDCARD_NOISE_RE = re.compile(
+    r"(?:"
+    r"(?:access-control-allow-origin|acao)\s*[:=]\s*\*|"
+    r"cors\s+wildcard\s*\(\*\)|"
+    r"wildcard\s+cors"
+    r")",
+    re.I,
+)
+
+_CORS_IMPACT_EXEMPT_RE = re.compile(
+    r"\b(?:"
+    r"origin\s+reflection\s+(?:with|and)\s+(?:credentials|authenticated)|"
+    r"reflect(?:s|ed|ing)\s+(?:arbitrary|untrusted)\s+origin|"
+    r"authenticated\s+(?:pii|session|token|account)\s+(?:exfiltrat|read|stolen)"
+    r")\b",
+    re.I,
+)
+
 _SPECULATIVE_RE = re.compile(
     r"\b(?:"
     r"could\s+potentially|"
@@ -183,6 +203,7 @@ _CROSS_BOUNDARY_INDICATOR_RE = re.compile(
 
 _GATE_PENALTIES: dict[str, int] = {
     "noise_self_only": 55,
+    "noise_cors_wildcard": 50,
     "noise_informational_header": 45,
     "noise_dns_record": 45,
     "noise_version_banner": 45,
@@ -196,6 +217,12 @@ _GATE_PENALTIES: dict[str, int] = {
 }
 
 _GATE_REMEDIATION: dict[str, str] = {
+    "noise_cors_wildcard": (
+        "Browsers reject Access-Control-Allow-Origin: * for credentialed "
+        "requests even when Access-Control-Allow-Credentials: true is set. "
+        "Prove arbitrary Origin reflection with authenticated data theft, "
+        "or downgrade to informational."
+    ),
     "noise_informational_header": (
         "Demonstrate concrete cross-boundary impact (e.g., state-changing "
         "clickjacking or verified CSP bypass) or downgrade to informational."
@@ -316,6 +343,10 @@ def evaluate_finding_triage(finding: dict[str, Any]) -> dict[str, Any]:
         if _COOKIE_NOISE_RE.search(blob) and not _COOKIE_IMPACT_EXEMPT_RE.search(blob):
             fail("noise_cookie_attribute",
                  "isolated cookie flag omission without demonstrated session impact")
+        if _CORS_WILDCARD_NOISE_RE.search(blob) and not _CORS_IMPACT_EXEMPT_RE.search(blob):
+            fail("noise_cors_wildcard",
+                 "Access-Control-Allow-Origin: * cannot be used for credentialed "
+                 "cross-origin reads in browsers (even with ACAC: true)")
 
     # 2. Speculative phrasing when marked confirmed.
     if is_confirmed:
@@ -351,6 +382,7 @@ def evaluate_finding_triage(finding: dict[str, Any]) -> dict[str, Any]:
 
     # 5. Trust boundary check (Rule TF-2).
     info_noise_gates = {
+        "noise_cors_wildcard",
         "noise_informational_header",
         "noise_dns_record",
         "noise_version_banner",
