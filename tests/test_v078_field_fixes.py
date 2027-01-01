@@ -371,3 +371,27 @@ def test_imap_verify_parser_accepts_folder_flags() -> None:
     assert args.imap_command == "verify"
     assert args.folders == "[Gmail]/All Mail,[Gmail]/Spam"
     assert args.include_spam is True
+
+
+def test_hydrated_session_cookies_attach_through_existing_jar(tmp_path: Path) -> None:
+    """observe_http holds a jar ref before hydration; hydrate must not replace it."""
+    import urllib.request
+
+    store = EventStore(tmp_path / "lasr.db")
+    adapter = HarnessAdapter(store)
+    try:
+        pstore = adapter._session_profile_store("run-1")
+        pstore.save_profile("cp1", cookies=[{
+            "name": "session_id", "value": "opaque-cookie-value",
+            "domain": ".example.test", "path": "/", "secure": True,
+            "httpOnly": True,
+        }])
+        jar = adapter.sessions.get("run-1", "cp1")
+        adapter._hydrate_persisted_session("run-1", "cp1")
+        assert {cookie.name for cookie in jar} == {"session_id"}
+        request = urllib.request.Request("https://api.example.test/objects/")
+        jar.add_cookie_header(request)
+        assert "session_id=opaque-cookie-value" in request.get_header("Cookie")
+    finally:
+        adapter.close()
+        store.close()

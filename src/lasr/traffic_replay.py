@@ -724,7 +724,12 @@ class PersistentSessionStore:
         prof = self.get_profile(profile_name)
         if prof is None:
             raise TrafficReplayError(f"unknown session profile: {profile_name!r}")
-        jar = session_store.get(run_id, session_id, clear=True)
+        # Clear the existing jar in place: callers already hold this jar
+        # reference from SessionJarStore.get() and expect its cookies to be
+        # attached on the next request. Replacing the dict entry (clear=True)
+        # would hydrate a new jar while the caller keeps an empty one.
+        jar = session_store.get(run_id, session_id)
+        jar.clear()
         for c in prof.get("cookies") or ():
             name = str(c.get("name") or "")
             if not name:
