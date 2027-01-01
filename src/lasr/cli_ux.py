@@ -31,7 +31,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "hunt", "campaign", "replay-matrix", "write-restore-check",
         "race-check", "workflow-check",
         "probe-recipe", "auth-audit", "compliance-audit", "hygiene-audit",
-        "exploit",
+        "exploit", "asset-graph", "oob",
         "source-audit", "match-components", "schema-audit", "graphql-audit", "cache-audit",
         "js-audit", "ws-observe", "xss", "xss-scan", "captcha", "dashboard",
         "steer", "status", "harness", "launch-groups",

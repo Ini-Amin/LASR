@@ -1,0 +1,111 @@
+{
+  "_meta": {
+    "schema_version": 1,
+    "last_reviewed": "2027-01-01",
+    "max_age_days": 180,
+    "notes": "Vendor WAF profiles keyed only by product artifacts (cookies/headers/body), never site names. Values are priors for the observation layer; real responses always decide."
+  },
+  "cloudflare": {
+    "detectors": {
+      "cookie": ["cf_clearance", "__cf_bm", "__cfduid"],
+      "header": ["cf-ray", "cf-cache-status", "cf-mitigated"],
+      "server_contains": ["cloudflare"],
+      "body": ["Just a moment...", "Checking your browser", "cf-chl-bypass", "Attention Required! | Cloudflare"]
+    },
+    "tls_impersonate_candidates": [["chrome", "chrome_android"]],
+    "tls_impersonate_avoid": [],
+    "referer_strategies": ["google_search", "self_root"],
+    "url_transform_order": ["original", "mobile_subdomain"],
+    "fallback_when_challenge": ["playwright_real_chrome"]
+  },
+  "aws": {
+    "detectors": {
+      "cookie": ["aws-waf-token"],
+      "header": ["x-amzn-requestid", "x-amzn-errortype", "x-amzn-waf-action"],
+      "server_contains": ["awselb"],
+      "body": ["Request blocked", "WAF"]
+    },
+    "tls_impersonate_candidates": [["chrome", "chrome_android", "safari"]],
+    "tls_impersonate_avoid": ["firefox"],
+    "referer_strategies": ["self_root"],
+    "url_transform_order": ["original", "mobile_subdomain"],
+    "fallback_when_challenge": ["reduce_rate", "operator_review"]
+  },
+  "akamai": {
+    "detectors": {
+      "cookie": ["_abck", "bm_sz", "ak_bmsc", "bm_sv", "bm_so"],
+      "header": ["x-akamai-transformed", "akamai-grn"],
+      "server_contains": ["akamaighost"],
+      "body": ["sec-if-cpt-container", "Powered and protected by Akamai"]
+    },
+    "tls_impersonate_candidates": [
+      ["safari", "safari_ios"],
+      ["chrome", "chrome_android"],
+      ["edge"]
+    ],
+    "tls_impersonate_avoid": ["firefox"],
+    "referer_strategies": ["self_root"],
+    "url_transform_order": ["original", "mobile_subdomain"],
+    "fallback_when_challenge": ["curl_grid_exhaust", "playwright_real_chrome"]
+  },
+  "datadome": {
+    "detectors": {
+      "cookie": ["datadome"],
+      "header": ["x-datadome", "x-dd-b"],
+      "body": ["DataDome", "geo.captcha-delivery.com"]
+    },
+    "tls_impersonate_candidates": [["safari", "chrome"], ["chrome_android"]],
+    "tls_impersonate_avoid": ["firefox"],
+    "referer_strategies": ["self_root", "google_search"],
+    "url_transform_order": ["original", "mobile_subdomain"],
+    "fallback_when_challenge": ["playwright_real_chrome"]
+  },
+  "imperva": {
+    "detectors": {
+      "cookie": ["incap_ses_", "visid_incap_", "nlbi_", "___utmvc"],
+      "header": ["x-iinfo", "x-cdn"],
+      "server_contains": ["incapsula"],
+      "body": ["Incapsula", "incident ID"]
+    },
+    "tls_impersonate_candidates": [["chrome", "safari"]],
+    "tls_impersonate_avoid": [],
+    "referer_strategies": ["self_root"],
+    "url_transform_order": ["original"],
+    "fallback_when_challenge": ["playwright_real_chrome"]
+  },
+  "f5_bigip": {
+    "detectors": {
+      "cookie": ["BigIPServer", "TS01", "F5_"],
+      "body": ["The requested URL was rejected", "support ID is:"]
+    },
+    "tls_impersonate_candidates": [["safari", "chrome"]],
+    "tls_impersonate_avoid": [],
+    "referer_strategies": ["self_root"],
+    "url_transform_order": ["original"],
+    "fallback_when_challenge": ["reduce_rate"]
+  },
+  "sucuri": {
+    "detectors": {
+      "cookie": ["sucuri_cloudproxy_uuid"],
+      "header": ["x-sucuri-id", "x-sucuri-block"],
+      "server_contains": ["sucuri"],
+      "body": ["Sucuri WebSite Firewall", "Access Denied - Sucuri"]
+    },
+    "tls_impersonate_candidates": [["chrome"]],
+    "tls_impersonate_avoid": [],
+    "referer_strategies": ["self_root"],
+    "url_transform_order": ["original"],
+    "fallback_when_challenge": ["operator_review"]
+  },
+  "unknown_challenge": {
+    "detectors": {},
+    "tls_impersonate_candidates": [
+      ["safari", "chrome", "firefox"],
+      ["safari_ios", "chrome_android"]
+    ],
+    "tls_impersonate_avoid": [],
+    "referer_strategies": ["self_root", "google_search", "none"],
+    "url_transform_order": ["original", "mobile_subdomain"],
+    "fallback_when_challenge": ["playwright_real_chrome", "operator_review"]
+  }
+}

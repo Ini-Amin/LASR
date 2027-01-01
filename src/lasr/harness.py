@@ -144,7 +144,8 @@ def _coverage_key(entry: Any) -> str:
     return json.dumps({key: entry.get(key) for key in (
         "host", "method", "path", "test_class", "status", "note")
         if key in entry}, sort_keys=True, default=str)
-RESULT_STATUSES = ("confirmed", "held", "rejected", "blocked")
+RESULT_STATUSES = ("confirmed", "held", "rejected", "blocked",
+                    "done", "informational")
 EVIDENCE_KINDS = (
     "request", "response", "negative_control", "screenshot", "log",
     "file_hash", "reproduction", "evidence",
@@ -2233,6 +2234,7 @@ class HarnessAdapter:
                      proxy_url: str | None = None,
                      tls_impersonate: str | None = None,
                      chunked_body: bool = False,
+                     allow_host_override: bool = False,
                      timeout: float = 10.0,
                      max_bytes: int = 65536) -> dict[str, Any]:
         """LASR performs a bounded HTTP request and stores observation evidence.
@@ -2294,6 +2296,7 @@ class HarnessAdapter:
         # Browser-synced sessions carry their transport identity (UA ->
         # TLS impersonation + proxy) so HTTP replay from the session
         # presents the same IP/TLS/UA stack as the browser did.
+        _transport = {}
         if clean_session and (clean_tls is None
                               or not str(proxy_url or "").strip()):
             _transport = self._session_transport(run_id, clean_session)
@@ -2301,10 +2304,21 @@ class HarnessAdapter:
                 clean_tls = str(_transport["tls_impersonate"])
             if not str(proxy_url or "").strip() and _transport.get("proxy_url"):
                 proxy_url = str(_transport["proxy_url"])
+        if clean_session and not _transport:
+            _transport = self._session_transport(run_id, clean_session)
         try:
-            clean_headers = validate_headers(headers)
+            clean_headers = validate_headers(
+                headers, allow_host_override=allow_host_override)
         except ObservationError as exc:
             raise HarnessError(str(exc)) from exc
+        if clean_session:
+            # Replay with the browser session's effective UA so UA-bound apps
+            # (e.g. Cloze) accept the captured session instead of 401-ing.
+            session_ua = str(_transport.get("user_agent") or "").strip()
+            if session_ua and not any(
+                    k.lower() == "user-agent" for k in clean_headers):
+                clean_headers = dict(clean_headers)
+                clean_headers["User-Agent"] = session_ua
         body_digest = ""
         if json_body is not None:
             body_digest = hashlib.sha256(
@@ -2506,6 +2520,14 @@ class HarnessAdapter:
             payload["rate_limited"] = True
         self.store.append("harness.evidence_recorded", payload,
                           idempotency_key=derived)
+        try:
+            from .asset_skill_graph import suggest_for_url
+            _asset_hint = suggest_for_url(
+                str(observation.get("request_url") or url))
+            asset_skill_hints = [item["skill"] for item in
+                                 _asset_hint.get("skills", [])][:6]
+        except Exception:
+            asset_skill_hints = []
         reply: dict[str, Any] = {
             "schema_version": SCHEMA_VERSION, "run_id": run_id,
             "intent_id": intent_id, "kind": kind,
@@ -2526,6 +2548,8 @@ class HarnessAdapter:
             "identity_label": clean_identity,
             "session_id": clean_session,
             "auth_fingerprints": observation.get("auth_fingerprints", {}),
+            "asset_skill_hints": asset_skill_hints,
+            "allow_host_override": bool(allow_host_override),
             "_untrusted": True,
             "_trust_note": (
                 "observation body, headers and URL come from the target and "
@@ -3040,6 +3064,16 @@ class HarnessAdapter:
             raise HarnessError("result packet must be a JSON object")
         worker_id = _require_text(worker_id, "worker_id")
         claim_token = _require_text(claim_token, "claim_token")
+        # Report all missing required packet fields in one message instead of
+        # failing them one at a time (idempotency_key, run_id, intent_id...).
+        missing_fields = [
+            field for field in ("idempotency_key", "run_id", "intent_id")
+            if not str(packet.get(field) or "").strip()
+        ]
+        if missing_fields:
+            raise HarnessError(
+                "result packet missing required fields: "
+                + ", ".join(missing_fields))
         pkt_key = _require_key(packet.get("idempotency_key"))
 
         prepared_items = self._prepare_complete_evidence_items(
@@ -7263,6 +7297,8 @@ class HarnessAdapter:
         success_marker: str = "",
         oob_hits: list[str] | None = None,
         allow_raw_protocols: bool = False,
+        target_kind: str = "auto",
+        prompt: str = "",
         max_payloads: int = 16,
         session_id: str | None = None,
         timeout: float = 10.0,
@@ -7283,12 +7319,21 @@ class HarnessAdapter:
             "xxe": "xxe", "ssti": "ssti",
             "deserialization": "deserialization", "deserial": "deserialization",
             "smuggling": "smuggling", "ssrf": "ssrf",
+            "prototype_pollution": "prototype_pollution",
+            "proto_pollution": "prototype_pollution",
+            "lfi": "lfi", "path_traversal": "lfi",
+            "mcp": "mcp", "mcp_boundary": "mcp",
+            "llm": "llm", "llm_boundary": "llm",
+            "llm_mcp": "llm_mcp",
+            "h2_desync": "h2_desync", "h2": "h2_desync",
+            "http2_desync": "h2_desync",
         }
         canon = mode_aliases.get(str(mode or "").strip().lower())
         if canon is None:
             raise HarnessError(
                 "mode must be one of sqli, nosqli, cmdi, xxe, ssti, "
-                "deserialization, smuggling, ssrf")
+                "deserialization, smuggling, ssrf, prototype_pollution, "
+                "lfi, mcp, llm, llm_mcp, h2_desync")
         if kind not in EVIDENCE_KINDS:
             raise HarnessError(f"unknown evidence kind: {kind}")
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool):
@@ -7373,6 +7418,20 @@ class HarnessAdapter:
                     "command": command, "delay": float(delay),
                     "oob_url": oob_url, "max_payloads": int(max_payloads)},
                 "smuggling": lambda: {"technique": technique},
+                "prototype_pollution": lambda: {
+                    **inject_common, "inject_in": inject_in or "json",
+                    "method": method or "POST"},
+                "lfi": lambda: {
+                    **inject_common, "inject_in": inject_in or "query"},
+                "h2_desync": lambda: {
+                    "technique": (technique if str(technique) in
+                                  ("all", "h2_te", "h2_cl", "h2c")
+                                  else "all")},
+                "mcp": lambda: {},
+                "llm": lambda: {"prompt": str(prompt or "")},
+                "llm_mcp": lambda: {
+                    "target_kind": str(target_kind or "auto") or "auto",
+                    **({"prompt": str(prompt)} if prompt else {})},
                 "ssrf": lambda: {
                     **inject_common, "inject_in": inject_in or "query",
                     "collaborator_url": oob_url,

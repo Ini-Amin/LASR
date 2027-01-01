@@ -26,6 +26,7 @@ from .kill_switch import KillSwitchActive
 from .leases import LeaseConflict
 from .output import frame_untrusted
 from .store import EventStore, IdempotencyConflict
+from .verifier_modes import VERIFIER_MODES
 
 PROTOCOL_VERSION = "2024-11-05"
 _BUILD = runtime_build_info()
@@ -323,6 +324,8 @@ TOOLS = [
            },
            "chunked_body": {"type": "boolean", "default": False,
                             "description": "Send body with chunked transfer framing via curl_cffi (parser-differential probing)"},
+           "allow_host_override": {"type": "boolean", "default": False,
+                                   "description": "Allow explicit Host header override (origin/ALB tests); URL scope still enforced"},
            "timeout": {"type": "number"},
            "max_bytes": {"type": "integer"}},
           ["run_id", "intent_id", "worker_id", "url"]),
@@ -847,14 +850,20 @@ TOOLS = [
     _tool("exploit_verify",
           "Active scope-checked exploit verification inside frozen run/intent "
           "scope. mode in sqli, nosqli, cmdi, xxe, ssti, deserialization, "
-          "smuggling, ssrf. Sends generated payloads through LASR observation gates "
+          "smuggling, ssrf, prototype_pollution, lfi, mcp, llm, llm_mcp, "
+          "h2_desync. Sends generated payloads through LASR observation gates "
           "and reports deterministic confirmed signals (error/boolean/time, "
-          "marker, file read, timing) plus stored evidence.",
+          "marker, file read, timing, JSON-space/status pollute oracle, MCP "
+          "unauth tools, H2.TE/H2.CL/h2c) plus stored evidence. "
+          "llm_mcp routes to the MCP JSON-RPC boundary auditor or web LLM "
+          "completion auditor by target_kind/url path.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR,
            "mode": {"type": "string",
-                    "enum": ["sqli", "nosqli", "cmdi", "xxe", "ssti",
-                             "deserialization", "smuggling", "ssrf"]},
+                    "enum": list(VERIFIER_MODES)},
+           "target_kind": {"type": "string", "default": "auto",
+                           "description": "llm_mcp routing: auto|mcp|llm"},
+           "prompt": {"type": "string", "description": "prompt text for the llm/llm_mcp boundary probe"},
            "url": _STR,
            "parameter": _STR,
            "inject_in": {"type": "string",
@@ -1866,6 +1875,7 @@ class HarnessMCPServer:
                 proxy_url=args.get("proxy_url"),
                 tls_impersonate=args.get("tls_impersonate"),
                 chunked_body=bool(args.get("chunked_body", False)),
+                allow_host_override=bool(args.get("allow_host_override", False)),
                 timeout=args.get("timeout") or 10.0,
                 max_bytes=args.get("max_bytes") or 65536)
         if name == "submit_result":
@@ -2457,6 +2467,8 @@ class HarnessMCPServer:
                 gadget_chain=str(args.get("gadget_chain") or ""),
                 technique=str(args.get("technique") or "both"),
                 success_marker=str(args.get("success_marker") or ""),
+                target_kind=str(args.get("target_kind") or "auto"),
+                prompt=str(args.get("prompt") or ""),
                 oob_hits=(list(args.get("oob_hits") or ())
                           if isinstance(args.get("oob_hits"), list) else None),
                 allow_raw_protocols=bool(

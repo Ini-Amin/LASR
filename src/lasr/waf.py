@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from . import waf_profiles
+
 WAF_BLOCKING_SIGNALS = frozenset({
     "waf_blocking", "waf_or_rate_limit",
 })
@@ -316,7 +318,8 @@ class WafResilience:
                   status: int | None = None,
                   signals: list[dict[str, Any]] | None = None,
                   action: str | None = None,
-                  blocked: bool | None = None) -> dict[str, Any]:
+                  blocked: bool | None = None,
+                  url: str = "") -> dict[str, Any]:
         clearance = state.clearance
         expires_in = (max(0.0, float(clearance.get("expires_at") or 0.0) - now)
                       if clearance else 0.0)
@@ -341,6 +344,13 @@ class WafResilience:
                 "browser_handoff", "sync_cookie"},
             "should_rotate_proxy": effective_action == "rotate_proxy",
         }
+        profile = waf_profiles.profile_summary(state.vendor)
+        if profile.get("known_profile"):
+            decision["profile"] = profile
+            if state.state == "blocked" or effective_action in {
+                    "tls_impersonate", "browser_handoff"}:
+                decision["candidate_plan"] = waf_profiles.attempt_plan(
+                    state.vendor, url=url, max_attempts=8)
         if signals is not None:
             decision["signals"] = _signal_names(signals)
         return decision
@@ -401,7 +411,7 @@ class WafResilience:
                 state.last_changed_at = current
                 decision = self._snapshot(
                     state, current, status=status, signals=signals,
-                    action=action, blocked=False)
+                    action=action, blocked=False, url=url)
                 changed = (old_state != state.state or old_action != action)
                 if changed:
                     self._event("waf.host_state", {
@@ -431,7 +441,7 @@ class WafResilience:
                 action = state.last_action
                 decision = self._snapshot(
                     state, current, status=status, signals=signals,
-                    action=action, blocked=True)
+                    action=action, blocked=True, url=url)
                 self._event("waf.host_state", {
                     **decision, "url": url, "source": "http_response"})
                 self._event("waf.action", {
@@ -461,7 +471,7 @@ class WafResilience:
                     state.last_changed_at = current
                 decision = self._snapshot(
                     state, current, status=status, signals=signals,
-                    action=action, blocked=False)
+                    action=action, blocked=False, url=url)
                 if old_state != state.state or old_action != action:
                     self._event("waf.host_state", {
                         **decision, "url": url, "source": "http_response"})
@@ -474,8 +484,18 @@ class WafResilience:
             action = state.last_action if state.state == "blocked" else "none"
             decision = self._snapshot(
                 state, current, status=status, signals=signals,
-                action=action, blocked=state.state == "blocked")
+                action=action, blocked=state.state == "blocked", url=url)
             return decision
+
+    def attempt_plan(self, host: str, *, url: str = "",
+                     max_attempts: int = 24) -> list[dict[str, Any]]:
+        """Vendor-profile candidate grid for a blocked host (URL x referer x TLS)."""
+        key = norm_host(host)
+        with self._lock:
+            state = self._hosts.get(key)
+            vendor = state.vendor if state is not None else ""
+        return waf_profiles.attempt_plan(
+            vendor, url=url, max_attempts=max_attempts)
 
     def _set_clearance_locked(self, state: _HostWafState,
                               cookie_items: list[dict[str, str]], *,

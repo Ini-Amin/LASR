@@ -349,6 +349,10 @@ def _default_headed_capture(
     wait_for_header: str | None = None,
     timeout_seconds: float = 180.0,
     non_interactive: bool = False,
+    block_urls: Sequence[str] | None = None,
+    persist_profile: str | Path | None = None,
+    user_agent: str | None = None,
+    turnstile_retries: int = 2,
 ) -> dict[str, Any]:
     """Open headed Camoufox for login/MFA, intercept SPA auth headers, return storageState."""
     import sys
@@ -364,6 +368,25 @@ def _default_headed_capture(
     launch: dict[str, Any] = {"headless": False, "humanize": True}
     if proxy_url:
         launch["proxy"] = {"server": proxy_url}
+    if user_agent:
+        # Keep navigator.userAgent and headers consistent inside Camoufox's
+        # CAMOU_CONFIG; also persisted to the session for HTTP replay.
+        camou_cfg = dict(launch.get("config") or {})
+        camou_cfg["navigator.userAgent"] = str(user_agent)
+        camou_cfg["headers.User-Agent"] = str(user_agent)
+        launch["config"] = camou_cfg
+        launch["i_know_what_im_doing"] = True
+    if persist_profile:
+        profile_dir = Path(persist_profile).expanduser()
+        profile_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(profile_dir, 0o700)
+        except OSError:
+            pass
+        launch["persistent_context"] = True
+        launch["user_data_dir"] = str(profile_dir)
+    block_patterns = [str(p or "").strip() for p in (block_urls or ())
+                      if str(p or "").strip()]
 
     header_matches = _compile_header_matcher(capture_auth_headers)
     captured_headers: dict[str, str] = {}
@@ -414,6 +437,18 @@ def _default_headed_capture(
         except Exception:
             pass
 
+    def _close_blank_tabs(pg_target: Any) -> None:
+        # Camoufox sometimes opens an empty "New Tab" on top of the login page.
+        try:
+            for other_pg in list(getattr(context, "pages", []) or []):
+                if other_pg is pg_target:
+                    continue
+                if str(getattr(other_pg, "url", "") or "") in (
+                        "about:blank", "about:newtab", "about:home"):
+                    other_pg.close()
+        except Exception:
+            pass
+
     with Camoufox(**launch) as browser:
         b_any: Any = browser
         owns_ctx = hasattr(b_any, "new_context")
@@ -423,9 +458,33 @@ def _default_headed_capture(
                 context.on("page", _attach_listener)
             except Exception:
                 pass
+            if block_patterns:
+                import fnmatch
+
+                def _route(route: Any) -> None:
+                    req_url = str(route.request.url or "")
+                    if any(fnmatch.fnmatch(req_url, pattern)
+                           for pattern in block_patterns):
+                        try:
+                            route.abort()
+                        except Exception:
+                            pass
+                    else:
+                        try:
+                            route.continue_()
+                        except Exception:
+                            pass
+
+                try:
+                    context.route("**/*", _route)
+                except Exception:
+                    pass
             page = context.new_page()
             _attach_listener(page)
             page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+            _close_blank_tabs(page)
+            turnstile_reload_attempts = 0
+            last_turnstile_check = 0.0
 
             completed_reason = "operator_confirmed"
             if poll_mode:
@@ -469,6 +528,30 @@ def _default_headed_capture(
                     if not has_poll_condition and captured_headers:
                         completed_reason = "auth_header_captured"
                         break
+                    # Cloudflare Turnstile occasionally fails to load on the
+                    # first render ("Could not load the verification...").
+                    # Reload at most turnstile_retries times instead of
+                    # idling until the capture timeout.
+                    try:
+                        body_text = (page.evaluate(
+                            "() => document.body ? document.body.innerText : ''")
+                            or "").lower()
+                    except Exception:
+                        body_text = ""
+                    if ("could not load the verification" in body_text
+                            or "verification failed" in body_text):
+                        now_mono = time.monotonic()
+                        if (turnstile_reload_attempts < max(
+                                0, int(turnstile_retries))
+                                and now_mono - last_turnstile_check > 4.0):
+                            last_turnstile_check = now_mono
+                            turnstile_reload_attempts += 1
+                            try:
+                                page.reload(wait_until="domcontentloaded",
+                                            timeout=60_000)
+                                _close_blank_tabs(page)
+                            except Exception:
+                                pass
                     try:
                         page.wait_for_timeout(500)
                     except Exception:
@@ -486,10 +569,24 @@ def _default_headed_capture(
             out_state = dict(state) if isinstance(state, dict) else {"cookies": [], "origins": []}
             if captured_headers:
                 out_state["lasr_auth_headers"] = dict(captured_headers)
+            # Persist the effective UA so observe_http replays with the same
+            # fingerprint as the browser session (Cloudflare/Cloze UA binding).
+            active_ua = ""
+            try:
+                active_ua = str(page.evaluate(
+                    "() => navigator.userAgent || ''") or "").strip()
+            except Exception:
+                active_ua = str(user_agent or "")
+            if active_ua:
+                out_state["lasr_user_agent"] = active_ua[:512]
             out_state["lasr_capture_meta"] = {
                 "completed_reason": completed_reason,
                 "final_url": str(getattr(page, "url", "") or ""),
                 "captured_header_hosts": dict(captured_header_hosts),
+                "turnstile_reloads": turnstile_reload_attempts,
+                "blocked_url_patterns": list(block_patterns),
+                "persistent_profile": str(persist_profile or "")
+                if persist_profile else "",
             }
             return out_state
         finally:
@@ -515,6 +612,10 @@ def capture_interactive_session(
     wait_for_header: str | None = None,
     timeout_seconds: float = 180.0,
     non_interactive: bool = False,
+    block_urls: Sequence[str] | None = None,
+    persist_profile: str | Path | None = None,
+    user_agent: str | None = None,
+    turnstile_retries: int = 2,
     capture_fn: Callable[..., dict[str, Any]] | None = None,
     wait_fn: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
@@ -544,6 +645,10 @@ def capture_interactive_session(
             "wait_for_header": wait_for_header,
             "timeout_seconds": timeout_seconds,
             "non_interactive": non_interactive,
+            "block_urls": block_urls,
+            "persist_profile": persist_profile,
+            "user_agent": user_agent,
+            "turnstile_retries": turnstile_retries,
         })
     state = runner(str(url).strip(), **runner_kwargs)
     if not isinstance(state, dict):
@@ -590,6 +695,8 @@ def capture_interactive_session(
                     session_id=sid,
                     storage_state=state,
                     headers=auth_headers or None,
+                    user_agent=str(state.get("lasr_user_agent") or "").strip()
+                    or None,
                 )
             finally:
                 adapter.close()
@@ -606,6 +713,9 @@ def capture_interactive_session(
         "captured_header_names": sorted(auth_headers.keys()),
         "captured_header_count": len(auth_headers),
         "local_storage_keys": sorted(set(ls_keys)),
+        "user_agent": state.get("lasr_user_agent") or None,
+        "turnstile_reloads": cap_meta.get("turnstile_reloads") or 0,
+        "blocked_url_patterns": list(cap_meta.get("blocked_url_patterns") or []),
         "saved_path": saved_file or None,
         "imported_to_run": str(run_id).strip() if imported_summary else None,
         "session_profile": (

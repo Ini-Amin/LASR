@@ -52,6 +52,8 @@ from .skills import (SkillError, SkillLibrary, SpecialistRegistry,
 from .store import EventStore
 from .team import TeamEngine
 from .access_graph import add_access_graph_parser, cmd_access_graph
+from .asset_skill_graph import add_asset_graph_parser, cmd_asset_graph
+from .oob_server import add_oob_parser, cmd_oob
 from .auth_verifier import add_auth_audit_parser, cmd_auth_audit
 from .campaign import add_campaign_parser, cmd_campaign
 from .concurrency_verifier import add_concurrency_parser, cmd_concurrency
@@ -2331,6 +2333,14 @@ def build_parser() -> LasrArgumentParser:
                           help="poll timeout in seconds for non-interactive capture (default: 180)")
     scapture.add_argument("--no-stdin", action="store_true",
                           help="never wait on stdin Enter (safe for background shells)")
+    scapture.add_argument("--block-url", action="append", default=[],
+                          help="glob pattern of URLs to block during capture (repeatable, e.g. '**/*rive.wasm' or '**/unpkg.com/**')")
+    scapture.add_argument("--persist-profile", default=None,
+                          help="Camoufox persistent profile directory (login state survives across runs)")
+    scapture.add_argument("--user-agent", default=None,
+                          help="override browser UA (stored and replayed on later HTTP observations)")
+    scapture.add_argument("--turnstile-retries", type=int, default=2,
+                          help="max auto-reloads when Cloudflare Turnstile fails to load (default: 2)")
     scapture.add_argument("--json", action="store_true", dest="as_json")
 
     sreimport = ssub.add_parser(
@@ -2475,6 +2485,8 @@ def build_parser() -> LasrArgumentParser:
     add_xss_gui_parser(sub)
     add_harness_parser(sub)
     add_access_graph_parser(sub)
+    add_asset_graph_parser(sub)
+    add_oob_parser(sub)
     add_triage_parser(sub)
     add_campaign_parser(sub)
     add_research_parser(sub)
@@ -2599,6 +2611,10 @@ def main() -> None:
         cmd_harness(args)
     elif args.command == "access-graph":
         cmd_access_graph(args)
+    elif args.command == "asset-graph":
+        cmd_asset_graph(args)
+    elif args.command == "oob":
+        cmd_oob(args)
     elif args.command == "triage":
         cmd_triage(args)
     elif args.command == "campaign":
@@ -2846,6 +2862,10 @@ def main() -> None:
                     wait_for_header=getattr(args, "wait_for_header", None),
                     timeout_seconds=float(getattr(args, "timeout", 180.0)),
                     non_interactive=bool(getattr(args, "no_stdin", False)),
+                    block_urls=list(getattr(args, "block_url", []) or []),
+                    persist_profile=getattr(args, "persist_profile", None),
+                    user_agent=getattr(args, "user_agent", None),
+                    turnstile_retries=int(getattr(args, "turnstile_retries", 2)),
                 )
             except Exception as exc:
                 print(f"lasr sessions capture: {exc}", file=sys.stderr)

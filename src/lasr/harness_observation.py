@@ -343,6 +343,9 @@ def _redact_url(url: str) -> str:
         (parsed.scheme, netloc, parsed.path, query, ""))
 
 
+# Response headers that are security-relevant but never secrets. They must
+# stay readable in stored evidence (the earlier blanket marker match, e.g.
+# "auth" inside www-authenticate, hid them and blocked OAuth/WAF analysis).
 _NON_SECRET_POLICY_HEADERS = frozenset({
     "access-control-allow-credentials",
     "cross-origin-opener-policy",
@@ -350,6 +353,26 @@ _NON_SECRET_POLICY_HEADERS = frozenset({
     "cross-origin-resource-policy",
     "content-security-policy",
     "strict-transport-security",
+    # OAuth / auth challenge
+    "www-authenticate",
+    "proxy-authenticate",
+    # Request tracing / hop-by-hop metadata
+    "server", "via", "alt-svc", "x-request-id", "x-correlation-id",
+    "x-amzn-requestid", "x-amzn-errortype", "x-amzn-waf-action",
+    "x-amz-request-id", "x-amz-cf-id", "x-amz-cf-pop",
+    # WAF / CDN fingerprints (non-protocol identifiers)
+    "cf-ray", "cf-mitigated", "cf-cache-status", "x-sucuri-id",
+    "x-sucuri-block", "x-datadome", "x-dd-b", "datadome",
+    "x-iinfo", "x-cdn", "x-akamai-transformed", "akamai-grn",
+    # Rate limiting / caching semantics (not credential material)
+    "retry-after", "ratelimit-limit", "ratelimit-remaining",
+    "ratelimit-reset", "x-ratelimit-limit", "x-ratelimit-remaining",
+    "x-ratelimit-reset", "x-cache", "x-cache-hits", "age",
+    # Browser security policy
+    "x-frame-options", "x-content-type-options", "x-xss-protection",
+    "referrer-policy", "permissions-policy",
+    # MCP session pinning header (opaque id used by MCP boundary auditor)
+    "mcp-session-id", "mcp-protocol-version",
 })
 
 
@@ -406,8 +429,14 @@ def _resolve_operator_identify_headers(
     return result
 
 
-def validate_headers(headers: dict[str, Any] | None) -> dict[str, str]:
-    """Validate caller headers without silently discarding User-Agent."""
+def validate_headers(headers: dict[str, Any] | None, *,
+                     allow_host_override: bool = False) -> dict[str, str]:
+    """Validate caller headers without silently discarding User-Agent.
+
+    ``Host`` is normally forbidden. Callers doing origin/ALB checks may opt in
+    with ``allow_host_override=True``; scope checks still apply to the URL, so
+    the header override can not reach an out-of-scope authority.
+    """
     if headers is None:
         return {}
     if not isinstance(headers, dict):
@@ -423,7 +452,8 @@ def validate_headers(headers: dict[str, Any] | None) -> dict[str, str]:
         if lowered in seen:
             raise ObservationError(f"duplicate header: {raw_name}")
         seen.add(lowered)
-        if lowered in _FORBIDDEN_REQUEST_HEADERS:
+        if lowered in _FORBIDDEN_REQUEST_HEADERS and not (
+                allow_host_override and lowered == "host"):
             raise ObservationError(f"header is not allowed: {raw_name}")
         if not isinstance(raw_value, str) or len(raw_value) > 8192 \
                 or any(ord(c) < 32 or ord(c) == 127 for c in raw_value):

@@ -1,0 +1,209 @@
+{
+  "_meta": {
+    "schema_version": 1,
+    "notes": "Deterministic asset→skill edges for the lightweight SQLite asset/skill graph. Skill ids must exist in the bundled packs (SKILL.md directory names). Patterns are generic web-surface shapes, never site names."
+  },
+  "rules": [
+    {
+      "id": "oauth_endpoint",
+      "kind": "endpoint",
+      "any": ["/oauth", "oauth/authorize", "oauth/token", "oauth/register", "/oidc", "openid", "/consent", "\\.well-known/oauth"],
+      "skills": ["hunt-oauth", "offensive-oauth"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "mcp_endpoint",
+      "kind": "endpoint",
+      "any": ["/mcp", "mcp\\.", "mcp/", "json-rpc"],
+      "skills": ["mcp-server-audit"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "graphql_endpoint",
+      "kind": "endpoint",
+      "any": ["/graphql", "/gql", "graphql"],
+      "skills": ["hunt-graphql", "offensive-graphql", "graphql-audit"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "object_identifier_param",
+      "kind": "endpoint",
+      "any": ["\\?(?:[^#]*&)?(?:id|uid|user_id|account_id|org_id|project_id|tenant|key|rid|node|object)=[^&=]{1,80}"],
+      "skills": ["hunt-idor", "offensive-idor"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "redirect_param",
+      "kind": "endpoint",
+      "any": ["(?:redirect|next|return|continue|callback|url|dest|target|goto)="],
+      "skills": ["hunt-open-redirect", "offensive-open-redirect"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "ssrf_param",
+      "kind": "endpoint",
+      "any": ["(?:url|uri|src|path|proxy|webhook|endpoint|host|domain|image|fetch|import)="],
+      "skills": ["hunt-ssrf", "offensive-ssrf"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "file_path_endpoint",
+      "kind": "endpoint",
+      "any": ["(?:file|path|page|template|include|doc|download|read|view)=\\.{0,2}/", "\\.\\./", "/\\.\\./", "%2e%2e", "php://", "file://"],
+      "skills": ["hunt-lfi"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "upload_endpoint",
+      "kind": "endpoint",
+      "any": ["/upload", "/import", "/attachment", "/files?/", "/media"],
+      "skills": ["hunt-file-upload", "offensive-file-upload"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "search_input",
+      "kind": "endpoint",
+      "any": ["(?:q|query|search|filter|sort|order|where|select)="],
+      "skills": ["hunt-sqli", "offensive-sqli", "hunt-xss", "offensive-xss"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "websocket_endpoint",
+      "kind": "endpoint",
+      "any": ["/ws\\b", "/websocket", "socket\\.io", "/socket", "wss?://"],
+      "skills": ["hunt-websocket"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "saml_sso_endpoint",
+      "kind": "endpoint",
+      "any": ["/saml", "saml2", "/sso", "/idp", "/auth/sso"],
+      "skills": ["hunt-saml"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "api_spec_endpoint",
+      "kind": "endpoint",
+      "any": ["/swagger", "/openapi", "/api-docs", "/api/docs", "/v[0-9]+/openapi", "\\.well-known/"],
+      "skills": ["hunt-api-misconfig", "hunt-shadow-api", "api-security"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "admin_endpoint",
+      "kind": "endpoint",
+      "any": ["/admin", "/internal", "/debug", "/console", "/actuator", "/metrics"],
+      "skills": ["auth-bypass", "hunt-api-misconfig"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "template_endpoint",
+      "kind": "endpoint",
+      "any": ["render", "template", "preview", "format="],
+      "skills": ["hunt-ssti", "offensive-ssti"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "jwt_artifact",
+      "kind": "signal",
+      "any": ["jwt", "eyJ[A-Za-z0-9_-]{8,}\\.", "bearer", "authorization"],
+      "skills": ["hunt-jwt-crypto", "offensive-jwt"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "cors_signal",
+      "kind": "signal",
+      "any": ["access-control-allow-origin", "cors", "acao"],
+      "skills": ["hunt-cors"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "host_header_signal",
+      "kind": "signal",
+      "any": ["x-forwarded-host", "host header", "x-host", "forwarded"],
+      "skills": ["hunt-host-header"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "cache_signal",
+      "kind": "signal",
+      "any": ["x-cache", "age:", "cf-cache-status", "cache-control", "vary"],
+      "skills": ["hunt-cache-poison"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "deserialization_signal",
+      "kind": "signal",
+      "any": ["pickle", "java serial", "rO0AB", "ysoserial", "viewstate", "__VIEWSTATE", "marshalsec", "kryo"],
+      "skills": ["deserialization", "offensive-deserialization"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "proto_pollution_signal",
+      "kind": "signal",
+      "any": ["__proto__", "constructor\\.prototype", "prototype pollution", "json merge"],
+      "skills": ["offensive-parameter-pollution"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "smuggling_signal",
+      "kind": "signal",
+      "any": ["transfer-encoding", "content-length", "http/2", "h2c", "desync"],
+      "skills": ["hunt-http-smuggling", "offensive-request-smuggling"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "race_signal",
+      "kind": "signal",
+      "any": ["checkout", "redeem", "coupon", "limit", "quota", "balance", "transfer", "withdraw", "race"],
+      "skills": ["hunt-race-condition", "offensive-race-condition"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "business_logic_signal",
+      "kind": "signal",
+      "any": ["billing", "plan", "trial", "price", "coupon", "referral", "discount", "quota"],
+      "skills": ["business-logic"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "auth_flow_signal",
+      "kind": "signal",
+      "any": ["login", "signup", "password-reset", "verify", "otp", "mfa", "2fa"],
+      "skills": ["auth-bypass", "hunt-oauth"],
+      "relation": "requires_check"
+    },
+    {
+      "id": "api_surface_asset",
+      "kind": "asset",
+      "any": ["/api/", "api\\."],
+      "skills": ["api-security", "offensive-api-security", "hunt-api-misconfig"],
+      "relation": "requires_check"
+    }
+  ],
+  "skill_edges": [
+    {"src": "hunt-oauth", "dst": "hunt-open-redirect", "relation": "pivot", "weight": 0.5},
+    {"src": "hunt-oauth", "dst": "hunt-idor", "relation": "pivot", "weight": 0.5},
+    {"src": "hunt-oauth", "dst": "hunt-jwt-crypto", "relation": "pivot", "weight": 0.4},
+    {"src": "mcp-server-audit", "dst": "hunt-oauth", "relation": "pivot", "weight": 0.5},
+    {"src": "mcp-server-audit", "dst": "hunt-ssrf", "relation": "pivot", "weight": 0.4},
+    {"src": "hunt-graphql", "dst": "hunt-idor", "relation": "pivot", "weight": 0.6},
+    {"src": "hunt-graphql", "dst": "hunt-sqli", "relation": "pivot", "weight": 0.4},
+    {"src": "hunt-idor", "dst": "hunt-api-misconfig", "relation": "pivot", "weight": 0.4},
+    {"src": "hunt-idor", "dst": "business-logic", "relation": "pivot", "weight": 0.3},
+    {"src": "hunt-api-misconfig", "dst": "hunt-shadow-api", "relation": "pivot", "weight": 0.5},
+    {"src": "hunt-api-misconfig", "dst": "hunt-spa-api", "relation": "pivot", "weight": 0.4},
+    {"src": "hunt-lfi", "dst": "hunt-ssrf", "relation": "pivot", "weight": 0.4},
+    {"src": "hunt-ssrf", "dst": "hunt-lfi", "relation": "pivot", "weight": 0.4},
+    {"src": "hunt-http-smuggling", "dst": "hunt-cache-poison", "relation": "pivot", "weight": 0.5},
+    {"src": "hunt-cache-poison", "dst": "hunt-host-header", "relation": "pivot", "weight": 0.5},
+    {"src": "hunt-xss", "dst": "hunt-cors", "relation": "pivot", "weight": 0.3},
+    {"src": "auth-bypass", "dst": "hunt-idor", "relation": "pivot", "weight": 0.5},
+    {"src": "auth-bypass", "dst": "business-logic", "relation": "pivot", "weight": 0.3},
+    {"src": "hunt-file-upload", "dst": "hunt-xss", "relation": "pivot", "weight": 0.4},
+    {"src": "hunt-file-upload", "dst": "hunt-lfi", "relation": "pivot", "weight": 0.4},
+    {"src": "hunt-saml", "dst": "hunt-open-redirect", "relation": "pivot", "weight": 0.4},
+    {"src": "hunt-race-condition", "dst": "business-logic", "relation": "pivot", "weight": 0.5},
+    {"src": "hunt-websocket", "dst": "auth-bypass", "relation": "pivot", "weight": 0.4},
+    {"src": "business-logic", "dst": "hunt-idor", "relation": "pivot", "weight": 0.3}
+  ]
+}
