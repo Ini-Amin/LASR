@@ -33,6 +33,7 @@ import http.client
 import http.cookiejar
 import json
 import os
+import posixpath
 import re
 import secrets
 import ssl
@@ -40,6 +41,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from urllib.parse import unquote
 from typing import Any
 
 from .network_guard import GuardedHTTPHandler, GuardedHTTPSHandler, \
@@ -165,16 +167,62 @@ def _port_allowed(effective_port: int, *, entry_scheme: str,
     return effective_port in (80, 443)
 
 
+def _traversal_tolerant_paths(
+    paths: tuple[str, ...], normalize_scope_path: Any,
+) -> set[str] | None:
+    """Normalize URL paths for an opt-in path-traversal test run.
+
+    Dot-segment paths are normally rejected outright (``normalize_scope_path``
+    raises). In an ``allow_traversal_tests`` run they are accepted only when
+    both the dot-resolved form and the dot-stripped form stay inside the
+    frozen scope path, so a traversal probe cannot reach outside it.
+    """
+    out: set[str] = set()
+    for path in paths:
+        try:
+            out.add(normalize_scope_path(path))
+            continue
+        except Exception:
+            pass
+        decoded = path or "/"
+        for _ in range(4):
+            expanded = unquote(decoded)
+            if expanded == decoded:
+                break
+            decoded = expanded
+        if "\\" in decoded or any(ord(c) < 32 for c in decoded):
+            return None
+        base = decoded if decoded.startswith("/") else "/" + decoded
+        out.add(posixpath.normpath(base))
+        stripped = "/" + "/".join(
+            seg for seg in base.split("/") if seg not in ("", ".", ".."))
+        out.add(posixpath.normpath(stripped))
+    return out
+
+
 def url_within_scope(parsed: StrictURL, scope: list[str],
                      parse_scope_entry: Any,
-                     normalize_scope_path: Any) -> bool:
-    """Check scheme/host/port/path against frozen scope entries."""
+                     normalize_scope_path: Any,
+                     *, allow_unusual_paths: bool = False) -> bool:
+    """Check scheme/host/port/path against frozen scope entries.
+
+    ``allow_unusual_paths`` is only for runs created with
+    ``allow_traversal_tests``: dot-segment paths such as ``/a/../b`` or
+    ``..%2f`` are then tolerated as long as every normalized form stays
+    within the frozen scope path.
+    """
     effective_port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
         normalized_paths = {
             normalize_scope_path(path) for path in parsed.normalized_paths}
     except Exception:
-        return False
+        if not allow_unusual_paths:
+            return False
+        tolerated = _traversal_tolerant_paths(
+            parsed.normalized_paths, normalize_scope_path)
+        if tolerated is None:
+            return False
+        normalized_paths = tolerated
     for raw in scope:
         entry = parse_scope_entry(raw)
         if entry["kind"] != "host":
@@ -790,6 +838,7 @@ def perform_observation(
     tls_impersonate: str | None = None,
     chunked_body: bool = False,
     fingerprint_salt: str = "",
+    allow_unusual_paths: bool = False,
     _waf_diagnostic: bool = False,
 ) -> dict[str, Any]:
     """Perform one bounded HTTP observation, validating every redirect hop."""
@@ -873,12 +922,14 @@ def perform_observation(
             raise ObservationScopeError(f"invalid observation URL: {exc}") \
                 from exc
         if not url_within_scope(parsed, run_scope, parse_scope_entry,
-                                normalize_scope_path):
+                                normalize_scope_path,
+                                allow_unusual_paths=allow_unusual_paths):
             raise ObservationScopeError(
                 "observation URL is outside frozen run scope: "
                 + _redact_url(current_url))
         if not url_within_scope(parsed, intent_scope, parse_scope_entry,
-                                normalize_scope_path):
+                                normalize_scope_path,
+                                allow_unusual_paths=allow_unusual_paths):
             raise ObservationScopeError(
                 "observation URL is outside intent scope: "
                 + _redact_url(current_url))
@@ -1024,10 +1075,12 @@ def perform_observation(
             if port_changed or downgraded \
                     or not url_within_scope(next_parsed, run_scope,
                                             parse_scope_entry,
-                                            normalize_scope_path) \
+                                            normalize_scope_path,
+                                            allow_unusual_paths=allow_unusual_paths) \
                     or not url_within_scope(next_parsed, intent_scope,
                                             parse_scope_entry,
-                                            normalize_scope_path):
+                                            normalize_scope_path,
+                                            allow_unusual_paths=allow_unusual_paths):
                 raise ObservationScopeError(
                     "redirect leaves frozen run/intent scope: "
                     + _redact_url(next_url))

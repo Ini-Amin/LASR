@@ -143,6 +143,8 @@ def audit_csrf_enforcement(
     actor_b_csrf_token: str = "",
     untrusted_origin: str = _DEFAULT_UNTRUSTED_ORIGIN,
     test_content_type_downgrade: bool = True,
+    readback_url: str = "",
+    readback_marker: str = "",
     parse_scope_entry: Any = None,
     normalize_scope_path: Any = None,
     network_guard: NetworkGuard | None = None,
@@ -151,7 +153,14 @@ def audit_csrf_enforcement(
     session_id: str | None = None,
     timeout: float = 10.0,
 ) -> dict[str, Any]:
-    """Run OWASP CSRF defensive control verification checks on a mutating endpoint."""
+    """Run OWASP CSRF defensive control verification checks on a mutating endpoint.
+
+    When ``readback_url`` is supplied, verifies whether a missing/swapped-token
+    mutation actually persisted state (body diff or ``readback_marker`` presence)
+    instead of relying solely on HTTP 2xx status. Without ``readback_url``,
+    status-only 2xx matches are explicitly marked ``state_verified=False`` and
+    capped at ``medium`` severity to prevent false-positive ``high`` reports.
+    """
     norm_method = str(method or "POST").strip().upper()
     if norm_method not in _MUTATING_METHODS:
         raise WebComplianceError(
@@ -167,6 +176,8 @@ def audit_csrf_enforcement(
     base_hdrs = {str(k): str(v) for k, v in (headers or {}).items()}
     jars = session_store if session_store is not None else SessionJarStore()
     jar = jars.get(run_id, session_id) if session_id else None
+    clean_readback_url = str(readback_url or "").strip()
+    clean_readback_marker = str(readback_marker or "").strip()
 
     def _send(
         req_headers: Mapping[str, str],
@@ -191,6 +202,40 @@ def audit_csrf_enforcement(
             retries=0,
         )
 
+    def _readback() -> dict[str, Any] | None:
+        if not clean_readback_url:
+            return None
+        return perform_observation(
+            method="GET",
+            url=clean_readback_url,
+            headers=dict(base_hdrs),
+            cookie_jar=jar,
+            session_id=session_id,
+            run_scope=r_scope,
+            intent_scope=i_scope,
+            parse_scope_entry=p_entry,
+            normalize_scope_path=n_path,
+            network_guard=network_guard,
+            timeout=timeout,
+            max_bytes=32_768,
+            retries=0,
+        )
+
+    def _verify_state_change(
+        before_rb: dict[str, Any] | None,
+        after_rb: dict[str, Any] | None,
+    ) -> tuple[bool | None, str]:
+        if before_rb is None or after_rb is None:
+            return None, "no_readback_url"
+        b_body = str(before_rb.get("body") or "")
+        a_body = str(after_rb.get("body") or "")
+        if clean_readback_marker:
+            persisted = (clean_readback_marker in a_body) and (clean_readback_marker not in b_body)
+            return persisted, ("marker_persisted" if persisted else "marker_not_persisted")
+        diff_rb = compare_responses(before_rb, after_rb, baseline_label="before", candidate_label="after")
+        changed = not bool(diff_rb.get("exact_normalized_match"))
+        return changed, ("readback_body_changed" if changed else "readback_unchanged")
+
     baseline = _send(base_hdrs, json_body, body)
     baseline_status = int(baseline.get("status") or 0)
     baseline_ok = 200 <= baseline_status < 300
@@ -199,12 +244,14 @@ def audit_csrf_enforcement(
         "baseline": {
             "status": baseline_status,
             "accepted": baseline_ok,
+            "readback_configured": bool(clean_readback_url),
         }
     }
-    findings: list[dict[str, str]] = []
+    findings: list[dict[str, Any]] = []
 
     # 1. Missing CSRF header/field check
     if csrf_header or csrf_field:
+        rb_before = _readback()
         no_tok_hdrs = (
             _strip_header_ci(base_hdrs, csrf_header) if csrf_header else dict(base_hdrs)
         )
@@ -212,24 +259,46 @@ def audit_csrf_enforcement(
             json_body=json_body, body=body, field=csrf_field, new_value=None
         )
         obs_missing = _send(no_tok_hdrs, no_tok_json, no_tok_body)
+        rb_after = _readback()
         accepted, diff = _is_accepted_like_baseline(baseline, obs_missing)
+        state_changed, state_reason = _verify_state_change(rb_before, rb_after)
+        effective_accepted = bool(accepted and (state_changed is not False))
         checks["missing_csrf_token"] = {
             "status": int(obs_missing.get("status") or 0),
-            "accepted": accepted,
+            "status_accepted": accepted,
+            "state_changed": state_changed,
+            "state_reason": state_reason,
+            "accepted": effective_accepted,
             "classification": diff.get("classification"),
         }
         if baseline_ok and accepted:
-            findings.append({
-                "severity": "high",
-                "check": "csrf_missing_token_accepted",
-                "detail": (
-                    f"{norm_method} endpoint returned HTTP {obs_missing.get('status')} "
-                    "when CSRF token was omitted"
-                ),
-            })
+            if state_changed is False:
+                checks["missing_csrf_token"]["false_positive_suppressed"] = True
+            elif state_changed is True:
+                findings.append({
+                    "severity": "high",
+                    "check": "csrf_missing_token_accepted",
+                    "state_verified": True,
+                    "detail": (
+                        f"{norm_method} endpoint returned HTTP {obs_missing.get('status')} "
+                        "when CSRF token was omitted AND readback confirmed state persisted"
+                    ),
+                })
+            else:
+                findings.append({
+                    "severity": "medium",
+                    "check": "csrf_missing_token_accepted",
+                    "state_verified": False,
+                    "detail": (
+                        f"{norm_method} endpoint returned HTTP {obs_missing.get('status')} "
+                        "when CSRF token was omitted (status-only; supply readback_url "
+                        "to confirm state persistence before claiming high severity)"
+                    ),
+                })
 
     # 2. Cross-actor CSRF token substitution check
     if actor_b_csrf_token and (csrf_header or csrf_field):
+        rb_before = _readback()
         swap_hdrs = (
             _replace_header_ci(base_hdrs, csrf_header, actor_b_csrf_token)
             if csrf_header else dict(base_hdrs)
@@ -241,21 +310,42 @@ def audit_csrf_enforcement(
             new_value=actor_b_csrf_token,
         )
         obs_swap = _send(swap_hdrs, swap_json, swap_body)
+        rb_after = _readback()
         accepted, diff = _is_accepted_like_baseline(baseline, obs_swap)
+        state_changed, state_reason = _verify_state_change(rb_before, rb_after)
+        effective_accepted = bool(accepted and (state_changed is not False))
         checks["swapped_csrf_token"] = {
             "status": int(obs_swap.get("status") or 0),
-            "accepted": accepted,
+            "status_accepted": accepted,
+            "state_changed": state_changed,
+            "state_reason": state_reason,
+            "accepted": effective_accepted,
             "classification": diff.get("classification"),
         }
         if baseline_ok and accepted:
-            findings.append({
-                "severity": "high",
-                "check": "csrf_cross_actor_token_accepted",
-                "detail": (
-                    f"{norm_method} endpoint accepted another session's CSRF token "
-                    f"(HTTP {obs_swap.get('status')}); token is not session-bound"
-                ),
-            })
+            if state_changed is False:
+                checks["swapped_csrf_token"]["false_positive_suppressed"] = True
+            elif state_changed is True:
+                findings.append({
+                    "severity": "high",
+                    "check": "csrf_cross_actor_token_accepted",
+                    "state_verified": True,
+                    "detail": (
+                        f"{norm_method} endpoint accepted another session's CSRF token "
+                        f"(HTTP {obs_swap.get('status')}) AND readback confirmed state persisted"
+                    ),
+                })
+            else:
+                findings.append({
+                    "severity": "medium",
+                    "check": "csrf_cross_actor_token_accepted",
+                    "state_verified": False,
+                    "detail": (
+                        f"{norm_method} endpoint accepted another session's CSRF token "
+                        f"(HTTP {obs_swap.get('status')}, status-only; supply readback_url "
+                        "to confirm state persistence)"
+                    ),
+                })
 
     # 3. Untrusted cross-origin Origin/Referer validation check
     clean_origin = str(untrusted_origin or _DEFAULT_UNTRUSTED_ORIGIN).strip().rstrip("/")
@@ -345,35 +435,81 @@ def _set_query_param(url: str, param: str, value: str) -> str:
     ))
 
 
+def _inject_path_slot(
+    url_or_template: str,
+    param_name: str,
+    value: str,
+) -> str:
+    """Substitute a path-segment slot ({param}, {{cspt}}, {{value}}, :param) or append segment."""
+    text = str(url_or_template or "").strip()
+    for token in (
+        "{" + param_name + "}" if param_name else "",
+        "{{" + param_name + "}}" if param_name else "",
+        "{{cspt}}",
+        "{{value}}",
+        ":" + param_name if param_name else "",
+    ):
+        if token and token in text:
+            return text.replace(token, value)
+    parts = urllib.parse.urlsplit(text)
+    base_path = parts.path.rstrip("/")
+    new_path = f"{base_path}/{value}"
+    return urllib.parse.urlunsplit((
+        parts.scheme, parts.netloc, new_path, parts.query, parts.fragment
+    ))
+
+
 def audit_client_path_resolution(
     *,
     base_url: str,
-    param_name: str,
+    param_name: str = "",
     expected_api_prefix: str,
+    path_template: str = "",
+    injection_mode: str = "auto",
     control_records: Sequence[Mapping[str, Any]] | None = None,
     probe_records: Sequence[Mapping[str, Any]] | None = None,
     browser_fetcher: Callable[[str], Sequence[Mapping[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Verify whether SPA outgoing XHR/fetch URLs stay inside ``expected_api_prefix``.
 
-    Compares outgoing browser network records for a benign baseline marker
-    (``lasrpathctrl``) against a benign dot-segment marker
-    (``lasrpathctrl/../lasrpathcheck``). Never performs destructive writes;
-    flags when client-side URL normalization causes the outgoing request path
-    to escape ``expected_api_prefix``.
+    Supports both query-parameter injection (``injection_mode='query'``) and
+    path-segment CSPT injection (``injection_mode='path'`` or placeholder
+    templates such as ``https://app.example/users/{id}/settings`` or
+    ``path_template`` with ``{{cspt}}`` / ``{param}``).
     """
     clean_prefix = "/" + str(expected_api_prefix or "").strip().lstrip("/")
     if clean_prefix == "/":
         raise WebComplianceError(
             "expected_api_prefix must be a non-root prefix (e.g. '/api/users/')"
         )
-    if not param_name or not str(param_name).strip():
-        raise WebComplianceError("param_name is required")
+    mode = str(injection_mode or "auto").strip().lower()
+    if mode not in ("auto", "query", "path"):
+        raise WebComplianceError("injection_mode must be 'auto', 'query', or 'path'")
+
+    tpl = str(path_template or "").strip()
+    has_slot = bool(
+        tpl
+        or "{{cspt}}" in base_url
+        or "{{value}}" in base_url
+        or (param_name and ("{" + param_name + "}" in base_url or ":" + param_name in base_url))
+    )
+    resolved_mode = "path" if (mode == "path" or (mode == "auto" and has_slot)) else "query"
+    if resolved_mode == "query" and (not param_name or not str(param_name).strip()):
+        raise WebComplianceError(
+            "param_name is required for query-mode CSPT (or use injection_mode='path' / path_template)"
+        )
 
     control_marker = "lasrpathctrl"
     probe_marker = "lasrpathctrl/../lasrpathcheck"
-    control_url = _set_query_param(base_url, param_name, control_marker)
-    probe_url = _set_query_param(base_url, param_name, probe_marker)
+    if resolved_mode == "path":
+        target_tpl = tpl or base_url
+        control_url = _inject_path_slot(target_tpl, param_name, control_marker)
+        probe_url = _inject_path_slot(
+            target_tpl, param_name, urllib.parse.quote(probe_marker, safe="")
+        )
+    else:
+        control_url = _set_query_param(base_url, param_name, control_marker)
+        probe_url = _set_query_param(base_url, param_name, probe_marker)
 
     if browser_fetcher is not None:
         ctrl_net = list(browser_fetcher(control_url))
@@ -411,13 +547,14 @@ def audit_client_path_resolution(
     ]
 
     findings: list[dict[str, str]] = []
+    label_target = param_name or (tpl or "path_slot")
     if ctrl_hits and escaped:
         findings.append({
             "severity": "high",
             "check": "client_side_path_prefix_escape",
             "detail": (
-                f"Parameter {param_name!r} caused outgoing client request to resolve "
-                f"outside expected prefix {clean_prefix!r}: {escaped[0]['normalized_path']!r}"
+                f"CSPT ({resolved_mode}) input {label_target!r} caused outgoing client request "
+                f"to resolve outside expected prefix {clean_prefix!r}: {escaped[0]['normalized_path']!r}"
             ),
         })
     elif escaped:
@@ -425,14 +562,17 @@ def audit_client_path_resolution(
             "severity": "medium",
             "check": "client_side_path_prefix_escape_unbaselined",
             "detail": (
-                f"Parameter {param_name!r} resolved to {escaped[0]['normalized_path']!r} "
+                f"CSPT ({resolved_mode}) input {label_target!r} resolved to {escaped[0]['normalized_path']!r} "
                 f"outside {clean_prefix!r} (baseline marker did not match prefix)"
             ),
         })
 
     return {
         "mode": "cspt",
+        "injection_mode": resolved_mode,
         "base_url": str(redact_value(base_url)),
+        "control_url": str(redact_value(control_url)),
+        "probe_url": str(redact_value(probe_url)),
         "param_name": param_name,
         "expected_api_prefix": clean_prefix,
         "control_matches": ctrl_hits,

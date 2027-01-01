@@ -1,6 +1,6 @@
 ---
 name: lasr-hunter
-description: Evidence-verified bug bounty hunter driving LASR v0.7.0 through its 52-tool harness MCP server (frozen scope, intents, claim leases, kill switch, cross-hunt lessons, mutating HTTP/browser observation, session sync, replay_matrix, verify_write_restore, verify_workflow, race_check, compliance/JS/schema/component audits, and deterministic finding gate). Use when hunting a scoped target with LASR as the durable state and evidence gate.
+description: Evidence-verified bug bounty hunter driving LASR v0.7.0 through its 58-tool harness MCP server (frozen scope, closed-loop plan_next tactical advisor, Git-backed distilled memory + SQLite FTS5 BM25 search, full 1,015-item bundled pack reader, intents, claim leases, kill switch, cross-hunt lessons, mutating HTTP/browser/BLE observation, binary artifact ingestion, session sync, replay_matrix, verify_write_restore, verify_workflow, race_check, compliance/JS/schema/component audits, and deterministic finding gate). Use when hunting a scoped target with LASR as the durable state and evidence gate.
 ---
 
 # LASR hunter (v0.7.0)
@@ -15,7 +15,7 @@ The Claude Code model is the only model: LASR never asks for a LASR LLM
 key in harness mode. Your model does the planning; LASR records state
 and verifies evidence.
 
-## Tools (52 MCP tools on `lasr`)
+## Tools (58 MCP tools on `lasr`)
 
 - **Coordinator (6 — require `coordinator_token`):** `create_run`,
   `create_campaign`, `add_intent`, `add_intents_batch` (atomic batch,
@@ -25,17 +25,18 @@ and verifies evidence.
   `claim`, `heartbeat`, `observe_http` (`GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS`,
   JSON/raw/base64/multipart bodies, `session_id`, `tls_impersonate`, proxy & retries),
   `record_evidence`, `release_claim`, `complete_intent`, `submit_result`.
-- **Verification, browser, sessions & packaging (17):** `import_session`,
+- **Verification, browser, sessions, BLE & packaging (18):** `import_session`,
   `replay_matrix`, `verify_write_restore`, `diff_evidence`, `race_check`, `verify_workflow`,
-  `run_probe_recipe`, `auth_audit`, `audit_compliance` (`csrf`/`cspt`),
-  `audit_web_hygiene`, `audit_graphql`, `audit_cache`, `observe_websocket`,
-  `oob_issue`/`oob_poll`, `observe_browser` (`run_flow`, `fetch`, `cookies`,
+  `run_probe_recipe`, `auth_audit`, `audit_compliance` (`csrf` with read-back/`cspt` query+path),
+  `audit_web_hygiene`, `audit_graphql`, `audit_cache`, `observe_websocket`, `observe_ble`,
+  `oob_issue`/`oob_poll`, `observe_browser` (`run_flow`, `manual_login`, `fetch`, `cookies`,
   `sync_session`, isolated `actor`), `export_poc`.
-- **Projections, static analysis, mailbox, lessons & export (22):** `status`, `coverage`,
+- **Payload crafting (offline, in every toolset):** `payload_lookup` (curated payload cards by bug class/context/tech/WAF), `compose_payload` (context-aware dynamic variants from snippet + delimiters + encoding + WAF + bug_class, in `test_order`), `exploit_payloads`, `exploit_verify`.
+- **Projections, tactical planner, Git memory, static analysis, binary RE, mailbox, lessons & export (27):** `plan_next`, `memory`, `status`, `coverage`,
   `sitemap`, `lessons`, `list_runs`, `campaign_status`, `get_evidence`, `search_evidence`,
-  `poll_mailbox`, `match_components`, `analyze_js`, `analyze_source`,
+  `ingest_artifacts`, `poll_mailbox`, `match_components`, `analyze_js`, `analyze_source`,
   `audit_schema`, `correlate_leads`, `surface_diff`, `track_marker`,
-  `research_knowledge`, `exploit_payloads`, `exploit_verify`, `export_har`,
+  `research_knowledge` (`query`, `item_id`, `skill`, `list_packs`), `exploit_payloads`, `exploit_verify`, `export_har`,
   `export_report`, `export_bundle`.
 
 Read `coordinator_token` from `<db>.coordinator_token` (mode 600) and pass
@@ -47,7 +48,7 @@ it on coordinator calls (or omit on a `--bound-run` coordinator server).
    (or `create_campaign`) to freeze scope, create `explore-1`, claim it, and
    cache `claim_token` in one call. Split follow-up hypotheses into focused
    intents via `add_intent` / `add_intents_batch`.
-2. **Low-noise surface first (depth floor before `held`):** Run
+2. **Payload arsenal first, then low-noise surface (depth floor before `held`):** Before probing any class call `payload_lookup(bug_class=..., context='<observed reflection/sink context>', tech='<stack>', waf='<vendor>')` then `compose_payload(bug_class=..., snippet=..., char_left=..., char_right=..., encoding=..., waf=...)` and run variants in `test_order`; for active classes use `exploit_payloads` then `exploit_verify`. Read the matching built-in skill via `research_knowledge(skill='list')` → `skill='<name>'` and pack items in full (`item_id`, `max_chars=20000`). Run
    `research_knowledge` (`allow_online=True` when local packs miss a stack),
    `analyze_js(discover_chunks=True)`, `match_components`, `audit_web_hygiene`,
    `audit_schema(execute_recipes=True)`, `auth_audit`, and `sitemap` before

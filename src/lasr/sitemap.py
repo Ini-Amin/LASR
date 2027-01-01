@@ -57,6 +57,43 @@ def _load_json_blob(store: EventStore, sha256: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _host_in_run_scope(ep_host: str, run_scope: list[str]) -> bool:
+    """Return True if ``ep_host`` belongs to the run's frozen host scope."""
+    if not run_scope:
+        return True
+    h_raw = str(ep_host or "").strip().lower().rstrip(".")
+    if not h_raw:
+        return False
+    if h_raw.startswith("ble:"):
+        from .ble_observer import ble_device_in_scope
+        return ble_device_in_scope(h_raw[4:], run_scope)
+    h_bare = h_raw.split(":", 1)[0] if ":" in h_raw and not h_raw.startswith("[") else h_raw
+    for entry in run_scope:
+        e = str(entry or "").strip().lower()
+        if not e:
+            continue
+        if "://" in e:
+            p = urllib.parse.urlsplit(e)
+            e_netloc = (p.netloc or "").lower().rstrip(".")
+            e_host = (p.hostname or "").lower().rstrip(".")
+            if h_raw == e_netloc or h_bare == e_host:
+                return True
+            if e_host.startswith("*."):
+                sfx = e_host[1:]
+                if h_bare.endswith(sfx) and len(h_bare) > len(sfx):
+                    return True
+        else:
+            e_host = e.split("/", 1)[0].rstrip(".")
+            e_bare = e_host.split(":", 1)[0] if ":" in e_host and not e_host.startswith("[") else e_host
+            if e_bare.startswith("*."):
+                sfx = e_bare[1:]
+                if h_bare.endswith(sfx) and len(h_bare) > len(sfx):
+                    return True
+            elif h_raw == e_host or h_bare == e_bare:
+                return True
+    return False
+
+
 def build_run_sitemap(
     store: EventStore,
     run_id: str,
@@ -64,15 +101,24 @@ def build_run_sitemap(
     host: str = "",
     method: str = "",
     untested_only: bool = False,
+    include_third_party: bool = False,
     limit: int = 500,
 ) -> dict[str, Any]:
-    """Aggregate a deduplicated endpoint catalog for ``run_id`` from EventStore."""
+    """Aggregate a deduplicated endpoint catalog for ``run_id`` from EventStore.
+
+    By default keeps ``endpoints`` restricted to in-scope run hosts and places
+    third-party browser/CDN/analytics dependencies under ``third_party_dependencies``.
+    """
     events = store.list_events(limit=1_000_000)
     run_target = ""
+    run_scope: list[str] = []
     for ev in events:
         p = ev.payload or {}
         if ev.event_type == "harness.run_created" and p.get("run_id") == run_id:
             run_target = str(p.get("target") or "")
+            raw_sc = p.get("scope")
+            if isinstance(raw_sc, list):
+                run_scope = [str(x) for x in raw_sc if str(x).strip()]
             break
     default_host = ""
     if run_target:
@@ -206,6 +252,19 @@ def build_run_sitemap(
                     params=qps,
                     intent_id=iid,
                 )
+            elif tool == "harness_ble_observation":
+                ble_dev = str(p.get("device_address") or "ble").lower()
+                ble_act = str(p.get("ble_action") or "BLE").upper()
+                ble_svc = str(p.get("service_uuid") or "")
+                ble_chr = str(p.get("char_uuid") or "")
+                ble_path = "/" + "/".join(x for x in (ble_svc, ble_chr) if x)
+                _record(
+                    ep_host=f"ble:{ble_dev}",
+                    ep_method=ble_act,
+                    ep_path=ble_path or "/",
+                    source="observe_ble",
+                    intent_id=iid,
+                )
 
         elif etype == "browser.fetch":
             eh, ep, qps = _parse_url_parts(str(p.get("url") or ""), default_host)
@@ -291,6 +350,8 @@ def build_run_sitemap(
 
     q_report = evaluate_run_quarantine(store, run_id)
     items: list[dict[str, Any]] = []
+    third_party_items: list[dict[str, Any]] = []
+    third_party_hosts: set[str] = set()
     hosts_seen: set[str] = set()
     observed_live_count = 0
     untested_count = 0
@@ -301,22 +362,14 @@ def build_run_sitemap(
             continue
         if method_filter and rec["method"] != method_filter:
             continue
+        in_scope = _host_in_run_scope(rec["host"], run_scope) or bool(host_filter)
         sources = sorted(rec["sources"])
         identities = sorted(rec["identities_seen"])
         tclasses = sorted(rec["test_classes"])
         observed_live = bool(rec["sources"] & _LIVE_SOURCES)
         authz_tested = ("access_control" in rec["test_classes"]) or (len(identities) >= 2)
-        if observed_live:
-            observed_live_count += 1
-        else:
-            untested_count += 1
-        if not authz_tested:
-            authz_untested_count += 1
-        if untested_only and observed_live:
-            continue
-        hosts_seen.add(rec["host"])
         q_flag, q_reasons = is_host_quarantined(q_report, rec["host"])
-        items.append({
+        item_dict = {
             "host": rec["host"],
             "method": rec["method"],
             "path": rec["path"],
@@ -330,15 +383,31 @@ def build_run_sitemap(
             "requires_auth": rec["requires_auth"],
             "observed_live": observed_live,
             "authz_tested": authz_tested,
+            "in_scope": in_scope,
             "quarantined": q_flag,
             "quarantine_reasons": q_reasons,
-        })
+        }
+        if not in_scope and not include_third_party:
+            third_party_hosts.add(rec["host"])
+            third_party_items.append(item_dict)
+            continue
+        if observed_live:
+            observed_live_count += 1
+        else:
+            untested_count += 1
+        if not authz_tested:
+            authz_untested_count += 1
+        if untested_only and observed_live:
+            continue
+        hosts_seen.add(rec["host"])
+        items.append(item_dict)
 
     # Prioritize non-quarantined, undiscovered-live, authz-untested endpoints first
     items.sort(key=lambda x: (
         x["quarantined"], x["observed_live"], x["authz_tested"],
         x["host"], x["path"], x["method"],
     ))
+    third_party_items.sort(key=lambda x: (x["host"], x["path"], x["method"]))
     truncated = len(items) > cap
     return {
         "run_id": run_id,
@@ -349,6 +418,13 @@ def build_run_sitemap(
         "observed_live_count": observed_live_count,
         "untested_count": untested_count,
         "authz_untested_count": authz_untested_count,
+        "third_party_dependencies": {
+            "host_count": len(third_party_hosts),
+            "endpoint_count": len(third_party_items),
+            "hosts": sorted(third_party_hosts)[:100],
+            "endpoints": third_party_items[:50],
+            "truncated": len(third_party_items) > 50,
+        },
         "quarantined_hosts": q_report["quarantined_hosts"],
         "quarantined_count": q_report["quarantined_count"],
         "by_source": dict(sorted(by_source_counts.items())),

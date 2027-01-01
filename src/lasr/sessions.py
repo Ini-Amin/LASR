@@ -9,8 +9,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import urllib.parse
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from .store import EventStore
 
@@ -293,13 +294,65 @@ def load_run_state(store: EventStore, run_id: str | None = None) -> dict[str, An
     }
 
 
+_DEFAULT_AUTH_HEADER_PATTERNS: tuple[str, ...] = (
+    "authorization",
+    "x-auth-token",
+    "x-api-key",
+    "x-csrf-token",
+    "x-xsrf-token",
+)
+
+
+def _compile_header_matcher(
+    patterns: Sequence[str] | str | None,
+) -> Callable[[str], bool]:
+    if patterns is None:
+        raw_list = list(_DEFAULT_AUTH_HEADER_PATTERNS)
+    elif isinstance(patterns, str):
+        raw_list = [p.strip() for p in patterns.split(",") if p.strip()]
+    else:
+        raw_list = [str(p).strip() for p in patterns if str(p).strip()]
+    if not raw_list:
+        return lambda _name: False
+    compiled: list[re.Pattern[str]] = []
+    exact: set[str] = set()
+    for pat in raw_list:
+        low = pat.lower()
+        if any(ch in low for ch in ("*", "?", "[", "^", "$", "|", "(", ")")):
+            try:
+                compiled.append(re.compile(low, re.IGNORECASE))
+            except re.error:
+                exact.add(low)
+        else:
+            exact.add(low)
+
+    def _matches(header_name: str) -> bool:
+        low = header_name.strip().lower()
+        if not low:
+            return False
+        if low in exact:
+            return True
+        return any(rx.search(low) is not None for rx in compiled)
+
+    return _matches
+
+
 def _default_headed_capture(
     url: str,
     *,
     proxy_url: str | None = None,
     wait_fn: Callable[[str], Any] | None = None,
+    capture_auth_headers: Sequence[str] | str | None = None,
+    wait_for_host: str | None = None,
+    wait_for_url: str | None = None,
+    wait_for_cookie: str | None = None,
+    wait_for_header: str | None = None,
+    timeout_seconds: float = 180.0,
+    non_interactive: bool = False,
 ) -> dict[str, Any]:
-    """Open headed Camoufox so a human can complete login/MFA, then return storageState."""
+    """Open headed Camoufox for login/MFA, intercept SPA auth headers, return storageState."""
+    import sys
+    import time
     from .browser import BrowserUnavailable, INSTALL_HINT, _ensure_b85_compat
 
     _ensure_b85_compat()
@@ -311,20 +364,134 @@ def _default_headed_capture(
     launch: dict[str, Any] = {"headless": False, "humanize": True}
     if proxy_url:
         launch["proxy"] = {"server": proxy_url}
-    prompt_fn = wait_fn or input
+
+    header_matches = _compile_header_matcher(capture_auth_headers)
+    captured_headers: dict[str, str] = {}
+    captured_header_hosts: dict[str, str] = {}
+    target_host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    want_host = str(wait_for_host or "").strip().lower()
+    want_url = str(wait_for_url or "").strip()
+    want_cookie = str(wait_for_cookie or "").strip()
+    want_header = str(wait_for_header or "").strip().lower()
+    has_poll_condition = bool(want_host or want_url or want_cookie or want_header)
+    poll_mode = bool(
+        has_poll_condition
+        or non_interactive
+        or (wait_fn is None and not sys.stdin.isatty())
+    )
+    deadline = time.monotonic() + max(5.0, min(float(timeout_seconds or 180.0), 900.0))
+
+    def _attach_listener(pg: Any) -> None:
+        def _on_request(req: Any) -> None:
+            try:
+                rurl = str(getattr(req, "url", "") or "")
+                rhost = (urllib.parse.urlsplit(rurl).hostname or "").lower()
+                if want_host and rhost != want_host and not rhost.endswith("." + want_host):
+                    if target_host and rhost != target_host and not rhost.endswith("." + target_host):
+                        return
+                hdrs = getattr(req, "headers", None)
+                if callable(hdrs):
+                    hdrs = hdrs()
+                if not isinstance(hdrs, dict):
+                    return
+                for hk, hv in hdrs.items():
+                    if not header_matches(str(hk)):
+                        continue
+                    val = str(hv or "").strip()
+                    if not val:
+                        continue
+                    # Normalize canonical header casing while preserving latest non-empty value
+                    canon = (
+                        "Authorization" if str(hk).lower() == "authorization"
+                        else str(hk)
+                    )
+                    captured_headers[canon] = val
+                    captured_header_hosts[canon] = rhost
+            except Exception:
+                pass
+        try:
+            pg.on("request", _on_request)
+        except Exception:
+            pass
+
     with Camoufox(**launch) as browser:
         b_any: Any = browser
         owns_ctx = hasattr(b_any, "new_context")
         context = b_any.new_context() if owns_ctx else b_any
         try:
+            try:
+                context.on("page", _attach_listener)
+            except Exception:
+                pass
             page = context.new_page()
+            _attach_listener(page)
             page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-            prompt_fn(
-                "Complete login/MFA in the browser window, then press Enter "
-                "to save the authenticated session..."
-            )
+
+            completed_reason = "operator_confirmed"
+            if poll_mode:
+                completed_reason = "timeout"
+                while time.monotonic() < deadline:
+                    try:
+                        cur_url = str(getattr(page, "url", "") or "")
+                        cur_host = (urllib.parse.urlsplit(cur_url).hostname or "").lower()
+                    except Exception:
+                        cur_url, cur_host = "", ""
+                    conds_met: list[bool] = []
+                    if want_host:
+                        conds_met.append(
+                            cur_host == want_host or cur_host.endswith("." + want_host)
+                        )
+                    if want_url:
+                        conds_met.append(want_url in cur_url)
+                    if want_header:
+                        conds_met.append(
+                            any(k.lower() == want_header for k in captured_headers)
+                        )
+                    if want_cookie:
+                        try:
+                            cur_state: Any = context.storage_state()
+                            c_names = {
+                                str(c.get("name") or "")
+                                for c in (cur_state.get("cookies") or ())
+                                if isinstance(c, dict)
+                            }
+                        except Exception:
+                            c_names = set()
+                        conds_met.append(want_cookie in c_names)
+                    if conds_met and all(conds_met):
+                        completed_reason = "condition_met"
+                        # Brief settle so SPA post-login XHRs emit Authorization headers
+                        try:
+                            page.wait_for_timeout(1500)
+                        except Exception:
+                            time.sleep(1.5)
+                        break
+                    if not has_poll_condition and captured_headers:
+                        completed_reason = "auth_header_captured"
+                        break
+                    try:
+                        page.wait_for_timeout(500)
+                    except Exception:
+                        time.sleep(0.5)
+            else:
+                prompt_fn = wait_fn or input
+                try:
+                    prompt_fn(
+                        "Complete login/MFA in the browser window, then press Enter "
+                        "to save the authenticated session..."
+                    )
+                except EOFError:
+                    completed_reason = "stdin_eof"
             state: Any = context.storage_state()
-            return dict(state) if isinstance(state, dict) else {"cookies": [], "origins": []}
+            out_state = dict(state) if isinstance(state, dict) else {"cookies": [], "origins": []}
+            if captured_headers:
+                out_state["lasr_auth_headers"] = dict(captured_headers)
+            out_state["lasr_capture_meta"] = {
+                "completed_reason": completed_reason,
+                "final_url": str(getattr(page, "url", "") or ""),
+                "captured_header_hosts": dict(captured_header_hosts),
+            }
+            return out_state
         finally:
             if owns_ctx:
                 try:
@@ -341,13 +508,23 @@ def capture_interactive_session(
     db_path: str | Path | None = None,
     run_id: str | None = None,
     proxy_url: str | None = None,
+    capture_auth_headers: Sequence[str] | str | None = None,
+    wait_for_host: str | None = None,
+    wait_for_url: str | None = None,
+    wait_for_cookie: str | None = None,
+    wait_for_header: str | None = None,
+    timeout_seconds: float = 180.0,
+    non_interactive: bool = False,
     capture_fn: Callable[..., dict[str, Any]] | None = None,
     wait_fn: Callable[[str], Any] | None = None,
 ) -> dict[str, Any]:
-    """Capture an authenticated browser session interactively and persist mode-0600.
+    """Capture an authenticated browser session (cookies + localStorage + SPA auth headers).
 
-    Returns sanitized metadata only (cookie names/counts, localStorage keys);
-    never prints raw cookie or token values.
+    Supports both interactive Enter confirmation and non-interactive polling
+    (``wait_for_host`` / ``wait_for_url`` / ``wait_for_cookie`` /
+    ``wait_for_header`` / ``non_interactive=True``) so background shells never
+    crash on stdin EOF. Returns sanitized metadata only; never prints raw
+    cookie or token values.
     """
     parsed = urllib.parse.urlsplit(str(url or "").strip())
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -357,11 +534,30 @@ def capture_interactive_session(
         raise ValueError("session_id must be non-empty")
 
     runner = capture_fn or _default_headed_capture
-    state = runner(str(url).strip(), proxy_url=proxy_url, wait_fn=wait_fn)
+    runner_kwargs: dict[str, Any] = {"proxy_url": proxy_url, "wait_fn": wait_fn}
+    if capture_fn is None:
+        runner_kwargs.update({
+            "capture_auth_headers": capture_auth_headers,
+            "wait_for_host": wait_for_host,
+            "wait_for_url": wait_for_url,
+            "wait_for_cookie": wait_for_cookie,
+            "wait_for_header": wait_for_header,
+            "timeout_seconds": timeout_seconds,
+            "non_interactive": non_interactive,
+        })
+    state = runner(str(url).strip(), **runner_kwargs)
     if not isinstance(state, dict):
         raise ValueError("capture backend did not return a storageState object")
     cookies = [c for c in (state.get("cookies") or []) if isinstance(c, dict)]
     origins = [o for o in (state.get("origins") or []) if isinstance(o, dict)]
+    auth_headers = (
+        dict(state.get("lasr_auth_headers") or {})
+        if isinstance(state.get("lasr_auth_headers"), dict) else {}
+    )
+    cap_meta = (
+        dict(state.get("lasr_capture_meta") or {})
+        if isinstance(state.get("lasr_capture_meta"), dict) else {}
+    )
     ls_keys: list[str] = []
     for origin in origins:
         for item in origin.get("localStorage") or ():
@@ -393,6 +589,7 @@ def capture_interactive_session(
                     run_id=str(run_id).strip(),
                     session_id=sid,
                     storage_state=state,
+                    headers=auth_headers or None,
                 )
             finally:
                 adapter.close()
@@ -402,8 +599,12 @@ def capture_interactive_session(
     return {
         "session_id": sid,
         "url": f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}",
+        "final_url": cap_meta.get("final_url") or None,
+        "completed_reason": cap_meta.get("completed_reason") or "captured",
         "cookie_count": len(cookies),
         "cookie_names": sorted({str(c.get("name") or "") for c in cookies if c.get("name")}),
+        "captured_header_names": sorted(auth_headers.keys()),
+        "captured_header_count": len(auth_headers),
         "local_storage_keys": sorted(set(ls_keys)),
         "saved_path": saved_file or None,
         "imported_to_run": str(run_id).strip() if imported_summary else None,

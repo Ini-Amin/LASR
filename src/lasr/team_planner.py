@@ -672,7 +672,7 @@ class PlannerMixin(TeamEngineState):
     _ATTACK_INTENT_TERMS = (
         "xss", "cross-site scripting", "ssti", "template injection",
         "sql injection", "sqli", "nosqli", "command injection", "cmdi",
-        "rce", "payload", "exploit",
+        "payload", "exploit attempt",
     )
     _BASELINE_INTENT_TERMS = (
         "baseline", "benign marker", "harmless marker",
@@ -712,6 +712,10 @@ class PlannerMixin(TeamEngineState):
         ]).lower()
         if any(term in text for term in self._BASELINE_INTENT_TERMS):
             return False
+        # Keep RCE payload intents gated without matching words such as
+        # "enforcement" (which contains the letters rce).
+        if re.search(r"\brce\b", text):
+            return True
         return any(term in text for term in self._ATTACK_INTENT_TERMS)
 
     def _characterization_facts(

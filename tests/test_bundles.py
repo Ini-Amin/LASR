@@ -20,7 +20,7 @@ ROE = {
     "allowed_tools": ["http_request"], "denied_tools": [],
     "approval_required_tools": [],
     "valid_from": "2026-01-01T00:00:00Z",
-    "valid_until": "2027-01-01T00:00:00Z",
+    "valid_until": "2099-01-01T00:00:00Z",
 }
 
 

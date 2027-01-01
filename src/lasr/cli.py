@@ -62,6 +62,7 @@ from .edge_verifier import (
     cmd_graphql_audit,
 )
 from .js_analyzer import add_js_audit_parser, cmd_js_audit
+from .git_memory import add_git_memory_subcommands, cmd_memory
 from .lead_correlator import add_lead_correlator_parser, cmd_correlate_leads
 from .poc_packager import add_poc_packager_parser, cmd_poc_package
 from .probe_recipe import add_probe_recipe_parser, cmd_probe_recipe
@@ -1505,8 +1506,32 @@ def _add_skills(sub: argparse._SubParsersAction) -> None:
     show.add_argument("--skills-dir",
                       help="custom skills directory (default LASR_SKILLS_DIR or ~/.config/lasr/skills)")
     show.add_argument("--json", action="store_true")
+    sync = ssub.add_parser(
+        "sync",
+        help="install/refresh the bundled host-agent prompts (lasr-hunter skill "
+             "and agent files) so agents see the current tool arsenal")
+    sync.add_argument("--home", default=None,
+                      help="target home directory (default: current user's home)")
+    sync.add_argument("--existing-only", action="store_true",
+                      help="only refresh prompts that are already installed")
+    sync.add_argument("--dry-run", action="store_true",
+                      help="report what would change without writing files")
+    sync.add_argument("--json", action="store_true")
 
 def _cmd_skills(args: argparse.Namespace) -> None:
+    if getattr(args, "skills_command", "") == "sync":
+        from .host_agents import sync_host_prompts
+        res = sync_host_prompts(
+            getattr(args, "home", None),
+            existing_only=bool(getattr(args, "existing_only", False)),
+            dry_run=bool(getattr(args, "dry_run", False)))
+        if getattr(args, "json", False):
+            print(json.dumps(res, indent=2, sort_keys=True))
+            return
+        for item in res["results"]:
+            print(f"{item['action']:16} {item['target']}")
+        print(f"changed={res['changed']} dry_run={res['dry_run']}")
+        return
     try:
         skills = SkillLibrary.load(args.skills_dir)
         specialists = SpecialistRegistry.load(args.skills_dir)
@@ -2251,7 +2276,8 @@ def build_parser() -> LasrArgumentParser:
 
     memory = sub.add_parser(
         "memory",
-        help="inspect cross-run target memory reconstructed from prior runs")
+        help="inspect cross-run target memory or manage Git-backed distilled memory (FTS5 BM25)")
+    memory.add_argument("--memory-dir", default=None, help="override Git memory directory")
     msub = memory.add_subparsers(dest="memory_command", required=True)
     mshow = msub.add_parser("show", help="show prior-run knowledge for a target")
     mshow.add_argument("target", help="target URL or host to match")
@@ -2262,6 +2288,7 @@ def build_parser() -> LasrArgumentParser:
                        help="rendered prompt block character cap")
     mshow.add_argument("--json", action="store_true",
                        help="print the raw memory snapshot as JSON")
+    add_git_memory_subcommands(msub)
 
     sessions = sub.add_parser("sessions",
                               help="list hunt runs and inspect resumable state from the event store")
@@ -2275,7 +2302,7 @@ def build_parser() -> LasrArgumentParser:
     sshow.add_argument("--db", default="lasr.db", help="SQLite event database path")
     scapture = ssub.add_parser(
         "capture",
-        help="open headed Camoufox for manual login/MFA and save mode-600 storageState",
+        help="open headed Camoufox for manual login/MFA and save mode-600 storageState + SPA auth headers",
     )
     scapture.add_argument("--url", required=True, help="login page URL to open")
     scapture.add_argument("--session-id", default="default",
@@ -2287,7 +2314,61 @@ def build_parser() -> LasrArgumentParser:
     scapture.add_argument("--run-id", default="",
                           help="optional harness run_id to auto-import captured session into")
     scapture.add_argument("--proxy", default=None, help="optional proxy URL")
+    scapture.add_argument(
+        "--capture-auth-headers", default=None,
+        help="comma-separated header names/regexes to capture from SPA requests "
+             "(default: authorization,x-auth-token,x-api-key,x-csrf-token,x-xsrf-token)",
+    )
+    scapture.add_argument("--wait-for-host", default=None,
+                          help="non-interactive poll until browser lands on this host")
+    scapture.add_argument("--wait-for-url", default=None,
+                          help="non-interactive poll until browser URL contains this substring")
+    scapture.add_argument("--wait-for-cookie", default=None,
+                          help="non-interactive poll until this cookie name is set")
+    scapture.add_argument("--wait-for-header", default=None,
+                          help="non-interactive poll until this auth header is captured (e.g. Authorization)")
+    scapture.add_argument("--timeout", type=float, default=180.0,
+                          help="poll timeout in seconds for non-interactive capture (default: 180)")
+    scapture.add_argument("--no-stdin", action="store_true",
+                          help="never wait on stdin Enter (safe for background shells)")
     scapture.add_argument("--json", action="store_true", dest="as_json")
+
+    sreimport = ssub.add_parser(
+        "reimport",
+        help="re-import or replace a persisted harness session profile from storageState JSON",
+    )
+    sreimport.add_argument("session_id", help="logical actor session id to replace/refresh")
+    sreimport.add_argument("--db", default="lasr.db", help="SQLite event DB path")
+    sreimport.add_argument("--run-id", required=True, help="harness run_id")
+    sreimport.add_argument("--file", default=None,
+                           help="optional storageState JSON file to replace session from (omit to re-hydrate existing file)")
+    sreimport.add_argument("--json", action="store_true", dest="as_json")
+
+    simp = ssub.add_parser(
+        "import-cookies",
+        help="import cookies from a Firefox/Camoufox profile cookies.sqlite into a harness run session",
+    )
+    simp.add_argument("session_id", help="logical actor session id to create/replace")
+    simp.add_argument("--db", default="lasr.db", help="SQLite event DB path")
+    simp.add_argument("--run-id", required=True, help="harness run_id")
+    simp.add_argument("--profile", default=None,
+                      help="Firefox/Camoufox profile directory (or path to cookies.sqlite); "
+                           "default: <db dir>/browser-<run_id>/browser-profile")
+    simp.add_argument("--domains", default="",
+                      help="comma-separated domain suffixes to import (default: all cookies)")
+    simp.add_argument("--headers-json", default=None,
+                      help="optional auth headers JSON (e.g. {\"Authorization\": \"Bearer ...\"})")
+    simp.add_argument("--out", default=None,
+                      help="also write the imported cookies as storageState JSON to this path")
+    simp.add_argument("--json", action="store_true", dest="as_json")
+
+    shealth = ssub.add_parser(
+        "health",
+        help="inspect persisted session health (hosts, cookie/JWT expiry, last 200 status)",
+    )
+    shealth.add_argument("--db", default="lasr.db", help="SQLite event DB path")
+    shealth.add_argument("--run-id", required=True, help="harness run_id")
+    shealth.add_argument("--json", action="store_true", dest="as_json")
 
     diff = sub.add_parser("diff-identity",
                           help="compute a content-addressed identity for a working-tree diff")
@@ -2466,6 +2547,34 @@ def build_parser() -> LasrArgumentParser:
                         help="challenge reload attempts")
     caudio.add_argument("--reveal", action="store_true",
                         help="print the token (off by default; it is a credential)")
+    cgrid = csub.add_parser(
+        "grid", help="slice an image-grid challenge (e.g. 'Select all squares "
+                     "with curtains') into tiles, score them offline and return "
+                     "click coordinates")
+    cgrid.add_argument("--image", required=True,
+                       help="path to the challenge image (PNG/JPEG)")
+    cgrid.add_argument("--rows", type=int, default=None,
+                       help="grid rows (default 3, or parsed from --prompt)")
+    cgrid.add_argument("--cols", type=int, default=None,
+                       help="grid columns (default 3, or parsed from --prompt)")
+    cgrid.add_argument("--prompt", default="",
+                       help="challenge wording, e.g. 'Select all squares with curtains'")
+    cgrid.add_argument("--scores", default=None,
+                       help="per-tile scores: comma list or JSON list")
+    cgrid.add_argument("--scores-json", default=None,
+                       help="path to a JSON file holding the per-tile scores")
+    cgrid.add_argument("--threshold", type=float, default=0.5,
+                       help="select tiles with score >= threshold")
+    cgrid.add_argument("--select", default=None,
+                       help="manual tile indices to click, e.g. 0,4,8")
+    cgrid.add_argument("--solver-cmd", default=None,
+                       help="external offline solver invoked as '<cmd> tile0.png ...' "
+                            "printing a JSON list of per-tile scores")
+    cgrid.add_argument("--solver-timeout", type=float, default=60.0)
+    cgrid.add_argument("--out", default=None,
+                       help="directory to write the tile PNG files into")
+    cgrid.add_argument("--max-tiles", type=int, default=None,
+                       help="cap the number of selected tiles (highest scores first)")
 
     return parser
 
@@ -2702,20 +2811,23 @@ def main() -> None:
         else:
             print(json.dumps(load_records(args.path), indent=2, sort_keys=True))
     elif args.command == "memory":
-        from .target_memory import (load_target_memory, render_target_memory,
-                                    target_memory_json)
-        store = EventStore(args.db)
-        try:
-            memory_snapshot = load_target_memory(store, [args.target],
-                                                 exclude_run_id=args.exclude_run)
-            if args.json:
-                print(target_memory_json(memory_snapshot))
-            else:
-                block = render_target_memory(
-                    memory_snapshot, max_chars=max(200, int(args.max_chars)))
-                print(block or f"No prior runs found for {args.target}")
-        finally:
-            store.close()
+        if args.memory_command == "show":
+            from .target_memory import (load_target_memory, render_target_memory,
+                                        target_memory_json)
+            store = EventStore(args.db)
+            try:
+                memory_snapshot = load_target_memory(store, [args.target],
+                                                     exclude_run_id=args.exclude_run)
+                if args.json:
+                    print(target_memory_json(memory_snapshot))
+                else:
+                    block = render_target_memory(
+                        memory_snapshot, max_chars=max(200, int(args.max_chars)))
+                    print(block or f"No prior runs found for {args.target}")
+            finally:
+                store.close()
+        else:
+            cmd_memory(args)
     elif args.command == "sessions":
         from .sessions import capture_interactive_session, list_runs, load_run_state
         if args.sessions_command == "capture":
@@ -2727,6 +2839,13 @@ def main() -> None:
                     db_path=args.db if args.run_id else None,
                     run_id=args.run_id or None,
                     proxy_url=args.proxy,
+                    capture_auth_headers=getattr(args, "capture_auth_headers", None),
+                    wait_for_host=getattr(args, "wait_for_host", None),
+                    wait_for_url=getattr(args, "wait_for_url", None),
+                    wait_for_cookie=getattr(args, "wait_for_cookie", None),
+                    wait_for_header=getattr(args, "wait_for_header", None),
+                    timeout_seconds=float(getattr(args, "timeout", 180.0)),
+                    non_interactive=bool(getattr(args, "no_stdin", False)),
                 )
             except Exception as exc:
                 print(f"lasr sessions capture: {exc}", file=sys.stderr)
@@ -2737,12 +2856,142 @@ def main() -> None:
                 print(
                     f"Captured session '{cap['session_id']}': "
                     f"{cap['cookie_count']} cookie(s), "
+                    f"{cap.get('captured_header_count', 0)} auth header(s), "
                     f"{len(cap['local_storage_keys'])} localStorage key(s)"
                 )
                 if cap["saved_path"]:
                     print(f"  saved: {cap['saved_path']} (mode 0600)")
                 if cap["imported_to_run"]:
                     print(f"  imported to run: {cap['imported_to_run']}")
+            return
+        if args.sessions_command == "import-cookies":
+            from .traffic_replay import TrafficReplayError, import_firefox_cookies
+            from .harness import HarnessAdapter
+            domains = [d.strip() for d in str(args.domains or "").split(",") if d.strip()]
+            headers = json.loads(args.headers_json) if args.headers_json else None
+            if headers is not None and not isinstance(headers, dict):
+                print("lasr sessions import-cookies: --headers-json must be a JSON object", file=sys.stderr)
+                raise SystemExit(2)
+            profile_path = args.profile or str(
+                Path(args.db).expanduser().resolve().parent
+                / f"browser-{args.run_id}" / "browser-profile"
+            )
+            try:
+                parsed = import_firefox_cookies(profile_path, domains=domains or None)
+            except TrafficReplayError as exc:
+                print(f"lasr sessions import-cookies: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+            if args.out:
+                out_path = Path(args.out).expanduser()
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(
+                    json.dumps({"cookies": parsed["cookies"]}, indent=2),
+                    encoding="utf-8")
+                try:
+                    os.chmod(out_path, 0o600)
+                except OSError:
+                    pass
+            store = EventStore(args.db)
+            try:
+                adapter = HarnessAdapter(store)
+                try:
+                    res = adapter.import_session(
+                        run_id=args.run_id,
+                        session_id=args.session_id,
+                        cookies=parsed["cookies"],
+                        headers=headers or None,
+                        replace=True,
+                    )
+                    if getattr(args, "as_json", False):
+                        print(json.dumps(res, indent=2, sort_keys=True))
+                    else:
+                        prof = res.get("session_profile") or {}
+                        print(
+                            f"Imported {parsed['count']} cookie(s) from {parsed['source']} "
+                            f"into session '{args.session_id}' of run '{args.run_id}' "
+                            f"(domains: {', '.join(parsed['domains'][:8]) or '-'}; "
+                            f"session cookies stored: {prof.get('cookie_count', parsed['count'])})"
+                        )
+                finally:
+                    adapter.close()
+            except Exception as exc:
+                print(f"lasr sessions import-cookies: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+            finally:
+                store.close()
+            return
+        if args.sessions_command == "reimport":
+            from .harness import HarnessAdapter
+            store = EventStore(args.db)
+            try:
+                adapter = HarnessAdapter(store)
+                try:
+                    if args.file:
+                        res = adapter.import_session(
+                            run_id=args.run_id,
+                            session_id=args.session_id,
+                            storage_state=str(Path(args.file).expanduser()),
+                            replace=True,
+                        )
+                    else:
+                        pstore = adapter._session_profile_store(args.run_id)
+                        if pstore is None or pstore.get_profile(args.session_id) is None:
+                            raise ValueError(
+                                f"session {args.session_id!r} not found for run {args.run_id!r}; pass --file"
+                            )
+                        prof = pstore.get_profile(args.session_id)
+                        res = adapter.import_session(
+                            run_id=args.run_id,
+                            session_id=args.session_id,
+                            headers=dict(prof.get("headers") or {}),
+                            cookies=list(prof.get("cookies") or ()),
+                            replace=True,
+                        )
+                    if getattr(args, "as_json", False):
+                        print(json.dumps(res, indent=2, sort_keys=True))
+                    else:
+                        prof_d = res.get("session_profile") or {}
+                        print(
+                            f"Reimported session '{args.session_id}' into run '{args.run_id}': "
+                            f"{prof_d.get('cookie_count', 0)} cookie(s), "
+                            f"{len(prof_d.get('headers') or {})} header(s)"
+                        )
+                finally:
+                    adapter.close()
+            except Exception as exc:
+                print(f"lasr sessions reimport: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+            finally:
+                store.close()
+            return
+        if args.sessions_command == "health":
+            from .harness import HarnessAdapter
+            store = EventStore(args.db)
+            try:
+                adapter = HarnessAdapter(store)
+                try:
+                    st = adapter.status(args.run_id)
+                    health = st.get("session_health") or []
+                    if getattr(args, "as_json", False):
+                        print(json.dumps({"run_id": args.run_id, "sessions": health}, indent=2, sort_keys=True))
+                    else:
+                        if not health:
+                            print(f"No persisted sessions for run '{args.run_id}'.")
+                        for item in health:
+                            state_lbl = "EXPIRED" if item.get("expired") else "ok"
+                            print(
+                                f"  {item['session_id']}: {state_lbl} | hosts={item.get('hosts')} | "
+                                f"cookies={item.get('cookie_count')} | headers={item.get('header_names')} | "
+                                f"nearest_expiry={item.get('nearest_expiry_iso') or 'session'} | "
+                                f"last_status={item.get('last_http_status')} | last_200={item.get('last_200_at') or 'none'}"
+                            )
+                finally:
+                    adapter.close()
+            except Exception as exc:
+                print(f"lasr sessions health: {exc}", file=sys.stderr)
+                raise SystemExit(2) from exc
+            finally:
+                store.close()
             return
         store = EventStore(args.db)
         try:

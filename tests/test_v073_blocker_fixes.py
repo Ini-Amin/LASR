@@ -304,7 +304,7 @@ def test_mcp_instructions_transport_schemas_and_sfcc_pack(tmp_path: Path) -> Non
     # Offline SFCC / Demandware pack search
     lib = get_default_pack_library()
     assert lib.verify()["ok"] is True
-    assert len(lib.items()) == 288
+    assert len(lib.items()) == 1015
     rk = research_knowledge("OCAPI client_id SFCC Demandware Shop API", allow_online=False)
     hit_ids = [h.get("id") for h in rk.get("bundled_hits") or ()]
     assert hit_ids and hit_ids[0] == "lasr-specialists/playbooks/sfcc-ecommerce-audit.md"

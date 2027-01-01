@@ -439,7 +439,10 @@ def subscription_fields(
 
 
 def _named_type(node: Any) -> str:
-    while isinstance(node, dict):
+    # Bound the walk: an adversarial schema can nest ofType arbitrarily deep.
+    for _ in range(32):
+        if not isinstance(node, dict):
+            return ""
         if node.get("name"):
             return str(node["name"])
         node = node.get("ofType")

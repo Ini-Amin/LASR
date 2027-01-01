@@ -13,9 +13,14 @@ single bounded call without arbitrary code execution.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
+import hashlib
+import hmac
 import json
 import re
 import urllib.parse
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -59,6 +64,8 @@ class RecipeStep:
     follow_redirects: bool = True
     tls_impersonate: str | None = None
     extract: dict[str, str] = field(default_factory=dict)
+    pre_transforms: tuple[dict[str, Any], ...] = ()
+    post_transforms: tuple[dict[str, Any], ...] = ()
     assert_status: tuple[int, ...] = ()
     assert_contains: tuple[str, ...] = ()
     assert_not_contains: tuple[str, ...] = ()
@@ -117,6 +124,26 @@ class RecipeStep:
                 f"step {name!r}: {field_name} must be a string or list of strings"
             )
 
+        def _parse_transforms(val: Any, field_name: str) -> tuple[dict[str, Any], ...]:
+            if val is None:
+                return ()
+            if not isinstance(val, list):
+                raise ProbeRecipeError(f"step {name!r}: {field_name} must be a list of transform objects")
+            out_t: list[dict[str, Any]] = []
+            for idx_t, item_t in enumerate(val):
+                if not isinstance(item_t, Mapping):
+                    raise ProbeRecipeError(
+                        f"step {name!r}: {field_name}[{idx_t}] must be an object"
+                    )
+                t_name = str(item_t.get("name") or "").strip()
+                t_op = str(item_t.get("op") or "").strip().lower()
+                if not t_name or not t_op:
+                    raise ProbeRecipeError(
+                        f"step {name!r}: {field_name}[{idx_t}] requires 'name' and 'op'"
+                    )
+                out_t.append(dict(item_t))
+            return tuple(out_t)
+
         return cls(
             name=name,
             method=method,
@@ -140,6 +167,8 @@ class RecipeStep:
                 if raw.get("tls_impersonate") else None
             ),
             extract=extract,
+            pre_transforms=_parse_transforms(raw.get("pre_transforms"), "pre_transforms"),
+            post_transforms=_parse_transforms(raw.get("post_transforms"), "post_transforms"),
             assert_status=_parse_int_tuple(raw.get("assert_status"), "assert_status"),
             assert_contains=_parse_str_tuple(raw.get("assert_contains"), "assert_contains"),
             assert_not_contains=_parse_str_tuple(
@@ -292,6 +321,111 @@ def _redact_vars(variables: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+_TRANSFORM_OPS = frozenset({
+    "md5", "sha1", "sha256", "hmac_sha256", "hmac_md5",
+    "crc32", "crc32_hex",
+    "base64_encode", "base64_decode", "hex_encode", "hex_decode",
+    "upper", "lower", "url_encode", "url_decode", "json_encode",
+    "xor_hex", "slice",
+})
+
+
+def apply_step_transforms(
+    transforms: Sequence[Mapping[str, Any]],
+    variables: dict[str, Any],
+    *,
+    step_name: str,
+) -> dict[str, Any]:
+    """Execute declarative stdlib pre/post transforms (signing, CRC, encoding) into variables."""
+    produced: dict[str, Any] = {}
+    for spec in transforms:
+        out_name = str(spec.get("name") or "").strip()
+        op = str(spec.get("op") or "").strip().lower()
+        if op not in _TRANSFORM_OPS:
+            raise ProbeRecipeError(
+                f"step {step_name!r}: unsupported transform op {op!r}; "
+                f"allowed: {', '.join(sorted(_TRANSFORM_OPS))}"
+            )
+        raw_inp = spec.get("input", "")
+        rendered_inp = (
+            _render_value(raw_inp, variables, step_name=step_name)
+            if not isinstance(raw_inp, str)
+            else _render_str(raw_inp, variables, step_name=step_name)
+        )
+        text_val = (
+            json.dumps(rendered_inp, separators=(",", ":"), ensure_ascii=False)
+            if isinstance(rendered_inp, (dict, list))
+            else str(rendered_inp)
+        )
+        raw_bytes = text_val.encode("utf-8")
+
+        if op == "md5":
+            val: Any = hashlib.md5(raw_bytes).hexdigest()  # noqa: S324 - protocol signing
+        elif op == "sha1":
+            val = hashlib.sha1(raw_bytes).hexdigest()  # noqa: S324 - protocol signing
+        elif op == "sha256":
+            val = hashlib.sha256(raw_bytes).hexdigest()
+        elif op in ("hmac_sha256", "hmac_md5"):
+            raw_key = spec.get("key")
+            if raw_key is None:
+                raise ProbeRecipeError(f"step {step_name!r}: {op} transform requires 'key'")
+            key_str = _render_str(str(raw_key), variables, step_name=step_name)
+            digest_mod = hashlib.sha256 if op == "hmac_sha256" else hashlib.md5
+            val = hmac.new(key_str.encode("utf-8"), raw_bytes, digest_mod).hexdigest()
+        elif op == "crc32":
+            val = zlib.crc32(raw_bytes) & 0xFFFFFFFF
+        elif op == "crc32_hex":
+            val = f"{(zlib.crc32(raw_bytes) & 0xFFFFFFFF):08x}"
+        elif op == "base64_encode":
+            val = base64.b64encode(raw_bytes).decode("ascii")
+        elif op == "base64_decode":
+            try:
+                val = base64.b64decode(text_val, validate=False).decode("utf-8", errors="replace")
+            except (binascii.Error, ValueError) as exc:
+                raise ProbeRecipeError(f"step {step_name!r}: base64_decode failed: {exc}") from exc
+        elif op == "hex_encode":
+            val = raw_bytes.hex()
+        elif op == "hex_decode":
+            try:
+                val = bytes.fromhex(re.sub(r"\s+", "", text_val)).decode("utf-8", errors="replace")
+            except ValueError as exc:
+                raise ProbeRecipeError(f"step {step_name!r}: hex_decode failed: {exc}") from exc
+        elif op == "upper":
+            val = text_val.upper()
+        elif op == "lower":
+            val = text_val.lower()
+        elif op == "url_encode":
+            val = urllib.parse.quote(text_val, safe="")
+        elif op == "url_decode":
+            val = urllib.parse.unquote(text_val)
+        elif op == "json_encode":
+            val = json.dumps(rendered_inp, separators=(",", ":"), ensure_ascii=False)
+        elif op == "xor_hex":
+            raw_key = spec.get("key")
+            if raw_key is None:
+                raise ProbeRecipeError(f"step {step_name!r}: xor_hex transform requires 'key'")
+            key_bytes = _render_str(str(raw_key), variables, step_name=step_name).encode("utf-8")
+            if not key_bytes:
+                raise ProbeRecipeError(f"step {step_name!r}: xor_hex key must be non-empty")
+            xored = bytes(b ^ key_bytes[i % len(key_bytes)] for i, b in enumerate(raw_bytes))
+            val = xored.hex()
+        elif op == "slice":
+            start = spec.get("start")
+            end = spec.get("end")
+            val = text_val[
+                (int(start) if start is not None else None):
+                (int(end) if end is not None else None)
+            ]
+        else:
+            raise ProbeRecipeError(f"step {step_name!r}: unsupported transform op {op!r}")
+
+        if spec.get("uppercase") and isinstance(val, str):
+            val = val.upper()
+        variables[out_name] = val
+        produced[out_name] = val
+    return produced
+
+
 def _evaluate_assertions(
     step: RecipeStep,
     observation: Mapping[str, Any],
@@ -402,6 +536,9 @@ def run_probe_recipe(
     all_passed = True
 
     for step in parsed_steps:
+        if step.pre_transforms:
+            pre_vals = apply_step_transforms(step.pre_transforms, variables, step_name=step.name)
+            extracted_all.update(pre_vals)
         rendered_url = _render_str(step.url, variables, step_name=step.name)
         rendered_headers = {
             _render_str(k, variables, step_name=step.name): _render_str(
@@ -472,6 +609,10 @@ def run_probe_recipe(
         step_extracted = extract_step_variables(obs, step.extract)
         variables.update(step_extracted)
         extracted_all.update(step_extracted)
+        if step.post_transforms:
+            post_vals = apply_step_transforms(step.post_transforms, variables, step_name=step.name)
+            step_extracted.update(post_vals)
+            extracted_all.update(post_vals)
 
         assertions = _evaluate_assertions(step, obs, variables)
         step_passed = all(a["passed"] for a in assertions)

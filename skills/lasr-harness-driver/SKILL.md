@@ -8,7 +8,7 @@ description: Drive LASR v0.7.0 from an external agent host with coordinator and 
 LASR is the durable state, observation, verification, and finding gate.
 The host agent is the brain and loop. Do not rebuild planner, scope,
 evidence, session, coverage, budget, or verifier state in chat. Every
-state change goes through the LASR harness CLI or the 50-tool MCP server
+state change goes through the LASR harness CLI or the 58-tool MCP server
 over the same `HarnessAdapter` service.
 
 ## Roles
@@ -76,7 +76,7 @@ lasr harness export-report --db lasr.db --run-id run-1 --format markdown --out r
 lasr harness export-bundle --db lasr.db --run-id run-1 --out bundle.json
 ```
 
-### MCP stdio JSON-RPC (50 tools, `--toolset core|recon|authz|browser|web|full`)
+### MCP stdio JSON-RPC (58 tools, `--toolset core|recon|authz|browser|web|full`)
 
 ```bash
 lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full] \
@@ -84,25 +84,26 @@ lasr harness mcp --db lasr.db [--toolset core|recon|authz|browser|web|full] \
 ```
 
 Toolset profiles (also configurable via `LASR_HARNESS_TOOLSET`):
-- `core` (13): minimal run/intent/lease/evidence/observation/status/report
-  surface for low-token hosts.
-- `recon` (19): focused worker preset for surface discovery, JS/schema/hygiene
-  auditing, `match_components`, `search_evidence`, and unified `sitemap`.
-- `authz` (23): focused worker preset for multi-actor replay, workflow/race
-  checks, `poll_mailbox`, `search_evidence`, and compliance/auth audits.
-- `browser` (18): focused worker preset for multi-actor `observe_browser`
-  flows, `sync_session`, `poll_mailbox`, `search_evidence`, JS/CSPT, and `sitemap`.
-- `web` (39): `core` plus web/API verification, session/replay, mailbox,
+- `core` (17): minimal run/intent/lease/evidence/observation/status/report
+  surface plus the offline arsenal (`payload_lookup`, `compose_payload`,
+  `exploit_payloads`, `research_knowledge`).
+- `recon` (25): focused worker preset for surface discovery, JS/schema/hygiene
+  auditing, `match_components`, `search_evidence`, payload crafting, and unified `sitemap`.
+- `authz` (31): focused worker preset for multi-actor replay, workflow/race
+  checks, `poll_mailbox`, `search_evidence`, compliance/auth audits and payload crafting.
+- `browser` (25): focused worker preset for multi-actor `observe_browser`
+  flows, `sync_session`, `poll_mailbox`, `search_evidence`, JS/CSPT, `sitemap`, payload crafting.
+- `web` (46): `core` plus web/API verification, session/replay, mailbox,
   sitemap, `search_evidence`, `export_har`, `match_components`, auth, GraphQL,
   cache, concurrency, workflow, and packaging tools.
-- `full` (default): all **50 MCP tools**, adding multi-host campaign
+- `full` (default): all **58 MCP tools**, adding multi-host campaign
   orchestration, batch intent seeding, browser automation, WebSocket, OOB,
   and knowledge research.
 
 Prefer MCP when the host has an MCP client; otherwise use CLI JSON.
 Never mix a second state store.
 
-#### Full 50-tool inventory
+#### Full 58-tool inventory
 
 - **Coordinator (6, require `coordinator_token` from `<db>.coordinator_token`)**:
   `create_run`, `add_intent`, `add_intents_batch` (atomic batch,
@@ -118,7 +119,11 @@ Never mix a second state store.
   `search_evidence` (full-text/regex over run blobs & browser network),
   `export_har` (sanitized HAR 1.2), `export_report` (`markdown|json|sarif`),
   `export_bundle`, `campaign_status`.
-- **Knowledge, static analysis & surface intelligence (9)**:
+- **Payload crafting (offline, present in every toolset)**:
+  `payload_lookup` (curated cards by bug_class/context/tech/WAF),
+  `compose_payload` (dynamic context-aware variants in `test_order`),
+  `exploit_payloads`, `exploit_verify`.
+- **Knowledge, static analysis & surface intelligence (10)**:
   `research_knowledge`, `match_components` (EventStore/manifest fingerprinting
   -> offline/OSV CVEs), `surface_diff`, `track_marker`, `analyze_js`
   (+ multi-chunk, source-map & SFCC URL discovery), `analyze_source` (offline

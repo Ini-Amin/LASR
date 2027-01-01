@@ -304,15 +304,16 @@ def test_search_evidence_export_har_batch_intents_and_finding_dedup(
         # 7. Live dashboard serves /harness, /api/harness/runs, and /api/harness/status
         dash = DashboardServer(str(db_path), host="127.0.0.1", port=0)
         dash.start()
+        loopback_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             dash_base = f"http://127.0.0.1:{dash.port}"
-            with urllib.request.urlopen(f"{dash_base}/harness", timeout=5) as r:
+            with loopback_opener.open(f"{dash_base}/harness", timeout=5) as r:
                 assert r.status == 200
                 assert b"LASR Live Harness Monitor" in r.read()
-            with urllib.request.urlopen(f"{dash_base}/api/harness/runs", timeout=5) as r:
+            with loopback_opener.open(f"{dash_base}/api/harness/runs", timeout=5) as r:
                 runs_data = json.loads(r.read().decode("utf-8"))
                 assert runs_data["count"] == 1
-            with urllib.request.urlopen(
+            with loopback_opener.open(
                 f"{dash_base}/api/harness/status?run_id=run-72", timeout=5
             ) as r:
                 st_data = json.loads(r.read().decode("utf-8"))

@@ -42,6 +42,38 @@ DETECT_MARKERS: tuple[str, ...] = (
     "grecaptcha.render",
 )
 
+# Vendor fingerprints for bot-protection challenges beyond reCAPTCHA. Only
+# the hosted widget / challenge endpoints count as markers; a bare brand word
+# in page text is not a detection.
+VENDOR_MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("recaptcha", DETECT_MARKERS),
+    ("turnstile", (
+        "challenges.cloudflare.com/turnstile",
+        "turnstile/v0/api.js",
+        "cf-turnstile",
+        "turnstile.render",
+    )),
+    ("hcaptcha", (
+        "hcaptcha.com/1/api.js",
+        "js.hcaptcha.com",
+        "newassets.hcaptcha.com",
+        "h-captcha",
+        "data-hcaptcha-widget-id",
+    )),
+    ("datadome", (
+        "captcha-delivery.com",
+        "geo.captcha-delivery.com",
+        "js.datadome.co",
+        "dd_cookie_test",
+    )),
+    ("awswaf", (
+        "awswaf.com",
+        "amzn-captcha-verify-button",
+        "awswafcaptcha",
+        "aws-waf-token",
+    )),
+)
+
 AUDIO_HOSTS = frozenset({"www.google.com", "www.recaptcha.net"})
 
 DEFAULT_FAILURE_MARKERS: tuple[str, ...] = (
@@ -114,15 +146,36 @@ def detect_from_html(html: str, url: str = "") -> dict[str, Any]:
         version = ""
 
     found = bool(markers)
+    grid: dict[str, Any] = {}
+    try:
+        from .captcha_grid import parse_prompt as _parse_grid_prompt
+        grid = _parse_grid_prompt(body)
+        if not grid.get("asks_select"):
+            grid = {}
+    except Exception:
+        grid = {}
+    vendors: list[dict[str, Any]] = []
+    if found:
+        vendors.append({"vendor": "recaptcha", "markers": markers})
+    for vendor_name, vendor_markers in VENDOR_MARKERS:
+        if vendor_name == "recaptcha":
+            continue
+        hits = sorted({m for m in vendor_markers if m in lowered})
+        if hits:
+            vendors.append({"vendor": vendor_name, "markers": hits})
+    primary_vendor = vendors[0]["vendor"] if vendors else ""
+    primary_markers = vendors[0]["markers"] if vendors else []
     return {
-        "found": found,
-        "vendor": "recaptcha" if found else "",
-        "version": version,
+        "found": bool(vendors),
+        "vendor": primary_vendor,
+        "vendors": vendors,
+        "version": version if found else "",
         "sitekey": sitekey,
         "action": action,
         "enterprise": enterprise,
         "invisible": bool(sitekey) and (v3 or enterprise),
-        "markers": markers,
+        "markers": primary_markers,
+        "grid": grid,
         "url": str(url or ""),
         "host": _host_of(url) if url else "",
     }

@@ -220,6 +220,14 @@ def run_captcha_command(args: Any) -> None:
         _print(_probe(args))
     elif command == "solve-audio":
         _print(_solve_audio(args))
+    elif command == "grid":
+        from .captcha_grid import GridCaptchaError, run_grid_command
+        try:
+            _print(run_grid_command(args))
+        except GridCaptchaError as exc:
+            _print({"lane": "grid", "error": "grid_captcha",
+                    "message": str(exc)})
+            raise SystemExit(2) from exc
     else:  # argparse requires a subcommand; keep a clean failure anyway
         print(f"lasr captcha: unknown command {command!r}", file=sys.stderr)
         raise SystemExit(2)

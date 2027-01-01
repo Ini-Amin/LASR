@@ -135,7 +135,9 @@ def test_mcp_handshake_works_for_host_clients(tmp_path, client_name, version):
             "exploit_payloads", "exploit_verify",
             "poll_mailbox", "sitemap",
             "search_evidence", "export_har", "add_intents_batch",
-            "match_components", "lessons", "verify_write_restore"}
+            "match_components", "lessons", "verify_write_restore",
+            "ingest_artifacts", "observe_ble", "plan_next", "memory",
+            "payload_lookup", "compose_payload"}
         assert server.handle({"jsonrpc": "2.0", "id": 3,
                                "method": "resources/list"})["result"] == {
             "resources": []}
@@ -324,7 +326,7 @@ def test_stdio_server_runs_without_lasr_llm_env(tmp_path):
     replies = [json.loads(line) for line in proc.stdout.splitlines() if line]
     by_id = {reply["id"]: reply for reply in replies}
     assert by_id[1]["result"]["protocolVersion"] == "2025-06-18"
-    assert len(by_id[2]["result"]["tools"]) == 52
+    assert len(by_id[2]["result"]["tools"]) == 58
     # no token supplied -> coordinator_auth, and the token file was created
     assert by_id[3]["result"]["structuredContent"]["error"] == "coordinator_auth"
     token_path = Path(str(db) + ".coordinator_token")
@@ -335,9 +337,9 @@ def test_stdio_server_runs_without_lasr_llm_env(tmp_path):
 
 
 def test_mcp_toolset_profiles_filter_and_reject(tmp_path):
-    assert len(TOOLSET_PROFILES["core"]) == 13
-    assert len(TOOLSET_PROFILES["web"]) == 41
-    assert len(TOOLSET_PROFILES["full"]) == 52
+    assert len(TOOLSET_PROFILES["core"]) == 17
+    assert len(TOOLSET_PROFILES["web"]) == 46
+    assert len(TOOLSET_PROFILES["full"]) == 58
     store = EventStore(tmp_path / "lasr.db")
     try:
         adapter = HarnessAdapter(store)
@@ -390,7 +392,7 @@ def test_stdio_server_respects_toolset_flag_and_env(tmp_path):
         input=requests, capture_output=True, text=True, timeout=60, env=base_env)
     assert proc_flag.returncode == 0, proc_flag.stderr
     tools_flag = json.loads(proc_flag.stdout.strip())["result"]["tools"]
-    assert len(tools_flag) == 13
+    assert len(tools_flag) == 17
 
     env_web = {**base_env, "LASR_HARNESS_TOOLSET": "web"}
     proc_env = subprocess.run(
@@ -398,7 +400,7 @@ def test_stdio_server_respects_toolset_flag_and_env(tmp_path):
         input=requests, capture_output=True, text=True, timeout=60, env=env_web)
     assert proc_env.returncode == 0, proc_env.stderr
     tools_env = json.loads(proc_env.stdout.strip())["result"]["tools"]
-    assert len(tools_env) == 41
+    assert len(tools_env) == 46
 
 
 def test_observe_http_tls_impersonate_and_401_session_refresh(tmp_path, monkeypatch):

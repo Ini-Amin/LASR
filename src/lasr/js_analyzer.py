@@ -1367,6 +1367,44 @@ _LOOP_CONTEXT_RE = re.compile(
 )
 
 
+_VENDOR_FILENAME_RE = re.compile(
+    r"(?:^|[/_.-])(?:vendors?|chunk-vendors|webpack[-_]?runtime|runtime\.[a-f0-9]+|"
+    r"polyfills?|axios|sentry|posthog|datadog|dd-rum|react-dom|lodash|jquery|"
+    r"moment|core-js|regenerator-runtime|gtm|gtag|analytics|intercom|zendesk|"
+    r"recaptcha|hcaptcha|turnstile|vwo|optimizely|hotjar|segment|mixpanel|"
+    r"node_modules)(?:[/@._-]|$)",
+    re.I,
+)
+_WEBPACK_RUNTIME_SHIM_RE = re.compile(
+    r"(?:__webpack_require__|__webpack_modules__|webpackChunk|webpackJsonp|"
+    r"\beval\s*\(\s*['\"]require['\"]\s*\)|"
+    r"Function\s*\(\s*['\"]return\s+this['\"]\s*\)|"
+    r"Object\.prototype\.hasOwnProperty\.call\s*\(\s*[a-zA-Z_$][\w$]*\s*,\s*[a-zA-Z_$][\w$]*\s*\)\s*&&\s*Object\.defineProperty|"
+    r"@sentry/|axios/lib/|posthog-js|regeneratorRuntime)",
+    re.I,
+)
+
+
+def _classify_vendor_finding(
+    source_name: str,
+    snippet: str,
+    context: str,
+    check: str,
+) -> tuple[bool, str]:
+    """Detect webpack runtime shims and known third-party vendor library noise."""
+    if _VENDOR_FILENAME_RE.search(source_name or ""):
+        return True, f"vendor_bundle:{source_name[:80]}"
+    blob = f"{snippet}\n{context}"
+    m = _WEBPACK_RUNTIME_SHIM_RE.search(blob)
+    if m:
+        return True, f"bundler_or_vendor_runtime:{m.group(0)[:40]}"
+    if check == "unsafe_object_merge" and (
+        "__webpack_" in blob or "webpack" in blob.lower() or "Object.defineProperty(" in blob
+    ):
+        return True, "webpack_loader_merge_shim"
+    return False, ""
+
+
 def _check_unsafe_object_merge(
     code: str,
     base_offset: int,
@@ -1473,9 +1511,11 @@ def analyze_js_source(
             api_paths, custom_headers, graphql_ops, script_sources,
         )
 
-    # Deduplicate, redact, sort deterministically, and cap at max_findings
+    # Deduplicate, classify vendor/bundler noise, redact, sort deterministically
     seen_keys: set[tuple[str, int, int, str, str]] = set()
+    seen_vendor_sigs: set[tuple[str, str]] = set()
     deduped: list[dict[str, Any]] = []
+    vendor_downranked = 0
     for item in sorted(
         raw_findings,
         key=lambda f: (
@@ -1490,29 +1530,56 @@ def analyze_js_source(
             break
         redacted_snippet = _bound_snippet(str(item["snippet"]))
         redacted_detail = str(redact_value(str(item["detail"])))
+        redacted_ctx = str(redact_value(str(item.get("context") or "")))[:560]
         col_val = int(item.get("column", 1))
         key = (str(item["check"]), int(item["line"]), col_val, redacted_snippet, redacted_detail)
         if key in seen_keys:
             continue
         seen_keys.add(key)
+
+        is_vendor, vendor_reason = _classify_vendor_finding(
+            clean_name, redacted_snippet, redacted_ctx, str(item["check"])
+        )
+        if is_vendor:
+            vsig = (str(item["check"]), redacted_snippet[:120])
+            if vsig in seen_vendor_sigs:
+                continue
+            seen_vendor_sigs.add(vsig)
+
+        eff_severity = str(item["severity"])
+        if is_vendor and eff_severity in ("critical", "high", "medium", "low"):
+            eff_severity = "info"
+            vendor_downranked += 1
+
         entry_out: dict[str, Any] = {
             "check": str(item["check"]),
-            "severity": str(item["severity"]),
+            "severity": eff_severity,
             "line": int(item["line"]),
             "column": col_val,
             "snippet": redacted_snippet,
             "detail": redacted_detail,
         }
+        if is_vendor:
+            entry_out["vendor_library"] = True
+            entry_out["vendor_reason"] = vendor_reason
+            if eff_severity != str(item["severity"]):
+                entry_out["original_severity"] = str(item["severity"])
         if "offset" in item:
             entry_out["offset"] = int(item["offset"])
-        if item.get("context"):
-            entry_out["context"] = str(redact_value(str(item["context"])))[:560]
+        if redacted_ctx:
+            entry_out["context"] = redacted_ctx
         deduped.append(entry_out)
 
+    # Application findings first, vendor-downranked findings last
+    deduped.sort(key=lambda f: (bool(f.get("vendor_library")), f["line"], f["column"], f["check"]))
+
     summary_by_check: dict[str, int] = {}
+    app_finding_count = 0
     for finding in deduped:
         chk = finding["check"]
         summary_by_check[chk] = summary_by_check.get(chk, 0) + 1
+        if not finding.get("vendor_library"):
+            app_finding_count += 1
 
     def _clean_inventory(items: set[str]) -> list[str]:
         redacted = {
@@ -1537,6 +1604,8 @@ def analyze_js_source(
         "minified_suspected": minified_suspected,
         "findings": deduped,
         "finding_count": len(deduped),
+        "application_finding_count": app_finding_count,
+        "vendor_findings_downranked": vendor_downranked,
         "inventory": {
             "api_paths": _clean_inventory(api_paths),
             "custom_headers": _clean_inventory(custom_headers),

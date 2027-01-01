@@ -19,6 +19,7 @@ import urllib.parse
 from typing import Any
 
 from . import __version__
+from .fts5_index import FTS5Index, evidence_fts5_path_for, fts5_available
 from .harness_observation import SENSITIVE_HEADERS, _redact_url
 from .secret_hygiene import redact_secrets
 from .store import EventStore
@@ -75,12 +76,174 @@ def _extract_searchable_text(raw: bytes) -> str:
     return "\n".join(parts)
 
 
+_MAX_BINARY_SCAN_BYTES = 16 * 1024 * 1024
+
+
+def _search_binary_bytes(
+    raw: bytes,
+    needle: str,
+    *,
+    regex: bool = False,
+    encoding: str = "auto",
+    snip_cap: int = 240,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Search raw binary evidence bytes for ASCII, UTF-16LE, or hex patterns with exact offsets."""
+    buf = raw[:_MAX_BINARY_SCAN_BYTES]
+    enc = str(encoding or "auto").strip().lower()
+    half = max(24, snip_cap // 2)
+    hits: list[dict[str, Any]] = []
+
+    def _fmt_context(start: int, end: int) -> str:
+        lo = max(0, start - half)
+        hi = min(len(buf), end + half)
+        chunk = "".join(chr(b) if 32 <= b <= 126 else "." for b in buf[lo:hi])
+        prefix = "..." if lo > 0 else ""
+        suffix = "..." if hi < len(buf) else ""
+        return redact_secrets(f"{prefix}{chunk}{suffix}")[:snip_cap + 6]
+
+    if enc == "hex" or needle.lower().startswith("hex:"):
+        hex_str = needle[4:] if needle.lower().startswith("hex:") else needle
+        cleaned = re.sub(r"[\s:_-]+", "", hex_str)
+        try:
+            target_b = bytes.fromhex(cleaned)
+        except ValueError as exc:
+            raise EvidenceSearchError(f"invalid hex search pattern: {exc}") from exc
+        if not target_b:
+            raise EvidenceSearchError("hex search pattern must be non-empty")
+        pos = buf.find(target_b)
+        while pos != -1 and len(hits) < 20:
+            hits.append({
+                "offset": pos,
+                "offset_hex": f"0x{pos:x}",
+                "encoding": "hex",
+                "snippet": _fmt_context(pos, pos + len(target_b)),
+            })
+            pos = buf.find(target_b, pos + max(1, len(target_b)))
+    elif regex:
+        try:
+            pat_b = re.compile(needle.encode("utf-8"), re.IGNORECASE)
+        except re.error as exc:
+            raise EvidenceSearchError(f"invalid binary regex pattern: {exc}") from exc
+        for m in pat_b.finditer(buf):
+            hits.append({
+                "offset": m.start(),
+                "offset_hex": f"0x{m.start():x}",
+                "encoding": "ascii",
+                "snippet": _fmt_context(m.start(), m.end()),
+            })
+            if len(hits) >= 20:
+                break
+    else:
+        targets: list[tuple[str, bytes]] = []
+        if enc in ("auto", "ascii"):
+            targets.append(("ascii", needle.encode("utf-8")))
+        if enc in ("auto", "utf16le"):
+            targets.append(("utf16le", needle.encode("utf-16le")))
+        buf_lower = buf.lower()
+        for t_enc, t_bytes in targets:
+            if not t_bytes:
+                continue
+            t_low = t_bytes.lower() if t_enc == "ascii" else t_bytes
+            hay = buf_lower if t_enc == "ascii" else buf
+            pos = hay.find(t_low)
+            while pos != -1 and len(hits) < 20:
+                hits.append({
+                    "offset": pos,
+                    "offset_hex": f"0x{pos:x}",
+                    "encoding": t_enc,
+                    "snippet": _fmt_context(pos, pos + len(t_bytes)),
+                })
+                pos = hay.find(t_low, pos + max(1, len(t_bytes)))
+
+    hits.sort(key=lambda h: h["offset"])
+    snippets = [f"@{h['offset_hex']} ({h['encoding']}): {h['snippet']}" for h in hits[:_MAX_SNIPPETS_PER_BLOB]]
+    return hits[:20], snippets
+
+
+def _is_likely_binary(raw: bytes) -> bool:
+    if not raw:
+        return False
+    sample = raw[:2048]
+    if b"\x00" in sample:
+        return True
+    try:
+        sample.decode("utf-8")
+        return False
+    except UnicodeDecodeError:
+        return True
+
+
+def _query_evidence_fts5(
+    store: EventStore,
+    run_id: str,
+    candidates: list[dict[str, Any]],
+    needle: str,
+    *,
+    limit: int,
+) -> tuple[dict[str, float], dict[str, str], int]:
+    """Incrementally index unencrypted text blobs in sidecar FTS5 and rank via BM25."""
+    if getattr(store, "_evidence_key", None) is not None or not fts5_available():
+        return {}, {}, 0
+    fts_path = evidence_fts5_path_for(getattr(store, "path", ":memory:"))
+    if fts_path == ":memory:":
+        return {}, {}, 0
+    source_key = f"ev:{run_id}"
+    idx = FTS5Index(fts_path)
+    try:
+        existing = idx.list_doc_stats(source=source_key)
+        to_upsert: list[dict[str, Any]] = []
+        newly_scanned = 0
+        for row in candidates:
+            sha = str(row.get("sha256") or "")
+            if not sha:
+                continue
+            doc_id = f"{run_id}:{sha}"
+            if doc_id in existing:
+                continue
+            raw = store.get_evidence(sha)
+            if not raw:
+                continue
+            newly_scanned += 1
+            if _is_likely_binary(raw):
+                continue
+            body_text = redact_secrets(_extract_searchable_text(raw))
+            to_upsert.append({
+                "doc_id": doc_id,
+                "source": source_key,
+                "category": str(row.get("tool") or ""),
+                "title": _redact_url(str(row.get("url") or "")) if row.get("url") else "",
+                "tags": f"{row.get('method') or ''} {row.get('status') or ''} {row.get('kind') or ''}".strip(),
+                "body": body_text,
+                "sha256": sha,
+                "size_bytes": len(raw),
+                "extra": {"sha256": sha},
+            })
+        if to_upsert:
+            idx.upsert_many(to_upsert)
+        hits = idx.search(needle, source=source_key, limit=max(10, limit * 4))
+        scores: dict[str, float] = {}
+        snippets: dict[str, str] = {}
+        for h in hits:
+            h_sha = str(h.get("sha256") or (h.get("extra") or {}).get("sha256") or "")
+            if h_sha:
+                scores[h_sha] = float(h.get("bm25_score") or h.get("score") or 0.0)
+                if h.get("snippet"):
+                    snippets[h_sha] = redact_secrets(str(h["snippet"]))
+        return scores, snippets, newly_scanned
+    except Exception:
+        return {}, {}, 0
+    finally:
+        idx.close()
+
+
 def search_run_evidence(
     store: EventStore,
     run_id: str,
     *,
     query: str,
     regex: bool = False,
+    binary: bool = False,
+    encoding: str = "auto",
     host: str = "",
     method: str = "",
     status: int | None = None,
@@ -159,6 +322,151 @@ def search_run_evidence(
         if sha not in seen_sha
     ]
 
+    # Collect all candidate metadata once so SQLite FTS5 BM25 can accelerate
+    # non-regex, non-binary text searches without reading every blob twice.
+    all_candidates: list[dict[str, Any]] = []
+    seen_cand: set[str] = set()
+    for ev in events:
+        p = ev.payload or {}
+        if p.get("run_id") != run_id:
+            continue
+        if ev.event_type == "harness.evidence_recorded":
+            c_sha = str(p.get("sha256") or "")
+            c_url = str(p.get("url") or "")
+            c_method = str(p.get("method") or "").upper()
+            c_status = p.get("http_status")
+            c_tool = str(p.get("tool") or "")
+            c_kind = str(p.get("kind") or "")
+            c_intent = str(p.get("intent_id") or "")
+            c_ident = p.get("identity_label")
+        elif ev.event_type == "browser.network":
+            c_sha = str(p.get("evidence_sha256") or "")
+            recs = p.get("records") or []
+            first_resp = next(
+                (r for r in recs if isinstance(r, dict) and r.get("kind") == "response"),
+                recs[0] if recs and isinstance(recs[0], dict) else {},
+            )
+            c_url = str(first_resp.get("url") or "")
+            c_method = str(first_resp.get("request_method") or first_resp.get("method") or "").upper()
+            c_status = first_resp.get("status")
+            c_tool = "browser_network"
+            c_kind = "response"
+            c_intent = str(p.get("intent_id") or "")
+            c_ident = None
+        else:
+            continue
+        if not c_sha or c_sha in seen_cand:
+            continue
+        seen_cand.add(c_sha)
+        all_candidates.append({
+            "sha256": c_sha, "url": c_url, "method": c_method,
+            "status": c_status, "tool": c_tool, "kind": c_kind,
+            "intent_id": c_intent, "identity_label": c_ident,
+        })
+    for cand in extra_candidates:
+        c_sha = str(cand.get("sha256") or "")
+        if not c_sha or c_sha in seen_cand:
+            continue
+        seen_cand.add(c_sha)
+        all_candidates.append(cand)
+
+    fts_scores: dict[str, float] = {}
+    fts_snippets: dict[str, str] = {}
+    search_engine = "linear_scan"
+    can_use_fts5 = (
+        not regex
+        and not binary
+        and encoding == "auto"
+        and not needle.lower().startswith("hex:")
+        and len(all_candidates) > 0
+    )
+    if can_use_fts5:
+        fts_scores, fts_snippets, _fts_indexed = _query_evidence_fts5(
+            store, run_id, all_candidates, needle, limit=cap
+        )
+        if fts_scores:
+            search_engine = "sqlite_fts5_bm25"
+
+    if fts_scores:
+        # Fast path: only inspect FTS5 BM25 candidate blobs matching filters
+        ranked_cands = sorted(
+            [c for c in all_candidates if str(c.get("sha256") or "") in fts_scores],
+            key=lambda c: (-fts_scores[str(c["sha256"])], str(c["sha256"])),
+        )
+        for cand in ranked_cands:
+            sha = str(cand.get("sha256") or "")
+            ev_url = str(cand.get("url") or "")
+            ev_method = str(cand.get("method") or "").upper()
+            ev_status = cand.get("status")
+            ev_tool = str(cand.get("tool") or "")
+            ev_kind = str(cand.get("kind") or "")
+            ev_host = (urllib.parse.urlsplit(ev_url).netloc or "").lower()
+            if host_filter and ev_host != host_filter and not ev_host.startswith(host_filter + ":"):
+                continue
+            if method_filter and ev_method != method_filter:
+                continue
+            if status is not None and ev_status != int(status):
+                continue
+            if tool_filter and ev_tool.lower() != tool_filter:
+                continue
+            raw = store.get_evidence(sha)
+            if not raw:
+                continue
+            blobs_scanned += 1
+            haystack = _extract_searchable_text(raw)
+            hay_lower = haystack.lower()
+            hit_spans_f: list[tuple[int, int]] = []
+            pos = hay_lower.find(needle_lower)
+            while pos != -1:
+                hit_spans_f.append((pos, pos + len(needle_lower)))
+                if len(hit_spans_f) >= 20:
+                    break
+                pos = hay_lower.find(needle_lower, pos + max(1, len(needle_lower)))
+            if len(matches) >= cap:
+                truncated = True
+                break
+            if hit_spans_f:
+                snips_f: list[str] = []
+                for start, end in hit_spans_f[:_MAX_SNIPPETS_PER_BLOB]:
+                    lo = max(0, start - half)
+                    hi = min(len(haystack), end + half)
+                    chunk = haystack[lo:hi].replace("\r", " ").replace("\n", " ")
+                    prefix = "..." if lo > 0 else ""
+                    suffix = "..." if hi < len(haystack) else ""
+                    snips_f.append(redact_secrets(f"{prefix}{chunk}{suffix}")[:snip_cap + 6])
+                m_cnt = len(hit_spans_f)
+            else:
+                snips_f = [fts_snippets[sha]] if fts_snippets.get(sha) else []
+                m_cnt = 1
+            matches.append({
+                "evidence_ref": f"sha256:{sha}",
+                "sha256": sha,
+                "intent_id": str(cand.get("intent_id") or ""),
+                "kind": ev_kind,
+                "tool": ev_tool,
+                "url": _redact_url(ev_url) if ev_url else "",
+                "method": ev_method or None,
+                "http_status": ev_status,
+                "identity_label": cand.get("identity_label"),
+                "bm25_score": fts_scores[sha],
+                "match_count": m_cnt,
+                "snippets": snips_f,
+            })
+        if matches:
+            return {
+                "run_id": run_id,
+                "query": needle,
+                "regex": False,
+                "search_engine": search_engine,
+                "blobs_scanned": blobs_scanned,
+                "match_count": len(matches),
+                "truncated": truncated,
+                "matches": matches,
+                "_untrusted": True,
+            }
+        # Fall through to linear scan if filter eliminated FTS5 hits (e.g. binary blobs)
+        search_engine = "linear_scan"
+
     for ev in events:
         p = ev.payload or {}
         if p.get("run_id") != run_id:
@@ -203,6 +511,35 @@ def search_run_evidence(
         if not raw:
             continue
         blobs_scanned += 1
+        use_bin = bool(binary or encoding != "auto" or needle.lower().startswith("hex:") or _is_likely_binary(raw))
+        if use_bin:
+            bin_hits, snippets = _search_binary_bytes(
+                raw, needle, regex=regex, encoding=encoding, snip_cap=snip_cap
+            )
+            if not bin_hits:
+                continue
+            if len(matches) >= cap:
+                truncated = True
+                break
+            matches.append({
+                "evidence_ref": f"sha256:{sha}",
+                "sha256": sha,
+                "intent_id": str(p.get("intent_id") or ""),
+                "kind": ev_kind,
+                "tool": ev_tool,
+                "url": _redact_url(ev_url) if ev_url else "",
+                "method": ev_method or None,
+                "http_status": ev_status,
+                "identity_label": p.get("identity_label"),
+                "binary_mode": True,
+                "match_count": len(bin_hits),
+                "offsets": [
+                    {"offset": h["offset"], "offset_hex": h["offset_hex"], "encoding": h["encoding"]}
+                    for h in bin_hits
+                ],
+                "snippets": snippets,
+            })
+            continue
         haystack = _extract_searchable_text(raw)
 
         hit_spans: list[tuple[int, int]] = []
@@ -281,6 +618,35 @@ def search_run_evidence(
         if not raw:
             continue
         blobs_scanned += 1
+        use_bin2 = bool(binary or encoding != "auto" or needle.lower().startswith("hex:") or _is_likely_binary(raw))
+        if use_bin2:
+            bin_hits2, snippets2 = _search_binary_bytes(
+                raw, needle, regex=regex, encoding=encoding, snip_cap=snip_cap
+            )
+            if not bin_hits2:
+                continue
+            if len(matches) >= cap:
+                truncated = True
+                break
+            matches.append({
+                "evidence_ref": f"sha256:{sha}",
+                "sha256": sha,
+                "intent_id": str(cand.get("intent_id") or ""),
+                "kind": ev_kind,
+                "tool": ev_tool,
+                "url": _redact_url(ev_url) if ev_url else "",
+                "method": ev_method or None,
+                "http_status": ev_status,
+                "identity_label": None,
+                "binary_mode": True,
+                "match_count": len(bin_hits2),
+                "offsets": [
+                    {"offset": h["offset"], "offset_hex": h["offset_hex"], "encoding": h["encoding"]}
+                    for h in bin_hits2
+                ],
+                "snippets": snippets2,
+            })
+            continue
         haystack = _extract_searchable_text(raw)
         hit_spans2: list[tuple[int, int]] = []
         if pattern is not None:
@@ -327,6 +693,7 @@ def search_run_evidence(
         "run_id": run_id,
         "query": needle,
         "regex": bool(regex),
+        "search_engine": search_engine,
         "blobs_scanned": blobs_scanned,
         "match_count": len(matches),
         "truncated": truncated,

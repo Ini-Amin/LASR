@@ -493,6 +493,72 @@ def extract_components_from_manifest(
     return list(bucket.values())
 
 
+_CHUNK_LIB_VERSION_RE = re.compile(
+    r"(?:^|[/._@?-])("
+    r"jquery|react|react-dom|next|vue|angular|lodash|axios|bootstrap|moment|"
+    r"dompurify|svelte|nuxt|gatsby|webpack|sentry|posthog|keycloak|keycloak-js|"
+    r"graphql|apollo|express|ember|backbone|handlebars|mustache|underscore|"
+    r"marked|highlight|prism|chart|d3|three|swiper|quill|ckeditor|tinymce|"
+    r"datatables|select2|alpine|htmx|tailwind|fontawesome|lucide"
+    r")[/@._-]v?(\d+\.\d+(?:\.\d+){0,2})(?=[/._?-]|$)",
+    re.I,
+)
+_NODE_MODULES_PKG_RE = re.compile(
+    r"node_modules/((?:@[a-z0-9._-]+/)?[a-z0-9._-]+)(?:/|$)",
+    re.I,
+)
+_FRAMEWORK_CHUNK_HINTS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"/_next/static/", re.I), "next", "npm"),
+    (re.compile(r"/_nuxt/", re.I), "nuxt", "npm"),
+    (re.compile(r"/wp-content/|/wp-includes/", re.I), "wordpress", "Packagist"),
+    (re.compile(r"webpack[-_]?runtime|chunk-vendors", re.I), "webpack", "npm"),
+    (re.compile(r"demandware\.static|/on/demandware\.store", re.I), "salesforce-commerce-cloud", "unknown"),
+    (re.compile(r"keycloak(?:\.min)?\.js", re.I), "keycloak-js", "npm"),
+)
+
+
+def _extract_components_from_chunk_paths(
+    paths: Sequence[str], *, source: str,
+) -> list[dict[str, Any]]:
+    """Extract framework/library components from JS chunk URLs and sourcemap paths."""
+    bucket: dict[tuple[str, str], dict[str, Any]] = {}
+    for raw in paths:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        for m in _CHUNK_LIB_VERSION_RE.finditer(text):
+            _add_component(
+                bucket,
+                name=m.group(1),
+                version=m.group(2),
+                ecosystem="npm",
+                source=f"js_chunk:{source}",
+                confidence="high",
+            )
+        for nm in _NODE_MODULES_PKG_RE.finditer(text):
+            pkg = nm.group(1).strip()
+            if pkg and len(pkg) <= 80:
+                _add_component(
+                    bucket,
+                    name=pkg,
+                    version="",
+                    ecosystem="npm",
+                    source=f"sourcemap:{source}",
+                    confidence="medium",
+                )
+        for pat, cname, eco in _FRAMEWORK_CHUNK_HINTS:
+            if pat.search(text):
+                _add_component(
+                    bucket,
+                    name=cname,
+                    version="",
+                    ecosystem=eco,
+                    source=f"chunk_path:{source}",
+                    confidence="medium",
+                )
+    return list(bucket.values())
+
+
 def extract_components_from_run(
     store: EventStore, run_id: str,
 ) -> list[dict[str, Any]]:
@@ -514,6 +580,45 @@ def extract_components_from_run(
                 confidence=str(item.get("confidence") or "medium"),
             )
 
+    def _ingest_js_report(rep: Mapping[str, Any], src_url: str) -> None:
+        chunk_paths: list[str] = []
+        inv = rep.get("inventory")
+        if isinstance(inv, Mapping):
+            for k in ("script_sources", "webpack_chunks", "source_maps"):
+                vals = inv.get(k)
+                if isinstance(vals, list):
+                    chunk_paths.extend(str(v) for v in vals if v)
+            if inv.get("next_actions"):
+                _add_component(
+                    bucket, name="next", version="", ecosystem="npm",
+                    source=f"js_inventory:{src_url}", confidence="high",
+                )
+        for sm in rep.get("sourcemaps") or rep.get("source_maps_inspected") or ():
+            if isinstance(sm, Mapping):
+                for s_item in sm.get("sources") or sm.get("sample_sources") or ():
+                    chunk_paths.append(str(s_item))
+        if rep.get("url"):
+            chunk_paths.append(str(rep["url"]))
+        if rep.get("source_name"):
+            chunk_paths.append(str(rep["source_name"]))
+        if chunk_paths:
+            _merge(_extract_components_from_chunk_paths(chunk_paths, source=src_url))
+        # Also scan findings snippets & bodies if present
+        snippet_blob = "\n".join(
+            str(f.get("snippet") or "") + "\n" + str(f.get("context") or "")
+            for f in (rep.get("findings") or ())[:100]
+            if isinstance(f, Mapping)
+        )
+        if snippet_blob.strip():
+            _merge(extract_components_from_body(snippet_blob, source=src_url))
+        for sub_key in ("chunks", "reports", "chunk_reports"):
+            sub_list = rep.get(sub_key)
+            if isinstance(sub_list, list):
+                for sub in sub_list[:50]:
+                    if isinstance(sub, Mapping):
+                        sub_u = str(sub.get("url") or sub.get("source_name") or src_url)
+                        _ingest_js_report(sub, sub_u)
+
     for ev in events:
         p = ev.payload or {}
         if p.get("run_id") != run_id:
@@ -523,7 +628,12 @@ def extract_components_from_run(
             tool = str(p.get("tool") or "")
             if not sha or sha in seen_shas:
                 continue
-            if tool not in ("harness_http_observation", "harness_js_analysis", "harness_browser_observation"):
+            if tool not in (
+                "harness_http_observation",
+                "harness_js_analysis",
+                "harness_js_audit",
+                "harness_browser_observation",
+            ):
                 continue
             seen_shas.add(sha)
             raw = store.get_evidence(sha)
@@ -544,6 +654,8 @@ def extract_components_from_run(
                 _merge(extract_components_from_headers(res.get("headers"), source=src_url))
                 if isinstance(res.get("body"), str):
                     _merge(extract_components_from_body(res["body"], source=src_url))
+            if tool in ("harness_js_analysis", "harness_js_audit") or isinstance(blob.get("inventory"), Mapping):
+                _ingest_js_report(blob, src_url)
         elif ev.event_type == "browser.network":
             recs = p.get("records") or ()
             if not any(
@@ -559,13 +671,17 @@ def extract_components_from_run(
                             recs = loaded
                     except Exception:
                         pass
+            chunk_urls: list[str] = []
             for rec in recs:
                 if not isinstance(rec, dict) or rec.get("kind") != "response":
                     continue
                 r_url = str(rec.get("url") or "browser.network")
+                chunk_urls.append(r_url)
                 _merge(extract_components_from_headers(rec.get("headers"), source=r_url))
                 if isinstance(rec.get("body_preview"), str):
                     _merge(extract_components_from_body(rec["body_preview"], source=r_url))
+            if chunk_urls:
+                _merge(_extract_components_from_chunk_paths(chunk_urls, source="browser.network"))
 
     return sorted(
         bucket.values(),

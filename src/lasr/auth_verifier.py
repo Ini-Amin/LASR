@@ -161,6 +161,11 @@ def inspect_jwt(token: str, *, now: float | None = None) -> dict[str, Any]:
         str(k): ("[REDACTED]" if str(k).lower() in _SENSITIVE_CLAIM_KEYS else redact_value(v))
         for k, v in claims.items()
     }
+    is_expired = (
+        isinstance(exp, (int, float))
+        and not isinstance(exp, bool)
+        and exp < ts_now
+    )
     return {
         "format": "JWS",
         "alg": alg,
@@ -168,6 +173,7 @@ def inspect_jwt(token: str, *, now: float | None = None) -> dict[str, Any]:
         "claims": safe_claims,
         "claim_keys": sorted(str(k) for k in claims.keys()),
         "signature_present": not sig_empty,
+        "expired": is_expired,
         "token_fingerprint": hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16],
         "findings": findings,
         "finding_count": len(findings),
@@ -197,6 +203,13 @@ def audit_oauth_authorize_url(url: str) -> dict[str, Any]:
             url_warnings.append(
                 f"parameter '{_key}' is present but empty — the URL may "
                 "have been truncated at that parameter")
+    if not parsed.query:
+        url_warnings.append(
+            "URL has no query parameters — this looks like a BFF/login entry URL "
+            "rather than an OAuth /authorize URL; follow the 3xx redirect (or pass "
+            "follow_redirects=true with run_id/intent_id/worker_id) to inspect the "
+            "actual authorize parameters (state, code_challenge, nonce)."
+        )
     if parsed.fragment and not parsed.fragment.strip():
         url_warnings.append("URL fragment marker present but empty")
 
@@ -290,11 +303,101 @@ def audit_oauth_authorize_url(url: str) -> dict[str, Any]:
         "has_state": bool(state),
         "has_pkce": bool(challenge),
         "pkce_method": challenge_method,
+        "has_nonce": bool(params.get("nonce")),
         "redirect_uri": redirect_uri,
         "url_warnings": url_warnings,
         "findings": findings,
         "finding_count": len(findings),
     }
+
+
+def _looks_like_oauth_authorize_url(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(str(url or "").strip())
+    if not parsed.query:
+        return False
+    params = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
+    return bool(
+        {"client_id", "response_type", "code_challenge", "redirect_uri"} & set(params)
+    )
+
+
+def audit_oauth_entry_url(
+    url: str,
+    *,
+    run_scope: Sequence[str],
+    intent_scope: Sequence[str] | None = None,
+    headers: Mapping[str, str] | None = None,
+    parse_scope_entry: Any = None,
+    normalize_scope_path: Any = None,
+    network_guard: NetworkGuard | None = None,
+    max_hops: int = 5,
+    timeout: float = 10.0,
+) -> dict[str, Any]:
+    """Follow in-scope redirects from a BFF/login entry URL to the OAuth /authorize URL.
+
+    Never sends HTTP requests to out-of-scope IdP hosts: as soon as a 3xx
+    ``Location`` header carries OAuth parameters (or points outside scope),
+    audits that ``Location`` URL directly so BFF entry URLs are never falsely
+    flagged as missing ``state``.
+    """
+    current = str(url or "").strip()
+    if _looks_like_oauth_authorize_url(current):
+        report = audit_oauth_authorize_url(current)
+        report["redirect_chain"] = [current]
+        report["resolved_from_redirect"] = False
+        return report
+
+    r_scope = list(run_scope)
+    i_scope = list(intent_scope) if intent_scope is not None else r_scope
+    p_entry = parse_scope_entry
+    n_path = normalize_scope_path
+    if p_entry is None or n_path is None:
+        from .harness import _normalize_scope_path, _parse_scope_entry
+        p_entry = p_entry or _parse_scope_entry
+        n_path = n_path or _normalize_scope_path
+
+    chain: list[str] = [current]
+    resolved_url = current
+    for _ in range(max(1, min(int(max_hops), 8))):
+        try:
+            obs = perform_observation(
+                method="GET",
+                url=current,
+                headers=dict(headers or {}),
+                run_scope=r_scope,
+                intent_scope=i_scope,
+                parse_scope_entry=p_entry,
+                normalize_scope_path=n_path,
+                network_guard=network_guard,
+                follow_redirects=False,
+                timeout=timeout,
+                max_bytes=8192,
+                retries=0,
+            )
+        except Exception:
+            break
+        status = int(obs.get("status") or 0)
+        resp_hdrs = obs.get("response_headers") or {}
+        location = ""
+        for hk, hv in resp_hdrs.items():
+            if str(hk).lower() == "location":
+                location = str(hv).strip()
+                break
+        if status not in (301, 302, 303, 307, 308) or not location:
+            break
+        next_url = urllib.parse.urljoin(current, location)
+        chain.append(next_url)
+        resolved_url = next_url
+        if _looks_like_oauth_authorize_url(next_url):
+            break
+        current = next_url
+
+    report = audit_oauth_authorize_url(resolved_url)
+    report["entry_url"] = str(url or "").strip()
+    report["resolved_authorize_url"] = resolved_url
+    report["redirect_chain"] = chain
+    report["resolved_from_redirect"] = resolved_url != str(url or "").strip()
+    return report
 
 
 def _shannon_entropy_bits(value: str) -> float:

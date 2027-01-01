@@ -17,7 +17,7 @@ def _roe_data(**overrides):
         "engagement_id": "eng-1",
         "authorized_by": "owner",
         "valid_from": "2026-01-01T00:00:00Z",
-        "valid_until": "2027-01-01T00:00:00Z",
+        "valid_until": "2099-01-01T00:00:00Z",
         "allowed_hosts": ["127.0.0.1", "*.lab.test"],
         "allowed_methods": ["GET", "HEAD"],
         "allowed_path_prefixes": ["/api"],
@@ -53,7 +53,7 @@ def test_roe_load_fails_closed_on_missing_or_ambiguous_contract(tmp_path):
                             denied_tools=["http_request"]))
     with pytest.raises(ValueError, match="valid_until"):
         RoE.load(_write_roe(tmp_path,
-                            valid_from="2027-01-01T00:00:00Z",
+                            valid_from="2099-01-01T00:00:00Z",
                             valid_until="2026-01-01T00:00:00Z"))
 
 
@@ -136,7 +136,7 @@ def test_roe_evaluates_tool_host_method_path_window_and_approval(tmp_path):
 
     expired = roe.evaluate("http_request", {
         "method": "GET", "url": "http://127.0.0.1/api/x"},
-        now=datetime(2028, 1, 1, tzinfo=timezone.utc))
+        now=datetime(2100, 1, 1, tzinfo=timezone.utc))
     assert not expired.allowed and "expired" in expired.reason
 
     denied = RoE.load(_write_roe(tmp_path, denied_tools=["shell"]))

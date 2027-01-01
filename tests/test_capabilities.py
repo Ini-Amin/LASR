@@ -41,7 +41,7 @@ def _context(tmp_path, repo):
         "authorization_statement": "Read-only local lab source indexing.",
         "environment": "lab",
         "valid_from": "2026-01-01T00:00:00Z",
-        "valid_until": "2027-01-01T00:00:00Z",
+        "valid_until": "2099-01-01T00:00:00Z",
         "allowed_repo_roots": [str(repo)],
         "allowed_lab_origins": ["http://127.0.0.1:3000"],
         "allowed_path_prefixes": ["/api"],

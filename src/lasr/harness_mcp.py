@@ -19,6 +19,7 @@ from typing import Any, TextIO
 from .coverage import TEST_CLASSES
 from .harness import (COVERAGE_STATUSES, EVIDENCE_KINDS, HarnessAdapter,
                       HarnessConflict, HarnessError, HarnessScopeError,
+                      SCHEMA_VERSION, _derive_subdomain_scope,
                       runtime_build_info, scope_entry_allowed)
 from .harness_observation import ALLOWED_METHODS
 from .kill_switch import KillSwitchActive
@@ -37,53 +38,81 @@ SERVER_INFO = {
     "pid": _BUILD["pid"],
 }
 INSTRUCTIONS = (
-    "LASR v0.7.0 harness MCP server (52 tools). The host agent is the brain; "
-    "LASR owns frozen scope, claim leases, EventStore evidence, verifiers, "
-    "and the deterministic finding gate (with auto OWASP/CWE/WSTG taxonomy). "
+    "LASR v0.7.0 harness MCP server (56 tools). The host agent is the brain; "
+    "LASR owns frozen scope, claim leases, EventStore evidence (with SQLite "
+    "FTS5 BM25 search), Git-backed distilled memory, verifiers, 1,015 "
+    "checksummed knowledge/skill items, and the deterministic finding gate "
+    "(with auto OWASP/CWE/WSTG taxonomy). "
     "Coordinator tools (create_run, create_campaign, add_intent, "
     "add_intents_batch, reopen, record_finding) require coordinator_token "
     "from <db>.coordinator_token (mode 600); on a --bound-run or "
     "--local-coordinator session the token may be omitted and is filled "
     "server-side. After calling claim() on this MCP server, claim_token is "
-    "also cached in process memory for the same (run_id, intent_id, worker_id) "
-    "so subsequent worker calls in the same session may omit claim_token. "
+    "cached in memory and persisted to mode-0600 <db>.mcp_claims.json for "
+    "restart recovery for the same (run_id, intent_id, worker_id). "
     "Operational rules: "
     "(1) Fast start: pass auto_claim_worker='<worker>' on create_run to freeze "
     "scope, create an initial exploration intent, claim it, and auto-cache "
     "claim_token in one call. For follow-up work, split hypotheses into focused "
-    "intents via add_intent / add_intents_batch (from_sitemap_untested=true or "
-    "from_correlate_leads=true, which auto-skip TTDA-quarantined hosts) instead "
-    "of reopening one intent repeatedly; send incremental usage_delta and set "
-    "allow_over_budget=true on held/blocked handoffs. "
-    "(2) Depth floor before closing held: map stack & surface first using "
-    "research_knowledge (set allow_online=true or pass urls when local packs "
-    "lack a stack), match_components (fingerprint EventStore/manifests -> "
-    "offline/OSV CVEs), analyze_js (discover_chunks=true), audit_web_hygiene, "
-    "audit_schema (execute_recipes=true for safe coverage gaps), and sitemap. "
-    "Batch multi-path API probes via run_probe_recipe (1..20 steps, session_id, "
-    "headers, diffs) instead of dropping into ad-hoc /tmp Python scripts. "
+    "intents via add_intent / add_intents_batch (from_plan_next=true, "
+    "from_sitemap_untested=true, or from_correlate_leads=true, which auto-skip "
+    "TTDA-quarantined hosts) instead of reopening one intent repeatedly; send "
+    "incremental usage_delta and set allow_over_budget=true on held/blocked handoffs. "
+    "(2) Full-power closed loop (use plan_next + full pack reading!): map stack "
+    "& surface first using analyze_js (discover_chunks=true), match_components, "
+    "audit_web_hygiene, audit_schema (execute_recipes=true), and sitemap. Then "
+    "call plan_next(run_id=...) to get the run's utilization_scorecard, missed "
+    "high-value verifiers with pre-filled ready_arguments, and exact matched "
+    "playbooks from the 1,015 bundled knowledge items. Read full checklists via "
+    "research_knowledge(item_id='<id>') or research_knowledge(skill='<name>') "
+    "(never stop at 320-char search snippets; set allow_online=true or pass urls "
+    "when local packs lack a stack). Re-run plan_next before closing held so no "
+    "applicable audit lane or blind-spot frontier cell is left unexercised. "
+    "Batch multi-path API probes via run_probe_recipe (1..20 steps, pre/post "
+    "transforms, session_id, headers, diffs) instead of ad-hoc /tmp scripts. "
     "(3) Human-auth handoff & stop-loss: never loop headless login or try to "
     "automate interactive anti-bot/SSO gates. After 2 failed headless login "
-    "attempts or 2 consecutive zero-evidence rounds on one hypothesis, stop and "
-    "print the exact 'lasr sessions capture --url <login_url> --session-id actorA "
-    "--db <db> --run-id <run_id>' command for the operator (visible browser, ~20s), "
-    "or pivot to another in-scope surface. "
+    "attempts or 2 consecutive zero-evidence rounds on one hypothesis, use "
+    "observe_browser(action='manual_login') or print the exact "
+    "'lasr sessions capture --url <login_url> --session-id actorA "
+    "--capture-auth-headers Authorization --db <db> --run-id <run_id>' command "
+    "for the operator, or pivot to another in-scope surface. "
     "(4) If observe_http returns waf_blocked=true (DataDome/Cloudflare/Akamai), "
     "do NOT record it as an application negative: retry with "
     "tls_impersonate='chrome' + include_lasr_headers=false, or run authenticated / "
     "TLS-bound multi-step flows directly inside LASR's shared Camoufox via "
-    "observe_browser (actions: run_flow, fetch, select, wait_for, cookies, "
-    "sync_session {direction:'export'|'import', session_id, actor?, headers?}, "
-    "isolated actor='alice'/'bob') and immediately export the live session to "
-    "HTTP verifiers via sync_session so response bodies & evidence land in "
-    "EventStore, search_evidence, export_har, and sitemap. "
+    "observe_browser (actions: run_flow, manual_login, solve for Cloudflare/Turnstile/"
+    "AWS WAF/DataDome clearance cookies (synced into action_args.session_id harness session jar for observe_http), fetch, select, wait_for, "
+    "cookies, sync_session {direction:'export'|'import', session_id, actor?, "
+    "headers?}, isolated actor='alice'/'bob') and immediately export the live "
+    "session to HTTP verifiers via sync_session so response bodies & evidence "
+    "land in EventStore, search_evidence, export_har, and sitemap. "
     "(5) Use follow_redirects=false on observe_http when inspecting endpoints "
     "that redirect to out-of-scope hosts (e.g. SSO/registration). "
-    "(6) Prefer built-in verifiers (replay_matrix, verify_write_restore, "
+    "(6) Prefer built-in verifiers (plan_next, memory, replay_matrix, verify_write_restore, "
     "diff_evidence, verify_workflow, race_check, run_probe_recipe, auth_audit, "
     "audit_compliance, audit_web_hygiene, poll_mailbox, track_marker, "
-    "correlate_leads, search_evidence, export_har, export_poc); ingest any "
-    "external HAR or browser storageState via import_session."
+    "correlate_leads, search_evidence, ingest_artifacts, observe_ble, "
+    "export_har, export_poc); ingest any external HAR or storageState via import_session, "
+    "and call memory(action='sync_run', run_id=...) at hunt milestones to commit "
+    "redacted target dossiers & lessons to Git memory (searchable via FTS5 BM25). "
+    "(7) Full arsenal is mandatory, not optional: never hand-craft a payload "
+    "blind. Before probing a class, call payload_lookup(bug_class=..., context='<observed "
+    "reflection/sink/verbatim context>', tech='<stack>', waf='<vendor>') and "
+    "compose_payload(bug_class=..., snippet='<observed snippet>', char_left=..., char_right=..., "
+    "encoding=..., waf=...) to get ordered context-aware variants; for active "
+    "classes (sqli/nosqli/cmdi/xxe/ssti/deserialization/smuggling/ssrf) use "
+    "exploit_payloads(bug_class=..., ...) then exploit_verify to confirm inside scope. "
+    "Read the matching built-in skill playbook (research_knowledge(skill='list') then "
+    "skill='<xss|auth|access-control|injection|ssrf|api-recon|api-security|misconfig|"
+    "business-logic|info-disclosure|codeaudit>') and the matched pack item in FULL "
+    "(research_knowledge(item_id=..., max_chars=20000 / paginate with offset)). "
+    "Call plan_next before you start and before you close: follow its "
+    "utilization_scorecard (missed audit lanes), ready_arguments, payload guidance "
+    "and knowledge-enriched recommended_intents instead of ad-hoc probing. "
+    "Use observe_http/observe_browser idempotency_key='auto' on repeated probes "
+    "so re-runs never collide on an old key; pass session_id on every "
+    "authenticated request so the right actor cookie jar is used."
 )
 
 
@@ -209,11 +238,18 @@ TOOLS = [
     _tool("create_run",
           "Create a harness run and freeze its scope. Optionally pass "
           "auth_hosts (login-only IdP/SSO hostnames allowed for browser "
-          "session acquisition, never active probing) and auto_claim_worker "
+          "session acquisition, never active probing), allow_subdomains "
+          "(also freeze *.host derived from each exact host scope entry), "
+          "allow_traversal_tests (accept dot-segment paths when every "
+          "normalized form stays inside the frozen scope path), and auto_claim_worker "
           "to create explore-1, claim it, and cache claim_token in one call.",
           {"run_id": _STR, "target": _STR,
            "scope": {"type": "array", "items": _STR}, "budget": _OBJ,
            "auth_hosts": {"type": "array", "items": _STR},
+           "allow_subdomains": {"type": "boolean", "default": False,
+                                "description": "also freeze *.host subdomain entries derived from each exact host scope entry"},
+           "allow_traversal_tests": {"type": "boolean", "default": False,
+                                     "description": "accept dot-segment paths (path traversal probes) when every normalized form stays inside the frozen scope path"},
            "auto_claim_worker": _STR,
            "auto_intent_id": _STR,
            "auto_objective": _STR,
@@ -263,7 +299,7 @@ TOOLS = [
            "claim_token": _STR, "url": _STR,
            "idempotency_key": {
                "type": "string",
-               "description": "Optional replay key (auto-generated if omitted)"},
+               "description": "Optional replay key (auto-generated if omitted; pass 'auto' to force a fresh key on repeated identical probes)"},
            "method": {"type": "string", "enum": sorted(ALLOWED_METHODS), "default": "GET"},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "headers": _OBJ,
@@ -364,18 +400,31 @@ TOOLS = [
           "cross-slice promoted leads, and starved hosts.",
           {"campaign_id": _STR}, ["campaign_id"]),
     _tool("research_knowledge",
-          "Local-first security research over bundled 289-item packs and local scraped "
-          "writeup cache, with optional SSRF-safe live writeup/advisory fallback "
-          "(GHSA/NVD/URL). Output is nonce-framed untrusted reference data.",
-          {"query": _STR,
+          "Local-first security research & full playbook reader over 1,015 bundled "
+          "items (13 packs incl. Claude-BugHunter, Claude-Red, Trail of Bits, "
+          "claude-bug-bounty, plumb, redcat, decepticon, lasr-specialists), built-in "
+          "LASR skills, local scraped cache, and optional SSRF-safe live advisory "
+          "fallback. Modes: (1) query='...' returns diverse hits + query-focused "
+          "top_excerpts + matched_skills; (2) item_id='<id>' reads the full/paginated "
+          "bundled document; (3) skill='<name>' or 'list' reads built-in structured "
+          "LASR playbooks; (4) list_packs=true lists all 13 packs and built-in skills.",
+          {"run_id": _STR,
+           "query": _STR,
+           "item_id": {"type": "string", "description": "Read a specific bundled pack item in full/paginated slices"},
+           "skill": {"type": "string", "description": "Read a built-in structured LASR skill playbook (or 'list')"},
+           "list_packs": {**_BOOL, "default": False, "description": "List all 13 bundled packs and built-in skills"},
+           "read_top": {"type": "integer", "minimum": 0, "maximum": 5, "default": 2, "description": "Auto-attach query-focused excerpts for top N search hits"},
+           "offset": {"type": "integer", "minimum": 0, "default": 0, "description": "Character offset when paginating item_id reads"},
+           "max_chars": {"type": "integer", "minimum": 200, "maximum": 20000, "default": 4000},
            "allow_online": {**_BOOL, "default": False},
            "force_online": {**_BOOL, "default": False},
            "urls": {"type": "array", "items": _STR},
            "save_scraped": {**_BOOL, "default": False},
            "pack": _STR,
            "domain": _STR,
+           "stage": _STR,
            "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8}},
-          ["query"]),
+          []),
     _tool("race_check",
           "Execute a synchronized HTTP/1.1 last-byte barrier or HTTP/2 single-packet "
           "multiplexed burst (2..20 simultaneous requests) inside frozen scope and "
@@ -460,8 +509,10 @@ TOOLS = [
           ["run_id", "action"]),
     _tool("import_session",
           "Persist named actor session profiles (mode 0600 outside EventStore) from "
-          "Playwright storageState/headers/cookies and/or ingest HAR, Burp XML, or "
-          "cURL traffic with automatic object-ID harvesting.",
+          "Playwright storageState/headers/cookies (replaces stale cookie jar by default; "
+          "set replace=false to merge) and/or ingest HAR, Burp XML, or "
+          "cURL traffic with automatic object-ID harvesting. Example: "
+          "{run_id:'r1', session_id:'alice', storage_state:'/path/state.json', replace:true}.",
           {"run_id": _STR,
            "session_id": _STR,
            "storage_state": {},
@@ -479,12 +530,19 @@ TOOLS = [
            "curl": _STR,
            "tls_impersonate": _STR,
            "user_agent": _STR,
-           "proxy_url": _STR},
+           "proxy_url": _STR,
+           "replace": {**_BOOL, "default": True,
+                       "description": "True (default) replaces existing jar/profile cleanly; False merges."}},
           ["run_id"]),
     _tool("replay_matrix",
           "Autorize-in-LASR: replay captured requests across named actor profiles, "
           "stripped anonymous context, and optional method overrides inside frozen "
-          "scope, automatically filtering soft-200/SPA noise via differential_oracle.",
+          "scope, returning partial per-row results even if one row hits scope-denied. "
+          "actors is a dict mapping actor name -> {session_id?, headers?}; "
+          "requests[].body may be a string or JSON object. Minimal example: "
+          "{run_id:'r1', intent_id:'i1', worker_id:'w1', "
+          "actors:{alice:{session_id:'alice'}, bob:{session_id:'bob'}}, "
+          "requests:[{method:'GET', url:'https://app.example/api/orders/1'}]}.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR,
            "requests": {"type": "array", "items": _OBJ},
@@ -501,11 +559,14 @@ TOOLS = [
            "idempotency_key": _STR},
           ["run_id", "intent_id", "worker_id", "requests", "actors"]),
     _tool("auth_audit",
-          "Deterministic JWT, OAuth2/OIDC authorize URL, Set-Cookie, CSRF entropy/"
-          "binding, and live in-scope CORS credential-reflection auditor.",
+          "Deterministic JWT, OAuth2/OIDC authorize URL (set follow_redirects=true with "
+          "run_id/intent_id/worker_id to follow BFF entry URLs to the real /authorize "
+          "Location before evaluating state/PKCE/nonce), Set-Cookie, CSRF entropy/binding, "
+          "and live in-scope CORS credential-reflection auditor.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR, "claim_token": _STR,
            "jwt": _STR,
            "oauth_url": _STR,
+           "follow_redirects": {**_BOOL, "default": True},
            "set_cookies": {"type": "array", "items": _STR},
            "csrf_a": _STR,
            "csrf_b": _STR,
@@ -564,13 +625,26 @@ TOOLS = [
           ["run_id"]),
     _tool("observe_browser",
           "Execute a scope-checked LASR BrowserTool action on the shared per-run "
-          "Camoufox context (goto, click, fill, select, press, wait_for, fetch "
-          "[same-origin Firefox TLS + automatic cross-origin context fallback], "
-          "run_flow, cookies, sync_session [action_args: {direction:'export'|'import', "
-          "session_id, actor?, headers?}], set_identity, captcha [op:'detect'|'mint'], "
-          "text, links, forms, eval, screenshot, network, new_tab, close_tab, "
-          "list_tabs, xss_probe, xss_post_probe, xss_header_probe, "
-          "xss_postmessage_probe) with EventStore evidence recording.",
+          "Camoufox context. Actions: goto {url}, click {selector}, fill {selector, value}, "
+          "select {selector, value}, press {key}, wait_for {selector|url_contains|wait_ms}, "
+          "fetch {url, method?, headers?, body?}, run_flow {steps:[...]}, cookies, "
+          "manual_login {url, session_id?, wait_for_host?, wait_for_url?, wait_for_cookie?, "
+          "wait_for_header?, capture_auth_headers?, timeout_seconds?} (headed visible login "
+          "with automatic SPA Authorization header capture & sync_session export), "
+          "sync_session {direction:'export'|'import', session_id, actor?, headers?}, "
+          "set_identity, solve {url, vendor?, identity?, wait_seconds?} (Cloudflare/Turnstile, "
+          "AWS WAF, DataDome, Akamai/Imperva clearance: clicks the challenge widget, waits "
+          "for the clearance cookie and syncs it into the identity/WAF state for later "
+          "observe_http), captcha {op:'detect'|'mint'} (reCAPTCHA token mint; non-reCAPTCHA "
+          "pages return solve_action), text, links, forms, "
+          "eval {js:'() => document.title'}, screenshot, network, new_tab, close_tab, "
+          "list_tabs, xss_probe, xss_post_probe, xss_header_probe, xss_postmessage_probe, "
+          "actor_status (inspect per-actor tabs/urls/browser contexts), reset_actor {actor} "
+          "(close that actor's tabs and browser context, clearing its cookies without "
+          "touching other actors). "
+          "Always returns current_url and flags spa_mount_warning when SPA root fails to mount. "
+          "For action=eval the returned JS value is exposed at top-level 'value' as well as result.result. "
+          "idempotency_key='auto' forces a fresh key per call (use for repeatable probes). ",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR, "action": _STR,
            "action_args": _OBJ,
@@ -618,8 +692,11 @@ TOOLS = [
     _tool("run_probe_recipe",
           "Run a declarative multi-step HTTP QA recipe (1..20 steps) inside frozen "
           "scope via observe_http with variable extraction (json/header/regex/status), "
-          "per-step assertions, cross-step differential comparisons, and EventStore "
-          "evidence refs for every step.",
+          "declarative pre_transforms & post_transforms (md5/sha1/sha256/hmac_sha256/"
+          "hmac_md5/crc32/crc32_hex/base64_encode/base64_decode/hex_encode/hex_decode/"
+          "upper/lower/url_encode/json_encode/xor_hex/slice for custom protocol signing "
+          "& OTA verification), per-step assertions, cross-step differential comparisons, "
+          "and EventStore evidence refs for every step.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR,
            "steps": {"type": "array", "items": _OBJ},
@@ -663,7 +740,11 @@ TOOLS = [
     _tool("audit_compliance",
           "Run defensive web security-control compliance verification inside frozen scope: "
           "mode='csrf' (token omission, cross-actor swap, untrusted Origin, Content-Type "
-          "downgrade) or mode='cspt' (SPA client-side path prefix resolution hygiene).",
+          "downgrade; pass readback_url + optional readback_marker to verify actual state "
+          "persistence instead of status-only 2xx) or mode='cspt' (SPA client-side path "
+          "prefix resolution hygiene supporting both query param_name and path-segment "
+          "templates via injection_mode='path'|'query'|'auto' or path_template with "
+          "{param}/{{cspt}}).",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR,
            "mode": {"type": "string", "enum": ["csrf", "cspt"], "default": "csrf"},
@@ -677,9 +758,13 @@ TOOLS = [
            "actor_b_csrf_token": _STR,
            "untrusted_origin": {"type": "string", "default": "https://untrusted-audit.invalid"},
            "test_content_type_downgrade": {**_BOOL, "default": True},
+           "readback_url": {"type": "string", "description": "Optional GET URL to verify state persistence before confirming CSRF"},
+           "readback_marker": {"type": "string", "description": "Optional substring expected to appear in readback_url after mutation"},
            "session_id": _STR,
            "param_name": _STR,
            "expected_api_prefix": _STR,
+           "path_template": {"type": "string", "description": "Optional path-param CSPT URL template (e.g. https://app.example/users/{{cspt}}/profile)"},
+           "injection_mode": {"type": "string", "enum": ["auto", "query", "path"], "default": "auto"},
            "control_records": {"type": "array", "items": _OBJ},
            "probe_records": {"type": "array", "items": _OBJ},
            "timeout": {"type": "number", "default": 10.0},
@@ -738,7 +823,8 @@ TOOLS = [
           "command injection, XXE file read, SSTI RCE, deserialization "
           "gadget chains, CL.TE/TE.CL request smuggling timing probes, and "
           "the SSRF scheme matrix (file/dict/gopher/encodings/OOB).",
-          {"bug_class": {"type": "string",
+          {"run_id": _STR,
+           "bug_class": {"type": "string",
                          "enum": ["sqli", "nosqli", "cmdi", "xxe", "ssti",
                                   "deserialization", "smuggling", "ssrf"]},
            "dbms": {"type": "string", "default": "mysql"},
@@ -753,6 +839,8 @@ TOOLS = [
            "serializer": {"type": "string", "default": "python_pickle"},
            "gadget_chain": _STR,
            "technique": {"type": "string", "default": "both"},
+           "context": {"type": "string", "description": "Optional observed context filter (routes through select_payloads)"},
+           "characterization": {"type": "object", "description": "Optional baseline characterization dict ({context, technique, waf}) for evidence-driven filtering"},
            "host": {"type": "string", "default": "vulnerable-website.com"},
            "path": {"type": "string", "default": "/"}},
           ["bug_class"]),
@@ -819,21 +907,27 @@ TOOLS = [
           ["mailbox"]),
     _tool("sitemap",
           "Unified offline EventStore SiteMap / endpoint inventory aggregating "
-          "all discovered and observed endpoints across observe_http, browser "
-          "network/fetch, analyze_js, audit_schema, and coverage_delta.",
+          "all discovered and observed in-scope endpoints across observe_http, browser "
+          "network/fetch, analyze_js, audit_schema, and coverage_delta (third-party "
+          "dependencies separated under third_party_dependencies unless include_third_party=true).",
           {"run_id": _STR,
            "host": _STR,
            "method": _STR,
            "untested_only": {**_BOOL, "default": False},
+           "include_third_party": {**_BOOL, "default": False},
            "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 500}},
           ["run_id"]),
     _tool("search_evidence",
-          "Full-text or regex search across all stored EventStore observations and "
-          "evidence blobs for a run (returns redacted, nonce-framed snippets and "
-          "evidence_refs without calling get_evidence one blob at a time).",
+          "Full-text, regex, or binary-aware byte-offset search across all stored "
+          "EventStore observations and binary/firmware evidence blobs for a run "
+          "(supports encoding='auto'|'ascii'|'utf16le'|'hex' and 'hex:<bytes>' queries "
+          "returning exact 0x offsets + redacted snippets).",
           {"run_id": _STR,
            "query": _STR,
            "regex": {**_BOOL, "default": False},
+           "binary": {**_BOOL, "default": False,
+                      "description": "Force binary byte-offset scan (also auto-enabled for binary blobs & hex: queries)"},
+           "encoding": {"type": "string", "enum": ["auto", "ascii", "utf16le", "hex"], "default": "auto"},
            "host": _STR,
            "method": _STR,
            "status": {"type": "integer"},
@@ -850,13 +944,18 @@ TOOLS = [
           ["run_id"]),
     _tool("add_intents_batch",
           "Coordinator batch intent creation: atomically validate and create up to "
-          "25 task packets, or set from_sitemap_untested=True / "
-          "from_correlate_leads=True with run_id to auto-seed follow-up intents "
-          "(automatically skipping TTDA-quarantined hosts).",
+          "25 task packets, or set from_plan_next=True / from_sitemap_untested=True / "
+          "from_correlate_leads=True with run_id. Minimal packet example: "
+          "{schema_version:'0.1.0', run_id:'r1', intent_id:'authz-1', "
+          "idempotency_key:'k1', target:'https://app.example', scope:['https://app.example'], "
+          "objective:'Test IDOR on /api/orders', budget:{tool_calls:30, minutes:15, tokens:null}, "
+          "evidence_required:['response','negative_control'], lease_seconds:300, "
+          "intent_mode:'standard'|'artifact'}.",
           {"packets": {"type": "array", "items": _OBJ},
            "run_id": _STR,
            "from_sitemap_untested": {**_BOOL, "default": False},
            "from_correlate_leads": {**_BOOL, "default": False},
+           "from_plan_next": {**_BOOL, "default": False},
            "max_intents": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
            "budget": _OBJ,
            "lease_seconds": {"type": "integer", "minimum": 30, "maximum": 86400, "default": 180},
@@ -894,9 +993,14 @@ TOOLS = [
           []),
     _tool("verify_write_restore",
           "Safe cross-actor write-IDOR verifier: snapshots owner's benign field "
-          "(GET read_url), attempts mutation as attacker (write_url), verifies "
-          "persistence on owner GET, and always restores the original value in "
-          "a finally block with full EventStore evidence.",
+          "(always GET read_url), attempts mutation as attacker (write_url with "
+          "body_template using {{value}} placeholder), verifies persistence on "
+          "owner GET, and always restores the original value in a finally block. "
+          "Minimal example: {run_id:'r1', intent_id:'i1', worker_id:'w1', "
+          "read_url:'https://app.example/api/users/1', "
+          "write_url:'https://app.example/api/users/1', field_path:'profile.bio', "
+          "owner_session_id:'alice', attacker_session_id:'bob', "
+          "write_method:'PATCH', body_template:{profile:{bio:'{{value}}'}}}.",
           {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
            "claim_token": _STR,
            "read_url": _STR,
@@ -918,6 +1022,113 @@ TOOLS = [
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
            "idempotency_key": _STR},
           ["run_id", "intent_id", "worker_id", "read_url", "write_url", "field_path"]),
+    _tool("ingest_artifacts",
+          "Import a local binary/firmware file or directory into EventStore with "
+          "SHA-256 hashing, magic signature detection, Shannon entropy, and printable "
+          "ASCII/UTF-16LE strings with byte offsets. Minimal example: "
+          "{run_id:'r1', path:'/path/to/firmware_dir', label:'fw-v1', kind:'file_hash'}.",
+          {"run_id": _STR,
+           "path": _STR,
+           "intent_id": _STR,
+           "worker_id": _STR,
+           "claim_token": _STR,
+           "label": _STR,
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "file_hash"},
+           "max_files": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+           "max_file_bytes": {"type": "integer", "minimum": 1024, "maximum": 16777216, "default": 8388608},
+           "max_strings": {"type": "integer", "minimum": 1, "maximum": 250, "default": 40},
+           "idempotency_key": _STR},
+          ["run_id", "path"]),
+    _tool("observe_ble",
+          "Scope-checked Bluetooth Low Energy (BLE) GATT observer (scan, discover_gatt, "
+          "read, write, notify) capturing raw frames into EventStore + sitemap "
+          "(ble://<device>/<service>/<char>). Requires explicit 'ble:<MAC>' or "
+          "'ble:<name*>' in run scope. Minimal example: "
+          "{run_id:'r1', intent_id:'i1', worker_id:'w1', action:'read', "
+          "device_address:'AA:BB:CC:DD:EE:FF', char_uuid:'00002a00-0000-1000-8000-00805f9b34fb'}.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "action": {"type": "string", "enum": ["scan", "discover_gatt", "read", "write", "notify"]},
+           "device_address": _STR,
+           "device_name": _STR,
+           "service_uuid": _STR,
+           "char_uuid": _STR,
+           "data_hex": _STR,
+           "data_base64": _STR,
+           "with_response": {**_BOOL, "default": True},
+           "timeout": {"type": "number", "default": 10.0},
+           "notify_seconds": {"type": "number", "default": 3.0},
+           "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "action"]),
+    _tool("plan_next",
+          "Offline closed-loop tactical assessment planner over all run EventStore "
+          "telemetry (status, sitemap, components, JS inventories, correlations, "
+          "blind-spot frontier, session health, lessons, 1,015 bundled knowledge items, "
+          "and built-in skills). Returns detected_stack, utilization_scorecard "
+          "(applicable vs missed audit lanes), matched_playbooks with read_call & "
+          "excerpts, prioritized next_actions with pre-filled ready_arguments, and "
+          "knowledge-enriched recommended_intents. Minimal example: {run_id:'r1'}.",
+          {"run_id": _STR,
+           "max_actions": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
+           "max_packs": {"type": "integer", "minimum": 1, "maximum": 12, "default": 6},
+           "include_pack_excerpts": {**_BOOL, "default": True}},
+          ["run_id"]),
+    _tool("memory",
+          "Git-backed distilled long-term hunt memory + incremental SQLite FTS5 BM25 "
+          "search over redacted target dossiers (targets/), cross-hunt lessons "
+          "(lessons/), custom playbooks (playbooks/), and run summaries (runs/). "
+          "Raw evidence/secrets never enter Git. Actions: status, search, read, "
+          "sync_run, record_lesson, save_playbook, history, diff. Minimal examples: "
+          "{action:'search', query:'keycloak oauth'}, "
+          "{action:'sync_run', run_id:'r1'}, {action:'diff', path:'targets/app.md'}.",
+          {"action": {"type": "string",
+                      "enum": ["status", "search", "read", "sync_run",
+                               "record_lesson", "save_playbook", "history", "diff"],
+                      "default": "status"},
+           "query": _STR,
+           "category": {"type": "string", "enum": ["", "targets", "lessons", "playbooks", "runs"]},
+           "path": _STR,
+           "run_id": _STR,
+           "title": _STR,
+           "lesson": _STR,
+           "content": _STR,
+           "slug": _STR,
+           "source_url": _STR,
+           "tags": {"type": "array", "items": _STR},
+           "stack": {"type": "array", "items": _STR},
+           "bug_class": _STR,
+           "outcome": {"type": "string", "default": "confirmed"},
+           "target_hint": _STR,
+           "revisions": {"type": "string", "default": "HEAD~1..HEAD"},
+           "offset": {"type": "integer", "minimum": 0, "default": 0},
+           "max_chars": {"type": "integer", "minimum": 200, "maximum": 32000, "default": 4000},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 8},
+           "memory_dir": _STR},
+          []),
+    _tool("payload_lookup",
+          "Curated dynamic-payload cards for a bug class (offline, no target traffic). "
+          "Returns reference payloads/vectors filtered by context, tech and WAF "
+          "(bug_class e.g. xss, sqli, ssrf, ssti, xxe, cmdi, nosql, deserialization, "
+          "smuggling, open_redirect, idor, auth). Call this BEFORE hand-crafting "
+          "payloads: it reads the bundled payload packs plus observed context. "
+          "Minimal example: {bug_class:'xss', context:'reflected in attribute', waf:'cloudflare'}.",
+          {"run_id": _STR,
+           "bug_class": _STR, "context": _STR, "tech": _STR, "waf": _STR,
+           "limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}},
+          []),
+    _tool("compose_payload",
+          "Dynamic payload composer (offline, no target traffic): builds context-aware "
+          "variants from a reflection/insertion snippet with char_left/char_right "
+          "delimiters, encoding (none|url|url_double|html|js_unicode|base64|...), "
+          "WAF filter awareness and bug_class, and returns them in test_order. "
+          "Use after payload_lookup when the observed context differs from stock vectors. "
+          "Minimal example: {bug_class:'xss', snippet:'<a href=\"X\">', char_left:'\"', char_right:'\"'}.",
+          {"run_id": _STR,
+           "bug_class": _STR, "snippet": _STR, "char_left": _STR, "char_right": _STR,
+           "encoding": {"type": "string", "default": "none"},
+           "waf": _STR},
+          []),
 ]
 
 
@@ -931,27 +1142,38 @@ _CORE_TOOLSET = frozenset({
     "heartbeat", "record_evidence", "observe_http", "submit_result",
     "complete_intent", "reopen", "record_finding", "status",
     "coverage",
+    # Offline arsenal present even in the minimal toolset: payload crafting
+    # (payload_lookup/compose_payload/exploit_payloads) and the bundled
+    # knowledge/skill reader must never be unavailable to a worker.
+    "payload_lookup", "compose_payload", "exploit_payloads",
+    "research_knowledge",
 })
 _WORKER_BASE = frozenset({
     "claim", "release_claim", "heartbeat", "record_evidence",
     "observe_http", "submit_result", "complete_intent",
     "status", "coverage", "get_evidence", "sitemap", "search_evidence",
+    # Offline arsenal: always available so no worker hand-crafts blind
+    # payloads or skips the bundled knowledge/skills.
+    "payload_lookup", "compose_payload", "exploit_payloads",
+    "research_knowledge",
 })
 _RECON_TOOLSET = _WORKER_BASE | frozenset({
     "surface_diff", "analyze_js", "audit_schema", "audit_web_hygiene",
     "research_knowledge", "correlate_leads", "match_components", "lessons",
+    "plan_next", "memory",
 })
 _AUTHZ_TOOLSET = _WORKER_BASE | frozenset({
     "import_session", "poll_mailbox", "replay_matrix", "diff_evidence",
     "race_check", "verify_workflow", "run_probe_recipe", "auth_audit",
     "audit_compliance", "audit_graphql", "track_marker",
-    "verify_write_restore", "lessons",
+    "verify_write_restore", "lessons", "plan_next", "memory",
 })
 _BROWSER_TOOLSET = _WORKER_BASE | frozenset({
     "import_session", "poll_mailbox", "observe_browser",
-    "analyze_js", "audit_compliance", "track_marker", "lessons",
+    "analyze_js", "audit_compliance", "track_marker", "lessons", "plan_next", "memory",
 })
 _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
+    "payload_lookup", "compose_payload", "research_knowledge",
     "import_session", "replay_matrix", "diff_evidence", "race_check",
     "verify_workflow", "auth_audit", "audit_graphql", "audit_cache",
     "surface_diff", "track_marker", "get_evidence", "export_poc",
@@ -960,7 +1182,7 @@ _WEB_TOOLSET = _CORE_TOOLSET | frozenset({
     "audit_web_hygiene", "analyze_source", "exploit_payloads",
     "exploit_verify", "poll_mailbox", "sitemap",
     "search_evidence", "export_har", "match_components",
-    "lessons", "verify_write_restore",
+    "lessons", "verify_write_restore", "plan_next", "memory",
 })
 _FULL_TOOLSET = frozenset(tool["name"] for tool in TOOLS)
 TOOLSET_PROFILES: dict[str, frozenset[str]] = {
@@ -971,6 +1193,126 @@ TOOLSET_PROFILES: dict[str, frozenset[str]] = {
     "web": _WEB_TOOLSET,
     "full": _FULL_TOOLSET,
 }
+
+
+_TOOL_EXAMPLES: dict[str, dict[str, Any]] = {
+    "add_intent": {
+        "packet": {
+            "schema_version": SCHEMA_VERSION,
+            "run_id": "<run_id>",
+            "intent_id": "authz-1",
+            "idempotency_key": "intent-authz-1",
+            "target": "https://app.example.test",
+            "scope": ["https://app.example.test"],
+            "objective": "Verify object-level authorization on /api/v1/orders",
+            "constraints": ["Stay strictly inside frozen run scope"],
+            "budget": {"tool_calls": 40, "minutes": 15, "tokens": None},
+            "evidence_required": ["response", "negative_control"],
+            "lease_seconds": 300,
+        },
+    },
+    "add_intents_batch": {
+        "packets": [{
+            "schema_version": SCHEMA_VERSION,
+            "run_id": "<run_id>",
+            "intent_id": "authz-1",
+            "idempotency_key": "intent-authz-1",
+            "target": "https://app.example.test",
+            "scope": ["https://app.example.test"],
+            "objective": "Verify object-level authorization on /api/v1/orders",
+            "constraints": ["Stay strictly inside frozen run scope"],
+            "budget": {"tool_calls": 40, "minutes": 15, "tokens": None},
+            "evidence_required": ["response", "negative_control"],
+            "lease_seconds": 300,
+        }],
+    },
+    "replay_matrix": {
+        "run_id": "<run_id>",
+        "intent_id": "<intent_id>",
+        "worker_id": "<worker_id>",
+        "actors": {
+            "alice": {"session_id": "alice"},
+            "bob": {"session_id": "bob"},
+        },
+        "requests": [
+            {"method": "GET", "url": "https://app.example.test/api/v1/orders/1"},
+            {"method": "POST", "url": "https://app.example.test/api/v1/orders", "body": "{\"item\":\"a\"}"},
+        ],
+        "baseline_actor": "alice",
+    },
+    "verify_write_restore": {
+        "run_id": "<run_id>",
+        "intent_id": "<intent_id>",
+        "worker_id": "<worker_id>",
+        "read_url": "https://app.example.test/api/v1/users/1",
+        "write_url": "https://app.example.test/api/v1/users/1",
+        "field_path": "profile.bio",
+        "owner_session_id": "alice",
+        "attacker_session_id": "bob",
+        "write_method": "PATCH",
+        "body_template": {"profile": {"bio": "{{value}}"}},
+    },
+    "observe_browser": {
+        "run_id": "<run_id>",
+        "intent_id": "<intent_id>",
+        "worker_id": "<worker_id>",
+        "action": "eval",
+        "action_args": {"js": "() => ({url: location.href, title: document.title})"},
+    },
+    "audit_compliance": {
+        "run_id": "<run_id>",
+        "intent_id": "<intent_id>",
+        "worker_id": "<worker_id>",
+        "mode": "csrf",
+        "url": "https://app.example.test/api/v1/profile",
+        "method": "POST",
+        "session_id": "alice",
+        "csrf_header": "X-CSRF-Token",
+        "json_body": {"bio": "probe"},
+        "readback_url": "https://app.example.test/api/v1/profile",
+    },
+    "run_probe_recipe": {
+        "run_id": "<run_id>",
+        "intent_id": "<intent_id>",
+        "worker_id": "<worker_id>",
+        "steps": [
+            {"name": "s1", "method": "GET", "url": "https://app.example.test/api/me", "session_id": "alice"}
+        ],
+    },
+    "verify_workflow": {
+        "run_id": "<run_id>",
+        "intent_id": "<intent_id>",
+        "worker_id": "<worker_id>",
+        "mode": "normal",
+        "steps": [
+            {"name": "step1", "method": "POST", "url": "https://app.example.test/api/checkout", "session_id": "alice"}
+        ],
+    },
+    "ingest_artifacts": {
+        "run_id": "<run_id>",
+        "path": "/path/to/firmware.bin",
+        "label": "fw-image",
+        "kind": "file_hash",
+    },
+    "observe_ble": {
+        "run_id": "<run_id>",
+        "intent_id": "<intent_id>",
+        "worker_id": "<worker_id>",
+        "action": "discover_gatt",
+        "device_address": "AA:BB:CC:DD:EE:FF",
+    },
+    "plan_next": {
+        "run_id": "<run_id>",
+        "max_actions": 10,
+        "max_packs": 6,
+    },
+    "memory": {
+        "action": "search",
+        "query": "oauth keycloak",
+    },
+}
+
+_TOOLS_BY_NAME: dict[str, dict[str, Any]] = {t["name"]: t for t in TOOLS}
 
 
 class HarnessMCPServer:
@@ -1002,16 +1344,68 @@ class HarnessMCPServer:
         # passing coordinator_token through chat transcripts. Never applies
         # when bound_worker or bound_intent is set.
         self.local_coordinator = bool(local_coordinator)
-        # Process-local RAM cache of claim_tokens minted by claim() on THIS
-        # MCP server instance, keyed by (run_id, intent_id, worker_id).
-        # Prevents lost leases across host JS/codemode execution boundaries
-        # while never exposing tokens in projections or SQLite.
+        # Claim token cache keyed by (run_id, intent_id, worker_id), backed
+        # by mode-0600 sidecar <db>.mcp_claims.json so MCP server restarts
+        # seamlessly recover still-valid leases for the same local worker.
+        self._claims_cache_path: Path | None = (
+            Path(str(adapter.store.path) + ".mcp_claims.json")
+            if str(adapter.store.path) != ":memory:" else None
+        )
         self._session_claim_tokens: dict[tuple[str, str, str], str] = {}
+        self._load_persisted_claims()
         self.toolset = profile_name
         self._active_tool_names = TOOLSET_PROFILES[profile_name]
         self._active_tools = [
             tool for tool in TOOLS if tool["name"] in self._active_tool_names
         ]
+
+    def _load_persisted_claims(self) -> None:
+        if self._claims_cache_path is None or not self._claims_cache_path.is_file():
+            return
+        try:
+            raw = json.loads(self._claims_cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(raw, dict):
+            return
+        for composite, tok in raw.items():
+            if not isinstance(composite, str) or not isinstance(tok, str) or not tok:
+                continue
+            parts = composite.split("\x1f")
+            if len(parts) != 3:
+                continue
+            r_id, i_id, w_id = parts
+            # Only restore claims that are still live & owned by this worker
+            try:
+                lease = self.adapter._lease_view(r_id, i_id)
+                if (
+                    lease is not None
+                    and lease.get("owner") == w_id
+                    and self.adapter.leases.matches_token(
+                        self.adapter._resource(r_id, i_id), tok
+                    )
+                ):
+                    self._session_claim_tokens[(r_id, i_id, w_id)] = tok
+            except Exception:
+                continue
+
+    def _save_persisted_claims(self) -> None:
+        if self._claims_cache_path is None:
+            return
+        try:
+            payload = {
+                f"{r}\x1f{i}\x1f{w}": tok
+                for (r, i, w), tok in self._session_claim_tokens.items()
+                if tok
+            }
+            tmp = self._claims_cache_path.with_suffix(".json.tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, sort_keys=True)
+            os.replace(tmp, self._claims_cache_path)
+            os.chmod(self._claims_cache_path, 0o600)
+        except OSError:
+            pass
 
     def _binding_error(self, name: str,
                         arguments: dict[str, Any]) -> str | None:
@@ -1024,6 +1418,8 @@ class HarnessMCPServer:
         if name == "research_knowledge":
             return None
         if name == "lessons" and not arguments.get("run_id"):
+            return None
+        if name == "memory" and not arguments.get("run_id"):
             return None
         if name in {"create_campaign", "campaign_status"}:
             return f"{name} is disabled on bound worker sessions"
@@ -1044,7 +1440,7 @@ class HarnessMCPServer:
             return None
         if name == "match_components" and not arguments.get("run_id"):
             return None
-        if name == "exploit_payloads":
+        if name in {"exploit_payloads", "payload_lookup", "compose_payload"}:
             return None
         run_id = arguments.get("run_id")
         intent_id = arguments.get("intent_id")
@@ -1066,7 +1462,7 @@ class HarnessMCPServer:
             return f"this server is bound to run {self.bound_run!r}"
         intent_tools = {
             "add_intent", "claim", "release_claim", "heartbeat",
-            "record_evidence", "observe_http", "race_check",
+            "record_evidence", "observe_http", "observe_ble", "race_check",
             "verify_workflow", "replay_matrix", "audit_graphql",
             "audit_cache", "observe_websocket",
             "observe_browser", "run_probe_recipe", "audit_compliance",
@@ -1074,11 +1470,14 @@ class HarnessMCPServer:
             "submit_result", "complete_intent", "reopen", "record_finding"}
         worker_tools = {
             "claim", "release_claim", "heartbeat", "record_evidence",
-            "observe_http", "race_check", "verify_workflow",
+            "observe_http", "observe_ble", "race_check", "verify_workflow",
             "replay_matrix", "audit_graphql", "audit_cache",
             "observe_websocket", "observe_browser", "run_probe_recipe",
             "audit_compliance", "audit_web_hygiene", "exploit_verify",
             "verify_write_restore", "submit_result", "complete_intent"}
+        if name == "ingest_artifacts":
+            intent_tools = intent_tools | {name}
+            worker_tools = worker_tools | {name}
         if name in {"analyze_js", "audit_schema"} and arguments.get("url"):
             intent_tools = intent_tools | {name}
             worker_tools = worker_tools | {name}
@@ -1195,15 +1594,45 @@ class HarnessMCPServer:
                     return self._tool_error(
                         request_id, "scope",
                         "run scope must stay within operator-allowed scopes")
+                if arguments.get("allow_subdomains"):
+                    derived_entries, _bases = _derive_subdomain_scope(scope)
+                    if any(not scope_entry_allowed(entry, self.allowed_scopes)
+                           for entry in derived_entries):
+                        return self._tool_error(
+                            request_id, "scope",
+                            "derived subdomain scope must stay within "
+                            "operator-allowed scopes")
             binding_error = self._binding_error(name, arguments)
             if binding_error is not None:
                 return self._tool_error(request_id, "scope", binding_error)
+            # Validate all required top-level arguments at once (returning all
+            # missing fields + example payload instead of failing one by one).
+            tool_def = _TOOLS_BY_NAME.get(name)
+            if tool_def is not None:
+                req_fields = tool_def.get("inputSchema", {}).get("required") or []
+                missing_req = [
+                    f for f in req_fields
+                    if f not in arguments or arguments.get(f) is None
+                ]
+                if missing_req:
+                    err_details: dict[str, Any] = {"missing_arguments": missing_req}
+                    if name in _TOOL_EXAMPLES:
+                        err_details["example_payload"] = _TOOL_EXAMPLES[name]
+                    return self._tool_error(
+                        request_id, "validation",
+                        f"missing required argument(s) for {name}: {', '.join(missing_req)}",
+                        details=err_details,
+                    )
             dispatch_args = arguments
             if name != "claim":
                 raw_ct = arguments.get("claim_token")
                 if raw_ct is None or str(raw_ct).strip().lower() in ("", "auto"):
                     ck = self._claim_cache_key(name, arguments)
                     cached_ct = self._session_claim_tokens.get(ck) if ck else None
+                    if not cached_ct and ck:
+                        # Reload sidecar cache in case another server process or restart saved it
+                        self._load_persisted_claims()
+                        cached_ct = self._session_claim_tokens.get(ck)
                     if cached_ct:
                         dispatch_args = {**arguments, "claim_token": cached_ct}
             result = self._dispatch(name, dispatch_args)
@@ -1215,6 +1644,7 @@ class HarnessMCPServer:
                         str(result["intent_id"]),
                         str(result["worker_id"]),
                     )] = str(minted)
+                    self._save_persisted_claims()
             elif name == "create_run" and isinstance(result, dict):
                 ac = result.get("auto_claimed")
                 if (isinstance(ac, dict) and ac.get("claim_token")
@@ -1225,10 +1655,22 @@ class HarnessMCPServer:
                         str(ac["intent_id"]),
                         str(ac["worker_id"]),
                     )] = str(ac["claim_token"])
+                    self._save_persisted_claims()
+                    # Never expose raw claim_token in create_run MCP tool output;
+                    # the token is cached server-side and persisted in mode-0600 sidecar.
+                    result = {
+                        **result,
+                        "auto_claimed": {
+                            **ac,
+                            "claim_token": "[CACHED_SERVER_SIDE]",
+                            "claim_token_cached": True,
+                        },
+                    }
             elif name in {"submit_result", "complete_intent", "release_claim"}:
                 ck = self._claim_cache_key(name, dispatch_args)
                 if ck:
                     self._session_claim_tokens.pop(ck, None)
+                    self._save_persisted_claims()
             elif name == "reopen":
                 r_id = str(dispatch_args.get("run_id") or "")
                 i_id = str(dispatch_args.get("intent_id") or "")
@@ -1236,9 +1678,37 @@ class HarnessMCPServer:
                     for key in [k for k in self._session_claim_tokens
                                 if k[0] == r_id and k[1] == i_id]:
                         self._session_claim_tokens.pop(key, None)
+                    self._save_persisted_claims()
         except KeyError as exc:
-            return self._tool_error(request_id, "validation",
-                                    f"missing argument: {exc.args[0]}")
+            missing_key = str(exc.args[0]) if exc.args else "unknown"
+            if missing_key == "claim_token":
+                ck = self._claim_cache_key(name, arguments)
+                rec_hint = (
+                    f"claim_token is missing for {name} "
+                    + (f"(run={ck[0]!r}, intent={ck[1]!r}, worker={ck[2]!r}); " if ck else "")
+                    + "the MCP server may have restarted after lease expiry or this intent was not "
+                    "claimed by this worker. Recover by calling claim(run_id, intent_id, worker_id, "
+                    "idempotency_key=<fresh>), or reopen(run_id, intent_id, force=true) if a dead "
+                    "worker still holds the lease."
+                )
+                return self._tool_error(
+                    request_id, "claim_token_required", rec_hint,
+                    details={
+                        "missing_argument": "claim_token",
+                        "recovery_actions": [
+                            "claim(run_id, intent_id, worker_id, idempotency_key='<fresh>')",
+                            "reopen(run_id, intent_id, reason='recover after restart', idempotency_key='<fresh>', force=true)",
+                        ],
+                    },
+                )
+            err_details = {"missing_argument": missing_key}
+            if name in _TOOL_EXAMPLES:
+                err_details["example_payload"] = _TOOL_EXAMPLES[name]
+            return self._tool_error(
+                request_id, "validation",
+                f"missing argument: {missing_key}",
+                details=err_details,
+            )
         except KillSwitchActive as exc:
             return self._tool_error(request_id, "kill_switch_active", str(exc))
         except LeaseConflict as exc:
@@ -1252,9 +1722,12 @@ class HarnessMCPServer:
                 request_id, "conflict", str(exc),
                 details=getattr(exc, "details", None))
         except (HarnessError, ValueError, TypeError, OverflowError) as exc:
+            exc_details = dict(getattr(exc, "details", None) or {})
+            if name in _TOOL_EXAMPLES and "example_payload" not in exc_details and "example_packet" not in exc_details:
+                exc_details["example_payload"] = _TOOL_EXAMPLES[name]
             return self._tool_error(
                 request_id, "validation", str(exc),
-                details=getattr(exc, "details", None))
+                details=exc_details or None)
         except Exception as exc:
             return self._tool_error(request_id, "internal",
                                     f"{type(exc).__name__}: {exc}"[:400])
@@ -1285,6 +1758,31 @@ class HarnessMCPServer:
             "isError": True,
         })
 
+    def _record_arsenal_use(self, tool: str, args: dict[str, Any],
+                            **extra: Any) -> None:
+        """Record that an offline payload/knowledge tool was used for a run.
+
+        Feeds plan_next's utilization scorecard and the non-blocking
+        ``arsenal_warning`` attached when an active-probe intent closes without
+        any arsenal call. Best-effort: never breaks the tool call.
+        """
+        run_id = str(args.get("run_id") or getattr(self, "bound_run", "") or "").strip()
+        if not run_id:
+            return
+        payload: dict[str, Any] = {"run_id": run_id, "tool": tool}
+        for key in ("bug_class", "context", "tech", "waf", "encoding",
+                    "skill", "item_id", "query", "mode"):
+            value = args.get(key)
+            if value not in (None, ""):
+                payload[key] = str(value)[:200]
+        for key, value in extra.items():
+            if value is not None:
+                payload[key] = value
+        try:
+            self.adapter.store.append("hunt.arsenal_used", payload)
+        except Exception:
+            pass
+
     def _dispatch(self, name: str,
                   args: dict[str, Any]) -> dict[str, Any]:
         adapter = self.adapter
@@ -1293,6 +1791,9 @@ class HarnessMCPServer:
                 run_id=args["run_id"], target=args["target"],
                 scope=args["scope"], budget=args.get("budget"),
                 auth_hosts=args.get("auth_hosts"),
+                allow_subdomains=bool(args.get("allow_subdomains", False)),
+                allow_traversal_tests=bool(
+                    args.get("allow_traversal_tests", False)),
                 auto_claim_worker=args.get("auto_claim_worker"),
                 auto_intent_id=args.get("auto_intent_id"),
                 auto_objective=args.get("auto_objective"),
@@ -1454,14 +1955,28 @@ class HarnessMCPServer:
                 args["campaign_id"])
         if name == "research_knowledge":
             from .research_scraper import research_knowledge
+            self._record_arsenal_use("research_knowledge", args)
             return research_knowledge(
-                args["query"],
+                str(args.get("query") or ""),
+                item_id=str(args.get("item_id") or ""),
+                skill=str(args.get("skill") or ""),
+                list_packs=bool(args.get("list_packs", False)),
+                read_top=(
+                    int(args["read_top"])
+                    if args.get("read_top") is not None else 2
+                ),
+                offset=int(args["offset"]) if args.get("offset") is not None else 0,
+                max_chars=(
+                    int(args["max_chars"])
+                    if args.get("max_chars") is not None else 4000
+                ),
                 allow_online=bool(args.get("allow_online", False)),
                 force_online=bool(args.get("force_online", False)),
                 urls=args.get("urls"),
                 save_scraped=bool(args.get("save_scraped", False)),
                 pack=str(args.get("pack") or ""),
                 domain=str(args.get("domain") or ""),
+                stage=str(args.get("stage") or ""),
                 limit=int(args.get("limit") or 8),
             )
         if name == "race_check":
@@ -1551,6 +2066,7 @@ class HarnessMCPServer:
                 tls_impersonate=args.get("tls_impersonate"),
                 user_agent=args.get("user_agent"),
                 proxy_url=args.get("proxy_url"),
+                replace=bool(args.get("replace", True)),
             )
         if name == "replay_matrix":
             return adapter.replay_matrix(
@@ -1577,6 +2093,7 @@ class HarnessMCPServer:
                 claim_token=args.get("claim_token"),
                 jwt=args.get("jwt"),
                 oauth_url=args.get("oauth_url"),
+                follow_redirects=bool(args.get("follow_redirects", True)),
                 set_cookies=args.get("set_cookies"),
                 csrf_a=args.get("csrf_a"),
                 csrf_b=args.get("csrf_b"),
@@ -1767,9 +2284,13 @@ class HarnessMCPServer:
                 test_content_type_downgrade=bool(
                     args.get("test_content_type_downgrade", True)
                 ),
+                readback_url=str(args.get("readback_url") or ""),
+                readback_marker=str(args.get("readback_marker") or ""),
                 session_id=args.get("session_id"),
                 param_name=str(args.get("param_name") or ""),
                 expected_api_prefix=str(args.get("expected_api_prefix") or ""),
+                path_template=str(args.get("path_template") or ""),
+                injection_mode=str(args.get("injection_mode") or "auto"),
                 control_records=args.get("control_records"),
                 probe_records=args.get("probe_records"),
                 timeout=(
@@ -1832,7 +2353,50 @@ class HarnessMCPServer:
                 kind=args.get("kind") or "log",
                 idempotency_key=args.get("idempotency_key"),
             )
+        if name == "payload_lookup":
+            from .payloads import lookup_payloads
+
+            bug_class = str(args.get("bug_class") or "").strip()
+            query_context = str(args.get("context") or "").strip()
+            tech = str(args.get("tech") or "").strip()
+            waf = str(args.get("waf") or "").strip()
+            try:
+                limit = int(args.get("limit") or 5)
+            except (TypeError, ValueError):
+                limit = 5
+            limit = max(1, min(limit, 20))
+            results = lookup_payloads(
+                bug_class=bug_class, context=query_context, tech=tech,
+                waf=waf, limit=limit)
+            self._record_arsenal_use("payload_lookup", args, hits=len(results))
+            return {"tool": "payload_lookup", "offline": True,
+                    "bug_class": bug_class, "context": query_context,
+                    "tech": tech, "waf": waf,
+                    "count": len(results), "results": results,
+                    "note": ("Curated reference payload cards; test in order "
+                             "and verify each signal. Pairs with "
+                             "compose_payload for context-specific variants."),
+                    "_untrusted": True}
+        if name == "compose_payload":
+            from .payloads import compose_payloads
+
+            variants = compose_payloads(
+                snippet=str(args.get("snippet") or ""),
+                char_left=str(args.get("char_left") or ""),
+                char_right=str(args.get("char_right") or ""),
+                encoding=str(args.get("encoding") or "none"),
+                waf=str(args.get("waf") or ""),
+                bug_class=str(args.get("bug_class") or ""))
+            self._record_arsenal_use("compose_payload", args,
+                                     variants=len(variants))
+            return {"tool": "compose_payload", "offline": True,
+                    "count": len(variants), "variants": variants,
+                    "note": ("Run variants in test_order and stop at the first "
+                             "confirmed signal; verify DOM/console in browser "
+                             "when applicable."),
+                    "_untrusted": True}
         if name == "exploit_payloads":
+            self._record_arsenal_use("exploit_payloads", args)
             return adapter.exploit_payloads(
                 bug_class=str(args.get("bug_class") or "sqli"),
                 dbms=str(args.get("dbms") or "mysql"),
@@ -1853,6 +2417,8 @@ class HarnessMCPServer:
                 serializer=str(args.get("serializer") or "auto"),
                 gadget_chain=str(args.get("gadget_chain") or ""),
                 technique=str(args.get("technique") or "both"),
+                context=str(args.get("context") or ""),
+                characterization=args.get("characterization"),
                 host=str(args.get("host") or "vulnerable-website.com"),
                 path=str(args.get("path") or "/"),
             )
@@ -1938,6 +2504,7 @@ class HarnessMCPServer:
                 host=str(args.get("host") or ""),
                 method=str(args.get("method") or ""),
                 untested_only=bool(args.get("untested_only", False)),
+                include_third_party=bool(args.get("include_third_party", False)),
                 limit=(
                     int(args["limit"])
                     if args.get("limit") is not None else 500
@@ -1948,6 +2515,8 @@ class HarnessMCPServer:
                 run_id=args["run_id"],
                 query=args["query"],
                 regex=bool(args.get("regex", False)),
+                binary=bool(args.get("binary", False)),
+                encoding=str(args.get("encoding") or "auto"),
                 host=str(args.get("host") or ""),
                 method=str(args.get("method") or ""),
                 status=(
@@ -1979,6 +2548,7 @@ class HarnessMCPServer:
                 run_id=args.get("run_id"),
                 from_sitemap_untested=bool(args.get("from_sitemap_untested", False)),
                 from_correlate_leads=bool(args.get("from_correlate_leads", False)),
+                from_plan_next=bool(args.get("from_plan_next", False)),
                 max_intents=(
                     int(args["max_intents"])
                     if args.get("max_intents") is not None else 10
@@ -2041,6 +2611,75 @@ class HarnessMCPServer:
                 max_bytes=int(args["max_bytes"]) if args.get("max_bytes") is not None else 65536,
                 kind=str(args.get("kind") or "response"),
                 idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "ingest_artifacts":
+            return adapter.ingest_artifacts(
+                run_id=args["run_id"],
+                path=args["path"],
+                intent_id=args.get("intent_id"),
+                worker_id=args.get("worker_id"),
+                claim_token=args.get("claim_token"),
+                label=str(args.get("label") or ""),
+                kind=str(args.get("kind") or "file_hash"),
+                max_files=int(args["max_files"]) if args.get("max_files") is not None else 50,
+                max_file_bytes=int(args["max_file_bytes"]) if args.get("max_file_bytes") is not None else 8 * 1024 * 1024,
+                max_strings=int(args["max_strings"]) if args.get("max_strings") is not None else 40,
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "observe_ble":
+            return adapter.observe_ble(
+                run_id=args["run_id"],
+                intent_id=args["intent_id"],
+                worker_id=args["worker_id"],
+                claim_token=args["claim_token"],
+                action=args["action"],
+                device_address=str(args.get("device_address") or ""),
+                device_name=str(args.get("device_name") or ""),
+                service_uuid=str(args.get("service_uuid") or ""),
+                char_uuid=str(args.get("char_uuid") or ""),
+                data_hex=str(args.get("data_hex") or ""),
+                data_base64=str(args.get("data_base64") or ""),
+                with_response=bool(args.get("with_response", True)),
+                timeout=float(args["timeout"]) if args.get("timeout") is not None else 10.0,
+                notify_seconds=float(args["notify_seconds"]) if args.get("notify_seconds") is not None else 3.0,
+                kind=str(args.get("kind") or "response"),
+                idempotency_key=args.get("idempotency_key"),
+            )
+        if name == "plan_next":
+            return adapter.plan_next(
+                run_id=args["run_id"],
+                max_actions=(
+                    int(args["max_actions"])
+                    if args.get("max_actions") is not None else 10
+                ),
+                max_packs=(
+                    int(args["max_packs"])
+                    if args.get("max_packs") is not None else 6
+                ),
+                include_pack_excerpts=bool(args.get("include_pack_excerpts", True)),
+            )
+        if name == "memory":
+            return adapter.memory(
+                action=str(args.get("action") or "status"),
+                query=str(args.get("query") or ""),
+                category=str(args.get("category") or ""),
+                path=str(args.get("path") or ""),
+                run_id=args.get("run_id"),
+                title=str(args.get("title") or ""),
+                lesson=str(args.get("lesson") or ""),
+                content=str(args.get("content") or ""),
+                slug=str(args.get("slug") or ""),
+                source_url=str(args.get("source_url") or ""),
+                tags=args.get("tags"),
+                stack=args.get("stack"),
+                bug_class=str(args.get("bug_class") or ""),
+                outcome=str(args.get("outcome") or "confirmed"),
+                target_hint=str(args.get("target_hint") or ""),
+                revisions=str(args.get("revisions") or "HEAD~1..HEAD"),
+                offset=int(args["offset"]) if args.get("offset") is not None else 0,
+                max_chars=int(args["max_chars"]) if args.get("max_chars") is not None else 4000,
+                limit=int(args["limit"]) if args.get("limit") is not None else 8,
+                memory_dir=args.get("memory_dir"),
             )
         raise HarnessError(f"unknown tool: {name}")
 

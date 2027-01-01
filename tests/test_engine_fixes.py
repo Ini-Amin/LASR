@@ -212,7 +212,8 @@ XSS = {"title": "Reflected XSS in /search?q=", "severity": "high",
 def _xss(store, **overrides):
     """XSS finding args with hash-bound evidence blob in the store."""
     digest = store.put_evidence(
-        b"response body: <script>alert(1)</script> reflected unescaped",
+        b"response body: <script>alert(1)</script> reflected unescaped; "
+        b"lasr0badc0ffee dialog executed",
         "text/html", run_id="t", tool="http_request", tool_call_id="c1")
     baseline = store.put_evidence(b"baseline response", "text/html",
                                   run_id="t", tool="http_request",
@@ -247,7 +248,8 @@ def test_duplicate_finding_across_workers_deduped(tmp_path):
 
 def test_same_title_different_endpoint_not_deduped(tmp_path):
     tools, store = _executor(tmp_path)
-    digest = store.put_evidence(b"q=x reflected unescaped", "text/html",
+    digest = store.put_evidence(b"q=x reflected unescaped; lasr0badc0ffee "
+                                b"dialog executed", "text/html",
                                 run_id="t", tool="http_request",
                                 tool_call_id="c1")
     baseline = store.put_evidence(b"baseline response", "text/html",

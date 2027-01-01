@@ -1308,7 +1308,7 @@ def _auth_scope_data(repo: Path, **overrides):
         "authorization_statement": "Read-only local lab testing.",
         "environment": "lab",
         "valid_from": "2026-01-01",
-        "valid_until": "2027-01-01T00:00:00",
+        "valid_until": "2099-01-01T00:00:00",
         "allowed_repo_roots": [str(repo)],
         "allowed_lab_origins": ["http://127.0.0.1:3000", "http://[::1]:8080"],
         "allowed_path_prefixes": ["/api"],
@@ -1465,7 +1465,7 @@ def test_authorization_load_and_enforcer_branches(tmp_path, monkeypatch):
     with pytest.raises(ScopeViolation, match="validity"):
         enforcer.assert_active(datetime(2025, 1, 1, tzinfo=timezone.utc))
     with pytest.raises(ScopeViolation, match="validity"):
-        enforcer.assert_active(datetime(2028, 1, 1, tzinfo=timezone.utc))
+        enforcer.assert_active(datetime(2100, 1, 1, tzinfo=timezone.utc))
 
     assert enforcer.authorize_repository(repo) == repo.resolve()
     assert enforcer.authorize_repository(nested) == nested.resolve()

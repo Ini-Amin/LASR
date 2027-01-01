@@ -616,15 +616,45 @@ def _baseline_case(case_id: str, lab: _Lab, workdir: Path,
         target = tools.execute("http_request", {
             "method": "GET",
             "url": lab.base + "/search?q=" + quote(payload)}, context)
+        # Reflection is only a lead. Verify the same sink with a benign,
+        # nonce-bound execution marker in a real browser; evidence from the
+        # marker page and browser xss_probe lives together in one blob.
+        from .browser import BrowserTool, xss_canary_js
+        marker = "lasr0badc0ffee"
+        marker_payload = f"<script>{xss_canary_js(marker)}</script>"
+        marker_url = lab.base + "/search?q=" + quote(marker_payload)
+        marker_target = tools.execute("http_request", {
+            "method": "GET", "url": marker_url}, context)
+        browser = BrowserTool(
+            store=store, run_id=f"bench-{case_id}",
+            workspace=case_dir / "browser-ws",
+            scope=HuntScope.build(lab.base))
+        try:
+            probe = browser.execute({
+                "action": "xss_probe", "url": marker_url,
+                "nonce": marker}, context)
+        finally:
+            browser.close()
+        proof = {
+            "marker_response": _evidence_quote(
+                store, marker_target["evidence_sha256"]),
+            "browser_probe": probe,
+        }
+        proof_sha = store.put_evidence(
+            json.dumps(proof, sort_keys=True).encode("utf-8"),
+            "application/json", run_id=f"bench-{case_id}",
+            tool="browser", tool_call_id="bench-xss-execution")
         finding_args = {
             "title": "Reflected XSS on /search via q parameter",
             "severity": "medium",
             "description": "The /search response reflects <script> unescaped in the q parameter.",
             "evidence": _evidence_quote(store, target["evidence_sha256"])[:2000],
-            "verification_method": "verbatim payload reflection check against benign baseline",
-            "verified": True,
-            "evidence_sha256": target["evidence_sha256"],
-            "evidence_quote": payload,
+            "verification_method": (
+                "real-browser xss_probe observed the benign marker "
+                f"{marker} executed in DOM/dialog against a benign baseline"),
+            "verified": probe.get("executed") is True,
+            "evidence_sha256": proof_sha,
+            "evidence_quote": marker,
             "caller_privilege": "anonymous",
             "upstream_verified": True,
             "stubbed_components": [],

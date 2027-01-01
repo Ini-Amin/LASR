@@ -1008,6 +1008,13 @@ class CamoufoxBackend:
     def _poll_element(
         self, page: Any, selector: str, timeout_ms: int,
     ) -> tuple[dict[str, Any] | None, Any]:
+        # Playwright pages expose evaluate(); simple injected backends may
+        # expose it only on their frames. Fall back immediately only when
+        # neither page nor any frame can return an element geometry.
+        frames = list(getattr(page, "frames", []) or [page])
+        if not any(callable(getattr(frame, "evaluate", None))
+                   for frame in frames):
+            return None, None
         deadline = time.monotonic() + max(0.05, timeout_ms / 1000.0)
         while True:
             pt, frame = self._element_point(page, selector)
@@ -1037,8 +1044,8 @@ class CamoufoxBackend:
         if pt is not None:
             self._mouse_click_at(page, pt)
         else:
-            # Geometry unavailable (e.g. detached/svg): locator fallback.
-            page.locator(selector).first.click(timeout=bounded)
+            # Geometry unavailable (e.g. detached/svg): selector fallback.
+            page.click(selector, timeout=bounded)
         # Click may navigate; wait bounded so a following text read sees
         # the new page. Non-navigating clicks just time out here.
         try:
@@ -3015,7 +3022,11 @@ class BrowserTool:
             never_list=self.never_list, roe=self.roe,
             extra_headers=self.extra_headers,
             proxy_url=self.proxy_url, user_agent=self.user_agent)
-        profile_ws = self.workspace / "browser-profile-captcha-headed"
+        # One headed profile per actor: a clearance cookie (WAF/bot challenge)
+        # obtained while solving a captcha for alice must never travel on
+        # bob's requests, or 2-actor evidence is contaminated.
+        _actor = self._actor_name(args)
+        profile_ws = self.workspace / f"browser-profile-captcha-headed-{_actor}"
         _injection_js: list[str] = []
         try:
             _api_text = _fetch_recaptcha_api(mode)
@@ -3164,6 +3175,24 @@ class BrowserTool:
                     box["cookie_names"] = sorted({
                         str(c.get("name")) for c in _cks
                         if isinstance(c, dict) and c.get("name")})[:50]
+                    # Keep in-scope clearance/challenge cookies so the same
+                    # actor's headless context continues with the cleared
+                    # session instead of re-triggering the WAF challenge.
+                    _allows = getattr(self.scope, "allows", None)
+                    _kept: list[dict[str, Any]] = []
+                    for _c in _cks:
+                        if not isinstance(_c, dict) or not _c.get("name"):
+                            continue
+                        _dom = str(_c.get("domain") or "").lstrip(".").lower()
+                        if callable(_allows) and _dom and not _allows(_dom):
+                            continue
+                        _item = {k: _c.get(k) for k in (
+                            "name", "value", "domain", "path", "secure",
+                            "httpOnly", "sameSite", "expires")
+                            if _c.get(k) is not None}
+                        if _item.get("value") is not None:
+                            _kept.append(_item)
+                    box["clearance_cookies"] = _kept
                 except Exception:
                     pass
                 return box
@@ -3193,6 +3222,9 @@ class BrowserTool:
             outcome["_challenge"] = _result["challenge"]
         if _result.get("screenshot_bytes"):
             outcome["_screenshot_bytes"] = _result["screenshot_bytes"]
+        if _result.get("clearance_cookies"):
+            outcome["_clearance_cookies"] = _result["clearance_cookies"]
+            outcome["_clearance_actor"] = self._actor_name(args)
         return outcome
 
     def _captcha_headed_v3(
@@ -3256,7 +3288,9 @@ class BrowserTool:
             never_list=self.never_list, roe=self.roe,
             extra_headers=self.extra_headers,
             proxy_url=proxy.url, ignore_https_errors=True)
-        recovery_workspace = self.workspace / "browser-profile-captcha-recovery"
+        recovery_workspace = (
+            self.workspace
+            / f"browser-profile-captcha-recovery-{self._actor_name(args)}")
         # Script-element injection of the loader is unreliable in
         # Camoufox (observed: element loads but grecaptcha never
         # materializes), while evaluate-channel execution works, so
@@ -3362,6 +3396,40 @@ class BrowserTool:
             html = str(self._call("eval", context, args,
                                   "() => document.documentElement.outerHTML") or "")
             detection = detect_from_html(html, url=url)
+            _vendors = list(detection.get("vendors") or [])
+            _vendor_names = [str(v.get("vendor") or "") for v in _vendors]
+            if _vendors and "recaptcha" not in _vendor_names:
+                # Non-reCAPTCHA challenges are cookie/clearance-bound, not
+                # token-bound: they are handled by the `solve` action (click
+                # the widget, wait for the clearance cookie, sync it into the
+                # actor identity / WAF state) rather than by grecaptcha mint.
+                _waf_vendor = {
+                    "turnstile": "cloudflare",
+                    "awswaf": "aws",
+                    "datadome": "datadome",
+                }.get(str(detection.get("vendor") or ""), "")
+                _solve_args: dict[str, Any] = {"url": url}
+                if _waf_vendor:
+                    _solve_args["vendor"] = _waf_vendor
+                return {"action": "captcha", "op": "mint", "minted": False,
+                        "error": "vendor_not_supported_for_mint",
+                        "vendor": detection.get("vendor"),
+                        "vendors": _vendors,
+                        "solve_action": {"action": "solve",
+                                         "action_args": _solve_args},
+                        "message": (
+                            "page uses a non-reCAPTCHA challenge ("
+                            + ", ".join(_vendor_names)
+                            + "); token minting is reCAPTCHA-only. For these "
+                            "cookie-clearance vendors call "
+                            "observe_browser(action='solve', action_args="
+                            + json.dumps(_solve_args)
+                            + ") which clicks the widget, waits for the "
+                            "clearance cookie and syncs it into the actor "
+                            "identity/WAF state; if an interactive puzzle "
+                            "still blocks, use manual_login or a headed "
+                            "window and lasr sessions import-cookies."),
+                        "detection": detection}
             sitekey = str(detection.get("sitekey") or "")
             action_name = action_name or str(detection.get("action") or "")
             version = version or str(detection.get("version") or "")
@@ -3463,6 +3531,7 @@ class BrowserTool:
             "() => rej(new Error('mint_timeout')), 45000))])"
         )
         challenge_info: dict[str, Any] = {}
+        _clearance_names: list[str] = []
         outcome: dict[str, Any] | None = None
         if version == "v3" or version in ("v2", "enterprise"):
             _headed = self._captcha_headed_mint(
@@ -3472,6 +3541,18 @@ class BrowserTool:
             if isinstance(_headed, dict):
                 _h_challenge = _headed.pop("_challenge", None) or {}
                 _h_shot = _headed.pop("_screenshot_bytes", None)
+                _h_clearance = _headed.pop("_clearance_cookies", None)
+                _h_clearance_actor = _headed.pop("_clearance_actor", None)
+                if _h_clearance:
+                    _seeded = self._seed_actor_clearance_cookies(
+                        _h_clearance,
+                        _h_clearance_actor or self._actor_name(args))
+                    if _seeded:
+                        _clearance_names = sorted({
+                            str(c.get("name")) for c in _h_clearance
+                            if isinstance(c, dict) and c.get("name")})
+                    else:
+                        _clearance_names = []
                 if _h_shot:
                     try:
                         _h_challenge["screenshot"] = self._save_screenshot(
@@ -3684,7 +3765,11 @@ class BrowserTool:
             "role": context.get("role"),
             "intent_id": context.get("intent_id")})
         return {"action": "captcha", "op": "mint", "minted": True,
-                "revealed": False, **meta,
+                "revealed": False,
+                **({"clearance_cookie_names": _clearance_names,
+                    "clearance_reused": bool(_clearance_names)}
+                   if _clearance_names else {}),
+                **meta,
                 **({"challenge": challenge_info} if challenge_info else {})}
 
     def _network(self, args: dict[str, Any],
@@ -4445,6 +4530,45 @@ class BrowserTool:
                 "screenshot": screenshot, "overlay_error": overlay_error,
                 "evidence_sha256": digest}
 
+    def _seed_actor_clearance_cookies(
+        self, cookies: list[dict[str, Any]], actor: str,
+    ) -> int:
+        """Seed bot-challenge clearance cookies into one actor's context only.
+
+        Cookies are kept in memory keyed by actor, never echoed back. Other
+        actors never receive them, so a WAF clearance obtained for alice
+        cannot make bob's requests look cleared.
+        """
+        kept = [dict(c) for c in (cookies or [])
+                if isinstance(c, dict) and c.get("name")]
+        if not kept:
+            return 0
+        norm_actor = str(actor or "default").strip().lower() or "default"
+        store = getattr(self, "_captcha_clearance_cookies", None)
+        if store is None:
+            store = {}
+            self._captcha_clearance_cookies = store
+        merged = {
+            f"{c.get('name')}:{c.get('domain') or ''}": c
+            for c in (store.get(norm_actor) or [])
+        }
+        for c in kept:
+            merged[f"{c.get('name')}:{c.get('domain') or ''}"] = c
+        store[norm_actor] = list(merged.values())
+        backend = self._backend
+        add = getattr(backend, "add_cookies", None) if backend is not None else None
+        if add is not None:
+            def _dispatch() -> None:
+                try:
+                    add(kept, actor=norm_actor)
+                except TypeError:
+                    add(kept)
+            try:
+                self._thread.call(_dispatch)
+            except Exception:
+                pass
+        return len(kept)
+
     def _set_identity(self, args: dict[str, Any],
                       context: dict[str, Any]) -> dict[str, Any]:
         """Swap the shared context to one identity's cookies.
@@ -4470,6 +4594,9 @@ class BrowserTool:
         clear = getattr(backend, "clear_cookies", None)
         add = getattr(backend, "add_cookies", None)
 
+        clearance = list(
+            (getattr(self, "_captcha_clearance_cookies", {}) or {}).get(actor) or ())
+
         def dispatch() -> None:
             if clear is not None:
                 try:
@@ -4481,6 +4608,14 @@ class BrowserTool:
                     add(cookies, actor=actor)
                 except TypeError:
                     add(cookies)
+            if add is not None and clearance:
+                # Re-adding this actor's own clearance cookies keeps the
+                # cleared WAF session after an identity switch; other actors
+                # keep their own jars untouched.
+                try:
+                    add(clearance, actor=actor)
+                except TypeError:
+                    add(clearance)
 
         self._thread.call(dispatch)
         storage_cleared = False

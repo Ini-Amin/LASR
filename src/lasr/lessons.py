@@ -215,6 +215,7 @@ class LessonStore:
         bug_class: str = "",
         outcome: str = "",
         limit: int = 6,
+        min_score: float = 0.0,
     ) -> list[dict[str, Any]]:
         rows = self._load_all()
         if not rows:
@@ -224,6 +225,7 @@ class LessonStore:
         q_stack = set(_clean_tags(stack))
         q_bug = str(bug_class or "").strip().lower()
         norm_out = str(outcome or "").strip().lower()
+        has_filter = bool(q_tokens or q_tags or q_stack or q_bug)
 
         scored: list[tuple[float, dict[str, Any]]] = []
         for row in rows:
@@ -249,9 +251,9 @@ class LessonStore:
                 score += float(len(q_stack & r_stack)) * 4.0
             if q_bug and r_bug and (q_bug == r_bug or q_bug in r_bug):
                 score += 4.5
-            if not (q_tokens or q_tags or q_stack or q_bug):
+            if not has_filter:
                 score = 1.0
-            if score <= 0:
+            if score <= 0 or (has_filter and score < float(min_score)):
                 continue
             if str(row.get("outcome") or "") == "confirmed":
                 score += 1.25
@@ -267,6 +269,28 @@ class LessonStore:
             {**row, "relevance_score": round(score, 2)}
             for score, row in scored[:capped]
         ]
+
+    def available_facets(self) -> dict[str, list[str]]:
+        """Return deduplicated tags, stacks, and bug classes stored across lessons."""
+        rows = self._load_all()
+        tags: set[str] = set()
+        stacks: set[str] = set()
+        bug_classes: set[str] = set()
+        for row in rows:
+            for t in row.get("tags") or ():
+                if t:
+                    tags.add(str(t))
+            for s in row.get("stack") or ():
+                if s:
+                    stacks.add(str(s))
+            bc = str(row.get("bug_class") or "").strip()
+            if bc:
+                bug_classes.add(bc)
+        return {
+            "tags": sorted(tags)[:40],
+            "stacks": sorted(stacks)[:30],
+            "bug_classes": sorted(bug_classes)[:30],
+        }
 
     def summary(self) -> dict[str, Any]:
         rows = self._load_all()

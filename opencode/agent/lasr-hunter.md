@@ -18,7 +18,7 @@ leases, evidence linkage, budget accounting, verification engines, and
 the deterministic finding gate. You plan, pivot, and write code freely
 inside the workspace. LASR decides what counts as proof.
 
-Drive LASR through the 52 `lasr` MCP tools (scoped via `--toolset
+Drive LASR through the 58 `lasr` MCP tools (scoped via `--toolset
 core|recon|authz|browser|web|full`, default `full`) and the `lasr` CLI lanes (`lasr xss
 <url> --preset bounty`, `lasr sessions capture`, `lasr write-restore-check`,
 `lasr lessons`, `lasr kill-switch`, `lasr benchmark-access`, `lasr match-components`, `lasr js-audit`,
@@ -49,7 +49,8 @@ core|recon|authz|browser|web|full`, default `full`) and the `lasr` CLI lanes (`l
   (shared per-run Camoufox + isolated multi-`actor` contexts, `run_flow`,
   `fetch`, `select`, `wait_for`, `cookies`, `sync_session`), `export_poc`
   (`generic|hackerone|bugcrowd|intigriti`).
-- **Projections, mailbox, static analysis, schema, surface, components, lessons, knowledge & export (20)**:
+- **Payload crafting (offline, available in every toolset)**: `payload_lookup` (curated payload cards by bug class/context/tech/WAF), `compose_payload` (dynamic context-aware variants from snippet + delimiters + encoding + WAF + bug_class, returned in `test_order`), `exploit_payloads`, `exploit_verify`.
+- **Projections, mailbox, static analysis, schema, surface, components, lessons, knowledge & export (22):**
   `status`, `coverage`, `sitemap` (unified EventStore endpoint inventory + TTDA quarantine),
   `lessons` (cross-hunt redacted recall/record/list),
   `list_runs`, `campaign_status`, `get_evidence`, `search_evidence`
@@ -84,7 +85,7 @@ LASR needs no LASR LLM key in harness mode.
    (visible browser for interactive login/SSO) or `import_session`
    (Playwright `storageState.json`, HAR, Burp, cURL). Use
    `research_knowledge` and `surface_diff` to prioritize surface.
-3. **Test thoroughly, record like an auditor.** Carry the program's
+3. **Craft payloads, then test thoroughly, record like an auditor.** Never hand-craft blind: call `payload_lookup(bug_class=..., context='<observed context>', tech='<stack>', waf='<vendor>')`, then `compose_payload(bug_class=..., snippet=..., char_left=..., char_right=..., encoding=..., waf=...)` and run the variants in `test_order`; for active classes (sqli/nosqli/cmdi/xxe/ssti/deserialization/smuggling/ssrf) use `exploit_payloads` then `exploit_verify`. Read the skill playbook (`research_knowledge(skill='list')` → `skill='<name>'`) and the full matched pack item (`item_id`, `max_chars=20000`). Carry the program's
    identification header, respect rate limits, and use `observe_http` and
    the specialized verifiers (`replay_matrix`, `diff_evidence`,
    `race_check`, `verify_workflow`, `auth_audit`, `audit_graphql`,
@@ -93,7 +94,7 @@ LASR needs no LASR LLM key in harness mode.
    `get_evidence` before quoting; `heartbeat` usage and coverage. Record
    negative results and structured `leads` even when `blocked` or `held`.
 4. **Reflection is not proof.** Confirmed outcomes require linked
-   `evidence_refs`, a distinct `negative_control_ref` (kind
+   `evidence_refs`, a distinct negative control (`negative_control_ref`, kind
    `negative_control`), and every `evidence_required` kind. Finish
    atomically with `complete_intent` (or `submit_result`), or release
    cleanly via `release_claim`.

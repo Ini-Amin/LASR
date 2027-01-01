@@ -494,13 +494,17 @@ def test_mcp_50_tools_and_claim_matrix_gate(tmp_path: Path) -> None:
     resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
     assert resp is not None
     names = {t["name"] for t in resp["result"]["tools"]}
-    assert len(names) == 52
+    assert len(names) == 58
     assert "match_components" in names
     assert "lessons" in names
     assert "verify_write_restore" in names
-    assert len(TOOLSET_PROFILES["recon"]) == 20
-    assert len(TOOLSET_PROFILES["web"]) == 41
-    assert len(TOOLSET_PROFILES["full"]) == 52
+    assert "plan_next" in names
+    assert "memory" in names
+    assert "payload_lookup" in names
+    assert "compose_payload" in names
+    assert len(TOOLSET_PROFILES["recon"]) == 25
+    assert len(TOOLSET_PROFILES["web"]) == 46
+    assert len(TOOLSET_PROFILES["full"]) == 58
 
     repo_root = Path(__file__).resolve().parent.parent
     assert validate_release_gate(repo_root) == []

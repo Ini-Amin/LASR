@@ -456,7 +456,13 @@ def _python_source_has_network(source: str, *, base_dir: Path | None = None,
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return False
+        # Quote-concatenation evasion (e.g. ``'so'+'cket'``) is not valid
+        # Python for the AST parser. Normalize it before giving up: dropping
+        # the quote and ``+`` characters exposes the same effective module
+        # name (``import socket``) the shell will execute.
+        normalized = re.sub(r"""['"\\]+""", "", source)
+        normalized = re.sub(r"\s*\+\s*", "", normalized)
+        return bool(_SHELL_NETWORK_INDICATORS.search(normalized))
     local_modules: set[str] = set()
     subproc_mods: set[str] = set()
     subproc_funcs: set[str] = set()

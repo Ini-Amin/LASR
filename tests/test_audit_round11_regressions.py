@@ -542,7 +542,7 @@ def test_cli_ux_grouped_help_doctor_typos_and_non_tty_fallback(tmp_path):
     report = json.loads(doctor.stdout)
     checks = {c["id"]: c for c in report["checks"]}
     assert checks["packs"]["status"] == "ok"
-    assert "288 items" in checks["packs"]["detail"]
+    assert "1015 items" in checks["packs"]["detail"]
     assert checks["provider"]["status"] == "ok"
 
     cmd_typo = subprocess.run(

@@ -21,6 +21,42 @@ from .leases import LeaseConflict
 from .store import EventStore, IdempotencyConflict
 
 
+def _summarize_status(st: dict[str, Any]) -> dict[str, Any]:
+    """Compact run status view for quick operator/agent reads."""
+    findings = [f for f in (st.get("findings") or []) if isinstance(f, dict)]
+    usage = st.get("measured_usage") or {}
+    intents: list[dict[str, Any]] = []
+    for it in st.get("intents") or []:
+        if not isinstance(it, dict):
+            continue
+        intents.append({
+            "intent_id": it.get("intent_id"),
+            "status": it.get("status"),
+            "outcome": it.get("outcome"),
+            "attempt": it.get("attempt"),
+            "objective": str(it.get("objective") or "")[:120],
+        })
+    return {
+        "schema_version": st.get("schema_version"),
+        "run_id": st.get("run_id"),
+        "target": st.get("target"),
+        "scope_count": len(st.get("scope") or ()),
+        "scope_hash": st.get("scope_hash"),
+        "counts": st.get("counts"),
+        "blocked_intents": st.get("blocked_intents"),
+        "total_blockers": st.get("total_blockers"),
+        "unique_blockers": st.get("unique_blockers"),
+        "leads_count": st.get("leads_count"),
+        "findings_confirmed": sum(
+            1 for f in findings if f.get("status") == "confirmed"),
+        "findings_held": sum(
+            1 for f in findings if f.get("status") != "confirmed"),
+        "observations": usage.get("observations"),
+        "mutating_observations": usage.get("mutating_observations"),
+        "intents": intents,
+    }
+
+
 def _read_json(path: str) -> dict[str, Any]:
     text = sys.stdin.read() if path == "-" else Path(path).read_text(
         encoding="utf-8")
@@ -96,6 +132,15 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     create.add_argument("--scope", action="append", required=True,
                         help="scope entry, repeatable, comma lists ok")
     create.add_argument("--budget-json", help="run budget JSON object")
+    create.add_argument(
+        "--allow-subdomains", action="store_true",
+        help="also freeze *.host subdomain entries derived from each exact "
+             "host scope entry (e.g. www.example.com -> *.www.example.com)")
+    create.add_argument(
+        "--allow-traversal-tests", action="store_true",
+        help="accept dot-segment paths (path traversal probes like /a/../b or "
+             "..%%2f) as long as every normalized form stays inside the "
+             "frozen scope path")
 
     add = hsub.add_parser("add-intent", help="add an intent from a task packet")
     common(add)
@@ -171,6 +216,14 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     complete.add_argument("--evidence-items-json", default=None,
                           help="inline JSON array of evidence_items")
 
+    validate_res = hsub.add_parser(
+        "validate-result",
+        help="dry-run validate a result packet (schema, coverage test_class, "
+             "intent/run scope) before submitting")
+    common(validate_res)
+    validate_res.add_argument("--result", required=True,
+                              help="result packet JSON file, or - for stdin")
+
     reopen = hsub.add_parser(
         "reopen",
         help="reopen a held/blocked intent, or stuck running intent with --force")
@@ -233,6 +286,9 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     status = hsub.add_parser("status", help="print run status JSON")
     common(status)
     status.add_argument("--run-id", required=True)
+    status.add_argument("--summary", action="store_true",
+                        help="print a compact summary (counts, leads, findings, "
+                             "intent list) instead of the full status JSON")
 
     coverage = hsub.add_parser("coverage", help="print coverage JSON")
     common(coverage)
@@ -272,13 +328,23 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
 
     batch = hsub.add_parser(
         "add-intents-batch",
-        help="create multiple intents atomically from JSON list, untested sitemap, or correlated leads")
+        help="create multiple intents atomically from JSON list, plan_next, untested sitemap, or correlated leads")
     common(batch)
     batch.add_argument("--packets", default=None, help="JSON list file of task packets")
-    batch.add_argument("--run-id", default=None, help="run id (for --from-sitemap-untested / --from-correlate-leads)")
+    batch.add_argument("--run-id", default=None, help="run id (for --from-plan-next / --from-sitemap-untested / --from-correlate-leads)")
     batch.add_argument("--from-sitemap-untested", action="store_true")
     batch.add_argument("--from-correlate-leads", action="store_true")
+    batch.add_argument("--from-plan-next", action="store_true")
     batch.add_argument("--max-intents", type=int, default=10)
+
+    plan = hsub.add_parser(
+        "plan",
+        help="synthesize a closed-loop tactical plan (scorecard, matched playbooks, ready next_actions)")
+    common(plan)
+    plan.add_argument("--run-id", required=True)
+    plan.add_argument("--max-actions", type=int, default=10)
+    plan.add_argument("--max-packs", type=int, default=6)
+    plan.add_argument("--no-excerpts", action="store_true")
 
     quar = hsub.add_parser(
         "quarantine",
@@ -343,7 +409,10 @@ def _dispatch(adapter: HarnessAdapter,
             raise HarnessError("--budget-json must be a JSON object")
         return adapter.create_run(
             run_id=args.run_id, target=args.target,
-            scope=_scope_values(args.scope), budget=budget)
+            scope=_scope_values(args.scope), budget=budget,
+            allow_subdomains=bool(getattr(args, "allow_subdomains", False)),
+            allow_traversal_tests=bool(
+                getattr(args, "allow_traversal_tests", False)))
     if command == "add-intent":
         return adapter.add_intent(_read_json(args.packet))
     if command == "claim":
@@ -398,6 +467,8 @@ def _dispatch(adapter: HarnessAdapter,
         return adapter.complete_intent(
             packet=_read_json(args.result), worker_id=args.worker_id,
             claim_token=args.claim_token, evidence_items=evidence_items)
+    if command == "validate-result":
+        return adapter.validate_result(_read_json(args.result))
     if command == "reopen":
         return adapter.reopen(
             run_id=args.run_id, intent_id=args.intent_id,
@@ -430,7 +501,10 @@ def _dispatch(adapter: HarnessAdapter,
             tls_impersonate=args.tls_impersonate,
             timeout=args.timeout, max_bytes=args.max_bytes)
     if command == "status":
-        return adapter.status(args.run_id)
+        st = adapter.status(args.run_id)
+        if bool(getattr(args, "summary", False)):
+            return _summarize_status(st)
+        return st
     if command == "coverage":
         return adapter.coverage(args.run_id)
     if command == "sitemap":
@@ -469,7 +543,15 @@ def _dispatch(adapter: HarnessAdapter,
             run_id=args.run_id,
             from_sitemap_untested=bool(args.from_sitemap_untested),
             from_correlate_leads=bool(args.from_correlate_leads),
+            from_plan_next=bool(args.from_plan_next),
             max_intents=int(args.max_intents),
+        )
+    if command == "plan":
+        return adapter.plan_next(
+            run_id=args.run_id,
+            max_actions=int(args.max_actions),
+            max_packs=int(args.max_packs),
+            include_pack_excerpts=not bool(args.no_excerpts),
         )
     if command == "quarantine":
         return adapter.quarantine_status(run_id=args.run_id)

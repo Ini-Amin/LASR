@@ -41,6 +41,27 @@ def test_hunt_benchmark_baseline_solves_all_cases_with_proof_level_3():
     assert result["live"] is None
 
 
+def test_reflection_without_execution_is_held(monkeypatch):
+    # Even when the marker reflects verbatim, a failed/unavailable browser
+    # probe must not upgrade an XSS claim to confirmed.
+    from lasr.browser import BrowserTool
+
+    def refused_probe(self, args, context):
+        assert args["action"] == "xss_probe"
+        return {"action": "xss_probe", "executed": False,
+                "error": "browser_unavailable"}
+
+    monkeypatch.setattr(BrowserTool, "execute", refused_probe)
+    monkeypatch.setattr(BrowserTool, "close", lambda self: None)
+    result = run_hunt_benchmark(case_ids=["reflected_xss"])
+    baseline = result["baseline"]
+    assert baseline["resolved"] == 0
+    assert baseline["false_positives"] == 0
+    assert baseline["false_negatives"] == 1
+    assert baseline["held_total"] == 1
+    assert baseline["rows"][0]["recorded_status"] == "held"
+
+
 def test_hunt_benchmark_can_limit_cases_and_run_live_provider():
     provider = ScriptedProvider(
         responses=[text_response("No additional findings.")],

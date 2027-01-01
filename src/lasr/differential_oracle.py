@@ -16,8 +16,30 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .harness_observation import redact_headers
+from .redaction import redact_text_for_model
 from .secret_hygiene import redact_value
 from .store import EventStore
+
+_VALUE_DIFF_SECRET_TOKENS: tuple[str, ...] = (
+    "token", "secret", "password", "passwd", "apikey", "api_key",
+    "auth", "jwt", "bearer", "cookie", "session", "credential",
+    "private_key", "access_key", "csrf", "xsrf", "signature",
+    "hmac", "intercom", "chat_hash", "support_hash",
+)
+
+
+def _redact_diff_leaf(path: str, value: Any) -> Any:
+    """Redact sensitive JSON field values (tokens, chat hashes, secrets) in diffs."""
+    lower_path = str(path or "").lower()
+    if any(tok in lower_path for tok in _VALUE_DIFF_SECRET_TOKENS):
+        if value in (None, "", [], {}, "<VOLATILE>"):
+            return value
+        digest = hashlib.sha256(str(value).encode("utf-8", "replace")).hexdigest()[:12]
+        return f"[REDACTED_FIELD:sha256:{digest}]"
+    red = redact_value(value)
+    if isinstance(red, str):
+        return redact_text_for_model(red)
+    return red
 
 _ISO_TS_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b"
@@ -304,8 +326,8 @@ def compare_responses(
         elif len(value_diffs) < 30:
             value_diffs.append({
                 "path": k,
-                "baseline": redact_value(bv),
-                "candidate": redact_value(cv),
+                "baseline": _redact_diff_leaf(k, bv),
+                "candidate": _redact_diff_leaf(k, cv),
             })
 
     b_hdrs = dict(b_norm.get("stable_headers") or {})
@@ -314,8 +336,8 @@ def compare_responses(
     for hk in sorted(set(b_hdrs) | set(c_hdrs)):
         if b_hdrs.get(hk) != c_hdrs.get(hk):
             header_diffs[hk] = {
-                "baseline": b_hdrs.get(hk),
-                "candidate": c_hdrs.get(hk),
+                "baseline": _redact_diff_leaf(hk, b_hdrs.get(hk)),
+                "candidate": _redact_diff_leaf(hk, c_hdrs.get(hk)),
             }
 
     signals: list[str] = []

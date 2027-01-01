@@ -94,6 +94,21 @@ _MULTI_ACTOR_PATH_RE = re.compile(
     r"projects?)(?:/|$)",
     re.IGNORECASE,
 )
+_OBJECT_ID_PATH_RE = re.compile(
+    r"/(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|"
+    r"\{[^/}]+\}|:[a-zA-Z_][a-zA-Z0-9_]*|\d{1,12})(?:/|$)",
+    re.IGNORECASE,
+)
+_UPLOAD_PATH_RE = re.compile(
+    r"/(?:uploads?|files?|attachments?|avatars?|media|imports?|documents?|"
+    r"assets?/upload)(?:/|$)",
+    re.IGNORECASE,
+)
+_RESET_INVITE_PATH_RE = re.compile(
+    r"/(?:reset[-_]?password|forgot[-_]?password|password[-_]?reset|"
+    r"magic[-_]?link|invit(?:e|ations?)|verify[-_]?email|activate)(?:/|$)",
+    re.IGNORECASE,
+)
 
 
 def _rx(pattern: str) -> re.Pattern[str]:
@@ -415,6 +430,107 @@ SIGNAL_TAG_RULES: tuple[TagRule, ...] = (
             ),
         ),
     ),
+    TagRule(
+        tag="parameterized_object_endpoint",
+        patterns=(
+            _OBJECT_ID_PATH_RE,
+            _rx(
+                r"\b(?:object\s+id|record\s+id|order_id|user_id|account_id|"
+                r"invoice_id|document_id|project_id|item_id)\b"
+            ),
+        ),
+    ),
+    TagRule(
+        tag="nextjs_server_action",
+        patterns=(
+            _rx(
+                r"\b(?:next-action|createServerReference|server\s+actions?|"
+                r"react\s+server\s+components?|next\.js\s+middleware|"
+                r"x-middleware-subrequest|/_next/data/)\b"
+            ),
+        ),
+    ),
+    TagRule(
+        tag="file_upload_surface",
+        patterns=(
+            _UPLOAD_PATH_RE,
+            _rx(
+                r"\b(?:file\s+upload|multipart/form-data|avatar\s+upload|"
+                r"attachment\s+upload|document\s+upload|presigned\s+upload)\b"
+            ),
+        ),
+    ),
+    TagRule(
+        tag="public_storage_surface",
+        patterns=(
+            _rx(
+                r"\b(?:s3\.amazonaws\.com|storage\.googleapis\.com|"
+                r"blob\.core\.windows\.net|public\s+bucket|static\s+uploads?|"
+                r"user[- ]uploaded\s+(?:files?|assets?)|upload_isolation|"
+                r"inline\s+content-disposition|image/svg\+xml)\b"
+            ),
+        ),
+    ),
+    TagRule(
+        tag="second_order_input_surface",
+        patterns=(
+            _rx(
+                r"\b(?:second[- ]order|stored\s+(?:profile|bio|comment|note|"
+                r"display\s+name|webhook|support\s+ticket|user\s+input)|"
+                r"user[- ]controlled\s+stored|persisted\s+user\s+field|"
+                r"audit\s+log\s+viewer\s+renders?|admin\s+dashboard\s+renders?)\b"
+            ),
+        ),
+    ),
+    TagRule(
+        tag="password_reset_or_invite",
+        patterns=(
+            _RESET_INVITE_PATH_RE,
+            _rx(
+                r"\b(?:password\s+reset|forgot\s+password|magic\s+link|"
+                r"account\s+activation|email\s+verification\s+link|"
+                r"invite\s+token)\b"
+            ),
+        ),
+    ),
+    TagRule(
+        tag="prototype_merge_signal",
+        patterns=(
+            _rx(
+                r"\b(?:unsafe_object_merge|prototype\s+pollution|"
+                r"__proto__|constructor\.prototype|deep\s+merge\s+without\s+guard)\b"
+            ),
+        ),
+    ),
+    TagRule(
+        tag="vulnerable_component_signal",
+        patterns=(
+            _rx(
+                r"\b(?:cve-\d{4}-\d{4,7}|ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}|"
+                r"known\s+(?:cve|vulnerability|advisory)|cisa\s+kev|"
+                r"outdated\s+component|vulnerable\s+(?:version|dependency|library))\b"
+            ),
+        ),
+    ),
+    TagRule(
+        tag="binary_secret_artifact",
+        patterns=(
+            _rx(
+                r"\b(?:elf\s+binary|firmware\s+(?:image|artifact|dump)|"
+                r"squashfs|u-boot|lzma|hardcoded\s+(?:key|secret|signing)|"
+                r"ota\s+(?:signing|firmware|key))\b"
+            ),
+        ),
+    ),
+    TagRule(
+        tag="ble_writable_characteristic",
+        patterns=(
+            _rx(
+                r"\b(?:ble\s+gatt|gatt\s+(?:characteristic|write)|"
+                r"write-without-response|ble://|bluetooth\s+low\s+energy)\b"
+            ),
+        ),
+    ),
 )
 
 
@@ -638,6 +754,223 @@ CORRELATION_RULES: tuple[CorrelationRule, ...] = (
         ),
         suggested_tools=("auth_audit", "replay_matrix"),
     ),
+    CorrelationRule(
+        rule_id="object_id_plus_multi_actor",
+        title="Parameterized Object Endpoints + Multi-Actor Authorization Boundary",
+        priority="high",
+        left_tags=("parameterized_object_endpoint",),
+        right_tags=("multi_actor_surface",),
+        host_scope="same_or_unspecified",
+        recommendation=(
+            "Run replay_matrix for read boundaries and verify_write_restore "
+            "for mutating object endpoints across distinct actor sessions."
+        ),
+        objective_template=(
+            "Verify object-level read and write authorization boundaries across "
+            "distinct actor identities on parameterized endpoints{scope_suffix}."
+        ),
+        rationale=(
+            "Parameterized resource endpoints observed in a multi-actor or "
+            "multi-tenant run are primary candidates for broken object-level "
+            "authorization (OWASP API1) verification."
+        ),
+        suggested_tools=("replay_matrix", "verify_write_restore", "diff_evidence"),
+    ),
+    CorrelationRule(
+        rule_id="nextjs_server_action_plus_auth_boundary",
+        title="Next.js Server Actions / Middleware + Sensitive API Surface",
+        priority="high",
+        left_tags=("nextjs_server_action",),
+        right_tags=("sensitive_api", "multi_actor_surface"),
+        host_scope="any_in_run",
+        recommendation=(
+            "Verify per-action authorization checks, middleware header handling, "
+            "and object ownership on discovered Next.js Server Actions."
+        ),
+        objective_template=(
+            "Verify authorization enforcement and tenant isolation on Next.js "
+            "Server Actions and protected routes{scope_suffix}."
+        ),
+        rationale=(
+            "Server Actions and App Router endpoints can bypass shared route "
+            "middleware if authorization checks are not enforced inside each action."
+        ),
+        suggested_tools=("analyze_js", "replay_matrix", "observe_http"),
+    ),
+    CorrelationRule(
+        rule_id="file_upload_plus_public_storage",
+        title="File Upload Surface + Static/Public Storage Serving",
+        priority="high",
+        left_tags=("file_upload_surface",),
+        right_tags=("public_storage_surface", "dom_sink"),
+        host_scope="any_in_run",
+        recommendation=(
+            "Run audit_web_hygiene(mode='upload_isolation') to verify separate "
+            "sandboxed origin, Content-Disposition: attachment, and nosniff headers."
+        ),
+        objective_template=(
+            "Verify upload origin isolation, content-type enforcement, and "
+            "attachment headers on user-uploaded file serving{scope_suffix}."
+        ),
+        rationale=(
+            "User-uploaded files served inline on the primary application origin "
+            "can weaken same-origin isolation if MIME/sandbox controls are missing."
+        ),
+        suggested_tools=("audit_web_hygiene", "observe_http", "observe_browser"),
+    ),
+    CorrelationRule(
+        rule_id="second_order_input_plus_admin_surface",
+        title="Stored User Input + Privileged/Export Rendering Surface",
+        priority="medium",
+        left_tags=("second_order_input_surface",),
+        right_tags=("sensitive_api", "dom_sink"),
+        host_scope="any_in_run",
+        recommendation=(
+            "Issue a benign tracking marker with track_marker and trace where "
+            "stored fields propagate across privileged, cross-actor, or export views."
+        ),
+        objective_template=(
+            "Trace second-order data propagation and output encoding between "
+            "stored user inputs and privileged views{scope_suffix}."
+        ),
+        rationale=(
+            "User-controlled stored values rendered in administrative dashboards, "
+            "exports, or secondary workflows require verifying context-appropriate "
+            "encoding and tenant isolation."
+        ),
+        suggested_tools=("track_marker", "observe_http", "observe_browser"),
+    ),
+    CorrelationRule(
+        rule_id="password_reset_plus_host_header",
+        title="Password Reset / Invite Flow + Forwarding/Host Header Reflection",
+        priority="high",
+        left_tags=("password_reset_or_invite",),
+        right_tags=("unkeyed_header_reflection",),
+        host_scope="same_or_unspecified",
+        recommendation=(
+            "Run audit_web_hygiene(mode='redirect_host') and poll_mailbox to "
+            "verify reset/invite link generation uses a fixed canonical host."
+        ),
+        objective_template=(
+            "Verify canonical host pinning on password-reset and invitation "
+            "links against forwarding headers{scope_suffix}."
+        ),
+        rationale=(
+            "Link-generation flows that honor untrusted Host or X-Forwarded-Host "
+            "headers can misdirect recovery or activation tokens."
+        ),
+        suggested_tools=("audit_web_hygiene", "poll_mailbox", "observe_http"),
+    ),
+    CorrelationRule(
+        rule_id="prototype_merge_plus_dom_sink",
+        title="Unsafe Object Merge Pattern + Unsafe DOM Sink",
+        priority="high",
+        left_tags=("prototype_merge_signal",),
+        right_tags=("dom_sink",),
+        host_scope="any_in_run",
+        recommendation=(
+            "Inspect application-level merge helpers (filtering vendor shims) "
+            "and verify key allowlists (__proto__/constructor/prototype guards) "
+            "reachable from URL/message inputs to DOM sinks."
+        ),
+        objective_template=(
+            "Verify prototype-key filtering in client-side object merge routines "
+            "and downstream DOM rendering sinks{scope_suffix}."
+        ),
+        rationale=(
+            "Unfiltered recursive merges combined with client-side DOM sinks "
+            "can alter configuration properties consumed by rendering gadgets."
+        ),
+        suggested_tools=("analyze_js", "observe_browser"),
+    ),
+    CorrelationRule(
+        rule_id="vulnerable_component_plus_live_surface",
+        title="Known Vulnerable Component Fingerprint + Live Endpoint Surface",
+        priority="high",
+        left_tags=("vulnerable_component_signal",),
+        right_tags=("sensitive_api", "token_surface", "workflow_state_endpoint"),
+        host_scope="any_in_run",
+        recommendation=(
+            "Verify whether the fingerprinted vulnerable component version is "
+            "reachable on live routes using match_components, research_knowledge, "
+            "and targeted non-destructive version/behavior checks."
+        ),
+        objective_template=(
+            "Verify reachability and patch status of matched vulnerable "
+            "components on live endpoints{scope_suffix}."
+        ),
+        rationale=(
+            "Fingerprinted library/framework versions with published advisories "
+            "require confirming reachability and backport/patch status."
+        ),
+        suggested_tools=("match_components", "research_knowledge", "observe_http"),
+    ),
+    CorrelationRule(
+        rule_id="binary_secret_plus_ota_api",
+        title="Firmware/Binary Artifact Secrets + API/Token Surface",
+        priority="high",
+        left_tags=("binary_secret_artifact",),
+        right_tags=("token_surface", "sensitive_api"),
+        host_scope="any_in_run",
+        recommendation=(
+            "Search ingested firmware artifacts for key/endpoint offsets with "
+            "search_evidence(binary=True) and verify API authentication/signing "
+            "boundaries via run_probe_recipe."
+        ),
+        objective_template=(
+            "Verify firmware-embedded API signing/auth assumptions against "
+            "in-scope backend endpoints{scope_suffix}."
+        ),
+        rationale=(
+            "Secrets or signing routines extracted from firmware images paired "
+            "with cloud/OTA APIs warrant validating server-side trust boundaries."
+        ),
+        suggested_tools=("search_evidence", "run_probe_recipe", "observe_http"),
+    ),
+    CorrelationRule(
+        rule_id="ble_writable_char_plus_firmware",
+        title="Writable BLE GATT Surface + Firmware Artifact Analysis",
+        priority="high",
+        left_tags=("ble_writable_characteristic",),
+        right_tags=("binary_secret_artifact",),
+        host_scope="any_in_run",
+        recommendation=(
+            "Cross-reference GATT characteristic UUIDs in ingested firmware "
+            "with search_evidence(binary=True) and verify BLE bonding/write "
+            "authorization via observe_ble."
+        ),
+        objective_template=(
+            "Verify BLE GATT write authentication and command parsing against "
+            "firmware handlers{scope_suffix}."
+        ),
+        rationale=(
+            "Writable BLE characteristics paired with firmware image visibility "
+            "allow deterministic verification of device-side access controls."
+        ),
+        suggested_tools=("observe_ble", "search_evidence", "ingest_artifacts"),
+    ),
+    CorrelationRule(
+        rule_id="oauth_token_plus_csrf_hygiene",
+        title="OAuth/Session Token Surface + CSRF/SameSite Hygiene",
+        priority="high",
+        left_tags=("token_surface",),
+        right_tags=("csrf_hygiene",),
+        host_scope="same_or_unspecified",
+        recommendation=(
+            "Verify OAuth callback state binding, PKCE, and SameSite/CSRF "
+            "controls on login/session-exchange endpoints using auth_audit and "
+            "audit_compliance."
+        ),
+        objective_template=(
+            "Verify login/callback CSRF protections, state binding, and "
+            "SameSite attributes on session-issuing endpoints{scope_suffix}."
+        ),
+        rationale=(
+            "Weak CSRF or SameSite posture on OAuth callbacks or login routes "
+            "can permit login CSRF or cross-site session binding issues."
+        ),
+        suggested_tools=("auth_audit", "audit_compliance", "observe_browser"),
+    ),
 )
 
 
@@ -816,6 +1149,12 @@ def _derive_tags(
         tags.add("workflow_state_endpoint")
     if path and _MULTI_ACTOR_PATH_RE.search(path):
         tags.add("multi_actor_surface")
+    if path and _OBJECT_ID_PATH_RE.search(path):
+        tags.add("parameterized_object_endpoint")
+    if path and _UPLOAD_PATH_RE.search(path):
+        tags.add("file_upload_surface")
+    if path and _RESET_INVITE_PATH_RE.search(path):
+        tags.add("password_reset_or_invite")
 
     if (identity_label or fp_keys) and multi_actor_detected:
         tags.add("multi_actor_surface")
@@ -1576,18 +1915,160 @@ def correlate_run_signals(
 
 
 def correlate_store_run(store: Any, run_id: str) -> dict[str, Any]:
-    """Load run status and coverage from ``EventStore`` and correlate signals."""
+    """Load run status, coverage, sitemap, components, and EventStore artifacts to correlate signals."""
     if not isinstance(run_id, str) or not run_id.strip():
         raise LeadCorrelationError("run_id must be a non-empty string")
     from .harness import HarnessAdapter, HarnessError
 
     adapter = HarnessAdapter(store)
     try:
-        status_data = adapter.status(run_id)
+        status_data = adapter.status(run_id, include_tactical_summary=False)
         coverage_data = adapter.coverage(run_id)
     except HarnessError as exc:
         raise LeadCorrelationError(str(exc)) from exc
-    report = correlate_run_signals(status_data, coverage_data=coverage_data)
+
+    # Enrich run_data copy with EventStore-derived telemetry (sitemap endpoints,
+    # JS analysis findings, component CVE matches, ingested binary artifacts, BLE observations)
+    enriched_status: dict[str, Any] = dict(status_data)
+    extra_leads: list[dict[str, Any]] = list(status_data.get("leads") or ())
+    extra_cov: list[dict[str, Any]] = list(status_data.get("measured_coverage") or ())
+    seen_cov_keys = {
+        (
+            str(r.get("method") or "GET").upper(),
+            _normalize_host(r.get("host")),
+            _normalize_path(r.get("path")),
+        )
+        for r in extra_cov if isinstance(r, Mapping)
+    }
+
+    try:
+        smap = adapter.sitemap(run_id=run_id, limit=250)
+        for ep in smap.get("endpoints") or ():
+            if not isinstance(ep, Mapping):
+                continue
+            m = str(ep.get("method") or "GET").upper()
+            h = _normalize_host(ep.get("host"))
+            p = _normalize_path(ep.get("path"))
+            if (m, h, p) not in seen_cov_keys:
+                seen_cov_keys.add((m, h, p))
+                extra_cov.append({
+                    "method": m,
+                    "host": h,
+                    "path": p,
+                    "http_status": (ep.get("statuses") or [None])[0],
+                })
+    except Exception:
+        pass
+
+    try:
+        for ev in store.events_by_type("harness.evidence_recorded"):
+            pl = ev.payload or {}
+            if pl.get("run_id") != run_id:
+                continue
+            src = str(pl.get("source") or "")
+            tool = str(pl.get("tool") or "")
+            is_js = tool in {"harness_js_analysis", "harness_js_audit"} or src in {"harness_js_analysis", "harness_js_audit"}
+            is_bin = src == "binary_artifact" or tool == "harness_artifact_ingest"
+            is_ble = src == "ble_observation" or tool == "harness_ble_observation"
+            if not (is_js or is_bin or is_ble):
+                continue
+            raw_ref = str(pl.get("evidence_ref") or pl.get("sha256") or "")
+            sha = raw_ref.split(":", 1)[1] if ":" in raw_ref else raw_ref
+            ev_ref = f"sha256:{sha}" if sha else ""
+            raw = store.get_evidence(sha) if sha and hasattr(store, "get_evidence") else None
+            doc: dict[str, Any] = {}
+            if raw:
+                try:
+                    parsed_blob = json.loads(raw.decode("utf-8", "replace"))
+                    if isinstance(parsed_blob, dict):
+                        doc = (
+                            parsed_blob["result"]
+                            if isinstance(parsed_blob.get("result"), dict)
+                            else parsed_blob
+                        )
+                except (ValueError, TypeError):
+                    doc = {}
+            if is_js:
+                for jf in (doc.get("findings") or ())[:25]:
+                    if not isinstance(jf, Mapping) or jf.get("vendor_library"):
+                        continue
+                    extra_leads.append({
+                        "intent_id": pl.get("intent_id"),
+                        "intent_status": "done",
+                        "intent_outcome": "rejected",
+                        "title": f"JS signal: {jf.get('check') or 'finding'}",
+                        "summary": str(jf.get("detail") or jf.get("snippet") or "")[:300],
+                        "host": _normalize_host(doc.get("url") or status_data.get("target")),
+                        "evidence_ref": ev_ref,
+                    })
+                inv = doc.get("inventory") if isinstance(doc.get("inventory"), Mapping) else {}
+                if inv.get("next_actions"):
+                    extra_leads.append({
+                        "intent_id": pl.get("intent_id"),
+                        "intent_status": "done",
+                        "intent_outcome": "rejected",
+                        "title": "Next.js Server Actions discovered in JS bundle",
+                        "summary": f"createServerReference next-action count={len(inv['next_actions'])}",
+                        "host": _normalize_host(doc.get("url") or status_data.get("target")),
+                        "evidence_ref": ev_ref,
+                    })
+                if inv.get("graphql_ops"):
+                    extra_leads.append({
+                        "intent_id": pl.get("intent_id"),
+                        "intent_status": "done",
+                        "intent_outcome": "rejected",
+                        "title": "GraphQL discovered operations in JS bundle",
+                        "summary": "GraphQL discovered operations: " + ", ".join(str(x) for x in inv["graphql_ops"][:8]),
+                        "host": _normalize_host(doc.get("url") or status_data.get("target")),
+                        "evidence_ref": ev_ref,
+                    })
+            elif is_bin:
+                magic = str(pl.get("magic_type") or doc.get("magic_type") or "binary")
+                fname = str(pl.get("filename") or doc.get("filename") or "artifact")
+                extra_leads.append({
+                    "intent_id": pl.get("intent_id"),
+                    "intent_status": "done",
+                    "intent_outcome": "rejected",
+                    "title": f"Ingested firmware artifact ({magic}): {fname}",
+                    "summary": f"ELF binary / firmware artifact {magic} {fname} sha256={sha[:16]}",
+                    "evidence_ref": ev_ref,
+                })
+            elif is_ble:
+                action = str(pl.get("action") or doc.get("action") or "")
+                dev = str(pl.get("device_address") or doc.get("device_address") or "")
+                char_u = str(pl.get("char_uuid") or doc.get("char_uuid") or "")
+                svc_u = str(pl.get("service_uuid") or doc.get("service_uuid") or "")
+                extra_leads.append({
+                    "intent_id": pl.get("intent_id"),
+                    "intent_status": "done",
+                    "intent_outcome": "rejected",
+                    "title": f"BLE GATT {action} on ble://{dev}",
+                    "summary": f"BLE GATT characteristic {char_u} service {svc_u}",
+                    "host": f"ble:{dev.lower()}" if dev else "",
+                    "evidence_ref": ev_ref,
+                })
+    except Exception:
+        pass
+
+    try:
+        comp_rep = adapter.match_components(run_id=run_id, allow_online=False)
+        for vuln in (comp_rep.get("vulnerabilities") or ())[:15]:
+            if not isinstance(vuln, Mapping):
+                continue
+            extra_leads.append({
+                "intent_status": "done",
+                "intent_outcome": "rejected",
+                "title": f"Known advisory {vuln.get('cve_id') or vuln.get('id')} on {vuln.get('component')}",
+                "summary": f"Vulnerable component {vuln.get('component')} {vuln.get('detected_version')}: {vuln.get('summary') or ''}"[:300],
+                "host": _normalize_host(status_data.get("target")),
+            })
+    except Exception:
+        pass
+
+    enriched_status["leads"] = extra_leads
+    enriched_status["measured_coverage"] = extra_cov
+
+    report = correlate_run_signals(enriched_status, coverage_data=coverage_data)
     try:
         from .frontier import rank_expansions
         report["ranked_expansions"] = rank_expansions(

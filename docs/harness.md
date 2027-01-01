@@ -110,6 +110,10 @@ and handled errors alike. Exit codes: 0 success, 2 validation,
 ```bash
 lasr harness create-run --db lasr.db --run-id run-1 \
   --target example.invalid --scope example.invalid,*.example.invalid
+# --allow-subdomains also freezes *.host entries derived from each exact host
+# entry (www.example.invalid -> *.www.example.invalid) for infra/FE API hosts
+# --allow-traversal-tests accepts dot-segment paths (/a/../b, ..%2f) when every
+# normalized form stays inside the frozen scope path
 
 lasr harness add-intent --db lasr.db --packet task-packet.json
 
@@ -136,6 +140,10 @@ lasr harness record-evidence --db lasr.db --run-id run-1 \
   --file notes.txt --kind log --media-type text/plain \
   --idempotency-key evidence-intent-1-notes
 
+lasr harness validate-result --db lasr.db --result result-packet.json
+# dry-run: schema, leads, evidence_refs, coverage test_class (allowed list
+# printed on error) and intent/run scope checks before releasing the lease
+
 lasr harness complete-intent --db lasr.db --result result-packet.json \
   --worker-id worker-1 --claim-token <token> \
   --evidence-items-json '[{"kind":"reproduction","content_text":"repro steps"}]'
@@ -155,6 +163,8 @@ lasr harness record-finding --db lasr.db --run-id run-1 \
   --idempotency-key finding-intent-1
 
 lasr harness status --db lasr.db --run-id run-1
+lasr harness status --db lasr.db --run-id run-1 --summary
+# compact view: counts, leads_count, findings_confirmed/held, intent list
 lasr harness coverage --db lasr.db --run-id run-1
 lasr harness list-runs --db lasr.db
 lasr harness get-evidence --db lasr.db --run-id run-1 --evidence-ref sha256:<hex>
@@ -163,6 +173,45 @@ lasr harness export-bundle --db lasr.db --run-id run-1 --out bundle.json
 lasr coverage --db lasr.db --run-id run-1 --json
 lasr harness mcp --db lasr.db [--toolset core|web|full]
 ```
+
+Sessions captured in a headed browser profile can be imported without
+re-login: `lasr sessions import-cookies <session_id> --run-id <run> \
+--db lasr.db --profile <camoufox-profile-dir> --domains example.com \
+[--headers-json '{"Authorization":"Bearer ..."}'] [--out state.json]`
+reads `cookies.sqlite` read-only and hydrates the harness session jar.
+`lasr imap verify --folders "[Gmail]/All Mail" --include-spam ...` adds
+non-INBOX folders for relayed verification mail.
+
+Browser challenge handoff: `observe_browser(action='solve', action_args={url, session_id, vendor?})`
+clicks a Cloudflare/Turnstile, AWS WAF or DataDome widget, waits for the clearance cookie
+and (in the harness) copies those clearance cookies into the harness session named by
+`session_id` (per actor) so `observe_http(session_id=...)` stays cleared. Image-grid
+puzzles are handled offline by `lasr captcha grid --image challenge.png --prompt "Select all
+squares with curtains" [--solver-cmd CMD] [--scores ...] [--threshold 0.5] [--select i,j]`:
+it slices the image into row-major tiles and prints tile bboxes, sha256 and click
+coordinates (pixel + normalized); `captcha detect` reports a `grid` prompt hint.
+
+Arsenal usage is tracked, not assumed: MCP `payload_lookup`, `compose_payload`,
+`exploit_payloads` and `research_knowledge` accept an optional `run_id` (or use
+`--bound-run`) and record a `hunt.arsenal_used` event. `plan_next` reports
+`payload_arsenal.used` / `tools_used`, counts the `payload_crafting` lane in
+`utilization_scorecard`, and lists `scope_gaps` when browser traffic went to a
+subdomain of an in-scope host that the frozen scope misses (use
+`--allow-subdomains` on the next run). Closing an active-probe intent
+(XSS/injection/SSRF/IDOR/...) without any arsenal or knowledge call returns a
+non-blocking `arsenal_warning` in the `complete_intent` / `submit_result`
+reply. Secret redaction keeps a short-value cutoff: env secrets shorter than
+8 chars and runtime secrets shorter than 6 chars are not redacted to avoid
+false positives on literals such as `true`.
+
+Host-agent prompts ship with LASR: `lasr skills sync [--existing-only] [--dry-run]
+[--json]` installs/refreshes the bundled `lasr-hunter` skill/agent files
+(`~/.agents/skills/lasr-hunter/SKILL.md`, `~/.claude/agents/lasr-hunter.md`,
+`~/.config/opencode/agent/lasr-hunter.md`, `~/.config/lasr/skills/lasr-harness-driver/SKILL.md`).
+`lasr doctor` warns when the installed hunter skill is stale. The offline
+payload arsenal (`payload_lookup`, `compose_payload`, `exploit_payloads`,
+`research_knowledge`) is present in every MCP toolset; `plan_next` returns a
+`payload_arsenal` block with ready `read_calls`.
 
 ## HTTP observation
 
@@ -288,7 +337,7 @@ a generic request option. Raw-protocol SSRF probes (`dict://`,
 `gopher://`) are lab-gated behind `allow_raw_protocols` and are
 never sent by default.
 
-## MCP server (35 tools & `--toolset` profiles)
+## MCP server (58 tools & `--toolset` profiles)
 
 `lasr harness mcp --db lasr.db [--toolset core|web|full]` serves
 newline-delimited JSON-RPC 2.0 over stdio with no external dependencies.

@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import http.cookiejar
 import json
 import os
 import re
 import shlex
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -24,6 +26,8 @@ from typing import Any, Callable, Mapping, Sequence
 from .differential_oracle import compare_responses
 from .harness_observation import (
     ALLOWED_METHODS,
+    ObservationError,
+    ObservationScopeError,
     SessionJarStore,
     perform_observation,
     redact_headers,
@@ -360,16 +364,26 @@ def import_storage_state(
     for c in data.get("cookies") or ():
         if not isinstance(c, Mapping) or not c.get("name"):
             continue
-        cookies_out.append({
+        c_entry: dict[str, Any] = {
             "name": str(c["name"]),
             "value": str(c.get("value") or ""),
             "domain": str(c.get("domain") or ""),
             "path": str(c.get("path") or "/"),
             "secure": bool(c.get("secure", False)),
             "httpOnly": bool(c.get("httpOnly", False)),
-        })
+        }
+        raw_exp = c.get("expires")
+        if isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool) and raw_exp > 0:
+            c_entry["expires"] = float(raw_exp)
+        cookies_out.append(c_entry)
 
     derived_headers: dict[str, str] = {}
+    for hdr_key in ("lasr_auth_headers", "captured_headers", "auth_headers", "headers"):
+        raw_cap = data.get(hdr_key)
+        if isinstance(raw_cap, Mapping):
+            for hk, hv in raw_cap.items():
+                if str(hk).strip() and hv is not None and str(hv).strip():
+                    derived_headers[str(hk).strip()] = str(hv)
     origin_tokens: list[dict[str, str]] = []
     for origin_entry in data.get("origins") or ():
         if not isinstance(origin_entry, Mapping):
@@ -399,6 +413,79 @@ def import_storage_state(
     }
 
 
+def import_firefox_cookies(
+    profile_or_cookie_db: str | Path,
+    *,
+    domains: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Read cookies directly from a Firefox/Camoufox profile's ``cookies.sqlite``.
+
+    Lets a session captured by a headed browser be imported into a LASR run
+    without re-login or manual storageState export. Read-only: the database
+    is opened with ``mode=ro``. ``domains`` filters by suffix
+    (e.g. ``vinted.com`` matches ``www.vinted.com`` and ``.vinted.com``).
+    """
+    import sqlite3
+
+    src = Path(profile_or_cookie_db).expanduser()
+    if src.is_dir():
+        cookie_db = src / "cookies.sqlite"
+    else:
+        cookie_db = src
+    if not cookie_db.is_file():
+        raise TrafficReplayError(
+            f"Firefox cookie database not found: {cookie_db}")
+
+    suffixes: list[str] = []
+    for raw in domains or ():
+        dom = str(raw or "").strip().lower().rstrip(".")
+        if dom.startswith("."):
+            dom = dom[1:]
+        if dom:
+            suffixes.append(dom)
+
+    def _matches(host: str) -> bool:
+        if not suffixes:
+            return True
+        h = str(host or "").strip().lower().lstrip(".").rstrip(".")
+        return any(h == sfx or h.endswith("." + sfx) for sfx in suffixes)
+
+    uri = f"file:{cookie_db}?mode=ro&immutable=1"
+    conn = sqlite3.connect(uri, uri=True)
+    cookies_out: list[dict[str, Any]] = []
+    try:
+        cur = conn.execute(
+            "SELECT name, value, host, path, expiry, isSecure, isHttpOnly "
+            "FROM moz_cookies")
+        for name, value, host, path, expiry, is_secure, is_http_only in cur:
+            if not name:
+                continue
+            if not _matches(host):
+                continue
+            entry: dict[str, Any] = {
+                "name": str(name),
+                "value": str(value or ""),
+                "domain": str(host or ""),
+                "path": str(path or "/"),
+                "secure": bool(is_secure),
+                "httpOnly": bool(is_http_only),
+            }
+            if isinstance(expiry, (int, float)) and not isinstance(expiry, bool) and expiry > 0:
+                entry["expires"] = float(expiry)
+            cookies_out.append(entry)
+    except sqlite3.Error as exc:
+        raise TrafficReplayError(
+            f"could not read Firefox cookie database {cookie_db}: {exc}") from exc
+    finally:
+        conn.close()
+    return {
+        "source": str(cookie_db),
+        "cookies": cookies_out,
+        "count": len(cookies_out),
+        "domains": sorted({c["domain"] for c in cookies_out}),
+    }
+
+
 class PersistentSessionStore:
     """Persist named actor session profiles (mode 0600) outside EventStore.
 
@@ -409,6 +496,18 @@ class PersistentSessionStore:
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
+
+    def file_fingerprint(self) -> tuple[int, int, str] | None:
+        """Return (mtime_ns, size, sha256) of the profile store file, or None."""
+        if not self.path.is_file():
+            return None
+        try:
+            st = self.path.stat()
+            raw = self.path.read_bytes()
+        except OSError:
+            return None
+        digest = hashlib.sha256(raw).hexdigest()
+        return (int(st.st_mtime_ns), int(st.st_size), digest)
 
     def _load(self) -> dict[str, dict[str, Any]]:
         if not self.path.is_file():
@@ -510,6 +609,110 @@ class PersistentSessionStore:
         data = self._load()
         return [self.describe_profile(k) for k in sorted(data)]
 
+    def profile_health(self, name: str, *, now: float | None = None) -> dict[str, Any]:
+        """Inspect non-secret lifecycle health (hosts, cookie/JWT expiry) for one session."""
+        from datetime import datetime, timezone
+        from .auth_verifier import AuthAuditError, inspect_jwt
+
+        prof = self.get_profile(name)
+        if prof is None:
+            raise TrafficReplayError(f"unknown session profile: {name!r}")
+        now_ts = float(now if now is not None else time.time())
+        cookies = [c for c in (prof.get("cookies") or ()) if isinstance(c, Mapping)]
+        headers = {str(k): str(v) for k, v in (prof.get("headers") or {}).items()}
+        hosts = sorted({
+            str(c.get("domain") or "").lstrip(".").lower()
+            for c in cookies if str(c.get("domain") or "").strip()
+        })
+
+        nearest_exp: float | None = None
+        nearest_cookie_name: str | None = None
+        expired_cookies: list[str] = []
+        for c in cookies:
+            raw_exp = c.get("expires")
+            if isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool) and raw_exp > 0:
+                exp_f = float(raw_exp)
+                if exp_f <= now_ts:
+                    expired_cookies.append(str(c.get("name") or ""))
+                if nearest_exp is None or exp_f < nearest_exp:
+                    nearest_exp = exp_f
+                    nearest_cookie_name = str(c.get("name") or "")
+
+        jwt_checks: list[dict[str, Any]] = []
+        candidates: list[tuple[str, str]] = []
+        for hk, hv in headers.items():
+            tok = hv.strip()
+            if tok.lower().startswith("bearer "):
+                tok = tok[7:].strip()
+            if tok.count(".") == 2 and len(tok) >= 20:
+                candidates.append((f"header:{hk}", tok))
+        for c in cookies:
+            val = str(c.get("value") or "").strip()
+            if val.count(".") == 2 and len(val) >= 20:
+                candidates.append((f"cookie:{c.get('name')}", val))
+
+        any_jwt_expired = False
+        nearest_jwt_exp: float | None = None
+        for src_label, tok in candidates[:6]:
+            try:
+                info = inspect_jwt(tok, now=now_ts)
+            except (AuthAuditError, ValueError):
+                continue
+            exp_val = (info.get("claims") or {}).get("exp")
+            exp_float = (
+                float(exp_val)
+                if isinstance(exp_val, (int, float)) and not isinstance(exp_val, bool)
+                else None
+            )
+            is_exp = bool(info.get("expired")) or (
+                exp_float is not None and exp_float < now_ts
+            )
+            if is_exp:
+                any_jwt_expired = True
+            if exp_float is not None and (nearest_jwt_exp is None or exp_float < nearest_jwt_exp):
+                nearest_jwt_exp = exp_float
+            jwt_checks.append({
+                "source": src_label,
+                "alg": info.get("alg"),
+                "expired": is_exp,
+                "exp": exp_float,
+                "seconds_remaining": (
+                    round(exp_float - now_ts, 1) if exp_float is not None else None
+                ),
+            })
+
+        nearest_overall: float | None = None
+        for cand in (nearest_exp, nearest_jwt_exp):
+            if cand is not None and (nearest_overall is None or cand < nearest_overall):
+                nearest_overall = cand
+        nearest_iso = (
+            datetime.fromtimestamp(nearest_overall, tz=timezone.utc)
+            .isoformat().replace("+00:00", "Z")
+            if nearest_overall is not None else None
+        )
+        expired_flag = bool(any_jwt_expired or expired_cookies)
+        return {
+            "session_id": name,
+            "hosts": hosts,
+            "cookie_count": len(cookies),
+            "cookie_names": sorted({str(c.get("name")) for c in cookies if c.get("name")}),
+            "header_names": sorted(headers.keys()),
+            "has_refresh_spec": bool(prof.get("refresh_spec")),
+            "nearest_expiry_epoch": nearest_overall,
+            "nearest_expiry_iso": nearest_iso,
+            "nearest_expiry_cookie": nearest_cookie_name,
+            "seconds_remaining": (
+                round(nearest_overall - now_ts, 1) if nearest_overall is not None else None
+            ),
+            "expired_cookies": sorted({x for x in expired_cookies if x}),
+            "jwt_tokens": jwt_checks,
+            "expired": expired_flag,
+        }
+
+    def all_profiles_health(self, *, now: float | None = None) -> list[dict[str, Any]]:
+        data = self._load()
+        return [self.profile_health(k, now=now) for k in sorted(data)]
+
     def hydrate_jar(
         self,
         session_store: SessionJarStore,
@@ -527,6 +730,12 @@ class PersistentSessionStore:
             if not name:
                 continue
             domain = str(c.get("domain") or "localhost")
+            raw_exp = c.get("expires")
+            exp_int = (
+                int(raw_exp)
+                if isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool) and raw_exp > 0
+                else None
+            )
             cookie = http.cookiejar.Cookie(
                 version=0,
                 name=name,
@@ -539,8 +748,8 @@ class PersistentSessionStore:
                 path=str(c.get("path") or "/"),
                 path_specified=True,
                 secure=bool(c.get("secure", False)),
-                expires=None,
-                discard=True,
+                expires=exp_int,
+                discard=exp_int is None,
                 comment=None,
                 comment_url=None,
                 rest={},
@@ -620,11 +829,23 @@ def run_replay_matrix(
         if isinstance(item, CapturedRequest):
             parsed_reqs.append(item)
         else:
+            raw_body = item.get("body")
+            item_hdrs = _clean_headers(item.get("headers") or {})
+            if isinstance(raw_body, (dict, list)):
+                body_str: str | None = json.dumps(
+                    raw_body, separators=(",", ":"), ensure_ascii=False
+                )
+                if not any(k.lower() == "content-type" for k in item_hdrs):
+                    item_hdrs["Content-Type"] = "application/json"
+            elif raw_body is not None:
+                body_str = str(raw_body)
+            else:
+                body_str = None
             parsed_reqs.append(CapturedRequest(
                 method=str(item.get("method") or "GET").upper(),
                 url=str(item.get("url") or ""),
-                headers=_clean_headers(item.get("headers") or {}),
-                body=str(item["body"]) if item.get("body") is not None else None,
+                headers=item_hdrs,
+                body=body_str,
                 source=str(item.get("source") or "spec"),
                 label=str(item.get("label") or f"req-{idx + 1}"),
             ))
@@ -695,15 +916,66 @@ def run_replay_matrix(
 
     matrix_rows: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
+    scope_denied_rows: list[dict[str, Any]] = []
     harvested = harvest_object_ids(parsed_reqs)
 
+    def _safe_exec(
+        actor_name: str, req: CapturedRequest, method_override: str | None = None
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        try:
+            return _exec(actor_name, req, method_override=method_override), None
+        except ObservationScopeError as exc:
+            err_rec = {
+                "request_label": req.label,
+                "method": method_override or req.method,
+                "url": req.url,
+                "actor": actor_name,
+                "status": "scope_denied",
+                "error": str(exc),
+            }
+            scope_denied_rows.append(err_rec)
+            return None, err_rec
+        except ObservationError as exc:
+            return None, {
+                "request_label": req.label,
+                "method": method_override or req.method,
+                "url": req.url,
+                "actor": actor_name,
+                "status": "observation_error",
+                "error": str(exc),
+            }
+
     for req in parsed_reqs:
-        base_obs = _exec(base_actor, req)
+        base_obs, base_err = _safe_exec(base_actor, req)
+        if base_obs is None:
+            matrix_rows.append({
+                "label": req.label,
+                "method": req.method,
+                "url": req.url,
+                "baseline_actor": base_actor,
+                "baseline_status": 0,
+                "scope_denied": bool(base_err and base_err.get("status") == "scope_denied"),
+                "error": (base_err or {}).get("error"),
+                "comparisons": [],
+                "method_checks": [],
+            })
+            continue
         row_comparisons: list[dict[str, Any]] = []
         for actor_name in effective_actors:
             if actor_name == base_actor:
                 continue
-            cand_obs = _exec(actor_name, req)
+            cand_obs, cand_err = _safe_exec(actor_name, req)
+            if cand_obs is None:
+                row_comparisons.append({
+                    "baseline_label": base_actor,
+                    "candidate_label": actor_name,
+                    "status_pair": [int(base_obs.get("status") or 0), 0],
+                    "classification": (cand_err or {}).get("status", "observation_error"),
+                    "scope_denied": bool(cand_err and cand_err.get("status") == "scope_denied"),
+                    "error": (cand_err or {}).get("error"),
+                    "signals": [(cand_err or {}).get("status", "observation_error")],
+                })
+                continue
             diff = compare_responses(
                 base_obs, cand_obs,
                 baseline_label=base_actor,
@@ -740,7 +1012,16 @@ def run_replay_matrix(
             for actor_name in effective_actors:
                 if actor_name == base_actor:
                     continue
-                m_obs = _exec(actor_name, req, method_override=m_up)
+                m_obs, m_err = _safe_exec(actor_name, req, method_override=m_up)
+                if m_obs is None:
+                    method_results.append({
+                        "actor": actor_name,
+                        "method": m_up,
+                        "status": 0,
+                        "scope_denied": bool(m_err and m_err.get("status") == "scope_denied"),
+                        "error": (m_err or {}).get("error"),
+                    })
+                    continue
                 m_status = int(m_obs.get("status") or 0)
                 method_results.append({
                     "actor": actor_name,
@@ -778,6 +1059,9 @@ def run_replay_matrix(
         "harvested_ids": redact_value(harvested),
         "candidate_count": len(candidates),
         "candidates": candidates,
+        "scope_denied_count": len(scope_denied_rows),
+        "scope_denied": scope_denied_rows,
+        "partial_results": bool(scope_denied_rows),
         "rows": matrix_rows,
         "_untrusted": True,
     }

@@ -256,10 +256,27 @@ def parse_openapi_spec(
 
     raw_info = doc.get("info")
     info: Mapping[str, Any] = raw_info if isinstance(raw_info, Mapping) else {}
+    server_hosts_set: set[str] = set()
+    if resolved_base:
+        bh = (urllib.parse.urlsplit(resolved_base).netloc or "").lower().strip()
+        if bh:
+            server_hosts_set.add(bh)
+    for srv in doc.get("servers") or ():
+        if isinstance(srv, Mapping) and srv.get("url"):
+            s_url = str(srv["url"]).strip()
+            if "://" in s_url:
+                sh = (urllib.parse.urlsplit(s_url).netloc or "").lower().strip()
+                if sh and "{" not in sh:
+                    server_hosts_set.add(sh)
+    if doc.get("host"):
+        sh = str(doc["host"]).lower().strip()
+        if sh:
+            server_hosts_set.add(sh)
     return {
         "spec_version": version or "unknown",
         "title": str(info.get("title") or ""),
         "base_url": resolved_base,
+        "server_hosts": sorted(server_hosts_set),
         "operation_count": len(operations),
         "operations": operations,
     }
@@ -268,24 +285,66 @@ def parse_openapi_spec(
 def diff_spec_vs_coverage(
     parsed_spec: Mapping[str, Any],
     measured_coverage: Sequence[Mapping[str, Any]],
+    *,
+    allowed_hosts: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Compare documented OpenAPI operations against observed LASR coverage."""
+    """Compare documented OpenAPI operations against observed LASR coverage.
+
+    Restricts shadow-endpoint detection to hosts declared in the spec's
+    ``servers`` / ``base_url`` (or ``allowed_hosts``) so cross-host traffic
+    recorded in the same run is not falsely counted as shadow endpoints.
+    """
     ops = list(parsed_spec.get("operations") or ())
     compiled = [
         (op, re.compile(str(op["path_regex"])))
         for op in ops
         if isinstance(op, Mapping) and op.get("path_regex")
     ]
+    spec_hosts: set[str] = set()
+    for h in (allowed_hosts if allowed_hosts is not None else (parsed_spec.get("server_hosts") or ())):
+        norm_h = str(h or "").lower().strip()
+        if norm_h:
+            spec_hosts.add(norm_h)
+            # Also accept bare hostname without default port
+            if ":" in norm_h:
+                spec_hosts.add(norm_h.split(":", 1)[0])
+    if not spec_hosts and parsed_spec.get("base_url"):
+        bh = (urllib.parse.urlsplit(str(parsed_spec["base_url"])).netloc or "").lower().strip()
+        if bh:
+            spec_hosts.add(bh)
+            if ":" in bh:
+                spec_hosts.add(bh.split(":", 1)[0])
 
     covered_indices: set[int] = set()
     shadow_endpoints: list[dict[str, Any]] = []
     seen_shadow: set[tuple[str, str, str]] = set()
+    ignored_cross_host_count = 0
+
+    def _host_matches_spec(obs_h: str) -> bool:
+        if not spec_hosts or not obs_h:
+            return True
+        bare = obs_h.split(":", 1)[0] if ":" in obs_h else obs_h
+        return obs_h in spec_hosts or bare in spec_hosts
+
+    any_on_spec_host = any(
+        isinstance(e, Mapping)
+        and bool(str(e.get("host") or "").strip())
+        and _host_matches_spec(str(e.get("host") or "").lower().strip())
+        for e in measured_coverage
+    )
+    mirror_fallback = bool(
+        spec_hosts and allowed_hosts is None and not any_on_spec_host
+    )
 
     for entry in measured_coverage:
         if not isinstance(entry, Mapping):
             continue
         obs_method = str(entry.get("method") or "GET").upper()
-        obs_host = str(entry.get("host") or "")
+        obs_host = str(entry.get("host") or "").lower().strip()
+        host_ok = _host_matches_spec(obs_host)
+        if not host_ok and not mirror_fallback:
+            ignored_cross_host_count += 1
+            continue
         obs_path = "/" + str(entry.get("path") or "/").lstrip("/")
         obs_path_no_q = obs_path.split("?", 1)[0]
         matched = False
@@ -294,6 +353,9 @@ def diff_spec_vs_coverage(
                 covered_indices.add(idx)
                 matched = True
         if not matched:
+            if not host_ok:
+                ignored_cross_host_count += 1
+                continue
             skey = (obs_method, obs_host, obs_path_no_q)
             if skey not in seen_shadow:
                 seen_shadow.add(skey)
@@ -338,6 +400,8 @@ def diff_spec_vs_coverage(
         "uncovered_operations": uncovered,
         "shadow_endpoint_count": len(shadow_endpoints),
         "shadow_endpoints": shadow_endpoints,
+        "spec_hosts": sorted(spec_hosts),
+        "ignored_cross_host_count": ignored_cross_host_count,
         "unauthenticated_mutating_count": len(unauth_mutating),
         "unauthenticated_mutating_ops": unauth_mutating,
     }

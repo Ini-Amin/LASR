@@ -151,6 +151,13 @@ def add_imap_parser(sub: argparse._SubParsersAction[Any]) -> None:
     verify_cmd.add_argument("--since-seconds", type=float, default=900.0)
     verify_cmd.add_argument("--wait", type=float, default=0.0,
                             help="optional poll wait seconds (0-60)")
+    verify_cmd.add_argument(
+        "--folders", default="",
+        help="comma-separated extra IMAP folders to search (e.g. \"[Gmail]/All Mail\"); "
+             "relay/forwarded mail often bypasses INBOX")
+    verify_cmd.add_argument(
+        "--include-spam", action="store_true",
+        help="also search Spam/Junk/All Mail folder candidates")
 
     triager_cmd = isub.add_parser(
         "triager",
@@ -377,18 +384,24 @@ def cmd_imap(args: argparse.Namespace) -> None:
                 raise SystemExit(1)
             return
         if sub == "verify":
+            extra_folders = _split_csv(getattr(args, "folders", "")) or None
+            include_spam = bool(getattr(args, "include_spam", False))
             if args.wait and args.wait > 0:
                 res = client.wait_for_verification(
                     to_address=args.to, sender=args.sender,
                     subject_contains=args.subject,
                     since_seconds=args.since_seconds,
                     timeout_seconds=args.wait,
+                    folders=extra_folders,
+                    include_spam=include_spam,
                 )
             else:
                 res = client.find_verification(
                     to_address=args.to, sender=args.sender,
                     subject_contains=args.subject,
                     since_seconds=args.since_seconds,
+                    folders=extra_folders,
+                    include_spam=include_spam,
                 )
             print(json.dumps(res, indent=2, sort_keys=True))
             return

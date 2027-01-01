@@ -27,7 +27,8 @@ def _seed_db(tmp_path: Path) -> Path:
     store.append("hunt.started", {
         "run_id": "r1", "goal": "find xss", "target": TARGET,
         "scope": ["127.0.0.1:9"]})
-    digest = store.put_evidence(b"<html>reflected marker</html>", "text/html",
+    digest = store.put_evidence(
+        b"<html>reflected marker; lasr0badc0ffee dialog executed</html>", "text/html",
                                  run_id="r1", tool="http_request",
                                  tool_call_id="c1")
     store.put_evidence(b"baseline", "text/plain", run_id="r1",

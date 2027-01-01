@@ -237,22 +237,68 @@ def test_bundled_packs_are_lasr_authored_and_have_no_third_party_files():
     assert sum(1 for item in lib.items(pack="artex")
                if item.kind == "taxonomy") == 4
 
+    original_packs = {
+        "plumb", "decepticon", "pojun", "redcat", "artex",
+        "payloads", "lasr-web3", "lasr-specialists", "lasr-rules",
+    }
+    vendored_packs = {
+        "claude-bughunter": "CC-BY-4.0",
+        "claude-red": "MIT",
+        "trailofbits-skills": "CC-BY-SA-4.0",
+        "claude-bug-bounty": "MIT",
+    }
+    assert {p["id"] for p in lib.packs()} == original_packs | set(vendored_packs)
+
     for pack in lib.packs():
-        assert pack["license"] == "LASR-Original"
-        assert pack["source_repo"] == "https://github.com/Ini-Amin/LASR"
-        assert pack["source_commit"] == "lasr-original-v1"
         assert pack["coverage_note"] and pack["attribution"]
-        assert pack["license_files"] == [] and pack["notice_files"] == []
+        if pack["id"] in original_packs:
+            assert pack["license"] == "LASR-Original"
+            assert pack["source_repo"] == "https://github.com/Ini-Amin/LASR"
+            assert pack["source_commit"] == "lasr-original-v1"
+            assert pack["license_files"] == [] and pack["notice_files"] == []
+        else:
+            expected_license = vendored_packs[pack["id"]]
+            assert pack["license"] == expected_license
+            assert pack["source_repo"].startswith("https://github.com/")
+            assert len(pack["source_commit"]) == 40
+            assert pack["license_files"]
+
+    forbidden_script_exts = (".py", ".sh", ".ps1", ".js", ".mjs", ".exe", ".so", ".dll")
     for item in lib.items():
-        assert item.license == "LASR-Original"
-        assert item.source_url.startswith("https://github.com/Ini-Amin/LASR")
-        assert item.source_commit == "lasr-original-v1"
         assert len(item.sha256) == 64
-        assert item.kind not in {"license", "notice"}
-        name = item.path.rsplit("/", 1)[-1].upper()
-        assert name not in {"LICENSE", "LICENSE.TXT", "LICENSE.MD",
-                            "NOTICE", "NOTICE.MD", "NOTICE.TXT",
-                            "PROVENANCE.MD"}
+        assert not item.path.lower().endswith(forbidden_script_exts)
+        if item.pack in original_packs:
+            assert item.license == "LASR-Original"
+            assert item.source_url.startswith("https://github.com/Ini-Amin/LASR")
+            assert item.source_commit == "lasr-original-v1"
+            assert item.kind not in {"license", "notice"}
+            name = item.path.rsplit("/", 1)[-1].upper()
+            assert name not in {"LICENSE", "LICENSE.TXT", "LICENSE.MD",
+                                "NOTICE", "NOTICE.MD", "NOTICE.TXT",
+                                "PROVENANCE.MD"}
+        else:
+            assert item.license == vendored_packs[item.pack]
+            assert item.source_url.startswith("https://github.com/")
+            assert len(item.source_commit) == 40
+
+    # Verify vendored packs return high-signal offline results and exclude license files
+    cbh_hits = lib.search("AADSTS Entra smart lockout", pack="claude-bughunter", limit=3)
+    assert cbh_hits and cbh_hits[0]["id"] == "claude-bughunter/skills/m365-entra-attack/SKILL.md"
+    cbh_disclosed = lib.search("IDOR BOLA HackerOne", pack="claude-bughunter", limit=5)
+    assert any(h["id"].startswith("claude-bughunter/docs/disclosed-reports/") for h in cbh_disclosed)
+    cr_hits = lib.search("Kubernetes container escape", pack="claude-red", limit=3)
+    assert cr_hits and cr_hits[0]["id"].startswith("claude-red/Skills/container/")
+    tob_hits = lib.search("Semgrep rule variant", pack="trailofbits-skills", limit=3)
+    assert tob_hits and "semgrep-rule-variant-creator" in tob_hits[0]["id"]
+    cbb_hits = lib.search("bypass 403 johnwick", pack="claude-bug-bounty", limit=3)
+    assert cbb_hits and "bypass-403" in cbb_hits[0]["id"]
+    # License/notice items must never appear in search results
+    lic_search = lib.search("Creative Commons Attribution MIT License", limit=50)
+    assert all(h["kind"] not in {"license", "notice"} for h in lic_search)
+    # Atomic CVE/GHSA/CWE tokens must not false-match unrelated docs on "cve" alone
+    assert lib.search("CVE-2099-4242 ZetaFramework", limit=5) == []
+    real_cve = lib.search("CVE-2021-21972", pack="claude-bughunter", limit=3)
+    assert real_cve and any("vcenter" in h["id"] for h in real_cve)
 
 
 def _executor_for_packs(tmp_path: Path) -> tuple[ToolExecutor, EventStore]:
@@ -274,6 +320,8 @@ def test_pack_prompts_and_cli_are_honest_about_coverage(tmp_path):
     block = default_prompt_block()
     assert "plumb" in block and "c2=no" in block and "soc=no" in block
     assert "decepticon" in block and "c2=yes" in block and "soc=yes" in block
+    for vendored_id in ("claude-bughunter", "claude-red", "trailofbits-skills", "claude-bug-bounty"):
+        assert vendored_id in block
     assert "search_packs" in block and "read_pack" in block
     listed = subprocess.run(
         [sys.executable, "-m", "lasr.cli", "packs", "list", "--json"],

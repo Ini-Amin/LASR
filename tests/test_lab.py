@@ -45,7 +45,7 @@ def _client(tmp_path, port, max_requests=10):
         "authorization_statement": "Local read-only lab.",
         "environment": "lab",
         "valid_from": "2026-01-01T00:00:00Z",
-        "valid_until": "2027-01-01T00:00:00Z",
+        "valid_until": "2099-01-01T00:00:00Z",
         "allowed_repo_roots": [],
         "allowed_lab_origins": [f"http://127.0.0.1:{port}"],
         "allowed_path_prefixes": ["/api"],

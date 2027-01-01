@@ -356,6 +356,82 @@ def collect_doctor_report(env: dict[str, str] | None = None) -> dict[str, Any]:
         ),
     })
 
+    # Display / headed capture readiness
+    display_env = source_env.get("DISPLAY") or source_env.get("WAYLAND_DISPLAY") or ""
+    if sys.platform.startswith("linux"):
+        checks.append({
+            "id": "headed_capture",
+            "status": "ok" if display_env else "info",
+            "detail": (
+                f"display={display_env} (headed 'lasr sessions capture' & manual_login ready)"
+                if display_env
+                else "no DISPLAY/WAYLAND_DISPLAY set (headed capture needs GUI display or xvfb-run; "
+                     "use --wait-for-host/--no-stdin in background shells)"
+            ),
+        })
+
+    # Camoufox & Python 3.15 Base85 compatibility check
+    py_ver = sys.version_info
+    has_camoufox = importlib.util.find_spec("camoufox") is not None
+    if has_camoufox:
+        try:
+            from .browser import _ensure_b85_compat
+            _ensure_b85_compat()
+            import base64 as _b64
+            shim_active = bool(getattr(_b64.b85decode, "_lasr_compat", False))
+            compat_note = (
+                f"camoufox installed; Python {py_ver.major}.{py_ver.minor} "
+                f"base85_compat_shim={'active' if shim_active else 'inactive'}"
+            )
+            checks.append({
+                "id": "camoufox_compat",
+                "status": "ok" if (py_ver < (3, 15) or shim_active) else "warn",
+                "detail": compat_note,
+            })
+        except Exception as exc:
+            checks.append({
+                "id": "camoufox_compat",
+                "status": "warn",
+                "detail": f"camoufox installed but compatibility probe failed: {exc}",
+            })
+    else:
+        checks.append({
+            "id": "camoufox_compat",
+            "status": "info",
+            "detail": "camoufox not installed (install with pip install 'lasr-prototype[browser]' && camoufox fetch)",
+        })
+
+    # Mailbox vault aliases check (names only, never prints credentials)
+    vault_path_str = source_env.get("LASR_MAILBOX_VAULT") or str(cfg_dir / "vault.json")
+    vault_path = Path(vault_path_str).expanduser()
+    if vault_path.is_file():
+        try:
+            raw_v = json.loads(vault_path.read_text(encoding="utf-8"))
+            aliases = sorted(
+                k for k in (raw_v.get("mailboxes") or raw_v or {}).keys()
+                if isinstance(k, str) and k not in ("version", "schema_version")
+            ) if isinstance(raw_v, dict) else []
+            checks.append({
+                "id": "mailbox_aliases",
+                "status": "ok" if aliases else "info",
+                "detail": (
+                    f"{len(aliases)} alias(es) in {vault_path}: {', '.join(aliases[:10])}"
+                    if aliases else f"vault found at {vault_path} (no mailbox aliases configured)"
+                ),
+            })
+        except Exception as exc:
+            checks.append({
+                "id": "mailbox_aliases",
+                "status": "warn",
+                "detail": f"{vault_path}: unreadable ({exc})",
+            })
+    else:
+        checks.append({
+            "id": "mailbox_aliases",
+            "status": "info",
+            "detail": f"no mailbox vault at {vault_path}",
+        })
+
     # Harness MCP build & toolset readiness
     try:
         from .harness import runtime_build_info
@@ -380,11 +456,25 @@ def collect_doctor_report(env: dict[str, str] | None = None) -> dict[str, Any]:
     if skill_path.is_file():
         try:
             stext = skill_path.read_text(encoding="utf-8", errors="replace")
+            stale_reasons: list[str] = []
             if "GET/HEAD only" in stext or "GET/HEAD, GET/HEAD" in stext:
+                stale_reasons.append("GET/HEAD-only guidance")
+            if "payload_lookup" not in stext or "compose_payload" not in stext:
+                stale_reasons.append("missing payload_lookup/compose_payload guidance")
+            try:
+                from .host_agents import bundled_host_prompt
+                bundled = bundled_host_prompt("antigravity/SKILL.md")
+                if stext != bundled:
+                    stale_reasons.append("differs from the bundled prompt")
+            except Exception:
+                bundled = None
+            if stale_reasons:
                 checks.append({
                     "id": "hunter_skill",
                     "status": "warn",
-                    "detail": f"{skill_path} contains stale GET/HEAD-only guidance; sync with skills/lasr-harness-driver/SKILL.md",
+                    "detail": (
+                        f"{skill_path} is stale ({'; '.join(stale_reasons)}); "
+                        "run `lasr skills sync` to refresh the host-agent prompts"),
                 })
             else:
                 checks.append({

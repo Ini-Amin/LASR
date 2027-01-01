@@ -25,10 +25,17 @@ Branch: `security-audit-fixes` in `/tmp/opencode/LASR` (base `7fc7e22`).
 | WEB-2..6 | Provider `api_key_env` overrides clear env on host change / explicit key; `/api/connections/*/models` treated as mutating in `do_GET`; `/classic` gets `frame-ancestors 'none'` + `X-Frame-Options: DENY`; terminal escape sanitizer applied to CLI/delivery/xss console paths. |
 | HARNESS-1..11 | MCP coordinator tools require coordinator token generated at `serve_stdio` (mode 600) + optional `LASR_HARNESS_ALLOWED_SCOPES`; `record_finding` enforces intent evidence linkage; claim replay requires original token; JSON/input errors no longer crash server; `NaN`/`Infinity` rejected; sensitive header/query redaction broadened; absolute observation deadline; evidence byte cap and O(n) coverage dedupe; final lease fence before result append. |
 
-## Not patched / accepted limitations
+## Field follow-up pass (2027-01-01)
+
+- Added adversarial regression suites `tests/test_v078_field_fixes.py` through `tests/test_v086_adversarial.py` covering payload-arsenal use, grid-captcha provenance, e2e browser clearance, nested secret exposure, redirect scope, XSS/GraphQL guards, finding-repair integrity, Store/Budget invariants, and bracketed IPv6 scope.
+- Payload classification no longer matches the substrings `exploit` or `rce` in prose unrelated to payload intents (for example "before exploiting" and "RoE enforcement"). An explicit `\brce\b` check retains the RCE gate. Earlier overly broad fixtures were corrected in `tests/test_v086_adversarial.py`.
+- Browser clicks retain the ordinary `page.click(..., timeout=...)` fallback when locator-based fakes are unavailable, with humanized geometry sent through page or frame evaluation when supported. Frame-only and flat test backends are both covered.
+- The local reflected-XSS benchmark now verifies benign canary nonce execution with a real `BrowserTool.xss_probe`; reflected response bytes alone no longer mark it as confirmed. A negative regression test mounts an unavailable browser and verifies the report holds rather than confirming a finding. The measured local benchmark resolves 1/1 reflected-XSS cases at proof level 3 (about 5 s in this environment).
+- Historical finding/dedup/SARIF fixtures and the OpenCode hunter prompt now explicitly include negative-control execution evidence, and authorization fixture valid-until dates were pushed to 2099 (explicit expired controls now use 2100).
+- Final full-suite validation collected **1,999 tests across 210 files** and completed with **1,998 passed, 1 skipped, and 0 FAILED/ERROR**. Earlier full-suite runs exposed additional browser-frame and stale-fixture failures; those causes were fixed before this final run, and the browser probes now preserve execution gating on failure. Logs are captured at `/tmp/full_suite_lasr_final2.txt` and `/tmp/lasr_collection_final.txt`.
 
 - Low-severity DoS items in some scanner regexes (quadratic form/reflection/SPA/owner-map, WebSocket frame cap) and low crash items (charset=idna, malformed IPv6 href, deep GraphQL ofType, captcha unary recursion, WS close) were not all patched; recommended follow-up pass.
-- `SEC-10` short secret cutoff (8 env / 6 runtime) retained to avoid over-redacting short literals such as `true`; document the cutoff.
+- `SEC-10` short secret cutoff (8 env / 6 runtime) retained to avoid over-redacting short literals such as `true`; documented in `docs/harness.md` (Arsenal & redaction note).
 - `HARNESS-1` library-level `HarnessAdapter` has no auth; role separation enforced at MCP boundary. Optional `lasr harness mcp --bound-run` for worker isolation still recommended.
 - `HARNESS-4`/`HARNESS-10` remain cooperative (no per-worker cryptographic identity); token replay and lease fencing hardened but not atomic across processes.
 

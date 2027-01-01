@@ -17,7 +17,7 @@ def _scope(tmp_path, **overrides):
         "authorization_statement": "Read-only local lab testing.",
         "environment": "lab",
         "valid_from": "2026-01-01T00:00:00Z",
-        "valid_until": "2027-01-01T00:00:00Z",
+        "valid_until": "2099-01-01T00:00:00Z",
         "allowed_repo_roots": [str(repo)],
         "allowed_lab_origins": ["http://127.0.0.1:3000"],
         "allowed_path_prefixes": ["/api"],
@@ -70,7 +70,8 @@ def test_authorization_rejects_path_prefix_bypass_and_encoded_traversal(tmp_path
 def test_authorization_validity_window_is_enforced(tmp_path):
     path, _ = _scope(tmp_path)
     policy = ScopeEnforcer(AuthorizationContext.load(path))
-    expired = datetime(2028, 1, 1, tzinfo=timezone.utc)
+    # valid_until in `_scope` is 2099-01-01; this is past its expiry.
+    expired = datetime(2100, 1, 1, tzinfo=timezone.utc)
     with pytest.raises(ScopeViolation, match="validity"):
         policy.authorize_url("http://127.0.0.1:3000/api/", now=expired)
 
@@ -103,7 +104,7 @@ def test_scope_file_rejects_non_finite_request_rate(tmp_path):
 
 
 def test_scope_file_rejects_invalid_validity_order(tmp_path):
-    path, _ = _scope(tmp_path, valid_from="2027-01-01T00:00:00Z", valid_until="2026-01-01T00:00:00Z")
+    path, _ = _scope(tmp_path, valid_from="2099-01-01T00:00:00Z", valid_until="2026-01-01T00:00:00Z")
     with pytest.raises(ValueError, match="precede"):
         AuthorizationContext.load(path)
 

@@ -2225,12 +2225,15 @@ def _search_bundled_packs(
     *,
     pack: str = "",
     domain: str = "",
+    stage: str = "",
     limit: int = 5,
     pack_library: PackLibrary | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
     try:
         library = pack_library or get_default_pack_library()
-        raw_hits = library.search(query, pack=pack, domain=domain, limit=limit)
+        raw_hits = library.search(
+            query, pack=pack, domain=domain, stage=stage, limit=limit
+        )
     except PackError as exc:
         return [], f"bundled_packs_error: {exc}"
     hits: list[dict[str, Any]] = []
@@ -2244,8 +2247,66 @@ def _search_bundled_packs(
     return hits, None
 
 
+def _match_builtin_skills(query: str, *, limit: int = 3) -> list[dict[str, Any]]:
+    """Return matching built-in structured LASR Skill playbooks from skills.py."""
+    try:
+        from .packs import _expand_synonyms
+        from .skills import SkillLibrary
+        reg = SkillLibrary.load()
+    except Exception:
+        return []
+    base_tokens = _query_tokens(query)
+    if not base_tokens:
+        return []
+    syn_tokens = _expand_synonyms(base_tokens)
+    # Also map common auth/access stems to built-in skill names
+    extra_hints: list[str] = []
+    token_set = set(base_tokens) | set(syn_tokens)
+    if token_set & {"oauth", "oidc", "pkce", "saml", "sso", "jwt", "session", "login", "redirect_uri"}:
+        extra_hints.append("auth")
+    if token_set & {"idor", "bola", "bfla", "tenant", "ownership"}:
+        extra_hints.append("access_control")
+    all_syn = syn_tokens + [h for h in extra_hints if h not in token_set]
+    scored: list[tuple[float, Any]] = []
+    for name in reg.names():
+        sk = reg.get(name)
+        if sk is None:
+            continue
+        blob = " ".join((
+            sk.name, sk.title, sk.description, " ".join(sk.classes),
+            " ".join(sk.steps),
+        )).lower()
+        score = 0.0
+        for tok in base_tokens:
+            if tok in sk.name.lower() or tok in sk.title.lower():
+                score += 6.0
+            elif tok in blob:
+                score += 1.5
+        for tok in all_syn:
+            if tok in sk.name.lower() or tok in sk.title.lower() or tok in sk.classes:
+                score += 2.5
+            elif tok in blob:
+                score += 0.6
+        if score > 0:
+            scored.append((score, sk))
+    scored.sort(key=lambda pair: (-pair[0], pair[1].name))
+    return [
+        {
+            "name": sk.name,
+            "title": sk.title,
+            "description": sk.description,
+            "classes": list(sk.classes),
+            "steps": list(sk.steps),
+            "pitfalls": list(sk.pitfalls),
+            "evidence": list(sk.evidence),
+            "score": round(score, 2),
+        }
+        for score, sk in scored[:max(1, int(limit))]
+    ]
+
+
 def research_topic(
-    query: str,
+    query: str = "",
     *,
     allow_online: bool = False,
     force_online: bool = False,
@@ -2254,6 +2315,13 @@ def research_topic(
     limit: int = 8,
     pack: str = "",
     domain: str = "",
+    stage: str = "",
+    item_id: str = "",
+    skill: str = "",
+    list_packs: bool = False,
+    read_top: int = 2,
+    offset: int = 0,
+    max_chars: int = 4000,
     urls: Sequence[str] | None = None,
     include_hackerone: bool = False,
     save_scraped: bool = False,
@@ -2263,10 +2331,105 @@ def research_topic(
     transport: Any = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    """Run local-first security research over bundled packs, local cache, and optional web."""
+    """Run local-first security research over bundled packs, built-in skills, local cache, and optional web.
+
+    Supports direct full-content reading of any bundled pack item (``item_id``),
+    structured built-in LASR playbooks (``skill``), catalog browsing
+    (``list_packs=True``), and query-focused top-N excerpts (``read_top``).
+    """
+    library = pack_library or get_default_pack_library()
+    clean_item_id = str(item_id or "").strip()
+    clean_skill = str(skill or "").strip()
     cleaned_query = " ".join(str(query or "").split())
+
+    # Direct full/paginated read of a bundled pack item (all 1,015 items!)
+    if clean_item_id:
+        try:
+            doc = library.read(
+                clean_item_id,
+                query=cleaned_query,
+                offset=int(offset or 0),
+                max_chars=int(max_chars or 4000),
+            )
+        except PackError as exc:
+            raise ResearchScraperError(str(exc)) from exc
+        next_off = (
+            int(doc.get("offset") or 0) + len(str(doc.get("content") or ""))
+            if doc.get("truncated") and not cleaned_query else None
+        )
+        return _redact_structure({
+            "mode": "read_pack_item",
+            **doc,
+            "next_offset": next_off,
+            "provenance": "bundled_offline_pack",
+            "_untrusted": True,
+        })
+
+    # Direct read or listing of built-in LASR structured Skill playbooks
+    if clean_skill:
+        from .skills import SkillLibrary
+        reg = SkillLibrary.load()
+        if clean_skill.lower() in {"list", "*", "all"}:
+            return _redact_structure({
+                "mode": "list_skills",
+                "count": len(reg.names()),
+                "skills": [
+                    {
+                        "name": s.name,
+                        "title": s.title,
+                        "description": s.description,
+                        "classes": list(s.classes),
+                        "step_count": len(s.steps),
+                    }
+                    for s in (reg.get(n) for n in reg.names()) if s is not None
+                ],
+                "provenance": "lasr_builtin_skills",
+            })
+        found_skill = reg.get(clean_skill)
+        if found_skill is None:
+            raise ResearchScraperError(
+                f"unknown built-in skill {clean_skill!r}; available: {', '.join(reg.names())}"
+            )
+        return _redact_structure({
+            "mode": "read_skill",
+            **found_skill.to_dict(),
+            "rendered": found_skill.render(max_chars=max(500, min(int(max_chars or 4000), 12000))),
+            "provenance": "lasr_builtin_skills",
+        })
+
+    # Browse bundled packs + built-in skills catalog
+    if list_packs:
+        from .skills import SkillLibrary
+        reg = SkillLibrary.load()
+        packs_meta = library.packs()
+        return _redact_structure({
+            "mode": "list_packs",
+            "pack_count": len(packs_meta),
+            "total_items": sum(int(p.get("item_count") or 0) for p in packs_meta),
+            "packs": [
+                {
+                    "id": p["id"],
+                    "title": p["title"],
+                    "item_count": p["item_count"],
+                    "domains": p["domains"],
+                    "license": p["license"],
+                    "coverage": p["coverage"],
+                }
+                for p in packs_meta
+            ],
+            "builtin_skills": reg.names(),
+            "usage_hint": (
+                "Call research_knowledge(query='...') for diverse search + top excerpts, "
+                "research_knowledge(item_id='<id>') to read any full bundled document, "
+                "or research_knowledge(skill='<name>') to read a built-in playbook."
+            ),
+            "provenance": "bundled_offline_pack",
+        })
+
     if not cleaned_query:
-        raise ResearchScraperError("research query must be non-empty")
+        raise ResearchScraperError(
+            "research query must be non-empty (or specify item_id, skill, or list_packs=True)"
+        )
 
     eff_limit = _normalize_limit(limit, default=8)
     eff_min_local = max(0, int(min_local_hits))
@@ -2280,15 +2443,50 @@ def research_topic(
         cleaned_query,
         pack=pack,
         domain=domain,
+        stage=stage,
         limit=eff_limit,
-        pack_library=pack_library,
+        pack_library=library,
     )
     if pack_err:
         errors.append(pack_err)
 
-    # Step 2: Search local scraped playbook cache
+    # Auto-read query-focused full excerpts from top matched bundled items
+    eff_read_top = max(0, min(int(read_top), 5))
+    excerpt_budget = max(400, min(int(max_chars or 4000), 3000))
+    top_excerpts: list[dict[str, Any]] = []
+    for hit in bundled_hits[:eff_read_top]:
+        hid = str(hit.get("id") or "")
+        if not hid:
+            continue
+        try:
+            doc = library.read(hid, query=cleaned_query, max_chars=min(1800, excerpt_budget))
+            top_excerpts.append({
+                "item_id": hid,
+                "pack": doc.get("pack"),
+                "title": doc.get("title"),
+                "total_chars": doc.get("total_chars"),
+                "truncated": doc.get("truncated"),
+                "content": doc.get("content"),
+            })
+        except PackError:
+            continue
+
+    matched_skills = _match_builtin_skills(cleaned_query, limit=3)
+
+    # Step 2: Search local scraped playbook cache + active Git-backed distilled memory (FTS5 BM25)
     cache_hits = search_scraped_cache(cleaned_query, resolved_cache, limit=eff_limit)
-    local_total = len(bundled_hits) + len(cache_hits)
+    git_memory_hits: list[dict[str, Any]] = []
+    try:
+        from .git_memory import open_active_memory_store
+        mem_store = open_active_memory_store()
+        if mem_store is not None:
+            try:
+                git_memory_hits = mem_store.search(cleaned_query, limit=min(5, eff_limit))
+            finally:
+                mem_store.close()
+    except Exception:
+        git_memory_hits = []
+    local_total = len(bundled_hits) + len(cache_hits) + len(git_memory_hits)
 
     # Step 3: Live advisory & URL fallback when enabled and needed
     operator_urls = [str(u).strip() for u in (urls or ()) if str(u).strip()]
@@ -2386,19 +2584,37 @@ def research_topic(
     if save_scraped and (advisory_hits or scrape_hits):
         for item in scrape_hits + advisory_hits:
             try:
-                saved_cards.append(save_scraped_card(item, cache_dir=resolved_cache))
+                card = save_scraped_card(item, cache_dir=resolved_cache)
+                saved_cards.append(card)
+                try:
+                    from .git_memory import open_active_memory_store
+                    mem_store = open_active_memory_store()
+                    if mem_store is not None:
+                        try:
+                            mem_store.save_playbook(
+                                slug=str(card.get("id") or item.get("title") or "card"),
+                                title=str(item.get("title") or card.get("title") or "Scraped Advisory"),
+                                content=str(item.get("summary") or item.get("text") or "")[:8000],
+                                tags=[*(item.get("cves") or ()), *(item.get("tags") or ())],
+                                source_url=str(item.get("url") or ""),
+                            )
+                        finally:
+                            mem_store.close()
+                except Exception:
+                    pass
             except ResearchScraperError as exc:
                 errors.append(f"save_card: {exc}")
 
-    # Unified ranking across bundled packs, local cache, live scrapes, and advisories
+    # Unified ranking across bundled packs, git memory, local cache, live scrapes, and advisories
     source_rank_priority = {
         "bundled_pack": 0,
-        "local_cache": 1,
-        "live_scrape": 2,
-        "live_advisory": 3,
+        "git_memory": 1,
+        "local_cache": 2,
+        "live_scrape": 3,
+        "live_advisory": 4,
     }
     combined: list[dict[str, Any]] = (
-        bundled_hits + cache_hits + scrape_hits + advisory_hits
+        bundled_hits + git_memory_hits + cache_hits + scrape_hits + advisory_hits
     )
     combined.sort(
         key=lambda item: (
@@ -2426,6 +2642,7 @@ def research_topic(
         "cache_dir": str(resolved_cache),
         "counts": {
             "bundled_packs": len(bundled_hits),
+            "git_memory": len(git_memory_hits),
             "local_cache": len(cache_hits),
             "live_advisories": len(advisory_hits),
             "live_scrapes": len(scrape_hits),
@@ -2433,11 +2650,18 @@ def research_topic(
         },
         "sources_summary": sources_summary,
         "bundled_hits": bundled_hits,
+        "git_memory_hits": git_memory_hits,
+        "top_excerpts": top_excerpts,
+        "matched_skills": matched_skills,
         "cache_hits": cache_hits,
         "live_advisory_hits": advisory_hits,
         "live_scrape_hits": scrape_hits,
         "results": ranked_results,
         "saved_cards": saved_cards,
+        "read_hint": (
+            "Pass item_id='<id>' to research_knowledge to read any full bundled "
+            "playbook/checklist, or skill='<name>' for built-in LASR skills."
+        ),
         "errors": errors,
         "provenance": "local_first_research_dossier",
         "_untrusted": True,
@@ -2446,7 +2670,7 @@ def research_topic(
 
 
 def research_knowledge(
-    query: str,
+    query: str = "",
     *,
     allow_online: bool = False,
     force_online: bool = False,
@@ -2457,12 +2681,19 @@ def research_knowledge(
     min_local_hits: int = 2,
     pack: str = "",
     domain: str = "",
+    stage: str = "",
+    item_id: str = "",
+    skill: str = "",
+    list_packs: bool = False,
+    read_top: int = 2,
+    offset: int = 0,
+    max_chars: int = 4000,
     include_hackerone: bool = False,
     network_guard: NetworkGuard | None = None,
     opener: Any = None,
     transport: Any = None,
 ) -> dict[str, Any]:
-    """MCP-friendly entrypoint combining offline packs, local cache, and online research."""
+    """MCP-friendly entrypoint combining offline packs, built-in skills, local cache, and online research."""
     return research_topic(
         query,
         allow_online=allow_online,
@@ -2472,6 +2703,13 @@ def research_knowledge(
         limit=limit,
         pack=pack,
         domain=domain,
+        stage=stage,
+        item_id=item_id,
+        skill=skill,
+        list_packs=list_packs,
+        read_top=read_top,
+        offset=offset,
+        max_chars=max_chars,
         urls=urls,
         include_hackerone=include_hackerone,
         save_scraped=save_scraped,
