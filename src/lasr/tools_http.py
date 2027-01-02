@@ -1137,6 +1137,55 @@ class HttpToolsMixin(ToolExecutorState):
         from .playbooks import derive_attack_chains
         return derive_attack_chains(self.store, self.run_id)
 
+    def _exploit_verify(self, args: dict[str, Any],
+                        context: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Delegate active verification through a configured, leased adapter.
+
+        The caller must provide an existing run/claim. This bridge intentionally
+        does not create a run, widen scope, mint a claim, or call a verifier
+        directly without HarnessAdapter's checks.
+        """
+        adapter = getattr(self, "harness_adapter", None)
+        if adapter is None:
+            return {"error": "harness_adapter_unconfigured",
+                    "tool": "exploit_verify",
+                    "message": "an existing HarnessAdapter/run and claim are required"}
+        ctx = context or {}
+        control: dict[str, Any] = {}
+        for key in ("run_id", "intent_id", "worker_id", "claim_token"):
+            value = args.get(key) or ctx.get(key)
+            if key == "worker_id":
+                value = value or ctx.get("role")
+            if key == "run_id":
+                value = value or self.run_id
+            if not isinstance(value, str) or not value.strip():
+                return {"error": "claim_context_required", "tool": "exploit_verify",
+                        "missing": key}
+            control[key] = value
+        if control["run_id"] != self.run_id:
+            return {"error": "run_id_mismatch", "tool": "exploit_verify"}
+        if not control["claim_token"].strip():
+            return {"error": "claim_token_required", "tool": "exploit_verify"}
+
+        from inspect import signature
+        public_parameters = set(signature(adapter.exploit_verify).parameters)
+        public_parameters.difference_update(control)
+        forwarded = {key: args[key] for key in public_parameters
+                     if key in args and args[key] is not None}
+        if "mode" not in forwarded:
+            forwarded["mode"] = str(args.get("bug_class") or "")
+        try:
+            return adapter.exploit_verify(**control, **forwarded)
+        except Exception as exc:
+            from .harness import HarnessError, HarnessScopeError
+            if isinstance(exc, HarnessScopeError):
+                return {"error": "scope_denied", "tool": "exploit_verify",
+                        "message": str(exc)[:1000]}
+            if isinstance(exc, HarnessError):
+                return {"error": "verification_rejected", "tool": "exploit_verify",
+                        "message": str(exc)[:1000]}
+            raise
+
     def _recon_surface(self, args: dict[str, Any],
                        context: dict[str, Any] | None = None) -> dict[str, Any]:
         context = context or {}

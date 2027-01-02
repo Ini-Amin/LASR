@@ -54,7 +54,7 @@ def test_pack_library_synonym_diversity_and_full_mcp_reader(tmp_path: Path) -> N
     try:
         server = HarnessMCPServer(HarnessAdapter(store), coordinator_token="coord-rk")
 
-        # 1. list_packs mode exposes all 13 packs (1,015 items) + built-in skills
+        # 1. list_packs mode exposes every bundled item + built-in skills
         lp = server.handle({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": "research_knowledge", "arguments": {"list_packs": True}},
@@ -63,8 +63,9 @@ def test_pack_library_synonym_diversity_and_full_mcp_reader(tmp_path: Path) -> N
         lp_sc = lp["result"]["structuredContent"]
         assert lp_sc["ok"] is True
         assert lp_sc["mode"] == "list_packs"
-        assert lp_sc["pack_count"] == 13
-        assert lp_sc["total_items"] == 1015
+        assert lp_sc["pack_count"] == len(lib.packs())
+        assert lp_sc["total_items"] == sum(
+            int(p.get("item_count") or 0) for p in lib.packs())
         assert len(lp_sc["builtin_skills"]) >= 5
 
         # 2. query mode auto-embeds query-focused top_excerpts & matched_skills
@@ -83,7 +84,7 @@ def test_pack_library_synonym_diversity_and_full_mcp_reader(tmp_path: Path) -> N
         assert len(q_sc["top_excerpts"][0]["content"]) > 320
         assert q_sc["matched_skills"]
 
-        # 3. Direct item_id read + pagination over any of the 1,015 bundled items
+        # 3. Direct item_id read + pagination over a bundled item
         target_item = q_sc["bundled_hits"][0]["id"]
         rd = server.handle({
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",

@@ -1,7 +1,7 @@
 """Stdlib-only SQLite FTS5 BM25 search engine for LASR.
 
 Provides fast, deterministic, zero-dependency BM25 lexical retrieval across:
-1. Bundled 1,015-item offline skill/knowledge packs (``PackFTS5Index``),
+1. Bundled offline skill/knowledge packs (``PackFTS5Index``),
    cached on disk and automatically invalidated by ``manifest.json`` SHA-256.
 2. Git-backed distilled memory documents (targets, lessons, playbooks, runs),
    incrementally re-indexed whenever ``HEAD`` or working-tree file stats change.

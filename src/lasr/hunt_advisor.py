@@ -9,13 +9,13 @@ signal already recorded in a LASR run:
   binary artifacts, BLE GATT frames, WAF/rate-limit signals)
 - ``lead_correlator.correlate_store_run`` (multi-signal correlation chains)
 - ``frontier.rank_expansions`` (per-identity blind-spot frontier)
-- ``PackLibrary`` (1,015 bundled knowledge/skill items) & ``SkillRegistry``
+- ``PackLibrary`` (bundled knowledge/skill items) & ``SkillRegistry``
 - ``LessonStore`` (cross-hunt lessons)
 
 Outputs a deterministic, secret-redacted plan containing:
 1. ``detected_stack`` & ``surface_profile``
 2. ``utilization_scorecard`` (applicable vs exercised audit lanes & missed tools)
-3. ``matched_playbooks`` (top relevant items from the 1,015 bundled packs +
+3. ``matched_playbooks`` (top relevant items from bundled packs +
    exact ``research_knowledge(item_id=...)`` calls and focused excerpts)
 4. ``matched_skills`` & ``matched_lessons``
 5. ``next_actions`` (prioritized, ready-to-execute LASR tool calls pre-filled
@@ -447,6 +447,47 @@ def _detect_stack(
     return stack
 
 
+def _upgrade_to_typed_pack_results(
+    by_id: dict[str, dict[str, Any]], queries: list[tuple[str, str]],
+) -> None:
+    """Expose real typed node IDs only when they resolve to bundled sources."""
+    from .pack_graph import PackGraph, PackGraphError
+    try:
+        graph = PackGraph.load()
+    except PackGraphError:
+        return
+    for reason, query in queries:
+        try:
+            hits = graph.search_domain_entries(query, limit=3)
+        except PackGraphError:
+            continue
+        # GraphQL has a typed entry named "batch". Do not turn an unsupported
+        # "batching" variant into a fabricated match; ask just the family name.
+        if not hits and "graphql" in query.casefold():
+            hits = graph.search_domain_entries("graphql", limit=3)
+        for hit in hits:
+            old = by_id.get(hit["source_item_id"])
+            if old is None:
+                old = {
+                    "item_id": hit["id"], "id": hit["id"],
+                    "pack": "pojun", "score": 0.0,
+                    "matched_reasons": [reason], "query_used": query,
+                    "title": hit["title"], "domain": hit["domain"],
+                    "read_call": {"tool": "research_knowledge", "arguments": {}},
+                }
+                by_id[hit["id"]] = old
+            old["id"] = hit["id"]
+            old["kind"] = "typed.entry"
+            old["typed_entry"] = hit["entry"]
+            old["source_item_id"] = hit["source_item_id"]
+            old["source_sha256"] = hit["source_sha256"]
+            old["title"] = hit["title"]
+            old["read_call"]["arguments"].update({
+                "item_id": hit["id"], "operation": "domain_entry",
+                "include_neighbors": False,
+            })
+
+
 def _match_packs_for_plan(
     *,
     stack: Sequence[str],
@@ -513,6 +554,9 @@ def _match_packs_for_plan(
                     existing["matched_reasons"].append(reason)
                 existing["score"] = max(existing["score"], float(hit.get("score") or 0.0)) + 2.5
 
+    # If a blob contains an exact typed node, expose its real read operation.
+    _upgrade_to_typed_pack_results(by_id, queries)
+
     ranked = sorted(
         by_id.values(),
         key=lambda item: (-item["score"], str(item.get("pack") or ""), item["item_id"]),
@@ -538,6 +582,16 @@ def _match_packs_for_plan(
 
     if include_excerpts:
         for item in chosen[: min(3, len(chosen))]:
+            if isinstance(item.get("typed_entry"), dict):
+                entry = item["typed_entry"]
+                text = "\n".join([
+                    entry.get("title", ""), entry.get("description", ""),
+                    entry.get("detail", ""),
+                    *(entry.get("checks") or []),
+                ])
+                item["excerpt"] = text[:900]
+                item["total_chars"] = len(text)
+                continue
             try:
                 doc = lib.read(
                     item["item_id"],
@@ -1518,7 +1572,7 @@ def compact_tactical_summary(
         "arsenal_used": sorted(telemetry.get("arsenal_tools") or []),
         "suggested_next": (
             f"Call plan_next(run_id={run_id!r}) for pre-filled ready_arguments "
-            "and matched playbooks from the 1,015-item knowledge library."
+            "and matched playbooks from the bundled knowledge library."
         ),
     }
     if expired_sessions:

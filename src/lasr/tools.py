@@ -217,6 +217,7 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
     proxy_pool: Any = None
     waf: Any = None
     network_guard: Any = None
+    harness_adapter: Any = None  # Trusted shared adapter; never guessed or auto-minted.
     lease_manager: Any = None
     lease_owner: str = "tool"
     lease_ttl_seconds: float = 30.0
@@ -557,6 +558,7 @@ class ToolExecutor(CodemodeToolsMixin, HttpToolsMixin, ShellToolsMixin,
             "auth_diff": self._auth_diff,
             "http_burst": self._http_burst,
             "recon_surface": self._recon_surface,
+            "exploit_verify": self._exploit_verify,
             "list_playbooks": self._list_playbooks,
             "run_playbook": self._run_playbook,
             "attack_chain": self._attack_chain,

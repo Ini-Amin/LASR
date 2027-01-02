@@ -1608,8 +1608,74 @@ def _add_packs(sub: argparse._SubParsersAction) -> None:
     read.add_argument("--offset", type=int, default=0, help="character offset")
     read.add_argument("--max-chars", type=int, default=4000, help="max content chars")
     read.add_argument("--json", action="store_true")
+    resolve = psub.add_parser(
+        "resolve", help="resolve one typed Pojun/Plumb/ARTEX or bounded graph entry")
+    resolve.add_argument("reference")
+    resolve.add_argument("--context", default="", help="context for curated Plumb playbook selection")
+    resolve.add_argument("--taxonomy", default="", help="optional ARTEX taxonomy")
+    resolve.add_argument("--expand", action="store_true", help="bounded graph expansion instead of single entry")
+    resolve.add_argument("--max-depth", type=int, default=2, help="graph depth, up to 4")
+    resolve.add_argument("--max-nodes", type=int, default=16, help="graph nodes, up to 64")
+    resolve.add_argument("--max-edges", type=int, default=64, help="graph edges, up to 256")
+    resolve.add_argument("--json", action="store_true")
     verify = psub.add_parser("verify", help="verify pack manifest checksums")
     verify.add_argument("--json", action="store_true")
+
+def _print_pack_resolution(result: dict[str, Any]) -> None:
+    """Render a bounded human summary; --json keeps full structured data."""
+    if "root" in result:
+        print(f"root: {result['root']}")
+        print(f"nodes: {len(result.get('nodes') or [])}; edges: {len(result.get('edges') or [])}")
+        for issue in result.get("missing_dependencies") or []:
+            print(f"  missing: {json.dumps(issue, ensure_ascii=False)}")
+        for issue in result.get("cycles") or []:
+            print(f"  cycle: {json.dumps(issue, ensure_ascii=False)}")
+        return
+    print(result.get("id") or result.get("root") or "resolved")
+    if result.get("title"):
+        print(f"title: {result['title']}")
+    entry = result.get("entry")
+    if isinstance(entry, dict):
+        print(f"description: {entry.get('description', '')}")
+        for check in entry.get("checks") or []:
+            print(f"  check: {check}")
+    roster = result.get("roster")
+    if isinstance(roster, dict):
+        print(f"title: {roster.get('title', '')}")
+        print(f"agent: {result.get('agents', {}).get('item_id')}")
+        print(f"checks: {result.get('checks', {}).get('item_id')}")
+    record = result.get("record")
+    if isinstance(record, dict):
+        print(f"description: {record.get('check', '')}")
+
+
+def _cmd_resolve_pack(args: argparse.Namespace) -> None:
+    from .pack_graph import PackGraph, PackGraphError
+
+    reference = str(args.reference or "").strip()
+    try:
+        graph = PackGraph.load()
+        if args.expand:
+            result = graph.expand(
+                reference, max_depth=args.max_depth,
+                max_nodes=args.max_nodes, max_edges=args.max_edges,
+                include_content=False,
+            )
+        elif reference.startswith(("pojun.", "knowledge.")):
+            result = graph.read_domain_entry(reference)
+        elif reference.startswith(("plumb.expert.", "expert.")):
+            result = graph.resolve_expert(reference, context=args.context or "")
+        else:
+            result = graph.resolve_taxonomy(reference, taxonomy=args.taxonomy or "")
+    except PackGraphError as exc:
+        print(f"lasr packs resolve: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    if args.json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return
+    # Default output is a compact human summary; --json emits complete records.
+    _print_pack_resolution(result)
+
 
 def _cmd_packs(args: argparse.Namespace) -> None:
     from .packs import PackError, PackLibrary
@@ -1620,6 +1686,8 @@ def _cmd_packs(args: argparse.Namespace) -> None:
         print(f"lasr packs: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
     try:
+        if args.packs_command == "resolve":
+            return _cmd_resolve_pack(args)
         if args.packs_command == "list":
             packs = library.packs()
             if args.json:

@@ -7314,6 +7314,8 @@ class HarnessAdapter:
         timeout: float = 10.0,
         kind: str = "response",
         idempotency_key: str | None = None,
+        lab_tls_ca_file: str | None = None,
+        payload_package: Any = None,
     ) -> dict[str, Any]:
         """Run one scoped active exploit verifier and store LASR evidence."""
         from .exploit_verifier import ExploitVerifyError, verify_exploit
@@ -7356,6 +7358,10 @@ class HarnessAdapter:
             else f"exp-{canon}-{secrets.token_hex(8)}"
         )
         derived = f"harness:exploit:{key}"
+        if canon != "sqli" and payload_package is not None:
+            raise HarnessError("payload_package is supported only for sqli")
+        if canon != "sqli" and lab_tls_ca_file is not None:
+            raise HarnessError("lab_tls_ca_file is supported only for sqli")
         projection, intent = self._assert_claim(
             run_id, intent_id, worker_id, claim_token)
 
@@ -7396,7 +7402,10 @@ class HarnessAdapter:
                 "sqli": lambda: {
                     **inject_common, "inject_in": inject_in or "query",
                     "dbms": dbms, "columns": int(columns),
-                    "union_query": union_query, "delay": float(delay)},
+                    "union_query": union_query, "delay": float(delay),
+                    "lab_tls_ca_file": lab_tls_ca_file,
+                    **({"payload_package": payload_package}
+                       if payload_package is not None else {})},
                 "nosqli": lambda: {
                     **inject_common, "inject_in": inject_in or "json",
                     "delay": float(delay), "success_marker": success_marker},
@@ -7429,8 +7438,12 @@ class HarnessAdapter:
                     "oob_url": oob_url, "max_payloads": int(max_payloads)},
                 "smuggling": lambda: {"technique": technique},
                 "prototype_pollution": lambda: {
-                    **inject_common, "inject_in": inject_in or "json",
-                    "method": method or "POST"},
+                    "parameter": str(parameter or ""),
+                    "inject_in": inject_in or "json",
+                    "method": method or "POST", "body": body,
+                    "json_body": json_body,
+                    "body_template": str(body_template or ""),
+                    "content_type": content_type or "application/json"},
                 "lfi": lambda: {
                     **inject_common, "inject_in": inject_in or "query"},
                 "h2_desync": lambda: {

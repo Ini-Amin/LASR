@@ -325,9 +325,66 @@ class KnowledgeToolsMixin(ToolExecutorState):
     def _read_pack(self, args: dict[str, Any],
                    context: dict[str, Any] | None = None) -> dict[str, Any]:
         item_id = str(args.get("item_id") or "").strip()
-        if not item_id:
+        requested_operation = str(args.get("operation") or "").strip()
+        from .pack_graph import canonical_graph_operation
+        operation = canonical_graph_operation(requested_operation)
+        if requested_operation and not operation:
+            return {"error": "invalid_operation", "tool": "read_pack",
+                    "operation": requested_operation,
+                    "message": "expected domain_entry, search_domain_entries, expert, taxonomy, or expand"}
+        if not item_id and operation != "search_domain_entries":
             return {"error": "missing_item_id", "tool": "read_pack",
-                    "message": "read_pack needs an item_id"}
+                    "message": "read_pack needs an item_id for this operation"}
+        query = str(args.get("query") or "").strip()[:512]
+        if operation:
+            from .pack_graph import PackGraph, PackGraphError, UnknownNodeError
+            try:
+                graph = PackGraph.load()
+                if item_id and "include_neighbors" in args \
+                        and not isinstance(args["include_neighbors"], bool):
+                    return {"error": "invalid_arguments", "tool": "read_pack",
+                            "message": "include_neighbors must be boolean"}
+                if operation == "domain_entry":
+                    result = graph.read_domain_entry(
+                        item_id,
+                        include_neighbors=args.get("include_neighbors", True),
+                    )
+                elif operation == "expert":
+                    result = graph.resolve_expert(
+                        item_id, context=query[:256])
+                elif operation == "taxonomy":
+                    result = graph.resolve_taxonomy(
+                        item_id, taxonomy=str(args.get("taxonomy") or ""))
+                elif operation == "search_domain_entries":
+                    limit = int(args.get("limit", 5))
+                    if not 1 <= limit <= 20:
+                        return {"error": "invalid_arguments", "tool": "read_pack",
+                                "message": "domain search limit must be from 1 to 20"}
+                    result = {"root": f"domain.search:{query}",
+                              "results": graph.search_domain_entries(query, limit=limit),
+                              "executable": False}
+                elif operation == "expand":
+                    result = graph.expand(
+                        item_id,
+                        max_depth=int(args.get("max_depth", 2)),
+                        max_nodes=int(args.get("max_nodes", 16)),
+                        max_edges=int(args.get("max_edges", 64)),
+                        include_content=False,
+                    )
+                else:
+                    return {"error": "invalid_operation", "tool": "read_pack",
+                            "operation": operation,
+                            "message": "expected domain_entry, search_domain_entries, expert, taxonomy, or expand"}
+            except UnknownNodeError as exc:
+                return {"error": "unknown_item", "tool": "read_pack",
+                        "item_id": item_id, "message": str(exc)}
+            except PackGraphError as exc:
+                return self._pack_error("read_pack", exc, item_id=item_id)
+            except (TypeError, ValueError):
+                return {"error": "invalid_arguments", "tool": "read_pack",
+                        "message": "graph depth, node, and edge limits must be integers"}
+            return {**result, "tool": "read_pack", "_untrusted": True,
+                    "resolution": "typed_bounded_read_only"}
         query = str(args.get("query") or "").strip()
         try:
             raw_offset = args.get("offset")

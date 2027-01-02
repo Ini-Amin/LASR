@@ -1,0 +1,19 @@
+{
+  "metric_kind": "single-specific-record-bounded-input",
+  "selected_id": "knowledge.kb-web-api.graphql-and-batch-endpoint-abuse-826bef4dbf10",
+  "source_item_id": "pojun/kb-packs/kb-web-api/entries.json",
+  "source_sha256": "fb35e25ea9c54ff62531de08ba499d6ad29c8cbb5b1ff8a109bd6053040d067b",
+  "record_identity_exact": true,
+  "keys_match_original_source": true,
+  "raw_container_records": 3,
+  "focused_records": 1,
+  "raw_container_json_bytes": 2243,
+  "focused_record_json_bytes": 743,
+  "raw_container_file_bytes": 2440,
+  "input_fraction": 0.3313,
+  "raw_minus_focused_bytes": 1500,
+  "focused_lookup_excludes_neighbors": true,
+  "source_unchanged": true,
+  "no_token_count_claim": "UTF-8 bytes measured; no model tokenizer used",
+  "scope_limit": "One known matching record. Not a full retrieval or hunt score."
+}

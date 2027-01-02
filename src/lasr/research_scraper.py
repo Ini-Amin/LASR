@@ -2330,6 +2330,12 @@ def research_topic(
     opener: Any = None,
     transport: Any = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
+    operation: str = "",
+    taxonomy: str = "",
+    max_depth: int = 2,
+    max_nodes: int = 16,
+    max_edges: int = 64,
+    include_neighbors: bool | None = None,
 ) -> dict[str, Any]:
     """Run local-first security research over bundled packs, built-in skills, local cache, and optional web.
 
@@ -2338,7 +2344,60 @@ def research_topic(
     (``list_packs=True``), and query-focused top-N excerpts (``read_top``).
     """
     library = pack_library or get_default_pack_library()
+    cleaned_query = " ".join(str(query or "").split())
+    from .pack_graph import canonical_graph_operation
+    requested_operation = str(operation or "").strip()
+    operation = canonical_graph_operation(requested_operation)
+    if requested_operation and not operation:
+        raise ResearchScraperError(
+            "invalid typed-source operation; expected domain_entry, "
+            "search_domain_entries, expert, taxonomy, or expand")
+    taxonomy = str(taxonomy or "").strip()
     clean_item_id = str(item_id or "").strip()
+    if operation:
+        from .pack_graph import PackGraph, PackGraphError
+        if operation == "search_domain_entries" and not cleaned_query:
+            raise ResearchScraperError("domain entry query must be non-empty")
+        try:
+            graph = PackGraph.load()
+            if operation == "search_domain_entries":
+                result = graph.search_domain_entries(
+                    cleaned_query,
+                    limit=max(1, min(20, int(limit))),
+                )
+                payload = {"query": cleaned_query, "results": result}
+            elif operation == "domain_entry":
+                if include_neighbors is not None and not isinstance(include_neighbors, bool):
+                    raise ResearchScraperError("include_neighbors must be boolean")
+                payload = {"result": graph.read_domain_entry(
+                    clean_item_id,
+                    include_neighbors=(True if include_neighbors is None
+                                       else include_neighbors))}
+            elif operation == "expert":
+                payload = {"result": graph.resolve_expert(
+                    clean_item_id, context=cleaned_query[:256])}
+            elif operation == "taxonomy":
+                payload = {"result": graph.resolve_taxonomy(
+                    clean_item_id, taxonomy=taxonomy)}
+            elif operation == "expand":
+                payload = graph.expand(
+                    clean_item_id,
+                    max_depth=int(max_depth),
+                    max_nodes=int(max_nodes),
+                    max_edges=int(max_edges),
+                    include_content=False,
+                )
+            else:
+                raise ResearchScraperError("unsupported typed-source operation")
+        except PackGraphError as exc:
+            raise ResearchScraperError(str(exc)) from exc
+        return _redact_structure({
+            "mode": f"typed_{operation}",
+            "operation": operation,
+            "provenance": "verified_native_pack_graph",
+            "_untrusted": True,
+            **payload,
+        })
     clean_skill = str(skill or "").strip()
     cleaned_query = " ".join(str(query or "").split())
 
@@ -2692,8 +2751,14 @@ def research_knowledge(
     network_guard: NetworkGuard | None = None,
     opener: Any = None,
     transport: Any = None,
+    operation: str = "",
+    taxonomy: str = "",
+    max_depth: int = 2,
+    max_nodes: int = 16,
+    max_edges: int = 64,
+    include_neighbors: bool | None = None,
 ) -> dict[str, Any]:
-    """MCP-friendly entrypoint combining offline packs, built-in skills, local cache, and online research."""
+    """MCP-friendly entrypoint combining offline packs and typed knowledge."""
     return research_topic(
         query,
         allow_online=allow_online,
@@ -2716,6 +2781,12 @@ def research_knowledge(
         network_guard=network_guard,
         opener=opener,
         transport=transport,
+        operation=operation,
+        taxonomy=taxonomy,
+        max_depth=max_depth,
+        max_nodes=max_nodes,
+        max_edges=max_edges,
+        include_neighbors=include_neighbors,
     )
 
 

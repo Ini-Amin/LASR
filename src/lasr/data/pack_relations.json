@@ -1,0 +1,3330 @@
+{
+  "edges": [
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1021",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1041",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1055",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1059",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1071",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1087",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1190",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1486",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1547",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1552",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1560",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.attack.T1562",
+      "target": "artex/data/attack.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-22",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-306",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-352",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-434",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-502",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-611",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-78",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-79",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-798",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-862",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-89",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.cwe.CWE-918",
+      "target": "artex/data/cwe.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-ATHN-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-ATHZ-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-BUSL-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-CONF-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-CRYP-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-ERRH-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-IDNT-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-INFO-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-INPV-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The exact quick-map record; this is not a complete upstream taxonomy.",
+      "source": "artex.wstg.WSTG-SESS-01",
+      "target": "artex/data/wstg.json"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "CBB OPENCODE.md lists bb-methodology as its workflow and tool-routing skill.",
+      "source": "claude-bug-bounty/OPENCODE.md",
+      "target": "claude-bug-bounty/skills/bb-methodology/SKILL.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "CBB SKILL.md line 53 explicitly names this local methodology document.",
+      "source": "claude-bug-bounty/SKILL.md",
+      "target": "claude-bug-bounty/skills/bb-methodology/SKILL.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "C-RED MINDMAP.md maps API testing to web/offensive-graphql.",
+      "source": "claude-red/MINDMAP.md",
+      "target": "claude-red/Skills/web/offensive-graphql/SKILL.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "C-RED MINDMAP.md maps Authorization to web/offensive-idor.",
+      "source": "claude-red/MINDMAP.md",
+      "target": "claude-red/Skills/web/offensive-idor/SKILL.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.api_extractor",
+      "target": "plumb/experts/api_extractor/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.api_extractor",
+      "target": "plumb/experts/api_extractor/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.api_extractor",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.auth_auditor",
+      "target": "plumb/experts/auth_auditor/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.auth_auditor",
+      "target": "plumb/experts/auth_auditor/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.auth_auditor",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.auth_rce_expert",
+      "target": "plumb/experts/auth_rce_expert/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.auth_rce_expert",
+      "target": "plumb/experts/auth_rce_expert/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.auth_rce_expert",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.binary_exploit_architect",
+      "target": "plumb/experts/binary_exploit_architect/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.binary_exploit_architect",
+      "target": "plumb/experts/binary_exploit_architect/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.binary_exploit_architect",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.binary_symbol_resolver",
+      "target": "plumb/experts/binary_symbol_resolver/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.binary_symbol_resolver",
+      "target": "plumb/experts/binary_symbol_resolver/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.binary_symbol_resolver",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.bypass_tester",
+      "target": "plumb/experts/bypass_tester/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.bypass_tester",
+      "target": "plumb/experts/bypass_tester/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.bypass_tester",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.chain_analyst",
+      "target": "plumb/experts/chain_analyst/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.chain_analyst",
+      "target": "plumb/experts/chain_analyst/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.chain_analyst",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.code_restorer",
+      "target": "plumb/experts/code_restorer/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.code_restorer",
+      "target": "plumb/experts/code_restorer/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.code_restorer",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.conductor",
+      "target": "plumb/experts/conductor/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.conductor",
+      "target": "plumb/experts/conductor/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.conductor",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.cred_config_hunter",
+      "target": "plumb/experts/cred_config_hunter/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.cred_config_hunter",
+      "target": "plumb/experts/cred_config_hunter/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.cred_config_hunter",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.deployment_engineer",
+      "target": "plumb/experts/deployment_engineer/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.deployment_engineer",
+      "target": "plumb/experts/deployment_engineer/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.deployment_engineer",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.dynamic_prober",
+      "target": "plumb/experts/dynamic_prober/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.dynamic_prober",
+      "target": "plumb/experts/dynamic_prober/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.dynamic_prober",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.env_doctor",
+      "target": "plumb/experts/env_doctor/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.env_doctor",
+      "target": "plumb/experts/env_doctor/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.env_doctor",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.env_restorer",
+      "target": "plumb/experts/env_restorer/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.env_restorer",
+      "target": "plumb/experts/env_restorer/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.env_restorer",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.extractor",
+      "target": "plumb/experts/extractor/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.extractor",
+      "target": "plumb/experts/extractor/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.extractor",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.free_auditor",
+      "target": "plumb/experts/free_auditor/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.free_auditor",
+      "target": "plumb/experts/free_auditor/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.free_auditor",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.heap_layout_planner",
+      "target": "plumb/experts/heap_layout_planner/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.heap_layout_planner",
+      "target": "plumb/experts/heap_layout_planner/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.heap_layout_planner",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.poc_author",
+      "target": "plumb/experts/poc_author/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.poc_author",
+      "target": "plumb/experts/poc_author/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.poc_author",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.predeploy_planner",
+      "target": "plumb/experts/predeploy_planner/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.predeploy_planner",
+      "target": "plumb/experts/predeploy_planner/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.predeploy_planner",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.remote_oracle_planner",
+      "target": "plumb/experts/remote_oracle_planner/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.remote_oracle_planner",
+      "target": "plumb/experts/remote_oracle_planner/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.remote_oracle_planner",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.report_compliance",
+      "target": "plumb/experts/report_compliance/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.report_compliance",
+      "target": "plumb/experts/report_compliance/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.report_compliance",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.report_writer",
+      "target": "plumb/experts/report_writer/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.report_writer",
+      "target": "plumb/experts/report_writer/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.report_writer",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.review_attack_validator",
+      "target": "plumb/experts/review_attack_validator/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.review_attack_validator",
+      "target": "plumb/experts/review_attack_validator/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.review_attack_validator",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.review_falsifier",
+      "target": "plumb/experts/review_falsifier/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.review_falsifier",
+      "target": "plumb/experts/review_falsifier/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.review_falsifier",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.review_merge_auditor",
+      "target": "plumb/experts/review_merge_auditor/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.review_merge_auditor",
+      "target": "plumb/experts/review_merge_auditor/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.review_merge_auditor",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.review_oracle",
+      "target": "plumb/experts/review_oracle/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.review_oracle",
+      "target": "plumb/experts/review_oracle/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.review_oracle",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.review_reanalyst",
+      "target": "plumb/experts/review_reanalyst/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.review_reanalyst",
+      "target": "plumb/experts/review_reanalyst/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.review_reanalyst",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.runtime_object_forger",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.runtime_object_forger",
+      "target": "plumb/experts/runtime_object_forger/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.runtime_object_forger",
+      "target": "plumb/experts/runtime_object_forger/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.sca_analyst",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.sca_analyst",
+      "target": "plumb/experts/sca_analyst/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.sca_analyst",
+      "target": "plumb/experts/sca_analyst/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.surface_mapper",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.surface_mapper",
+      "target": "plumb/experts/surface_mapper/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.surface_mapper",
+      "target": "plumb/experts/surface_mapper/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.unauth_identity_harvester",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.unauth_identity_harvester",
+      "target": "plumb/experts/unauth_identity_harvester/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.unauth_identity_harvester",
+      "target": "plumb/experts/unauth_identity_harvester/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_admin_surface",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_admin_surface",
+      "target": "plumb/experts/vuln_admin_surface/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_admin_surface",
+      "target": "plumb/experts/vuln_admin_surface/checks.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_admin_surface",
+      "target": "artex.cwe.CWE-862"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_admin_surface",
+      "target": "artex.wstg.WSTG-ATHZ-01"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_authz_horizontal",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_authz_horizontal",
+      "target": "plumb/experts/vuln_authz_horizontal/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_authz_horizontal",
+      "target": "plumb/experts/vuln_authz_horizontal/checks.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_authz_horizontal",
+      "target": "artex.cwe.CWE-862"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_authz_horizontal",
+      "target": "artex.wstg.WSTG-ATHZ-01"
+    },
+    {
+      "context": [
+        "horizontal"
+      ],
+      "kind": "references",
+      "optional": true,
+      "rationale": "The Pojun/Plumb object-role checks and this playbook both use cross-user object state matrices.",
+      "source": "plumb.expert.vuln_authz_horizontal",
+      "target": "plumb/playbooks/idor-bola-state-matrix.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_authz_vertical",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_authz_vertical",
+      "target": "plumb/experts/vuln_authz_vertical/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_authz_vertical",
+      "target": "plumb/experts/vuln_authz_vertical/checks.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_authz_vertical",
+      "target": "artex.cwe.CWE-862"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_authz_vertical",
+      "target": "artex.wstg.WSTG-ATHZ-01"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_business_logic",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_business_logic",
+      "target": "plumb/experts/vuln_business_logic/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_business_logic",
+      "target": "plumb/experts/vuln_business_logic/checks.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_business_logic",
+      "target": "artex.wstg.WSTG-BUSL-01"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_code_exec",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_code_exec",
+      "target": "plumb/experts/vuln_code_exec/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_code_exec",
+      "target": "plumb/experts/vuln_code_exec/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_crypto_misuse",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_crypto_misuse",
+      "target": "plumb/experts/vuln_crypto_misuse/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_crypto_misuse",
+      "target": "plumb/experts/vuln_crypto_misuse/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_deserialization",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_deserialization",
+      "target": "plumb/experts/vuln_deserialization/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_deserialization",
+      "target": "plumb/experts/vuln_deserialization/checks.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_deserialization",
+      "target": "artex.cwe.CWE-502"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_file_access",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_file_access",
+      "target": "plumb/experts/vuln_file_access/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_file_access",
+      "target": "plumb/experts/vuln_file_access/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_http_protocol",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_http_protocol",
+      "target": "plumb/experts/vuln_http_protocol/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_http_protocol",
+      "target": "plumb/experts/vuln_http_protocol/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_mem_primitive",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_mem_primitive",
+      "target": "plumb/experts/vuln_mem_primitive/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_mem_primitive",
+      "target": "plumb/experts/vuln_mem_primitive/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_object_injection",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_object_injection",
+      "target": "plumb/experts/vuln_object_injection/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_object_injection",
+      "target": "plumb/experts/vuln_object_injection/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_protocol_auth",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_protocol_auth",
+      "target": "plumb/experts/vuln_protocol_auth/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_protocol_auth",
+      "target": "plumb/experts/vuln_protocol_auth/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_rop_chain",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_rop_chain",
+      "target": "plumb/experts/vuln_rop_chain/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_rop_chain",
+      "target": "plumb/experts/vuln_rop_chain/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_route_bypass",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_route_bypass",
+      "target": "plumb/experts/vuln_route_bypass/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_route_bypass",
+      "target": "plumb/experts/vuln_route_bypass/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_sandbox_app",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_sandbox_app",
+      "target": "plumb/experts/vuln_sandbox_app/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_sandbox_app",
+      "target": "plumb/experts/vuln_sandbox_app/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_sandbox_runtime",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_sandbox_runtime",
+      "target": "plumb/experts/vuln_sandbox_runtime/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_sandbox_runtime",
+      "target": "plumb/experts/vuln_sandbox_runtime/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_server_injection",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_server_injection",
+      "target": "plumb/experts/vuln_server_injection/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_server_injection",
+      "target": "plumb/experts/vuln_server_injection/checks.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_sqli",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_sqli",
+      "target": "plumb/experts/vuln_sqli/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_sqli",
+      "target": "plumb/experts/vuln_sqli/checks.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_sqli",
+      "target": "artex.cwe.CWE-89"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_sqli",
+      "target": "artex.wstg.WSTG-INPV-01"
+    },
+    {
+      "context": [
+        "sqli"
+      ],
+      "kind": "references",
+      "optional": true,
+      "rationale": "The SQL injection expert and ORM playbook address the same parameterized-query verification boundary.",
+      "source": "plumb.expert.vuln_sqli",
+      "target": "plumb/playbooks/sqli-orm-quick.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_ssrf",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_ssrf",
+      "target": "plumb/experts/vuln_ssrf/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_ssrf",
+      "target": "plumb/experts/vuln_ssrf/checks.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_ssrf",
+      "target": "artex.cwe.CWE-918"
+    },
+    {
+      "context": [
+        "ssrf"
+      ],
+      "kind": "references",
+      "optional": true,
+      "rationale": "The SSRF expert explicitly requires callback evidence and the playbook covers its cloud-metadata case.",
+      "source": "plumb.expert.vuln_ssrf",
+      "target": "plumb/playbooks/ssrf-cloud-metadata.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Title and purpose come only from this roster key.",
+      "source": "plumb.expert.vuln_xxe_xml",
+      "target": "plumb/experts/roster.json"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original specialist note paired with this roster key.",
+      "source": "plumb.expert.vuln_xxe_xml",
+      "target": "plumb/experts/vuln_xxe_xml/AGENTS.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "Required original verification checklist paired with this roster key.",
+      "source": "plumb.expert.vuln_xxe_xml",
+      "target": "plumb/experts/vuln_xxe_xml/checks.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_xxe_xml",
+      "target": "artex.cwe.CWE-611"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Reviewed vulnerability-class mapping to an exact installed quick-map record.",
+      "source": "plumb.expert.vuln_xxe_xml",
+      "target": "artex.wstg.WSTG-INPV-01"
+    },
+    {
+      "context": [
+        "xxe"
+      ],
+      "kind": "references",
+      "optional": true,
+      "rationale": "The XML external-entity expert and XXE playbook share parser and resolver verification checks.",
+      "source": "plumb.expert.vuln_xxe_xml",
+      "target": "plumb/playbooks/xxe-deserialization.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-ad-windows.directory-acl-and-delegation-attack-paths-94f6ff3e44ab",
+      "target": "pojun/kb-packs/kb-ad-windows/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-ad-windows.directory-acl-and-delegation-attack-paths-94f6ff3e44ab",
+      "target": "pojun.kb-ad-windows.kerberoasting-and-service-account-hygiene-5ac86e54562d"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-ad-windows.directory-acl-and-delegation-attack-paths-94f6ff3e44ab",
+      "target": "pojun.kb-ad-windows.sysvol-gpo-and-logon-script-secrets-50b282da25c2"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-ad-windows.kerberoasting-and-service-account-hygiene-5ac86e54562d",
+      "target": "pojun/kb-packs/kb-ad-windows/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-ad-windows.kerberoasting-and-service-account-hygiene-5ac86e54562d",
+      "target": "pojun.kb-ad-windows.directory-acl-and-delegation-attack-paths-94f6ff3e44ab"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-ad-windows.sysvol-gpo-and-logon-script-secrets-50b282da25c2",
+      "target": "pojun/kb-packs/kb-ad-windows/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-ad-windows.sysvol-gpo-and-logon-script-secrets-50b282da25c2",
+      "target": "pojun.kb-ad-windows.directory-acl-and-delegation-attack-paths-94f6ff3e44ab"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-ai-llm.autonomous-agent-memory-and-action-confinement-8f952f44dead",
+      "target": "pojun/kb-packs/kb-ai-llm/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-ai-llm.autonomous-agent-memory-and-action-confinement-8f952f44dead",
+      "target": "pojun.kb-ai-llm.rag-ingestion-poisoning-and-citation-trust-e27532ee40ee"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-ai-llm.llm-6f69417d05eb",
+      "target": "pojun/kb-packs/kb-ai-llm/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-ai-llm.llm-6f69417d05eb",
+      "target": "pojun.kb-ai-llm.rag-ingestion-poisoning-and-citation-trust-e27532ee40ee"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-ai-llm.rag-ingestion-poisoning-and-citation-trust-e27532ee40ee",
+      "target": "pojun/kb-packs/kb-ai-llm/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-ai-llm.rag-ingestion-poisoning-and-citation-trust-e27532ee40ee",
+      "target": "pojun.kb-ai-llm.autonomous-agent-memory-and-action-confinement-8f952f44dead"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-ai-llm.rag-ingestion-poisoning-and-citation-trust-e27532ee40ee",
+      "target": "pojun.kb-ai-llm.llm-6f69417d05eb"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-business-fraud.checkout-price-currency-and-quantity-manipulation-375ffff00358",
+      "target": "pojun/kb-packs/kb-business-fraud/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-business-fraud.checkout-price-currency-and-quantity-manipulation-375ffff00358",
+      "target": "pojun.kb-business-fraud.promotion-referral-and-trial-loop-abuse-eae19b2bc5bb"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-business-fraud.promotion-referral-and-trial-loop-abuse-eae19b2bc5bb",
+      "target": "pojun/kb-packs/kb-business-fraud/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-business-fraud.promotion-referral-and-trial-loop-abuse-eae19b2bc5bb",
+      "target": "pojun.kb-business-fraud.checkout-price-currency-and-quantity-manipulation-375ffff00358"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-business-fraud.promotion-referral-and-trial-loop-abuse-eae19b2bc5bb",
+      "target": "pojun.kb-business-fraud.refund-cancellation-and-chargeback-workflow-abuse-0653ae7505f5"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-business-fraud.refund-cancellation-and-chargeback-workflow-abuse-0653ae7505f5",
+      "target": "pojun/kb-packs/kb-business-fraud/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-business-fraud.refund-cancellation-and-chargeback-workflow-abuse-0653ae7505f5",
+      "target": "pojun.kb-business-fraud.promotion-referral-and-trial-loop-abuse-eae19b2bc5bb"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-cloud-k8s.admission-policy-and-image-supply-controls-d3edf49579ad",
+      "target": "pojun/kb-packs/kb-cloud-k8s/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-cloud-k8s.admission-policy-and-image-supply-controls-d3edf49579ad",
+      "target": "pojun.kb-cloud-k8s.cluster-metadata-and-internal-service-reachability-df31d427e430"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-cloud-k8s.cluster-metadata-and-internal-service-reachability-df31d427e430",
+      "target": "pojun/kb-packs/kb-cloud-k8s/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-cloud-k8s.cluster-metadata-and-internal-service-reachability-df31d427e430",
+      "target": "pojun.kb-cloud-k8s.admission-policy-and-image-supply-controls-d3edf49579ad"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-cloud-k8s.cluster-metadata-and-internal-service-reachability-df31d427e430",
+      "target": "pojun.kb-cloud-k8s.kubernetes-service-account-and-rbac-overreach-509aaea917fb"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-cloud-k8s.kubernetes-service-account-and-rbac-overreach-509aaea917fb",
+      "target": "pojun/kb-packs/kb-cloud-k8s/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-cloud-k8s.kubernetes-service-account-and-rbac-overreach-509aaea917fb",
+      "target": "pojun.kb-cloud-k8s.cluster-metadata-and-internal-service-reachability-df31d427e430"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-cn-oa.oa-approval-chain-and-state-bypass-464488c1a429",
+      "target": "pojun/kb-packs/kb-cn-oa/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-cn-oa.oa-approval-chain-and-state-bypass-464488c1a429",
+      "target": "pojun.kb-cn-oa.oa-attachment-preview-upload-and-download-paths-afb79cad32a0"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-cn-oa.oa-attachment-preview-upload-and-download-paths-afb79cad32a0",
+      "target": "pojun/kb-packs/kb-cn-oa/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-cn-oa.oa-attachment-preview-upload-and-download-paths-afb79cad32a0",
+      "target": "pojun.kb-cn-oa.oa-approval-chain-and-state-bypass-464488c1a429"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-cn-oa.oa-attachment-preview-upload-and-download-paths-afb79cad32a0",
+      "target": "pojun.kb-cn-oa.oa-identity-sync-sso-and-default-accounts-d13d4f110195"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-cn-oa.oa-identity-sync-sso-and-default-accounts-d13d4f110195",
+      "target": "pojun/kb-packs/kb-cn-oa/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-cn-oa.oa-identity-sync-sso-and-default-accounts-d13d4f110195",
+      "target": "pojun.kb-cn-oa.oa-attachment-preview-upload-and-download-paths-afb79cad32a0"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-evidence-opsec.evidence-chain-with-hashes-and-timestamps-e68b4c504587",
+      "target": "pojun/kb-packs/kb-evidence-opsec/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-evidence-opsec.evidence-chain-with-hashes-and-timestamps-e68b4c504587",
+      "target": "pojun.kb-evidence-opsec.secret-redaction-and-privacy-minimization-ccc1115322bf"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-evidence-opsec.operator-identity-and-session-isolation-062fd09b244e",
+      "target": "pojun/kb-packs/kb-evidence-opsec/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-evidence-opsec.operator-identity-and-session-isolation-062fd09b244e",
+      "target": "pojun.kb-evidence-opsec.secret-redaction-and-privacy-minimization-ccc1115322bf"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-evidence-opsec.secret-redaction-and-privacy-minimization-ccc1115322bf",
+      "target": "pojun/kb-packs/kb-evidence-opsec/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-evidence-opsec.secret-redaction-and-privacy-minimization-ccc1115322bf",
+      "target": "pojun.kb-evidence-opsec.evidence-chain-with-hashes-and-timestamps-e68b4c504587"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-evidence-opsec.secret-redaction-and-privacy-minimization-ccc1115322bf",
+      "target": "pojun.kb-evidence-opsec.operator-identity-and-session-isolation-062fd09b244e"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-java-middleware.java-deserialization-and-expression-injection-14bcabb5ee15",
+      "target": "pojun/kb-packs/kb-java-middleware/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-java-middleware.java-deserialization-and-expression-injection-14bcabb5ee15",
+      "target": "pojun.kb-java-middleware.middleware-consoles-connectors-and-default-deployment-69ad73ffb21d"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-java-middleware.java-deserialization-and-expression-injection-14bcabb5ee15",
+      "target": "pojun.kb-java-middleware.spring-endpoint-and-management-surface-review-d162be1b2fa0"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-java-middleware.middleware-consoles-connectors-and-default-deployment-69ad73ffb21d",
+      "target": "pojun/kb-packs/kb-java-middleware/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-java-middleware.middleware-consoles-connectors-and-default-deployment-69ad73ffb21d",
+      "target": "pojun.kb-java-middleware.java-deserialization-and-expression-injection-14bcabb5ee15"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-java-middleware.spring-endpoint-and-management-surface-review-d162be1b2fa0",
+      "target": "pojun/kb-packs/kb-java-middleware/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-java-middleware.spring-endpoint-and-management-surface-review-d162be1b2fa0",
+      "target": "pojun.kb-java-middleware.java-deserialization-and-expression-injection-14bcabb5ee15"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-mobile-miniapp.deep-links-webview-and-bridge-boundaries-d0995f54fbe0",
+      "target": "pojun/kb-packs/kb-mobile-miniapp/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-mobile-miniapp.deep-links-webview-and-bridge-boundaries-d0995f54fbe0",
+      "target": "pojun.kb-mobile-miniapp.mini-program-backend-api-authorization-03c833ba4f4e"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-mobile-miniapp.deep-links-webview-and-bridge-boundaries-d0995f54fbe0",
+      "target": "pojun.kb-mobile-miniapp.mobile-local-storage-and-biometric-gates-71b315510fec"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-mobile-miniapp.mini-program-backend-api-authorization-03c833ba4f4e",
+      "target": "pojun/kb-packs/kb-mobile-miniapp/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-mobile-miniapp.mini-program-backend-api-authorization-03c833ba4f4e",
+      "target": "pojun.kb-mobile-miniapp.deep-links-webview-and-bridge-boundaries-d0995f54fbe0"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-mobile-miniapp.mobile-local-storage-and-biometric-gates-71b315510fec",
+      "target": "pojun/kb-packs/kb-mobile-miniapp/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-mobile-miniapp.mobile-local-storage-and-biometric-gates-71b315510fec",
+      "target": "pojun.kb-mobile-miniapp.deep-links-webview-and-bridge-boundaries-d0995f54fbe0"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-overseas-gambling.agent-hierarchy-and-commission-abuse-4f8f1345c55c",
+      "target": "pojun/kb-packs/kb-overseas-gambling/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-overseas-gambling.agent-hierarchy-and-commission-abuse-4f8f1345c55c",
+      "target": "pojun.kb-overseas-gambling.bet-slip-and-odds-integrity-cb94d58227bb"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-overseas-gambling.agent-hierarchy-and-commission-abuse-4f8f1345c55c",
+      "target": "pojun.kb-overseas-gambling.wallet-bonus-and-withdrawal-controls-e300d0d026bf"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-overseas-gambling.bet-slip-and-odds-integrity-cb94d58227bb",
+      "target": "pojun/kb-packs/kb-overseas-gambling/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-overseas-gambling.bet-slip-and-odds-integrity-cb94d58227bb",
+      "target": "pojun.kb-overseas-gambling.agent-hierarchy-and-commission-abuse-4f8f1345c55c"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-overseas-gambling.wallet-bonus-and-withdrawal-controls-e300d0d026bf",
+      "target": "pojun/kb-packs/kb-overseas-gambling/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-overseas-gambling.wallet-bonus-and-withdrawal-controls-e300d0d026bf",
+      "target": "pojun.kb-overseas-gambling.agent-hierarchy-and-commission-abuse-4f8f1345c55c"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-supply-chain.ci-cd-trigger-and-credential-trust-32b6326f84b6",
+      "target": "pojun/kb-packs/kb-supply-chain/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-supply-chain.ci-cd-trigger-and-credential-trust-32b6326f84b6",
+      "target": "pojun.kb-supply-chain.dependency-confusion-and-registry-scope-fefed5056e77"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-supply-chain.ci-cd-trigger-and-credential-trust-32b6326f84b6",
+      "target": "pojun.kb-supply-chain.package-hooks-and-build-time-downloads-7dbde52358d2"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-supply-chain.dependency-confusion-and-registry-scope-fefed5056e77",
+      "target": "pojun/kb-packs/kb-supply-chain/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-supply-chain.dependency-confusion-and-registry-scope-fefed5056e77",
+      "target": "pojun.kb-supply-chain.ci-cd-trigger-and-credential-trust-32b6326f84b6"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Both installed records specifically address dependency confusion and namespace ownership.",
+      "source": "pojun.kb-supply-chain.dependency-confusion-and-registry-scope-fefed5056e77",
+      "target": "claude-red/Skills/supply-chain/offensive-dependency-confusion/SKILL.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-supply-chain.package-hooks-and-build-time-downloads-7dbde52358d2",
+      "target": "pojun/kb-packs/kb-supply-chain/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-supply-chain.package-hooks-and-build-time-downloads-7dbde52358d2",
+      "target": "pojun.kb-supply-chain.ci-cd-trigger-and-credential-trust-32b6326f84b6"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-web-api.graphql-and-batch-endpoint-abuse-826bef4dbf10",
+      "target": "pojun/kb-packs/kb-web-api/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-web-api.graphql-and-batch-endpoint-abuse-826bef4dbf10",
+      "target": "pojun.kb-web-api.token-issuance-validation-and-revocation-90a0a9203b8d"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "The installed CBB GraphQL reference covers resolver authorization and alias/array batching.",
+      "source": "pojun.kb-web-api.graphql-and-batch-endpoint-abuse-826bef4dbf10",
+      "target": "claude-bug-bounty/skills/graphql-audit/SKILL.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "The installed C-RED GraphQL reference covers nested authorization and batch amplification.",
+      "source": "pojun.kb-web-api.graphql-and-batch-endpoint-abuse-826bef4dbf10",
+      "target": "claude-red/Skills/web/offensive-graphql/SKILL.md"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "Both source objects cover GraphQL resolver authorization, aliases, depth, and batching.",
+      "source": "pojun.kb-web-api.graphql-and-batch-endpoint-abuse-826bef4dbf10",
+      "target": "plumb/playbooks/graphql-depth-authz.md"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-web-api.object-level-authorization-and-mass-assignment-ef4d2ebaa90b",
+      "target": "pojun/kb-packs/kb-web-api/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-web-api.object-level-authorization-and-mass-assignment-ef4d2ebaa90b",
+      "target": "pojun.kb-web-api.token-issuance-validation-and-revocation-90a0a9203b8d"
+    },
+    {
+      "context": [],
+      "kind": "references",
+      "optional": true,
+      "rationale": "The actual entry tags authorization/idor and checks cross-user object identifiers.",
+      "source": "pojun.kb-web-api.object-level-authorization-and-mass-assignment-ef4d2ebaa90b",
+      "target": "plumb.expert.vuln_authz_horizontal"
+    },
+    {
+      "kind": "depends_on",
+      "optional": false,
+      "rationale": "The typed object is an exact index into this immutable JSON array.",
+      "source": "pojun.kb-web-api.token-issuance-validation-and-revocation-90a0a9203b8d",
+      "target": "pojun/kb-packs/kb-web-api/entries.json"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-web-api.token-issuance-validation-and-revocation-90a0a9203b8d",
+      "target": "pojun.kb-web-api.graphql-and-batch-endpoint-abuse-826bef4dbf10"
+    },
+    {
+      "kind": "neighbor",
+      "optional": false,
+      "rationale": "Adjacent authored entry in the same original domain array.",
+      "source": "pojun.kb-web-api.token-issuance-validation-and-revocation-90a0a9203b8d",
+      "target": "pojun.kb-web-api.object-level-authorization-and-mass-assignment-ef4d2ebaa90b"
+    }
+  ],
+  "generator": "scripts/build_pack_graph.py",
+  "nodes": [
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1021",
+      "id": "artex.attack.T1021",
+      "kind": "artex.record",
+      "source": {
+        "index": 7,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1041",
+      "id": "artex.attack.T1041",
+      "kind": "artex.record",
+      "source": {
+        "index": 10,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1055",
+      "id": "artex.attack.T1055",
+      "kind": "artex.record",
+      "source": {
+        "index": 3,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1059",
+      "id": "artex.attack.T1059",
+      "kind": "artex.record",
+      "source": {
+        "index": 1,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1071",
+      "id": "artex.attack.T1071",
+      "kind": "artex.record",
+      "source": {
+        "index": 9,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1087",
+      "id": "artex.attack.T1087",
+      "kind": "artex.record",
+      "source": {
+        "index": 6,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1190",
+      "id": "artex.attack.T1190",
+      "kind": "artex.record",
+      "source": {
+        "index": 0,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1486",
+      "id": "artex.attack.T1486",
+      "kind": "artex.record",
+      "source": {
+        "index": 11,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1547",
+      "id": "artex.attack.T1547",
+      "kind": "artex.record",
+      "source": {
+        "index": 2,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1552",
+      "id": "artex.attack.T1552",
+      "kind": "artex.record",
+      "source": {
+        "index": 5,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1560",
+      "id": "artex.attack.T1560",
+      "kind": "artex.record",
+      "source": {
+        "index": 8,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "mitre-attack",
+      "external_id": "T1562",
+      "id": "artex.attack.T1562",
+      "kind": "artex.record",
+      "source": {
+        "index": 4,
+        "item_id": "artex/data/attack.json",
+        "sha256": "8e6157184b021bbb205fe3eb7d3fa0f694bb3337363407122a1cddc65482a6ee"
+      },
+      "taxonomy": "attack"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-22",
+      "id": "artex.cwe.CWE-22",
+      "kind": "artex.record",
+      "source": {
+        "index": 3,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-306",
+      "id": "artex.cwe.CWE-306",
+      "kind": "artex.record",
+      "source": {
+        "index": 6,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-352",
+      "id": "artex.cwe.CWE-352",
+      "kind": "artex.record",
+      "source": {
+        "index": 8,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-434",
+      "id": "artex.cwe.CWE-434",
+      "kind": "artex.record",
+      "source": {
+        "index": 4,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-502",
+      "id": "artex.cwe.CWE-502",
+      "kind": "artex.record",
+      "source": {
+        "index": 10,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-611",
+      "id": "artex.cwe.CWE-611",
+      "kind": "artex.record",
+      "source": {
+        "index": 11,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-78",
+      "id": "artex.cwe.CWE-78",
+      "kind": "artex.record",
+      "source": {
+        "index": 2,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-79",
+      "id": "artex.cwe.CWE-79",
+      "kind": "artex.record",
+      "source": {
+        "index": 0,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-798",
+      "id": "artex.cwe.CWE-798",
+      "kind": "artex.record",
+      "source": {
+        "index": 5,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-862",
+      "id": "artex.cwe.CWE-862",
+      "kind": "artex.record",
+      "source": {
+        "index": 7,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-89",
+      "id": "artex.cwe.CWE-89",
+      "kind": "artex.record",
+      "source": {
+        "index": 1,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "cwe",
+      "external_id": "CWE-918",
+      "id": "artex.cwe.CWE-918",
+      "kind": "artex.record",
+      "source": {
+        "index": 9,
+        "item_id": "artex/data/cwe.json",
+        "sha256": "226c9464891b22c6de379293b92ef5e52adaa48bfefa97cfaf732fc59d825d59"
+      },
+      "taxonomy": "cwe"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-ATHN-01",
+      "id": "artex.wstg.WSTG-ATHN-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 3,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-ATHZ-01",
+      "id": "artex.wstg.WSTG-ATHZ-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 4,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-BUSL-01",
+      "id": "artex.wstg.WSTG-BUSL-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 9,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-CONF-01",
+      "id": "artex.wstg.WSTG-CONF-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 1,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-CRYP-01",
+      "id": "artex.wstg.WSTG-CRYP-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 8,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-ERRH-01",
+      "id": "artex.wstg.WSTG-ERRH-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 7,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-IDNT-01",
+      "id": "artex.wstg.WSTG-IDNT-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 2,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-INFO-01",
+      "id": "artex.wstg.WSTG-INFO-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 0,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-INPV-01",
+      "id": "artex.wstg.WSTG-INPV-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 6,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "wstg",
+      "external_id": "WSTG-SESS-01",
+      "id": "artex.wstg.WSTG-SESS-01",
+      "kind": "artex.record",
+      "source": {
+        "index": 5,
+        "item_id": "artex/data/wstg.json",
+        "sha256": "6b42211ca5a854ac0dcaed98ebd52a17824fc3c11793ad66c14b9de6eff7d5fc"
+      },
+      "taxonomy": "wstg"
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.api_extractor",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "api_extractor",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.auth_auditor",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "auth_auditor",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.auth_rce_expert",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "auth_rce_expert",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.binary_exploit_architect",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "binary_exploit_architect",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.binary_symbol_resolver",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "binary_symbol_resolver",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.bypass_tester",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "bypass_tester",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.chain_analyst",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "chain_analyst",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.code_restorer",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "code_restorer",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.conductor",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "conductor",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.cred_config_hunter",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "cred_config_hunter",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.deployment_engineer",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "deployment_engineer",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.dynamic_prober",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "dynamic_prober",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.env_doctor",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "env_doctor",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.env_restorer",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "env_restorer",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.extractor",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "extractor",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.free_auditor",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "free_auditor",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.heap_layout_planner",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "heap_layout_planner",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.poc_author",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "poc_author",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.predeploy_planner",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "predeploy_planner",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.remote_oracle_planner",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "remote_oracle_planner",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.report_compliance",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "report_compliance",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.report_writer",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "report_writer",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.review_attack_validator",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "review_attack_validator",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.review_falsifier",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "review_falsifier",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.review_merge_auditor",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "review_merge_auditor",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.review_oracle",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "review_oracle",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.review_reanalyst",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "review_reanalyst",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.runtime_object_forger",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "runtime_object_forger",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.sca_analyst",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "sca_analyst",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.surface_mapper",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "surface_mapper",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.unauth_identity_harvester",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "unauth_identity_harvester",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_admin_surface",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_admin_surface",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_authz_horizontal",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_authz_horizontal",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_authz_vertical",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_authz_vertical",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_business_logic",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_business_logic",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_code_exec",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_code_exec",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_crypto_misuse",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_crypto_misuse",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_deserialization",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_deserialization",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_file_access",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_file_access",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_http_protocol",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_http_protocol",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_mem_primitive",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_mem_primitive",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_object_injection",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_object_injection",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_protocol_auth",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_protocol_auth",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_rop_chain",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_rop_chain",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_route_bypass",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_route_bypass",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_sandbox_app",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_sandbox_app",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_sandbox_runtime",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_sandbox_runtime",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_server_injection",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_server_injection",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_sqli",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_sqli",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_ssrf",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_ssrf",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "offensive-audit",
+      "id": "plumb.expert.vuln_xxe_xml",
+      "kind": "plumb.expert",
+      "source": {
+        "item_id": "plumb/experts/roster.json",
+        "key": "vuln_xxe_xml",
+        "sha256": "e53eb3ec7b1cd2606228b610ddd87efbca4cb398740b131d2c8cca1b39117b8b"
+      }
+    },
+    {
+      "domain": "kb-ad-windows",
+      "id": "pojun.kb-ad-windows.directory-acl-and-delegation-attack-paths-94f6ff3e44ab",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-ad-windows/entries.json",
+        "sha256": "f7797907c1041efec0e0b71685d9c63eb549050d19247287acf11377c2a57094"
+      }
+    },
+    {
+      "domain": "kb-ad-windows",
+      "id": "pojun.kb-ad-windows.kerberoasting-and-service-account-hygiene-5ac86e54562d",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-ad-windows/entries.json",
+        "sha256": "f7797907c1041efec0e0b71685d9c63eb549050d19247287acf11377c2a57094"
+      }
+    },
+    {
+      "domain": "kb-ad-windows",
+      "id": "pojun.kb-ad-windows.sysvol-gpo-and-logon-script-secrets-50b282da25c2",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-ad-windows/entries.json",
+        "sha256": "f7797907c1041efec0e0b71685d9c63eb549050d19247287acf11377c2a57094"
+      }
+    },
+    {
+      "domain": "kb-ai-llm",
+      "id": "pojun.kb-ai-llm.autonomous-agent-memory-and-action-confinement-8f952f44dead",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-ai-llm/entries.json",
+        "sha256": "c9a8ab376890bb9a9031a437a9d97c287fda17625928a976de017552dca78b30"
+      }
+    },
+    {
+      "domain": "kb-ai-llm",
+      "id": "pojun.kb-ai-llm.llm-6f69417d05eb",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-ai-llm/entries.json",
+        "sha256": "c9a8ab376890bb9a9031a437a9d97c287fda17625928a976de017552dca78b30"
+      }
+    },
+    {
+      "domain": "kb-ai-llm",
+      "id": "pojun.kb-ai-llm.rag-ingestion-poisoning-and-citation-trust-e27532ee40ee",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-ai-llm/entries.json",
+        "sha256": "c9a8ab376890bb9a9031a437a9d97c287fda17625928a976de017552dca78b30"
+      }
+    },
+    {
+      "domain": "kb-business-fraud",
+      "id": "pojun.kb-business-fraud.checkout-price-currency-and-quantity-manipulation-375ffff00358",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-business-fraud/entries.json",
+        "sha256": "cc3acb7bbf3660936e92a8747ce64b01a428678dd5467ae5b79d0d18753d9bc0"
+      }
+    },
+    {
+      "domain": "kb-business-fraud",
+      "id": "pojun.kb-business-fraud.promotion-referral-and-trial-loop-abuse-eae19b2bc5bb",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-business-fraud/entries.json",
+        "sha256": "cc3acb7bbf3660936e92a8747ce64b01a428678dd5467ae5b79d0d18753d9bc0"
+      }
+    },
+    {
+      "domain": "kb-business-fraud",
+      "id": "pojun.kb-business-fraud.refund-cancellation-and-chargeback-workflow-abuse-0653ae7505f5",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-business-fraud/entries.json",
+        "sha256": "cc3acb7bbf3660936e92a8747ce64b01a428678dd5467ae5b79d0d18753d9bc0"
+      }
+    },
+    {
+      "domain": "kb-cloud-k8s",
+      "id": "pojun.kb-cloud-k8s.admission-policy-and-image-supply-controls-d3edf49579ad",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-cloud-k8s/entries.json",
+        "sha256": "76d855c9c49133e2da59d956a18794245226ddbda4f953b4e03c1f65c14489be"
+      }
+    },
+    {
+      "domain": "kb-cloud-k8s",
+      "id": "pojun.kb-cloud-k8s.cluster-metadata-and-internal-service-reachability-df31d427e430",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-cloud-k8s/entries.json",
+        "sha256": "76d855c9c49133e2da59d956a18794245226ddbda4f953b4e03c1f65c14489be"
+      }
+    },
+    {
+      "domain": "kb-cloud-k8s",
+      "id": "pojun.kb-cloud-k8s.kubernetes-service-account-and-rbac-overreach-509aaea917fb",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-cloud-k8s/entries.json",
+        "sha256": "76d855c9c49133e2da59d956a18794245226ddbda4f953b4e03c1f65c14489be"
+      }
+    },
+    {
+      "domain": "kb-cn-oa",
+      "id": "pojun.kb-cn-oa.oa-approval-chain-and-state-bypass-464488c1a429",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-cn-oa/entries.json",
+        "sha256": "257839197b1f05e99ca5b859e953fd0aa71c9da55c13b9916532f6edede408af"
+      }
+    },
+    {
+      "domain": "kb-cn-oa",
+      "id": "pojun.kb-cn-oa.oa-attachment-preview-upload-and-download-paths-afb79cad32a0",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-cn-oa/entries.json",
+        "sha256": "257839197b1f05e99ca5b859e953fd0aa71c9da55c13b9916532f6edede408af"
+      }
+    },
+    {
+      "domain": "kb-cn-oa",
+      "id": "pojun.kb-cn-oa.oa-identity-sync-sso-and-default-accounts-d13d4f110195",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-cn-oa/entries.json",
+        "sha256": "257839197b1f05e99ca5b859e953fd0aa71c9da55c13b9916532f6edede408af"
+      }
+    },
+    {
+      "domain": "kb-evidence-opsec",
+      "id": "pojun.kb-evidence-opsec.evidence-chain-with-hashes-and-timestamps-e68b4c504587",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-evidence-opsec/entries.json",
+        "sha256": "0c94a063381e6087470ac57b6e8a53244275155e0110b8a4cf4b2728608d01eb"
+      }
+    },
+    {
+      "domain": "kb-evidence-opsec",
+      "id": "pojun.kb-evidence-opsec.operator-identity-and-session-isolation-062fd09b244e",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-evidence-opsec/entries.json",
+        "sha256": "0c94a063381e6087470ac57b6e8a53244275155e0110b8a4cf4b2728608d01eb"
+      }
+    },
+    {
+      "domain": "kb-evidence-opsec",
+      "id": "pojun.kb-evidence-opsec.secret-redaction-and-privacy-minimization-ccc1115322bf",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-evidence-opsec/entries.json",
+        "sha256": "0c94a063381e6087470ac57b6e8a53244275155e0110b8a4cf4b2728608d01eb"
+      }
+    },
+    {
+      "domain": "kb-java-middleware",
+      "id": "pojun.kb-java-middleware.java-deserialization-and-expression-injection-14bcabb5ee15",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-java-middleware/entries.json",
+        "sha256": "a42de3d899790534ad8fa01405d1114cfac041111698e0df014ce2e1ed0cbd12"
+      }
+    },
+    {
+      "domain": "kb-java-middleware",
+      "id": "pojun.kb-java-middleware.middleware-consoles-connectors-and-default-deployment-69ad73ffb21d",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-java-middleware/entries.json",
+        "sha256": "a42de3d899790534ad8fa01405d1114cfac041111698e0df014ce2e1ed0cbd12"
+      }
+    },
+    {
+      "domain": "kb-java-middleware",
+      "id": "pojun.kb-java-middleware.spring-endpoint-and-management-surface-review-d162be1b2fa0",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-java-middleware/entries.json",
+        "sha256": "a42de3d899790534ad8fa01405d1114cfac041111698e0df014ce2e1ed0cbd12"
+      }
+    },
+    {
+      "domain": "kb-mobile-miniapp",
+      "id": "pojun.kb-mobile-miniapp.deep-links-webview-and-bridge-boundaries-d0995f54fbe0",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-mobile-miniapp/entries.json",
+        "sha256": "734964f1fbc72ed9209653db6722cc53ebf11f01b86483afa29e3c6e1ac793c5"
+      }
+    },
+    {
+      "domain": "kb-mobile-miniapp",
+      "id": "pojun.kb-mobile-miniapp.mini-program-backend-api-authorization-03c833ba4f4e",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-mobile-miniapp/entries.json",
+        "sha256": "734964f1fbc72ed9209653db6722cc53ebf11f01b86483afa29e3c6e1ac793c5"
+      }
+    },
+    {
+      "domain": "kb-mobile-miniapp",
+      "id": "pojun.kb-mobile-miniapp.mobile-local-storage-and-biometric-gates-71b315510fec",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-mobile-miniapp/entries.json",
+        "sha256": "734964f1fbc72ed9209653db6722cc53ebf11f01b86483afa29e3c6e1ac793c5"
+      }
+    },
+    {
+      "domain": "kb-overseas-gambling",
+      "id": "pojun.kb-overseas-gambling.agent-hierarchy-and-commission-abuse-4f8f1345c55c",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-overseas-gambling/entries.json",
+        "sha256": "14c09908813ab2d101e8ff8d00b33024948cca64d9ceda531f82b2c3ccdde810"
+      }
+    },
+    {
+      "domain": "kb-overseas-gambling",
+      "id": "pojun.kb-overseas-gambling.bet-slip-and-odds-integrity-cb94d58227bb",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-overseas-gambling/entries.json",
+        "sha256": "14c09908813ab2d101e8ff8d00b33024948cca64d9ceda531f82b2c3ccdde810"
+      }
+    },
+    {
+      "domain": "kb-overseas-gambling",
+      "id": "pojun.kb-overseas-gambling.wallet-bonus-and-withdrawal-controls-e300d0d026bf",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-overseas-gambling/entries.json",
+        "sha256": "14c09908813ab2d101e8ff8d00b33024948cca64d9ceda531f82b2c3ccdde810"
+      }
+    },
+    {
+      "domain": "kb-supply-chain",
+      "id": "pojun.kb-supply-chain.ci-cd-trigger-and-credential-trust-32b6326f84b6",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-supply-chain/entries.json",
+        "sha256": "7bb1eebf527af7ed1c041d5f192e3f2e590d4903c76302a6ad82d1fb721e46e6"
+      }
+    },
+    {
+      "domain": "kb-supply-chain",
+      "id": "pojun.kb-supply-chain.dependency-confusion-and-registry-scope-fefed5056e77",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-supply-chain/entries.json",
+        "sha256": "7bb1eebf527af7ed1c041d5f192e3f2e590d4903c76302a6ad82d1fb721e46e6"
+      }
+    },
+    {
+      "domain": "kb-supply-chain",
+      "id": "pojun.kb-supply-chain.package-hooks-and-build-time-downloads-7dbde52358d2",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-supply-chain/entries.json",
+        "sha256": "7bb1eebf527af7ed1c041d5f192e3f2e590d4903c76302a6ad82d1fb721e46e6"
+      }
+    },
+    {
+      "domain": "kb-web-api",
+      "id": "pojun.kb-web-api.graphql-and-batch-endpoint-abuse-826bef4dbf10",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 2,
+        "item_id": "pojun/kb-packs/kb-web-api/entries.json",
+        "sha256": "fb35e25ea9c54ff62531de08ba499d6ad29c8cbb5b1ff8a109bd6053040d067b"
+      }
+    },
+    {
+      "domain": "kb-web-api",
+      "id": "pojun.kb-web-api.object-level-authorization-and-mass-assignment-ef4d2ebaa90b",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 0,
+        "item_id": "pojun/kb-packs/kb-web-api/entries.json",
+        "sha256": "fb35e25ea9c54ff62531de08ba499d6ad29c8cbb5b1ff8a109bd6053040d067b"
+      }
+    },
+    {
+      "domain": "kb-web-api",
+      "id": "pojun.kb-web-api.token-issuance-validation-and-revocation-90a0a9203b8d",
+      "kind": "pojun.entry",
+      "source": {
+        "index": 1,
+        "item_id": "pojun/kb-packs/kb-web-api/entries.json",
+        "sha256": "fb35e25ea9c54ff62531de08ba499d6ad29c8cbb5b1ff8a109bd6053040d067b"
+      }
+    }
+  ],
+  "omitted_optional_references": [],
+  "schema_version": 1,
+  "semantics": {
+    "coverage": "33 Pojun entries, 51 Plumb experts, and 34 ARTEX quick-map records; no full-taxonomy claim.",
+    "dependencies": "Required for a typed representation and never hidden by reference filters.",
+    "execution": "Read-only. No redcat/Decepticon execution and no upstream command or arbitrary script execution.",
+    "neighbors": "Adjacent original Pojun array entries; excluded from default graph expansion.",
+    "pojun_id": "pojun.<canonical-domain>.<ascii-slug>-<sha256(domain NUL title)[:12]>",
+    "references": "Reviewed navigation only; optional means a reduced catalog may omit the target.",
+    "source_content": "Exact objects are read from checksummed original files at run time."
+  }
+}
