@@ -38,5 +38,245 @@
     "encoding": "url",
     "expected_signal": "encoded bypass",
     "verify": "Location header check; browser verification for JS redirects"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "python/django",
+    "waf": "none",
+    "payload": "/api/all-users/",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "python/django",
+    "waf": "none",
+    "payload": "/api/all-users",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/redirect?to=https://evil.example",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/redirect?to=http://evil.example",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/redirect?to=//evil.example",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/redirect?to=https://github.com/evil.example",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/redirect?to=https://github.com.evil.example",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/redirect?to=https://owasp.org",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/redirect?to=https://owasp.org.evil.example",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/redirect?to=https://github.com/juice-shop/juice-shop",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/redirect?to=https://juice-shop.github.io",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "java/spring",
+    "waf": "filter-evasion",
+    "payload": "/VulnerableApp/Http3xxStatusCodeBasedInjection/LEVEL_12?returnTo=https://phish.example/login",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "java/spring",
+    "waf": "filter-evasion",
+    "payload": "/VulnerableApp/Http3xxStatusCodeBasedInjection/LEVEL_12",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "java/spring",
+    "waf": "filter-evasion",
+    "payload": "/VulnerableApp/Http3xxStatusCodeBasedInjection/LEVEL_12?returnTo=home",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "java/spring",
+    "waf": "filter-evasion",
+    "payload": "/VulnerableApp/Http3xxStatusCodeBasedInjection/LEVEL_12?returnTo=index",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "java/spring",
+    "waf": "filter-evasion",
+    "payload": "/VulnerableApp/Http3xxStatusCodeBasedInjection/LEVEL_12?returnTo=https%3A%2F%2Fphish.example%2Flogin",
+    "encoding": "url",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/app/redirect?url=http://evil.example/phish",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect parameter abuse",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "/app/redirect?url=/app/redirect?url=/app/redirect?url=/app/redirect?url=/app/redirect?url=/app/redirect?url=/app/redirect?url=/app/redirect?url=/app/redirect?url=/app/redirect?url=/app/redirect?url=http://evil.example/phish",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect URL validation bypass",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "const express = require('express');\nconst serialize = require('node-serialize');\nconst cookieParser = require('cookie-parser');\n\nconst app = express();\napp.use(cookieParser());\napp.use(express.json());\n\n// DANGEROUS: Deserializing untrusted data from cookies\napp.get('/dashboard', (req, res) => {\n  const sessionCookie = req.cookies.session;\n\n  if (sessionCookie) {\n    // VULNERABILITY: Deserializing untrusted input\n    const sessionData = serialize.unserialize(\n      Buffer.from(sessionCookie, 'base64').toString()\n    );\n\n    res.send(`Welcome back, ${sessionData.username}!`);\n  } else {\n    res.redirect('/login');\n  }\n});\n\napp.post('/login', (req, res) => {\n  const { username } = req.body;\n\n  // Create session object\n  const session = { username: username, role: 'user', loginTime: Date.now() };\n\n  // Serialize and set cookie\n  const serialized = serialize.serialize(session);\n  res.cookie('session', Buffer.from(serialized).toString('base64'));\n  res.send('Logged in!');\n});\n\napp.listen(3000);",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect URL validation bypass",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "const express = require('express');\nconst serialize = require('node-serialize');\nconst cookieParser = require('cookie-parser');\n\nconst app = express();\napp.use(cookieParser());\n\napp.get('/dashboard', (req, res) => {\n    // DANGEROUS: Deserializing untrusted cookie data\n    if (req.cookies.session) {\n        try {\n            // This allows arbitrary code execution!\n            const sessionData = serialize.unserialize(req.cookies.session);\n\n            res.send(`Welcome back, ${sessionData.username}!`);\n        } catch (err) {\n            res.status(400).send('Invalid session');\n        }\n    } else {\n        res.redirect('/login');\n    }\n});\n\napp.listen(3000);",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect URL validation bypass",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "const express = require('express');\nconst serialize = require('node-serialize');\nconst cookieParser = require('cookie-parser');\n\nconst app = express();\napp.use(cookieParser());\n\n// DANGEROUS: Deserializing untrusted user data\napp.get('/dashboard', (req, res) => {\n  const sessionCookie = req.cookies.session;\n\n  if (sessionCookie) {\n    // VULNERABLE: Directly deserializing user-controlled data\n    const sessionData = serialize.unserialize(\n      Buffer.from(sessionCookie, 'base64').toString()\n    );\n\n    res.send(`Welcome back, ${sessionData.username}!`);\n  } else {\n    res.redirect('/login');\n  }\n});\n\napp.post('/login', (req, res) => {\n  const userData = {\n    username: req.body.username,\n    userId: 12345,\n    role: 'user'\n  };\n\n  // Serialize and set cookie\n  const serialized = serialize.serialize(userData);\n  res.cookie('session', Buffer.from(serialized).toString('base64'));\n  res.redirect('/dashboard');\n});\n\napp.listen(3000);",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect URL validation bypass",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "https://307.r3dir.me/--to/?url=http://localhost",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect URL validation bypass",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "# Nmap 7.80 scan initiated Wed Jul 22 21:04:22 2020 as: nmap -vv --reason -Pn -sV -sC --version-all -oN /home/kali/toolbox/repos/writeupsall/htb.buff/10.10.10.198/scans/_quick_tcp_nmap.txt -oX /home/kali/toolbox/repos/writeupsall/htb.buff/10.10.10.198/scans/xml/_quick_tcp_nmap.xml 10.10.10.198\nNmap scan report for 10.10.10.198\nHost is up, received user-set (0.34s latency).\nScanned at 2020-07-22 21:04:36 IST for 101s\nNot shown: 999 filtered ports\nReason: 999 no-responses\nPORT     STATE SERVICE REASON  VERSION\n8080/tcp open  http    syn-ack Apache httpd 2.4.43 ((Win64) OpenSSL/1.1.1g PHP/7.4.6)\n| http-methods:\n|_  Supported Methods: GET HEAD POST OPTIONS\n|_http-open-proxy: Proxy might be redirecting requests\n|_http-server-header: Apache/2.4.43 (Win64) OpenSSL/1.1.1g PHP/7.4.6\n|_http-title: mrb3n's Bro Hut\n\nRead data files from: /usr/bin/../share/nmap\nService detection performed. Please report any incorrect results at https://nmap.org/submit/ .\n# Nmap done at Wed Jul 22 21:06:17 2020 -- 1 IP address (1 host up) scanned in 114.83 seconds",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
+  },
+  {
+    "bug_class": "open_redirect",
+    "context": "redirect URL validation bypass",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "<?php\n    require_once(\"cookie.php\");\n\n    if(isset($_POST[\"user\"]) && isset($_POST[\"pass\"])){\n        $con = new SQLite3(\"../users.db\");\n        $username = $_POST[\"user\"];\n        $password = $_POST[\"pass\"];\n        $perm_res = new permissions($username, $password);\n        if ($perm_res->is_guest() || $perm_res->is_admin()) {\n            setcookie(\"login\", urlencode(base64_encode(serialize($perm_res))), time() + (86400 * 30), \"/\");\n            header(\"Location: authentication.php\");\n            die();\n        } else {\n            $msg = '<h6 class=\"text-center\" style=\"color:red\">Invalid Login.</h6>';\n        }\n    }\n    ?>",
+    "encoding": "none",
+    "expected_signal": "redirect goes off-origin or reaches internal target",
+    "verify": "absolute URL, //host, encoded host, backslash, and header Location check with follow_redirects=false"
   }
 ]

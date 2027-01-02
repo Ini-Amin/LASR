@@ -1,0 +1,150 @@
+{
+  "source_repo": "https://github.com/OWASP-Benchmark/BenchmarkJava",
+  "source_commit": "67d02cba2a29c55ad04dc8f721a178b96cc51204",
+  "ground_truth_labels": "expectedresults-1.2.csv",
+  "labels_sha256": "1809f6a690c6cf7dd6685df6ebe2eef8fe3ca93d19a7ca0ce45987ca4f5d78e1",
+  "capture_origin": "actual LASR HarnessAdapter observations to official Benchmark Java via shared Docker network, valid run/claim; no cloud LLM/target cloud interaction",
+  "proof_status": "one positive case and one safe labelled case \u2014 limited subset only",
+  "contains_secrets": false,
+  "samples": [
+    {
+      "evidence_ref": "sha256:fe4d533453b1607a155715273b1ffbf9034fa905ed4b0591299c17c75677b189",
+      "actual_observation": {
+        "auth_fingerprints": {},
+        "body": "<!DOCTYPE html PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\" \"http://www.w3.org/TR/html4/loose.dtd\">\n<html>\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\">\n</head>\n<body>\n<p>\nYour results are:<br>\n</p>\n</body>\n</html>",
+        "body_base64": null,
+        "body_byte_length": 246,
+        "body_sha256": "61e2ea576c9e506a24575511dd8fd6265c5038f7c0ee97d59a73f40368f04492",
+        "content_type": "text/html;charset=UTF-8",
+        "elapsed_ms": 16,
+        "final_method": "GET",
+        "final_url": "https://localhost:18443/benchmark/sqli-00/BenchmarkTest00430?BenchmarkTest00430=%27+OR+%271%27%3D%271",
+        "intent_id": "owasp-live-readiness",
+        "kind": "response",
+        "method": "GET",
+        "proxy_used": false,
+        "redirect_chain": [],
+        "request_headers": {
+          "User-Agent": "LASR-harness/0.1 (authorized security research)",
+          "X-LASR-Observation": "harness-http-observation"
+        },
+        "request_url": "https://localhost:18443/benchmark/sqli-00/BenchmarkTest00430?BenchmarkTest00430=%27+OR+%271%27%3D%271",
+        "response_headers": {
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          "Connection": "close",
+          "Content-Length": "246",
+          "Content-Security-Policy": "frame-ancestors 'self'; form-action 'self'; default-src 'unsafe-inline' 'unsafe-eval' 'self'; style-src 'unsafe-inline' 'self'; style-src-elem 'self' fonts.googleapis.com; font-src 'self' fonts.gstatic.com",
+          "Content-Type": "text/html;charset=UTF-8",
+          "Date": "Sat, 02 Jan 2027 03:28:16 GMT",
+          "Strict-Transport-Security": "max-age=31536000;includeSubDomains",
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY"
+        },
+        "retries_used": 0,
+        "run_id": "owasp-live-39a695c1547f",
+        "schema_version": "0.1.0",
+        "source": "http_observation",
+        "status": 200,
+        "tool": "harness_http_observation",
+        "truncated": false
+      },
+      "origin_db_file": "/tmp/lasr-client-artifacts/owasp-live-39a695c1547f.db"
+    },
+    {
+      "evidence_ref": "sha256:4b1b276f3aeb9035ca999e6fe9d2d7dd29d5ad657b5bb1b139c3b94c595a0b38",
+      "actual_observation": {
+        "auth_fingerprints": {},
+        "body": "Your results are: \n",
+        "body_base64": null,
+        "body_byte_length": 19,
+        "body_sha256": "1cdbd040685486d4bc9276630d62ea3bf9eefb5b924001690d91125ca4c8b2d0",
+        "content_type": "text/html;charset=UTF-8",
+        "elapsed_ms": 29,
+        "final_method": "GET",
+        "final_url": "https://localhost:18443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=x",
+        "intent_id": "owasp-live-readiness",
+        "kind": "response",
+        "method": "GET",
+        "proxy_used": false,
+        "redirect_chain": [],
+        "request_headers": {
+          "User-Agent": "LASR-harness/0.1 (authorized security research)",
+          "X-LASR-Observation": "harness-http-observation"
+        },
+        "request_url": "https://localhost:18443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=x",
+        "response_headers": {
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          "Connection": "close",
+          "Content-Length": "19",
+          "Content-Security-Policy": "frame-ancestors 'self'; form-action 'self'; default-src 'unsafe-inline' 'unsafe-eval' 'self'; style-src 'unsafe-inline' 'self'; style-src-elem 'self' fonts.googleapis.com; font-src 'self' fonts.gstatic.com",
+          "Content-Type": "text/html;charset=UTF-8",
+          "Date": "Sat, 02 Jan 2027 03:28:16 GMT",
+          "Strict-Transport-Security": "max-age=31536000;includeSubDomains",
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY"
+        },
+        "retries_used": 0,
+        "run_id": "owasp-live-39a695c1547f",
+        "schema_version": "0.1.0",
+        "source": "http_observation",
+        "status": 200,
+        "tool": "harness_http_observation",
+        "truncated": false
+      },
+      "origin_db_file": "/tmp/lasr-client-artifacts/owasp-live-39a695c1547f.db"
+    },
+    {
+      "evidence_ref": "sha256:70d1cc9429cb4835048e5e1e5532c8feae39d92c4311002fd4575abb2fdcae29",
+      "actual_observation": {
+        "auth_fingerprints": {},
+        "body": "Your results are: \nUser01 \nUser02 \nUser03 \nfoo \n",
+        "body_base64": null,
+        "body_byte_length": 48,
+        "body_sha256": "5af8b0ba12adc3b0f20966b3eb3b2a5f8972f4e639dd07ebf5ce1c3620592c93",
+        "content_type": "text/html;charset=UTF-8",
+        "elapsed_ms": 17,
+        "final_method": "GET",
+        "final_url": "https://localhost:18443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=%27+OR+%271%27%3D%271",
+        "intent_id": "owasp-live-readiness",
+        "kind": "response",
+        "method": "GET",
+        "proxy_used": false,
+        "redirect_chain": [],
+        "request_headers": {
+          "User-Agent": "LASR-harness/0.1 (authorized security research)",
+          "X-LASR-Observation": "harness-http-observation"
+        },
+        "request_url": "https://localhost:18443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=%27+OR+%271%27%3D%271",
+        "response_headers": {
+          "Cache-Control": "no-cache, no-store, must-revalidate",
+          "Connection": "close",
+          "Content-Length": "48",
+          "Content-Security-Policy": "frame-ancestors 'self'; form-action 'self'; default-src 'unsafe-inline' 'unsafe-eval' 'self'; style-src 'unsafe-inline' 'self'; style-src-elem 'self' fonts.googleapis.com; font-src 'self' fonts.gstatic.com",
+          "Content-Type": "text/html;charset=UTF-8",
+          "Date": "Sat, 02 Jan 2027 03:28:16 GMT",
+          "Strict-Transport-Security": "max-age=31536000;includeSubDomains",
+          "X-Content-Type-Options": "nosniff",
+          "X-Frame-Options": "DENY"
+        },
+        "retries_used": 0,
+        "run_id": "owasp-live-39a695c1547f",
+        "schema_version": "0.1.0",
+        "source": "http_observation",
+        "status": 200,
+        "tool": "harness_http_observation",
+        "truncated": false
+      },
+      "origin_db_file": "/tmp/lasr-client-artifacts/owasp-live-39a695c1547f.db"
+    }
+  ],
+  "verifier_result": {
+    "tp": 1,
+    "fp": 0,
+    "fn": 0,
+    "tn": 1,
+    "precision": 1.0,
+    "recall_tpr": 1.0,
+    "false_positive_rate": 0.0,
+    "method": "Exact servlet target (HTTP 200) plus expected SQL-result fixture rows; baseline and safe negative both have zero such rows"
+  }
+}

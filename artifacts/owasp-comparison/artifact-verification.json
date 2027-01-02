@@ -1,0 +1,32 @@
+{
+  "added_shared_removed_and_retention_recalculation": "pass",
+  "all_request_urls_loopback_and_no_request_credential_headers": true,
+  "alternating_runs_per_arm": 5,
+  "artifact_sha256": {
+    "comparison-report.json": "32afedf7d064ac323386e53d63831bcba4db94c45f11b078ba06219d07563dd6",
+    "input-payloads.json": "ad2ed3aa38f8e3d2a33b050c17f64610e375b36f0c107838155bda78e2c79ca5",
+    "owasp-comparison.har": "67f831bf249ccd41315a27a2efc0c6f6b10d789d3a9ee3924de62759a980decd",
+    "probe-results.jsonl": "e998c4b87a0a678c77e0dd17ca6f65ad42fe7ce3004a69708e12bd1788fb7627",
+    "run-console.txt": "e5eb553b14a274b1deb04e7348bad26ce8129691e08dc558b7b0655a0b666ac4",
+    "source-inventory.json": "97e032c6ede0f460cc4813de1f4969e15e755e7b672c6e92dbfbf1b5a12fa4f8"
+  },
+  "artifact_verification_schema": 1,
+  "baseline_manifest_hash_matches_git_object": true,
+  "captured_current_manifest_sha256": "3f45b5bbc15e230b66c1f9b0c25c6eace9cc36728bc635843a5ae9bf5c7a783a",
+  "captured_payload_hashes_match_live_and_git_sources": true,
+  "current_manifest_changed_after_capture": true,
+  "fixed_all_probes_and_control_requests": 3535,
+  "fixed_candidate_requests": 3355,
+  "fixed_false_positives_all_probes_and_controls": 0,
+  "live_current_manifest_sha256_at_validation": "69f752627e652d78404aa49c1b38bd8e364f650a97fff8b62fc3ffe03d75c2ba",
+  "manifest_drift_impact": "Captured payload hashes and serialized canonical inputs remain matched; the current manifest is provenance only and was not executed.",
+  "no_serialized_lease_or_claim_keys_in_raw_har_jsonl_or_console": true,
+  "per_case_overall_run_metric_and_spread_recalculation": "pass",
+  "request_count_and_one_to_one_har_jsonl_correspondence": 7070,
+  "result": "pass",
+  "source_report": "2027-01-01T20:34:32.696906Z",
+  "transport_http_truncation_fixed_and_benign_errors": 0,
+  "unique_vulnerable_candidate_observations": 3355,
+  "valid_claim_flags_and_no_persisted_claims_verified": true,
+  "verified_at": "2027-01-01T20:42:12.217160Z"
+}

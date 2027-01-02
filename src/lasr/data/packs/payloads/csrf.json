@@ -1,0 +1,32 @@
+[
+  {
+    "bug_class": "csrf",
+    "context": "state change without CSRF token",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "DELETE /api/users/2 (valid Cookie but no CSRF token)",
+    "encoding": "none",
+    "expected_signal": "state change accepted with no CSRF token",
+    "verify": "send state change with valid session cookie but no token; verify it is rejected or accepted"
+  },
+  {
+    "bug_class": "csrf",
+    "context": "state change without CSRF token",
+    "tech": "python/django",
+    "waf": "none",
+    "payload": "GET /login/ (valid Cookie but no CSRF token)",
+    "encoding": "none",
+    "expected_signal": "state change accepted with no CSRF token",
+    "verify": "send state change with valid session cookie but no token; verify it is rejected or accepted"
+  },
+  {
+    "bug_class": "csrf",
+    "context": "state change without CSRF token",
+    "tech": "python/django",
+    "waf": "none",
+    "payload": "POST /login/ (valid Cookie but no CSRF token)",
+    "encoding": "none",
+    "expected_signal": "state change accepted with no CSRF token",
+    "verify": "send state change with valid session cookie but no token; verify it is rejected or accepted"
+  }
+]

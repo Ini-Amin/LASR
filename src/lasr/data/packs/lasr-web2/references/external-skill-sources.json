@@ -1,0 +1,90 @@
+{
+  "schema_version": "0.1.0",
+  "title": "External skill/research source index (The Hacking Skills Book)",
+  "entries": [
+    {
+      "source_url": "https://github.com/CyberStrikeus/CyberStrike",
+      "title": "CyberStrike"
+    },
+    {
+      "source_url": "https://github.com/SnailSploit/Claude-Red",
+      "title": "Claude-Red"
+    },
+    {
+      "source_url": "https://github.com/Tencent/AI-Infra-Guard",
+      "title": "AI-Infra-Guard"
+    },
+    {
+      "source_url": "https://github.com/Unclecheng-li/VulnClaw",
+      "title": "VulnClaw"
+    },
+    {
+      "source_url": "https://github.com/briiirussell/cybersecurity-skills",
+      "title": "cybersecurity-skills"
+    },
+    {
+      "source_url": "https://github.com/elementalsouls/Claude-BugHunte",
+      "title": "Claude-BugHunte"
+    },
+    {
+      "source_url": "https://github.com/elementalsouls/Claude-BugHunter",
+      "title": "Claude-BugHunter"
+    },
+    {
+      "source_url": "https://github.com/elementalsouls/Claude-OSINT",
+      "title": "Claude-OSINT"
+    },
+    {
+      "source_url": "https://github.com/gl0bal01/malware-analysis-claud",
+      "title": "malware-analysis-claud"
+    },
+    {
+      "source_url": "https://github.com/gl0bal01/malware-analysis-claude-skills",
+      "title": "malware-analysis-claude-skills"
+    },
+    {
+      "source_url": "https://github.com/jihedbfr-art/cyber-skills",
+      "title": "cyber-skills"
+    },
+    {
+      "source_url": "https://github.com/ljagiello/ctf-skills",
+      "title": "ctf-skills"
+    },
+    {
+      "source_url": "https://github.com/mukul975/Anthropic-Cybersecur",
+      "title": "Anthropic-Cybersecur"
+    },
+    {
+      "source_url": "https://github.com/mukul975/Anthropic-Cybersecurity-Skills",
+      "title": "Anthropic-Cybersecurity-Skills"
+    },
+    {
+      "source_url": "https://github.com/samugit83/redamon",
+      "title": "redamon"
+    },
+    {
+      "source_url": "https://github.com/shuvonsec/claude-bug-bounty",
+      "title": "claude-bug-bounty"
+    },
+    {
+      "source_url": "https://github.com/trailofbits/skills",
+      "title": "skills"
+    },
+    {
+      "source_url": "https://github.com/transilienceai/communitytools",
+      "title": "communitytools"
+    },
+    {
+      "source_url": "https://github.com/wgpsec/AboutSecurity",
+      "title": "AboutSecurity"
+    },
+    {
+      "source_url": "https://github.com/yaklang/hack-skills",
+      "title": "hack-skills"
+    },
+    {
+      "source_url": "https://github.com/zhaoxuya520/reverse-skill",
+      "title": "reverse-skill"
+    }
+  ]
+}

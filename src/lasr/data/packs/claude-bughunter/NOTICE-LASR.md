@@ -1,0 +1,3 @@
+# LASR source-notice addition
+
+BugHunter's retained raw NOTICE is kept unmodified as source evidence. For this LASR bundle, docs/credits.md records MIT foundation content in these exact entries: skills bb-methodology, bug-bounty, bugcrowd-reporting, meme-coin-audit, report-writing, security-arsenal, triage-validation, web2-recon; commands: autopilot, chain, hunt, intel, memory-gc, pickup, recon, remember, report, scope, surface, token-scan. Those 18+2 item records explicitly carry license=MIT. Do NOT apply CC-BY-4.0 wholesale to those foundation entries: the BugHunter pack adds a separate CCBY metadata layer and its own corpus.

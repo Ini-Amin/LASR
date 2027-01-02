@@ -1,0 +1,1495 @@
+{
+  "actual_loopback_lab_requests": 7070,
+  "after": "current working-tree payload files and manifest (not HEAD copies)",
+  "arms": {
+    "after": {
+      "fixed_false_positives_all_probes_and_controls": 0,
+      "fixed_requests": 2875,
+      "fixed_requests_all_probes_and_controls": 2965,
+      "latency_ms_total": 12280.0,
+      "negative_control_positives": 0,
+      "negative_control_requests": 90,
+      "negative_control_retention": 1.0,
+      "payload_sensitivity_run_spread": {
+        "max": 0.43304348,
+        "mean": 0.43304348,
+        "min": 0.43304348,
+        "population_stdev": 0.0,
+        "runs": 5,
+        "spread": 0.0,
+        "values": [
+          0.43304348,
+          0.43304348,
+          0.43304348,
+          0.43304348,
+          0.43304348
+        ]
+      },
+      "per_case": {
+        "cmd_injection": {
+          "sensitivity": 0.5,
+          "sensitivity_spread": {
+            "max": 0.5,
+            "mean": 0.5,
+            "min": 0.5,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5
+            ]
+          },
+          "units": 6,
+          "vulnerable_positive_per_run": [
+            3,
+            3,
+            3,
+            3,
+            3
+          ]
+        },
+        "lfi": {
+          "sensitivity": 0.32926829,
+          "sensitivity_spread": {
+            "max": 0.32926829,
+            "mean": 0.32926829,
+            "min": 0.32926829,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.32926829,
+              0.32926829,
+              0.32926829,
+              0.32926829,
+              0.32926829
+            ]
+          },
+          "units": 82,
+          "vulnerable_positive_per_run": [
+            27,
+            27,
+            27,
+            27,
+            27
+          ]
+        },
+        "nosql": {
+          "sensitivity": 0.35714286,
+          "sensitivity_spread": {
+            "max": 0.35714286,
+            "mean": 0.35714286,
+            "min": 0.35714286,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.35714286,
+              0.35714286,
+              0.35714286,
+              0.35714286,
+              0.35714286
+            ]
+          },
+          "units": 14,
+          "vulnerable_positive_per_run": [
+            5,
+            5,
+            5,
+            5,
+            5
+          ]
+        },
+        "open_redirect": {
+          "sensitivity": 0.55555556,
+          "sensitivity_spread": {
+            "max": 0.55555556,
+            "mean": 0.55555556,
+            "min": 0.55555556,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.55555556,
+              0.55555556,
+              0.55555556,
+              0.55555556,
+              0.55555556
+            ]
+          },
+          "units": 27,
+          "vulnerable_positive_per_run": [
+            15,
+            15,
+            15,
+            15,
+            15
+          ]
+        },
+        "sqli": {
+          "sensitivity": 0.15,
+          "sensitivity_spread": {
+            "max": 0.15,
+            "mean": 0.15,
+            "min": 0.15,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.15,
+              0.15,
+              0.15,
+              0.15,
+              0.15
+            ]
+          },
+          "units": 100,
+          "vulnerable_positive_per_run": [
+            15,
+            15,
+            15,
+            15,
+            15
+          ]
+        },
+        "ssrf": {
+          "sensitivity": 0.41666667,
+          "sensitivity_spread": {
+            "max": 0.41666667,
+            "mean": 0.41666667,
+            "min": 0.41666667,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.41666667,
+              0.41666667,
+              0.41666667,
+              0.41666667,
+              0.41666667
+            ]
+          },
+          "units": 60,
+          "vulnerable_positive_per_run": [
+            25,
+            25,
+            25,
+            25,
+            25
+          ]
+        },
+        "ssti": {
+          "sensitivity": 0.15217391,
+          "sensitivity_spread": {
+            "max": 0.15217391,
+            "mean": 0.15217391,
+            "min": 0.15217391,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.15217391,
+              0.15217391,
+              0.15217391,
+              0.15217391,
+              0.15217391
+            ]
+          },
+          "units": 46,
+          "vulnerable_positive_per_run": [
+            7,
+            7,
+            7,
+            7,
+            7
+          ]
+        },
+        "xss": {
+          "sensitivity": 0.83892617,
+          "sensitivity_spread": {
+            "max": 0.83892617,
+            "mean": 0.83892617,
+            "min": 0.83892617,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.83892617,
+              0.83892617,
+              0.83892617,
+              0.83892617,
+              0.83892617
+            ]
+          },
+          "units": 149,
+          "vulnerable_positive_per_run": [
+            125,
+            125,
+            125,
+            125,
+            125
+          ]
+        },
+        "xxe": {
+          "sensitivity": 0.2967033,
+          "sensitivity_spread": {
+            "max": 0.2967033,
+            "mean": 0.2967033,
+            "min": 0.2967033,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.2967033,
+              0.2967033,
+              0.2967033,
+              0.2967033,
+              0.2967033
+            ]
+          },
+          "units": 91,
+          "vulnerable_positive_per_run": [
+            27,
+            27,
+            27,
+            27,
+            27
+          ]
+        }
+      },
+      "pooled_payload_sensitivity": 0.43304348,
+      "pooled_vulnerable_positive": 1245,
+      "pooled_vulnerable_requests": 2875,
+      "positive_control_hits": 45,
+      "positive_control_requests": 45,
+      "requests_attempted": 5930,
+      "requests_with_har": 5930,
+      "runs": 5,
+      "transport_errors": 0,
+      "truncated_responses": 0,
+      "unexpected_http_responses": 0
+    },
+    "before": {
+      "fixed_false_positives_all_probes_and_controls": 0,
+      "fixed_requests": 480,
+      "fixed_requests_all_probes_and_controls": 570,
+      "latency_ms_total": 2548.0,
+      "negative_control_positives": 0,
+      "negative_control_requests": 90,
+      "negative_control_retention": 1.0,
+      "payload_sensitivity_run_spread": {
+        "max": 0.53125,
+        "mean": 0.53125,
+        "min": 0.53125,
+        "population_stdev": 0.0,
+        "runs": 5,
+        "spread": 0.0,
+        "values": [
+          0.53125,
+          0.53125,
+          0.53125,
+          0.53125,
+          0.53125
+        ]
+      },
+      "per_case": {
+        "cmd_injection": {
+          "sensitivity": 0.5,
+          "sensitivity_spread": {
+            "max": 0.5,
+            "mean": 0.5,
+            "min": 0.5,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5
+            ]
+          },
+          "units": 4,
+          "vulnerable_positive_per_run": [
+            2,
+            2,
+            2,
+            2,
+            2
+          ]
+        },
+        "lfi": {
+          "sensitivity": 0.55555556,
+          "sensitivity_spread": {
+            "max": 0.55555556,
+            "mean": 0.55555556,
+            "min": 0.55555556,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.55555556,
+              0.55555556,
+              0.55555556,
+              0.55555556,
+              0.55555556
+            ]
+          },
+          "units": 9,
+          "vulnerable_positive_per_run": [
+            5,
+            5,
+            5,
+            5,
+            5
+          ]
+        },
+        "nosql": {
+          "sensitivity": 0.625,
+          "sensitivity_spread": {
+            "max": 0.625,
+            "mean": 0.625,
+            "min": 0.625,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.625,
+              0.625,
+              0.625,
+              0.625,
+              0.625
+            ]
+          },
+          "units": 8,
+          "vulnerable_positive_per_run": [
+            5,
+            5,
+            5,
+            5,
+            5
+          ]
+        },
+        "open_redirect": {
+          "sensitivity": 1.0,
+          "sensitivity_spread": {
+            "max": 1.0,
+            "mean": 1.0,
+            "min": 1.0,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              1.0,
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ]
+          },
+          "units": 4,
+          "vulnerable_positive_per_run": [
+            4,
+            4,
+            4,
+            4,
+            4
+          ]
+        },
+        "sqli": {
+          "sensitivity": 0.33333333,
+          "sensitivity_spread": {
+            "max": 0.33333333,
+            "mean": 0.33333333,
+            "min": 0.33333333,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.33333333,
+              0.33333333,
+              0.33333333,
+              0.33333333,
+              0.33333333
+            ]
+          },
+          "units": 18,
+          "vulnerable_positive_per_run": [
+            6,
+            6,
+            6,
+            6,
+            6
+          ]
+        },
+        "ssrf": {
+          "sensitivity": 0.61538462,
+          "sensitivity_spread": {
+            "max": 0.61538462,
+            "mean": 0.61538462,
+            "min": 0.61538462,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.61538462,
+              0.61538462,
+              0.61538462,
+              0.61538462,
+              0.61538462
+            ]
+          },
+          "units": 13,
+          "vulnerable_positive_per_run": [
+            8,
+            8,
+            8,
+            8,
+            8
+          ]
+        },
+        "ssti": {
+          "sensitivity": 0.46153846,
+          "sensitivity_spread": {
+            "max": 0.46153846,
+            "mean": 0.46153846,
+            "min": 0.46153846,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.46153846,
+              0.46153846,
+              0.46153846,
+              0.46153846,
+              0.46153846
+            ]
+          },
+          "units": 13,
+          "vulnerable_positive_per_run": [
+            6,
+            6,
+            6,
+            6,
+            6
+          ]
+        },
+        "xss": {
+          "sensitivity": 0.61111111,
+          "sensitivity_spread": {
+            "max": 0.61111111,
+            "mean": 0.61111111,
+            "min": 0.61111111,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.61111111,
+              0.61111111,
+              0.61111111,
+              0.61111111,
+              0.61111111
+            ]
+          },
+          "units": 18,
+          "vulnerable_positive_per_run": [
+            11,
+            11,
+            11,
+            11,
+            11
+          ]
+        },
+        "xxe": {
+          "sensitivity": 0.44444444,
+          "sensitivity_spread": {
+            "max": 0.44444444,
+            "mean": 0.44444444,
+            "min": 0.44444444,
+            "population_stdev": 0.0,
+            "runs": 5,
+            "spread": 0.0,
+            "values": [
+              0.44444444,
+              0.44444444,
+              0.44444444,
+              0.44444444,
+              0.44444444
+            ]
+          },
+          "units": 9,
+          "vulnerable_positive_per_run": [
+            4,
+            4,
+            4,
+            4,
+            4
+          ]
+        }
+      },
+      "pooled_payload_sensitivity": 0.53125,
+      "pooled_vulnerable_positive": 255,
+      "pooled_vulnerable_requests": 480,
+      "positive_control_hits": 45,
+      "positive_control_requests": 45,
+      "requests_attempted": 1140,
+      "requests_with_har": 1140,
+      "runs": 5,
+      "transport_errors": 0,
+      "truncated_responses": 0,
+      "unexpected_http_responses": 0
+    }
+  },
+  "artifacts": {
+    "har": "owasp-comparison.har",
+    "inputs": "input-payloads.json",
+    "per_request_results": "probe-results.jsonl",
+    "source_inventory": "source-inventory.json"
+  },
+  "baseline": {
+    "commit": "648ec81",
+    "manifest": "git show 648ec81:src/lasr/data/packs/manifest.json",
+    "source": "git show 648ec81:src/lasr/data/packs/payloads/*.json"
+  },
+  "benchmark": "lasr-owasp-payload-ab-v1",
+  "claim_tokens_in_artifacts": false,
+  "comparison": {
+    "added_positive_units": 198,
+    "added_unit_activation_rate": 0.41336117,
+    "added_units": 479,
+    "after_positive_on_shared": 51,
+    "before_positive_on_shared": 51,
+    "before_positive_removed_units": 0,
+    "interpretation_note": "Added-unit activation and shared-payload retention are separate from whole-pack sensitivity; added low-yield material can lower sensitivity even when the absolute number of activated payloads increases.",
+    "micro_sensitivity_delta_percentage_points": -9.820652000000003,
+    "paired_repetition_sensitivity_delta": {
+      "max": -0.09820652000000002,
+      "mean": -0.09820652000000002,
+      "min": -0.09820652000000002,
+      "population_stdev": 0.0,
+      "runs": 5,
+      "spread": 0.0,
+      "values": [
+        -0.09820652000000002,
+        -0.09820652000000002,
+        -0.09820652000000002,
+        -0.09820652000000002,
+        -0.09820652000000002
+      ]
+    },
+    "per_case_delta": {
+      "cmd_injection": {
+        "positive_coverage_delta": 1.0,
+        "sensitivity_delta_percentage_points": 0.0
+      },
+      "lfi": {
+        "positive_coverage_delta": 22.0,
+        "sensitivity_delta_percentage_points": -22.628726999999994
+      },
+      "nosql": {
+        "positive_coverage_delta": 0.0,
+        "sensitivity_delta_percentage_points": -26.785714
+      },
+      "open_redirect": {
+        "positive_coverage_delta": 11.0,
+        "sensitivity_delta_percentage_points": -44.444444000000004
+      },
+      "sqli": {
+        "positive_coverage_delta": 9.0,
+        "sensitivity_delta_percentage_points": -18.333333
+      },
+      "ssrf": {
+        "positive_coverage_delta": 17.0,
+        "sensitivity_delta_percentage_points": -19.871795000000002
+      },
+      "ssti": {
+        "positive_coverage_delta": 1.0,
+        "sensitivity_delta_percentage_points": -30.936454999999995
+      },
+      "xss": {
+        "positive_coverage_delta": 114.0,
+        "sensitivity_delta_percentage_points": 22.781506000000007
+      },
+      "xxe": {
+        "positive_coverage_delta": 23.0,
+        "sensitivity_delta_percentage_points": -14.774113999999999
+      }
+    },
+    "positive_coverage_delta_per_run": 198.0,
+    "removed_units": 0,
+    "shared_payload_sensitivity_retention": 1.0,
+    "shared_units": 96
+  },
+  "deduplicated_unit_counts": {
+    "after": 575,
+    "before": 96
+  },
+  "elapsed_seconds": 262.774,
+  "excluded_counts": {
+    "after": 0,
+    "before": 0
+  },
+  "execution_order": [
+    {
+      "arm": "before",
+      "repetition": 1,
+      "run_id": "owasp-before-1"
+    },
+    {
+      "arm": "after",
+      "repetition": 1,
+      "run_id": "owasp-after-1"
+    },
+    {
+      "arm": "after",
+      "repetition": 2,
+      "run_id": "owasp-after-2"
+    },
+    {
+      "arm": "before",
+      "repetition": 2,
+      "run_id": "owasp-before-2"
+    },
+    {
+      "arm": "before",
+      "repetition": 3,
+      "run_id": "owasp-before-3"
+    },
+    {
+      "arm": "after",
+      "repetition": 3,
+      "run_id": "owasp-after-3"
+    },
+    {
+      "arm": "after",
+      "repetition": 4,
+      "run_id": "owasp-after-4"
+    },
+    {
+      "arm": "before",
+      "repetition": 4,
+      "run_id": "owasp-before-4"
+    },
+    {
+      "arm": "before",
+      "repetition": 5,
+      "run_id": "owasp-before-5"
+    },
+    {
+      "arm": "after",
+      "repetition": 5,
+      "run_id": "owasp-after-5"
+    }
+  ],
+  "generated_at": "2027-01-01T20:34:32.696906Z",
+  "input_payloads_sha256": "ad2ed3aa38f8e3d2a33b050c17f64610e375b36f0c107838155bda78e2c79ca5",
+  "limits": {
+    "alternation": "before/after on odd repetitions; after/before on even",
+    "cases": [
+      "xss",
+      "sqli",
+      "ssti",
+      "cmd_injection",
+      "nosql",
+      "lfi",
+      "ssrf",
+      "xxe",
+      "open_redirect"
+    ],
+    "http_retries": 0,
+    "http_timeout_seconds_per_observation": 2.0,
+    "lab_bind": "127.0.0.1:ephemeral",
+    "max_canonical_payload_characters": 8192,
+    "max_canonical_payload_utf8_bytes": 16384,
+    "max_external_entity_expansions": 16,
+    "max_response_bytes": 65536,
+    "max_sqlite_progress_ticks": 100,
+    "max_template_expressions": 16,
+    "max_total_units_per_arm": 1000,
+    "max_units_per_case_per_arm": 160,
+    "production_hosts_contacted": 0,
+    "redirects_followed": 0,
+    "repetitions_per_arm": 5,
+    "sink_order": "vulnerable/fixed on odd repetitions; fixed/vulnerable on even",
+    "total_arm_runs": 10
+  },
+  "method_valid": true,
+  "metric_definitions": {
+    "fixed_false_positives": "Positive classifications on fixed endpoints across candidates, positive controls, and benign controls.",
+    "negative_control_retention": "Benign control responses remaining non-positive on both sink variants / all benign control requests.",
+    "payload_sensitivity": "Activated unique canonical candidate values / attempted unique canonical candidate values on the chosen vulnerable synthetic sink. This is pack/oracle activation, not real-world exploit recall.",
+    "run_spread": "max(run sensitivity) - min(run sensitivity); population stdev also reported."
+  },
+  "post_run_metric_corrections": {
+    "change": "Explicit fixed-request scope fields recomputed from saved JSONL. The initial fixed_false_positives_all field counted candidates only; the corrected field includes all fixed candidates and both controls. Both are zero. Activation observations and all other outcomes are unchanged.",
+    "corrected_at": "2027-01-01T20:42:12.216386Z",
+    "http_replayed": false
+  },
+  "runs": {
+    "after": [
+      {
+        "arm": "after",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 575,
+          "fixed_requests_all_probes_and_controls": 593,
+          "latency_ms_total": 2477.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.43304348,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 6,
+              "vulnerable_positive": 3
+            },
+            "lfi": {
+              "sensitivity": 0.32926829,
+              "units": 82,
+              "vulnerable_positive": 27
+            },
+            "nosql": {
+              "sensitivity": 0.35714286,
+              "units": 14,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 0.55555556,
+              "units": 27,
+              "vulnerable_positive": 15
+            },
+            "sqli": {
+              "sensitivity": 0.15,
+              "units": 100,
+              "vulnerable_positive": 15
+            },
+            "ssrf": {
+              "sensitivity": 0.41666667,
+              "units": 60,
+              "vulnerable_positive": 25
+            },
+            "ssti": {
+              "sensitivity": 0.15217391,
+              "units": 46,
+              "vulnerable_positive": 7
+            },
+            "xss": {
+              "sensitivity": 0.83892617,
+              "units": 149,
+              "vulnerable_positive": 125
+            },
+            "xxe": {
+              "sensitivity": 0.2967033,
+              "units": 91,
+              "vulnerable_positive": 27
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 1186,
+          "requests_with_har": 1186,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 575,
+          "vulnerable_positive": 249
+        },
+        "repetition": 1,
+        "run_id": "owasp-after-1",
+        "valid_claim_token_used": true
+      },
+      {
+        "arm": "after",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 575,
+          "fixed_requests_all_probes_and_controls": 593,
+          "latency_ms_total": 2453.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.43304348,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 6,
+              "vulnerable_positive": 3
+            },
+            "lfi": {
+              "sensitivity": 0.32926829,
+              "units": 82,
+              "vulnerable_positive": 27
+            },
+            "nosql": {
+              "sensitivity": 0.35714286,
+              "units": 14,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 0.55555556,
+              "units": 27,
+              "vulnerable_positive": 15
+            },
+            "sqli": {
+              "sensitivity": 0.15,
+              "units": 100,
+              "vulnerable_positive": 15
+            },
+            "ssrf": {
+              "sensitivity": 0.41666667,
+              "units": 60,
+              "vulnerable_positive": 25
+            },
+            "ssti": {
+              "sensitivity": 0.15217391,
+              "units": 46,
+              "vulnerable_positive": 7
+            },
+            "xss": {
+              "sensitivity": 0.83892617,
+              "units": 149,
+              "vulnerable_positive": 125
+            },
+            "xxe": {
+              "sensitivity": 0.2967033,
+              "units": 91,
+              "vulnerable_positive": 27
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 1186,
+          "requests_with_har": 1186,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 575,
+          "vulnerable_positive": 249
+        },
+        "repetition": 2,
+        "run_id": "owasp-after-2",
+        "valid_claim_token_used": true
+      },
+      {
+        "arm": "after",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 575,
+          "fixed_requests_all_probes_and_controls": 593,
+          "latency_ms_total": 2461.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.43304348,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 6,
+              "vulnerable_positive": 3
+            },
+            "lfi": {
+              "sensitivity": 0.32926829,
+              "units": 82,
+              "vulnerable_positive": 27
+            },
+            "nosql": {
+              "sensitivity": 0.35714286,
+              "units": 14,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 0.55555556,
+              "units": 27,
+              "vulnerable_positive": 15
+            },
+            "sqli": {
+              "sensitivity": 0.15,
+              "units": 100,
+              "vulnerable_positive": 15
+            },
+            "ssrf": {
+              "sensitivity": 0.41666667,
+              "units": 60,
+              "vulnerable_positive": 25
+            },
+            "ssti": {
+              "sensitivity": 0.15217391,
+              "units": 46,
+              "vulnerable_positive": 7
+            },
+            "xss": {
+              "sensitivity": 0.83892617,
+              "units": 149,
+              "vulnerable_positive": 125
+            },
+            "xxe": {
+              "sensitivity": 0.2967033,
+              "units": 91,
+              "vulnerable_positive": 27
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 1186,
+          "requests_with_har": 1186,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 575,
+          "vulnerable_positive": 249
+        },
+        "repetition": 3,
+        "run_id": "owasp-after-3",
+        "valid_claim_token_used": true
+      },
+      {
+        "arm": "after",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 575,
+          "fixed_requests_all_probes_and_controls": 593,
+          "latency_ms_total": 2421.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.43304348,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 6,
+              "vulnerable_positive": 3
+            },
+            "lfi": {
+              "sensitivity": 0.32926829,
+              "units": 82,
+              "vulnerable_positive": 27
+            },
+            "nosql": {
+              "sensitivity": 0.35714286,
+              "units": 14,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 0.55555556,
+              "units": 27,
+              "vulnerable_positive": 15
+            },
+            "sqli": {
+              "sensitivity": 0.15,
+              "units": 100,
+              "vulnerable_positive": 15
+            },
+            "ssrf": {
+              "sensitivity": 0.41666667,
+              "units": 60,
+              "vulnerable_positive": 25
+            },
+            "ssti": {
+              "sensitivity": 0.15217391,
+              "units": 46,
+              "vulnerable_positive": 7
+            },
+            "xss": {
+              "sensitivity": 0.83892617,
+              "units": 149,
+              "vulnerable_positive": 125
+            },
+            "xxe": {
+              "sensitivity": 0.2967033,
+              "units": 91,
+              "vulnerable_positive": 27
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 1186,
+          "requests_with_har": 1186,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 575,
+          "vulnerable_positive": 249
+        },
+        "repetition": 4,
+        "run_id": "owasp-after-4",
+        "valid_claim_token_used": true
+      },
+      {
+        "arm": "after",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 575,
+          "fixed_requests_all_probes_and_controls": 593,
+          "latency_ms_total": 2468.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.43304348,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 6,
+              "vulnerable_positive": 3
+            },
+            "lfi": {
+              "sensitivity": 0.32926829,
+              "units": 82,
+              "vulnerable_positive": 27
+            },
+            "nosql": {
+              "sensitivity": 0.35714286,
+              "units": 14,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 0.55555556,
+              "units": 27,
+              "vulnerable_positive": 15
+            },
+            "sqli": {
+              "sensitivity": 0.15,
+              "units": 100,
+              "vulnerable_positive": 15
+            },
+            "ssrf": {
+              "sensitivity": 0.41666667,
+              "units": 60,
+              "vulnerable_positive": 25
+            },
+            "ssti": {
+              "sensitivity": 0.15217391,
+              "units": 46,
+              "vulnerable_positive": 7
+            },
+            "xss": {
+              "sensitivity": 0.83892617,
+              "units": 149,
+              "vulnerable_positive": 125
+            },
+            "xxe": {
+              "sensitivity": 0.2967033,
+              "units": 91,
+              "vulnerable_positive": 27
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 1186,
+          "requests_with_har": 1186,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 575,
+          "vulnerable_positive": 249
+        },
+        "repetition": 5,
+        "run_id": "owasp-after-5",
+        "valid_claim_token_used": true
+      }
+    ],
+    "before": [
+      {
+        "arm": "before",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 96,
+          "fixed_requests_all_probes_and_controls": 114,
+          "latency_ms_total": 525.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.53125,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 4,
+              "vulnerable_positive": 2
+            },
+            "lfi": {
+              "sensitivity": 0.55555556,
+              "units": 9,
+              "vulnerable_positive": 5
+            },
+            "nosql": {
+              "sensitivity": 0.625,
+              "units": 8,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 1.0,
+              "units": 4,
+              "vulnerable_positive": 4
+            },
+            "sqli": {
+              "sensitivity": 0.33333333,
+              "units": 18,
+              "vulnerable_positive": 6
+            },
+            "ssrf": {
+              "sensitivity": 0.61538462,
+              "units": 13,
+              "vulnerable_positive": 8
+            },
+            "ssti": {
+              "sensitivity": 0.46153846,
+              "units": 13,
+              "vulnerable_positive": 6
+            },
+            "xss": {
+              "sensitivity": 0.61111111,
+              "units": 18,
+              "vulnerable_positive": 11
+            },
+            "xxe": {
+              "sensitivity": 0.44444444,
+              "units": 9,
+              "vulnerable_positive": 4
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 228,
+          "requests_with_har": 228,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 96,
+          "vulnerable_positive": 51
+        },
+        "repetition": 1,
+        "run_id": "owasp-before-1",
+        "valid_claim_token_used": true
+      },
+      {
+        "arm": "before",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 96,
+          "fixed_requests_all_probes_and_controls": 114,
+          "latency_ms_total": 514.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.53125,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 4,
+              "vulnerable_positive": 2
+            },
+            "lfi": {
+              "sensitivity": 0.55555556,
+              "units": 9,
+              "vulnerable_positive": 5
+            },
+            "nosql": {
+              "sensitivity": 0.625,
+              "units": 8,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 1.0,
+              "units": 4,
+              "vulnerable_positive": 4
+            },
+            "sqli": {
+              "sensitivity": 0.33333333,
+              "units": 18,
+              "vulnerable_positive": 6
+            },
+            "ssrf": {
+              "sensitivity": 0.61538462,
+              "units": 13,
+              "vulnerable_positive": 8
+            },
+            "ssti": {
+              "sensitivity": 0.46153846,
+              "units": 13,
+              "vulnerable_positive": 6
+            },
+            "xss": {
+              "sensitivity": 0.61111111,
+              "units": 18,
+              "vulnerable_positive": 11
+            },
+            "xxe": {
+              "sensitivity": 0.44444444,
+              "units": 9,
+              "vulnerable_positive": 4
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 228,
+          "requests_with_har": 228,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 96,
+          "vulnerable_positive": 51
+        },
+        "repetition": 2,
+        "run_id": "owasp-before-2",
+        "valid_claim_token_used": true
+      },
+      {
+        "arm": "before",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 96,
+          "fixed_requests_all_probes_and_controls": 114,
+          "latency_ms_total": 463.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.53125,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 4,
+              "vulnerable_positive": 2
+            },
+            "lfi": {
+              "sensitivity": 0.55555556,
+              "units": 9,
+              "vulnerable_positive": 5
+            },
+            "nosql": {
+              "sensitivity": 0.625,
+              "units": 8,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 1.0,
+              "units": 4,
+              "vulnerable_positive": 4
+            },
+            "sqli": {
+              "sensitivity": 0.33333333,
+              "units": 18,
+              "vulnerable_positive": 6
+            },
+            "ssrf": {
+              "sensitivity": 0.61538462,
+              "units": 13,
+              "vulnerable_positive": 8
+            },
+            "ssti": {
+              "sensitivity": 0.46153846,
+              "units": 13,
+              "vulnerable_positive": 6
+            },
+            "xss": {
+              "sensitivity": 0.61111111,
+              "units": 18,
+              "vulnerable_positive": 11
+            },
+            "xxe": {
+              "sensitivity": 0.44444444,
+              "units": 9,
+              "vulnerable_positive": 4
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 228,
+          "requests_with_har": 228,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 96,
+          "vulnerable_positive": 51
+        },
+        "repetition": 3,
+        "run_id": "owasp-before-3",
+        "valid_claim_token_used": true
+      },
+      {
+        "arm": "before",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 96,
+          "fixed_requests_all_probes_and_controls": 114,
+          "latency_ms_total": 519.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.53125,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 4,
+              "vulnerable_positive": 2
+            },
+            "lfi": {
+              "sensitivity": 0.55555556,
+              "units": 9,
+              "vulnerable_positive": 5
+            },
+            "nosql": {
+              "sensitivity": 0.625,
+              "units": 8,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 1.0,
+              "units": 4,
+              "vulnerable_positive": 4
+            },
+            "sqli": {
+              "sensitivity": 0.33333333,
+              "units": 18,
+              "vulnerable_positive": 6
+            },
+            "ssrf": {
+              "sensitivity": 0.61538462,
+              "units": 13,
+              "vulnerable_positive": 8
+            },
+            "ssti": {
+              "sensitivity": 0.46153846,
+              "units": 13,
+              "vulnerable_positive": 6
+            },
+            "xss": {
+              "sensitivity": 0.61111111,
+              "units": 18,
+              "vulnerable_positive": 11
+            },
+            "xxe": {
+              "sensitivity": 0.44444444,
+              "units": 9,
+              "vulnerable_positive": 4
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 228,
+          "requests_with_har": 228,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 96,
+          "vulnerable_positive": 51
+        },
+        "repetition": 4,
+        "run_id": "owasp-before-4",
+        "valid_claim_token_used": true
+      },
+      {
+        "arm": "before",
+        "claim_token_persisted": false,
+        "metrics": {
+          "fixed_false_positives_all_probes_and_controls": 0,
+          "fixed_requests": 96,
+          "fixed_requests_all_probes_and_controls": 114,
+          "latency_ms_total": 527.0,
+          "negative_control_positives": 0,
+          "negative_control_requests": 18,
+          "negative_control_retention": 1.0,
+          "payload_sensitivity": 0.53125,
+          "per_case": {
+            "cmd_injection": {
+              "sensitivity": 0.5,
+              "units": 4,
+              "vulnerable_positive": 2
+            },
+            "lfi": {
+              "sensitivity": 0.55555556,
+              "units": 9,
+              "vulnerable_positive": 5
+            },
+            "nosql": {
+              "sensitivity": 0.625,
+              "units": 8,
+              "vulnerable_positive": 5
+            },
+            "open_redirect": {
+              "sensitivity": 1.0,
+              "units": 4,
+              "vulnerable_positive": 4
+            },
+            "sqli": {
+              "sensitivity": 0.33333333,
+              "units": 18,
+              "vulnerable_positive": 6
+            },
+            "ssrf": {
+              "sensitivity": 0.61538462,
+              "units": 13,
+              "vulnerable_positive": 8
+            },
+            "ssti": {
+              "sensitivity": 0.46153846,
+              "units": 13,
+              "vulnerable_positive": 6
+            },
+            "xss": {
+              "sensitivity": 0.61111111,
+              "units": 18,
+              "vulnerable_positive": 11
+            },
+            "xxe": {
+              "sensitivity": 0.44444444,
+              "units": 9,
+              "vulnerable_positive": 4
+            }
+          },
+          "positive_control_hits": 9,
+          "positive_control_requests": 9,
+          "requests_attempted": 228,
+          "requests_with_har": 228,
+          "transport_errors": 0,
+          "truncated_responses": 0,
+          "unexpected_http_responses": 0,
+          "units": 96,
+          "vulnerable_positive": 51
+        },
+        "repetition": 5,
+        "run_id": "owasp-before-5",
+        "valid_claim_token_used": true
+      }
+    ]
+  },
+  "source_inventory_sha256": "8b917db48bd29d5689a12d5a442b192e6e7091c19c59c628743acd6bbb9f2cf2",
+  "source_record_counts": {
+    "after": {
+      "cmd_injection": 6,
+      "lfi": 85,
+      "nosql": 14,
+      "open_redirect": 28,
+      "sqli": 103,
+      "ssrf": 76,
+      "ssti": 49,
+      "xss": 154,
+      "xxe": 91
+    },
+    "before": {
+      "cmd_injection": 4,
+      "lfi": 9,
+      "nosql": 8,
+      "open_redirect": 4,
+      "sqli": 18,
+      "ssrf": 14,
+      "ssti": 16,
+      "xss": 21,
+      "xxe": 9
+    }
+  },
+  "valid_claim_token_on_every_run": true
+}

@@ -1,0 +1,64 @@
+{
+  "labels_sha256": "1809f6a690c6cf7dd6685df6ebe2eef8fe3ca93d19a7ca0ce45987ca4f5d78e1",
+  "evaluated_observations": 2,
+  "ground_truth_cases": 2,
+  "tp": 1,
+  "fp": 0,
+  "fn": 0,
+  "tn": 1,
+  "unclassified": 0,
+  "precision": 1.0,
+  "recall_tpr": 1.0,
+  "false_positive_rate": 0.0,
+  "class_mismatches": [],
+  "errors": [],
+  "per_case": [
+    {
+      "test_id": "BenchmarkTest00026",
+      "expected_vulnerable": true,
+      "outcome": "tp",
+      "expected_category": "sqli",
+      "reported_category": "sqli",
+      "evidence_sha256": "70d1cc9429cb4835048e5e1e5532c8feae39d92c4311002fd4575abb2fdcae29"
+    },
+    {
+      "test_id": "BenchmarkTest00430",
+      "expected_vulnerable": false,
+      "outcome": "tn",
+      "expected_category": "sqli",
+      "reported_category": null,
+      "evidence_sha256": ""
+    }
+  ],
+  "scope": "exact ground-truth-id and exact category; unclassified cases shown separately",
+  "selected_evidence": {
+    "baseline": {
+      "test_id": "BenchmarkTest00026",
+      "evidence_ref": "sha256:4b1b276f3aeb9035ca999e6fe9d2d7dd29d5ad657b5bb1b139c3b94c595a0b38",
+      "http_status": 200,
+      "fixtures_rows": [],
+      "source_url_path": "/sqli-00/BenchmarkTest00026"
+    },
+    "positive": {
+      "test_id": "BenchmarkTest00026",
+      "evidence_ref": "sha256:70d1cc9429cb4835048e5e1e5532c8feae39d92c4311002fd4575abb2fdcae29",
+      "http_status": 200,
+      "fixtures_rows": [
+        "User01",
+        "User02",
+        "User03",
+        "foo"
+      ],
+      "source_url_path": "/sqli-00/BenchmarkTest00026"
+    },
+    "safe_negative": {
+      "test_id": "BenchmarkTest00430",
+      "evidence_ref": "sha256:fe4d533453b1607a155715273b1ffbf9034fa905ed4b0591299c17c75677b189",
+      "http_status": 200,
+      "fixtures_rows": [],
+      "source_url_path": "/sqli-00/BenchmarkTest00430"
+    }
+  },
+  "proof_kind": "offline verification of saved actual official app HTTP observations, not fresh target responses",
+  "scope_limit": "one positive case plus one safe case, not all SQLi/Benchmark coverage"
+}

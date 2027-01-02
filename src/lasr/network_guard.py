@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import socket
+import ssl
 import time
 import urllib.request
 from collections.abc import Callable, Iterable
@@ -234,8 +235,9 @@ class GuardedHTTPHandler(urllib.request.HTTPHandler):
 class GuardedHTTPSHandler(urllib.request.HTTPSHandler):
     """urllib handler whose HTTPS connections use guard-pinned addresses."""
 
-    def __init__(self, guard: NetworkGuard, scope: Any):
-        super().__init__()
+    def __init__(self, guard: NetworkGuard, scope: Any,
+                 context: ssl.SSLContext | None = None):
+        super().__init__(context=context) if context is not None else super().__init__()
         self.guard = guard
         self.scope = scope
 

@@ -1,0 +1,72 @@
+[
+  {
+    "bug_class": "business_logic",
+    "context": "negative quantity/price business rule bypass",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "{\"ProductId\":1,\"BasketId\":55,\"quantity\":-5}",
+    "encoding": "json",
+    "expected_signal": "negative quantity/price stored and affects total",
+    "verify": "submit negative quantity then read basket/total; ensure negative value persists and changes balance"
+  },
+  {
+    "bug_class": "business_logic",
+    "context": "negative quantity/price business rule bypass",
+    "tech": "node/express",
+    "waf": "none",
+    "payload": "{\"ProductId\":11,\"BasketId\":46,\"quantity\":-1}",
+    "encoding": "json",
+    "expected_signal": "negative quantity/price stored and affects total",
+    "verify": "submit negative quantity then read basket/total; ensure negative value persists and changes balance"
+  },
+  {
+    "bug_class": "business_logic",
+    "context": "business-rule / quantity-price abuse",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "CREATE PROCEDURE SearchProducts\n    @Category NVARCHAR(100),\n    @SortBy NVARCHAR(50)\nAS\nBEGIN\n    -- DANGEROUS: String concatenation in stored procedure\n    DECLARE @SQL NVARCHAR(MAX);\n\n    SET @SQL = 'SELECT ProductID, ProductName, Price, Stock\n                FROM Products\n                WHERE Category = ''' + @Category + '''\n                ORDER BY ' + @SortBy;\n\n    -- Execute dynamic SQL without parameterization\n    EXEC(@SQL);\nEND",
+    "encoding": "none",
+    "expected_signal": "negative quantity/price stored and affects total",
+    "verify": "submit negative quantity then read basket/total; ensure negative value persists and changes balance"
+  },
+  {
+    "bug_class": "business_logic",
+    "context": "business-rule / quantity-price abuse",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "GET /products?category=Electronics&sort=Price; DROP TABLE Products--",
+    "encoding": "none",
+    "expected_signal": "negative quantity/price stored and affects total",
+    "verify": "submit negative quantity then read basket/total; ensure negative value persists and changes balance"
+  },
+  {
+    "bug_class": "business_logic",
+    "context": "business-rule / quantity-price abuse",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "SELECT ProductID, ProductName, Price, Stock\nFROM Products\nWHERE Category = 'Electronics'\nORDER BY Price; DROP TABLE Products--",
+    "encoding": "none",
+    "expected_signal": "negative quantity/price stored and affects total",
+    "verify": "submit negative quantity then read basket/total; ensure negative value persists and changes balance"
+  },
+  {
+    "bug_class": "business_logic",
+    "context": "business-rule / quantity-price abuse",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "CREATE PROCEDURE SearchProducts_Secure\n    @Category NVARCHAR(100),\n    @SortBy NVARCHAR(50)\nAS\nBEGIN\n    -- Validate sort column against allowlist\n    IF @SortBy NOT IN ('ProductName', 'Price', 'Stock', 'CreatedDate')\n    BEGIN\n        RAISERROR('Invalid sort column', 16, 1);\n        RETURN;\n    END\n\n    -- Use sp_executesql with proper parameterization\n    DECLARE @SQL NVARCHAR(MAX);\n    DECLARE @Params NVARCHAR(200);\n\n    SET @Params = '@CategoryParam NVARCHAR(100)';\n\n    -- Construct query with validated sort column (from allowlist)\n    SET @SQL = 'SELECT ProductID, ProductName, Price, Stock\n                FROM Products\n                WHERE Category = @CategoryParam\n                ORDER BY ' + QUOTENAME(@SortBy);\n\n    -- Execute with parameterized values\n    EXEC sp_executesql @SQL, @Params, @CategoryParam = @Category;\nEND",
+    "encoding": "none",
+    "expected_signal": "negative quantity/price stored and affects total",
+    "verify": "submit negative quantity then read basket/total; ensure negative value persists and changes balance"
+  },
+  {
+    "bug_class": "business_logic",
+    "context": "business-rule / quantity-price abuse",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "{\n  \"fromAccount\": \"victim-account-123\",\n  \"toAccount\": \"attacker-account-456\",\n  \"amount\": -50000,\n  \"currency\": \"USD; DROP TABLE transactions;--\"\n}",
+    "encoding": "json",
+    "expected_signal": "negative quantity/price stored and affects total",
+    "verify": "submit negative quantity then read basket/total; ensure negative value persists and changes balance"
+  }
+]

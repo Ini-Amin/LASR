@@ -54,6 +54,7 @@ from .team import TeamEngine
 from .access_graph import add_access_graph_parser, cmd_access_graph
 from .asset_skill_graph import add_asset_graph_parser, cmd_asset_graph
 from .oob_server import add_oob_parser, cmd_oob
+from .attack_catalog import add_attack_catalog_parser, cmd_attack_catalog
 from .auth_verifier import add_auth_audit_parser, cmd_auth_audit
 from .campaign import add_campaign_parser, cmd_campaign
 from .concurrency_verifier import add_concurrency_parser, cmd_concurrency
@@ -2487,6 +2488,7 @@ def build_parser() -> LasrArgumentParser:
     add_access_graph_parser(sub)
     add_asset_graph_parser(sub)
     add_oob_parser(sub)
+    add_attack_catalog_parser(sub)
     add_triage_parser(sub)
     add_campaign_parser(sub)
     add_research_parser(sub)
@@ -2615,6 +2617,8 @@ def main() -> None:
         cmd_asset_graph(args)
     elif args.command == "oob":
         cmd_oob(args)
+    elif args.command == "attack-catalog":
+        cmd_attack_catalog(args)
     elif args.command == "triage":
         cmd_triage(args)
     elif args.command == "campaign":

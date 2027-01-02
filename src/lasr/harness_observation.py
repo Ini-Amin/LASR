@@ -37,6 +37,7 @@ import posixpath
 import re
 import secrets
 import ssl
+from pathlib import Path
 import time
 import urllib.error
 import urllib.parse
@@ -656,6 +657,7 @@ def _resolve_proxy_url(proxy_url: str | None) -> str | None:
 def _build_opener(
     *, guard: NetworkGuard, guard_scope: Any, proxy_url: str | None,
     cookie_jar: http.cookiejar.CookieJar | None,
+    tls_context: ssl.SSLContext | None = None,
 ) -> urllib.request.OpenerDirector:
     handlers: list[Any] = []
     if proxy_url:
@@ -671,7 +673,7 @@ def _build_opener(
         handlers.extend([
             urllib.request.ProxyHandler({}),
             GuardedHTTPHandler(guard, guard_scope),
-            GuardedHTTPSHandler(guard, guard_scope),
+            GuardedHTTPSHandler(guard, guard_scope, context=tls_context),
         ])
     if cookie_jar is not None:
         handlers.append(urllib.request.HTTPCookieProcessor(cookie_jar))
@@ -755,6 +757,32 @@ def _compose_send_headers(
             del send[existing_key]
         send[name] = value
     return send
+
+
+def _lab_tls_context(url: str, ca_file: str | None) -> ssl.SSLContext | None:
+    """Trust one supplied local lab certificate only on HTTPS loopback.
+
+    This deliberately is not an insecure-TLS switch: certificate chain and
+    hostname checks remain enabled, and non-loopback destinations are rejected.
+    """
+    if not ca_file:
+        return None
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme.lower() != "https" or not (
+            host == "localhost" or host in {"127.0.0.1", "::1"}):
+        raise ObservationError(
+            "lab_tls_ca_file is restricted to HTTPS targets on loopback")
+    path = Path(ca_file).resolve()
+    if not path.is_file() or path.stat().st_size > 65_536:
+        raise ObservationError("lab TLS trust file must exist and be at most 64 KiB")
+    try:
+        ctx = ssl.create_default_context(cafile=str(path))
+    except (OSError, ssl.SSLError) as exc:
+        raise ObservationError(f"invalid lab TLS trust file: {exc}") from exc
+    if not ctx.check_hostname:
+        raise ObservationError("lab TLS requires hostname validation")
+    return ctx
 
 
 def _detect_waf_block(
@@ -869,6 +897,7 @@ def perform_observation(
     chunked_body: bool = False,
     fingerprint_salt: str = "",
     allow_unusual_paths: bool = False,
+    lab_tls_ca_file: str | None = None,
     _waf_diagnostic: bool = False,
 ) -> dict[str, Any]:
     """Perform one bounded HTTP observation, validating every redirect hop."""
@@ -946,6 +975,7 @@ def perform_observation(
     deadline = started + timeout
 
     for hop in range(MAX_REDIRECTS + 1):
+        lab_tls_context = _lab_tls_context(current_url, lab_tls_ca_file)
         try:
             parsed = parse_strict_url(current_url)
         except AmbiguousURLError as exc:
@@ -1034,7 +1064,8 @@ def perform_observation(
                     headers=send_headers, method=current_method)
                 opener = _build_opener(
                     guard=guard, guard_scope=guard_scope,
-                    proxy_url=resolved_proxy, cookie_jar=cookie_jar)
+                    proxy_url=resolved_proxy, cookie_jar=cookie_jar,
+                    tls_context=lab_tls_context)
                 try:
                     try:
                         with opener.open(request, timeout=remaining) as response:

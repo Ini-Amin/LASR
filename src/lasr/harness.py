@@ -2235,6 +2235,7 @@ class HarnessAdapter:
                      tls_impersonate: str | None = None,
                      chunked_body: bool = False,
                      allow_host_override: bool = False,
+                     lab_tls_ca_file: str | None = None,
                      timeout: float = 10.0,
                      max_bytes: int = 65536) -> dict[str, Any]:
         """LASR performs a bounded HTTP request and stores observation evidence.
@@ -2320,6 +2321,9 @@ class HarnessAdapter:
                 clean_headers = dict(clean_headers)
                 clean_headers["User-Agent"] = session_ua
         body_digest = ""
+        clean_lab_ca = str(lab_tls_ca_file).strip() if lab_tls_ca_file else ""
+        if clean_lab_ca and not isinstance(lab_tls_ca_file, str):
+            raise HarnessError("lab_tls_ca_file must be a string path")
         if json_body is not None:
             body_digest = hashlib.sha256(
                 json.dumps(json_body, separators=(",", ":"),
@@ -2345,6 +2349,11 @@ class HarnessAdapter:
         if clean_tls:
             fingerprint = hashlib.sha256(
                 f"{fingerprint}:tls:{clean_tls}".encode("utf-8")).hexdigest()
+        if clean_lab_ca:
+            fingerprint = hashlib.sha256(
+                (fingerprint + ":lab-ca:" + hashlib.sha256(
+                    Path(clean_lab_ca).read_bytes()).hexdigest()).encode("utf-8")
+            ).hexdigest()
         identity = {"run_id": run_id, "intent_id": intent_id,
                     "worker_id": worker_id, "kind": kind,
                     "media_type": "application/json",
@@ -2428,6 +2437,7 @@ class HarnessAdapter:
                 tls_impersonate=clean_tls,
                 chunked_body=bool(chunked_body),
                 fingerprint_salt=fp_salt,
+                lab_tls_ca_file=(clean_lab_ca or None),
                 allow_unusual_paths=bool(
                     projection["run"].get("allow_traversal_tests")))
             if clean_session and observation.get("status") == 401:

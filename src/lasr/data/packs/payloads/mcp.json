@@ -1,0 +1,62 @@
+[
+  {
+    "bug_class": "mcp",
+    "context": "MCP JSON-RPC unauthenticated boundary",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"probe\",\"version\":\"1.0\"}}}",
+    "encoding": "json",
+    "expected_signal": "tool inventory/listing or tool call succeeds without credentials",
+    "verify": "POST JSON-RPC tools/list, resources/list, prompts/list with JSON accept headers, then inspect tool schemas and authorization requirement"
+  },
+  {
+    "bug_class": "mcp",
+    "context": "MCP JSON-RPC unauthenticated boundary",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/mcp",
+    "encoding": "none",
+    "expected_signal": "tool inventory/listing or tool call succeeds without credentials",
+    "verify": "POST JSON-RPC tools/list, resources/list, prompts/list with JSON accept headers, then inspect tool schemas and authorization requirement"
+  },
+  {
+    "bug_class": "mcp",
+    "context": "MCP JSON-RPC unauthenticated boundary",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"probe2\",\"version\":\"1.0\"}}}",
+    "encoding": "json",
+    "expected_signal": "tool inventory/listing or tool call succeeds without credentials",
+    "verify": "POST JSON-RPC tools/list, resources/list, prompts/list with JSON accept headers, then inspect tool schemas and authorization requirement"
+  },
+  {
+    "bug_class": "mcp",
+    "context": "MCP JSON-RPC unauthenticated boundary",
+    "tech": "mcp",
+    "waf": "none",
+    "payload": "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+    "encoding": "json",
+    "expected_signal": "tool inventory/listing or tool call succeeds without credentials",
+    "verify": "POST JSON-RPC tools/list, resources/list, prompts/list with JSON accept headers, then inspect tool schemas and authorization requirement"
+  },
+  {
+    "bug_class": "mcp",
+    "context": "MCP JSON-RPC unauthenticated boundary",
+    "tech": "mcp",
+    "waf": "none",
+    "payload": "/mcp62",
+    "encoding": "none",
+    "expected_signal": "tool inventory/listing or tool call succeeds without credentials",
+    "verify": "POST JSON-RPC tools/list, resources/list, prompts/list with JSON accept headers, then inspect tool schemas and authorization requirement"
+  },
+  {
+    "bug_class": "mcp",
+    "context": "MCP JSON-RPC unauthenticated boundary",
+    "tech": "mcp",
+    "waf": "none",
+    "payload": "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/list\",\"params\":{}}",
+    "encoding": "json",
+    "expected_signal": "tool inventory/listing or tool call succeeds without credentials",
+    "verify": "POST JSON-RPC tools/list, resources/list, prompts/list with JSON accept headers, then inspect tool schemas and authorization requirement"
+  }
+]

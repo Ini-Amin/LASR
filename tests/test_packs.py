@@ -239,13 +239,16 @@ def test_bundled_packs_are_lasr_authored_and_have_no_third_party_files():
 
     original_packs = {
         "plumb", "decepticon", "pojun", "redcat", "artex",
-        "payloads", "lasr-web3", "lasr-specialists", "lasr-rules",
+        "payloads", "lasr-web2", "lasr-web3", "lasr-specialists", "lasr-rules",
     }
     vendored_packs = {
         "claude-bughunter": "CC-BY-4.0",
         "claude-red": "MIT",
         "trailofbits-skills": "CC-BY-SA-4.0",
         "claude-bug-bounty": "MIT",
+        "anthropic-cybersecurity-skills": "Apache-2.0",
+        "reverse-skill": "MIT",
+        "cyber-skills-web": "MIT",
     }
     assert {p["id"] for p in lib.packs()} == original_packs | set(vendored_packs)
 
@@ -277,7 +280,22 @@ def test_bundled_packs_are_lasr_authored_and_have_no_third_party_files():
                                 "NOTICE", "NOTICE.MD", "NOTICE.TXT",
                                 "PROVENANCE.MD"}
         else:
-            assert item.license == vendored_packs[item.pack]
+            _foundation_name = item.path.split("/")[-1].rsplit(".", 1)[0]
+            if "/skills/" in item.path:
+                _foundation_name = item.path.split("/")[-2]
+            _is_mit_foundation = (
+                item.pack == "claude-bughunter"
+                and _foundation_name in {
+                    "bb-methodology", "bug-bounty", "bugcrowd-reporting",
+                    "meme-coin-audit", "report-writing", "security-arsenal",
+                    "triage-validation", "web2-recon",
+                    "autopilot", "chain", "hunt", "intel", "memory-gc",
+                    "pickup", "recon", "remember", "report", "scope",
+                    "surface", "token-scan",
+                })
+            expected_item_license = ("MIT" if _is_mit_foundation else
+                                      vendored_packs[item.pack])
+            assert item.license == expected_item_license
             assert item.source_url.startswith("https://github.com/")
             assert len(item.source_commit) == 40
 

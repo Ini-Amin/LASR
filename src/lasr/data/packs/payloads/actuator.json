@@ -1,0 +1,262 @@
+[
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/skills/cursor/deploy-preview/SKILL.md",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/loggers",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/loggers/ROOT",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/loggers/",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "{\"configuredLevel\":\"DEBUG\"}",
+    "encoding": "json",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/info",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "{\"x\":1}",
+    "encoding": "json",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/configprops",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/configprops/",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/env",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/WebGoat/actuator/health",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/WebGoat/actuator",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/threaddump",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/threaddump/",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/threaddump?format=json",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/auditevents",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/health",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/threaddump.json",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/metrics",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/heapdump",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/heapdump/",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/health/readiness",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/health/liveness",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/auditevents?principal=john.doe",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  },
+  {
+    "bug_class": "actuator",
+    "context": "Spring actuator / agent-skill information disclosure",
+    "tech": "java/spring",
+    "waf": "none",
+    "payload": "/actuator/health?showDetails=always",
+    "encoding": "none",
+    "expected_signal": "public actuator/agent-skill endpoint exposes env/config/state",
+    "verify": "GET actuator list individually, then POST level changes; verify config, exposed vars, and unauthorized write ability"
+  }
+]
