@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -74,8 +73,8 @@ def load_profiles(path: str | Path | None = None) -> dict[str, Any]:
             return {}
         profiles = {k: v for k, v in raw.items()
                     if not str(k).startswith("_") and isinstance(v, dict)}
-        profiles["_meta"] = raw.get("_meta") if isinstance(
-            raw.get("_meta"), dict) else {}
+        metadata = raw.get("_meta")
+        profiles["_meta"] = metadata if isinstance(metadata, dict) else {}
         _CACHE["mtime"] = mtime
         _CACHE["profiles"] = profiles
         return profiles

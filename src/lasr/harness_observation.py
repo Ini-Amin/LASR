@@ -95,12 +95,133 @@ class ObservationScopeError(ObservationError):
     """URL or redirect is outside frozen run/intent scope."""
 
 
-class SessionJarStore:
-    """In-memory per-(run_id, session_id) cookie jars for harness flows."""
+def _cookie_to_snapshot(cookie: http.cookiejar.Cookie) -> dict[str, Any]:
+    """Serialize a cookiejar Cookie to a JSON-safe dict for session persistence."""
+    return {
+        "name": str(cookie.name),
+        "value": str(cookie.value),
+        "domain": str(cookie.domain),
+        "path": str(cookie.path or "/"),
+        "secure": bool(cookie.secure),
+        "expires": cookie.expires,
+        "http_only": bool(cookie.has_nonstandard_attr("HttpOnly")),
+    }
 
-    def __init__(self, *, max_sessions: int = _SESSION_JAR_LIMIT):
+
+def _cookie_from_snapshot(item: Any) -> http.cookiejar.Cookie | None:
+    """Rebuild a cookiejar Cookie from a persisted snapshot dict."""
+    if not isinstance(item, dict):
+        return None
+    name = str(item.get("name") or "")
+    domain = str(item.get("domain") or "")
+    if not name or not domain:
+        return None
+    raw_exp = item.get("expires")
+    exp_int = (
+        int(raw_exp)
+        if isinstance(raw_exp, (int, float)) and not isinstance(raw_exp, bool)
+        and raw_exp > 0 else None
+    )
+    rest = {"HttpOnly": ""} if item.get("http_only") else {}
+    return http.cookiejar.Cookie(
+        version=0,
+        name=name,
+        value=str(item.get("value") or ""),
+        port=None,
+        port_specified=False,
+        domain=domain,
+        domain_specified=bool(domain),
+        domain_initial_dot=domain.startswith("."),
+        path=str(item.get("path") or "/"),
+        path_specified=True,
+        secure=bool(item.get("secure", False)),
+        expires=exp_int,
+        discard=exp_int is None,
+        comment=None,
+        comment_url=None,
+        rest=rest,
+    )
+
+
+class _PersistingCookieJar(http.cookiejar.CookieJar):
+    """CookieJar that mirrors Set-Cookie/clear mutations to SessionJarStore."""
+
+    def __init__(self, store: "SessionJarStore", run_id: str, session_id: str) -> None:
+        super().__init__()
+        self._session_store = store
+        self._run_id = run_id
+        self._session_id = session_id
+        self._suppress_persist = 0
+
+    def extract_cookies(self, response: Any, request: Any) -> None:
+        # One write per response instead of one per Set-Cookie header.
+        self._suppress_persist += 1
+        try:
+            super().extract_cookies(response, request)
+        finally:
+            self._suppress_persist -= 1
+        self._session_store._persist_jar(self._run_id, self._session_id, self)
+
+    def set_cookie(self, cookie: http.cookiejar.Cookie) -> None:
+        super().set_cookie(cookie)
+        if not self._suppress_persist:
+            self._session_store._persist_jar(self._run_id, self._session_id, self)
+
+    def clear(self, domain: Any = None, path: Any = None, name: Any = None) -> None:
+        super().clear(domain, path, name)
+        if not self._suppress_persist:
+            self._session_store._persist_jar(self._run_id, self._session_id, self)
+
+
+class SessionJarStore:
+    """Per-(run_id, session_id) cookie jars for harness flows.
+
+    Jars are cached in memory. When a ``persistence`` backend is attached
+    (methods ``load(run_id, session_id) -> list[dict] | None``,
+    ``save(run_id, session_id, cookies: list[dict])`` and
+    ``clear(run_id, session_id | None)``), a jar is restored the first time it
+    is requested in a new process and written back whenever the target sets
+    or clears cookies. ``clear=True`` empties both the in-memory and the
+    persisted jar, so ``clear_session`` keeps meaning a fresh cookie context
+    in every later process.
+    """
+
+    def __init__(self, *, max_sessions: int = _SESSION_JAR_LIMIT,
+                 persistence: Any = None):
         self._max_sessions = max(1, int(max_sessions))
+        self._persistence = persistence
         self._jars: dict[tuple[str, str], http.cookiejar.CookieJar] = {}
+
+    def _persist_jar(self, run_id: str, session_id: str,
+                     jar: http.cookiejar.CookieJar) -> None:
+        if self._persistence is None:
+            return
+        try:
+            snapshot = [_cookie_to_snapshot(cookie) for cookie in jar]
+            self._persistence.save(run_id, session_id, snapshot)
+        except Exception:
+            # Durability is best-effort: an unwritable side-store must never
+            # fail an observation that is already in flight.
+            return
+
+    def _restore_jar(self, run_id: str, session_id: str,
+                     jar: _PersistingCookieJar) -> None:
+        if self._persistence is None:
+            return
+        try:
+            items = self._persistence.load(run_id, session_id)
+        except Exception:
+            return
+        if not items:
+            return
+        jar._suppress_persist += 1
+        try:
+            for item in items:
+                cookie = _cookie_from_snapshot(item)
+                if cookie is not None:
+                    http.cookiejar.CookieJar.set_cookie(jar, cookie)
+        finally:
+            jar._suppress_persist -= 1
 
     def get(self, run_id: str, session_id: str,
             *, clear: bool = False) -> http.cookiejar.CookieJar:
@@ -109,15 +230,37 @@ class SessionJarStore:
             if len(self._jars) >= self._max_sessions and key not in self._jars:
                 oldest = next(iter(self._jars))
                 del self._jars[oldest]
-            self._jars[key] = http.cookiejar.CookieJar()
+            jar = _PersistingCookieJar(self, key[0], key[1])
+            self._jars[key] = jar
+            if clear:
+                self._persist_jar(key[0], key[1], jar)
+            else:
+                self._restore_jar(key[0], key[1], jar)
         return self._jars[key]
+
+    def save(self, run_id: str, session_id: str) -> None:
+        """Write the current in-memory jar for (run_id, session_id) to persistence."""
+        key = (str(run_id), str(session_id))
+        jar = self._jars.get(key)
+        if jar is not None:
+            self._persist_jar(key[0], key[1], jar)
 
     def clear(self, run_id: str, session_id: str | None = None) -> None:
         if session_id is None:
             for key in [k for k in self._jars if k[0] == str(run_id)]:
                 del self._jars[key]
+            if self._persistence is not None:
+                try:
+                    self._persistence.clear(str(run_id), None)
+                except Exception:
+                    pass
         else:
             self._jars.pop((str(run_id), str(session_id)), None)
+            if self._persistence is not None:
+                try:
+                    self._persistence.clear(str(run_id), str(session_id))
+                except Exception:
+                    pass
 
 
 def _host_port(entry_host: str) -> tuple[str, int | str | None]:
@@ -875,6 +1018,22 @@ def _retry_delay(attempt: int, retry_after: str | None,
     return min(base, max(0.0, remaining - 0.05))
 
 
+def _retry_delay_with_jitter(
+        attempt: int, retry_after: str | None, remaining: float, *,
+        request_jitter_ms: Any = None,
+        uniform: Any = None,
+) -> tuple[float, float]:
+    """Add bounded jitter to retries while honoring server wait directives."""
+    from .pacing import draw_request_jitter_s
+
+    delay = _retry_delay(attempt, retry_after, remaining)
+    extra = 0.0
+    if retry_after is None:
+        extra = draw_request_jitter_s(request_jitter_ms, uniform=uniform)
+        extra = min(extra, max(0.0, remaining - delay - 0.05))
+    return delay + extra, extra
+
+
 def perform_observation(
     *, method: str, url: str,
     headers: dict[str, str], timeout: float,
@@ -899,6 +1058,7 @@ def perform_observation(
     allow_unusual_paths: bool = False,
     lab_tls_ca_file: str | None = None,
     _waf_diagnostic: bool = False,
+    request_jitter_ms: int | float | None = None,
 ) -> dict[str, Any]:
     """Perform one bounded HTTP observation, validating every redirect hop."""
     from .kill_switch import assert_not_killed
@@ -971,6 +1131,15 @@ def perform_observation(
     current_payload = payload_bytes
     redirect_chain: list[dict[str, Any]] = []
     retries_used = 0
+    from .pacing import draw_request_jitter_s, resolve_request_jitter_ms
+    try:
+        initial_jitter_s = draw_request_jitter_s(request_jitter_ms)
+        configured_max_ms = resolve_request_jitter_ms(request_jitter_ms)
+    except ValueError as exc:
+        raise ObservationError(str(exc)) from exc
+    if initial_jitter_s > 0:
+        assert_not_killed("observe_http.scope_validation")
+    retry_jitter_s = 0.0
     started = time.monotonic()
     deadline = started + timeout
 
@@ -998,6 +1167,10 @@ def perform_observation(
         if not allowed:
             raise ObservationScopeError(
                 f"network guard blocked observation destination: {reason}")
+        if hop == 0 and initial_jitter_s > 0:
+            assert_not_killed("observe_http.request_jitter")
+            time.sleep(initial_jitter_s)
+            assert_not_killed("observe_http.request_jitter")
         send_headers = _compose_send_headers(
             current_headers,
             include_lasr_headers=include_lasr_headers,
@@ -1050,8 +1223,10 @@ def perform_observation(
                 except TransportError as exc:
                     if attempt < max_retries and (deadline - time.monotonic()) > 0.1:
                         retries_used += 1
-                        delay = _retry_delay(
-                            attempt, None, deadline - time.monotonic())
+                        delay, jitter_s = _retry_delay_with_jitter(
+                            attempt, None, deadline - time.monotonic(),
+                            request_jitter_ms=request_jitter_ms)
+                        retry_jitter_s += jitter_s
                         if delay > 0:
                             time.sleep(delay)
                         continue
@@ -1108,7 +1283,10 @@ def perform_observation(
                     retry_after = next(
                         (v for k, v in response_headers.items()
                          if k.lower() == "retry-after"), None)
-                    delay = _retry_delay(attempt, retry_after, rem)
+                    delay, jitter_s = _retry_delay_with_jitter(
+                        attempt, retry_after, rem,
+                        request_jitter_ms=request_jitter_ms)
+                    retry_jitter_s += jitter_s
                     if delay > 0:
                         time.sleep(delay)
                     retries_used += 1
@@ -1197,6 +1375,14 @@ def perform_observation(
             "auth_fingerprints": auth_fps,
             "elapsed_ms": round((time.monotonic() - started) * 1000),
         }
+        if configured_max_ms > 0:
+            runtime_ms = (time.monotonic() - started) * 1000
+            result["elapsed_ms"] = max(
+                0, round(runtime_ms - (initial_jitter_s + retry_jitter_s) * 1000))
+            result["pacing_ms"] = round(
+                (initial_jitter_s + retry_jitter_s) * 1000, 3)
+            result["total_elapsed_ms"] = round(runtime_ms, 3)
+            result["request_jitter_ms"] = configured_max_ms
         if body_meta is not None:
             result["request_body"] = body_meta
         if session_id:

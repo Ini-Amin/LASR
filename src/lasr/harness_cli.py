@@ -283,6 +283,31 @@ def add_harness_parser(sub: argparse._SubParsersAction) -> None:
     observe.add_argument("--max-bytes", type=int, default=65536)
     observe.add_argument("--idempotency-key", default=None)
 
+    observe_batch = hsub.add_parser(
+        "observe-batch",
+        help="LASR performs up to 50 sequential observe_http requests inside "
+             "frozen scope with pacing and stop-on-410/429/5xx")
+    common(observe_batch)
+    observe_batch.add_argument("--run-id", required=True)
+    observe_batch.add_argument("--intent-id", required=True)
+    observe_batch.add_argument("--worker-id", required=True)
+    observe_batch.add_argument("--claim-token", required=True)
+    observe_batch.add_argument(
+        "--items", required=True,
+        help="JSON list of request objects (url, optional method/headers/body/"
+             "json_body/body_base64/session_id/...), or - for stdin")
+    observe_batch.add_argument("--session-id", default=None,
+                               help="default cookie-jar session id for items")
+    observe_batch.add_argument("--min-interval-ms", type=float, default=0,
+                               help="minimum start-to-start gap between items")
+    observe_batch.add_argument(
+        "--stop-status", action="append", type=int, default=None,
+        help="HTTP status that stops the batch (repeatable; default "
+             "410,429,500,502,503,504)")
+    observe_batch.add_argument("--timeout", type=float, default=10.0)
+    observe_batch.add_argument("--max-bytes", type=int, default=65536)
+    observe_batch.add_argument("--idempotency-key", default=None)
+
     status = hsub.add_parser("status", help="print run status JSON")
     common(status)
     status.add_argument("--run-id", required=True)
@@ -500,6 +525,16 @@ def _dispatch(adapter: HarnessAdapter,
             retries=args.retries, proxy_url=args.proxy,
             tls_impersonate=args.tls_impersonate,
             timeout=args.timeout, max_bytes=args.max_bytes)
+    if command == "observe-batch":
+        return adapter.observe_batch(
+            run_id=args.run_id, intent_id=args.intent_id,
+            worker_id=args.worker_id, claim_token=args.claim_token,
+            items=_read_json_list(args.items),
+            session_id=args.session_id,
+            min_interval_ms=args.min_interval_ms,
+            stop_on_statuses=args.stop_status,
+            timeout=args.timeout, max_bytes=args.max_bytes,
+            idempotency_key=args.idempotency_key)
     if command == "status":
         st = adapter.status(args.run_id)
         if bool(getattr(args, "summary", False)):

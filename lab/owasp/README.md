@@ -71,7 +71,7 @@ This uses Docker host networking because the **official connector already binds
 only `127.0.0.1:8443`**. No connector address, web.xml, or route is changed.
 
 ```sh
-cd /home/amen/Downloads/opencodejb/LASR-ground-truth-expansion
+cd <repo>
 
 docker build \
   --build-arg BENCHMARK_COMMIT=67d02cba2a29c55ad04dc8f721a178b96cc51204 \
@@ -90,7 +90,7 @@ docker logs -f lasr-owasp-frozen
 Wait for Catalina deployment, then run the evaluation from the host:
 
 ```sh
-cd /home/amen/Downloads/opencodejb/LASR-ground-truth-expansion
+cd <repo>
 PYTHONPATH=src python scripts/owasp_repro.py \
   --benchmark-root /tmp/benchmark-java \
   --base-url https://localhost:8443/benchmark \

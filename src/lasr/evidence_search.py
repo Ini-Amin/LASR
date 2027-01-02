@@ -513,7 +513,7 @@ def search_run_evidence(
         blobs_scanned += 1
         use_bin = bool(binary or encoding != "auto" or needle.lower().startswith("hex:") or _is_likely_binary(raw))
         if use_bin:
-            bin_hits, snippets = _search_binary_bytes(
+            bin_hits, binary_snippets = _search_binary_bytes(
                 raw, needle, regex=regex, encoding=encoding, snip_cap=snip_cap
             )
             if not bin_hits:
@@ -537,7 +537,7 @@ def search_run_evidence(
                     {"offset": h["offset"], "offset_hex": h["offset_hex"], "encoding": h["encoding"]}
                     for h in bin_hits
                 ],
-                "snippets": snippets,
+                "snippets": binary_snippets,
             })
             continue
         haystack = _extract_searchable_text(raw)
@@ -620,7 +620,7 @@ def search_run_evidence(
         blobs_scanned += 1
         use_bin2 = bool(binary or encoding != "auto" or needle.lower().startswith("hex:") or _is_likely_binary(raw))
         if use_bin2:
-            bin_hits2, snippets2 = _search_binary_bytes(
+            bin_hits2, binary_snippets2 = _search_binary_bytes(
                 raw, needle, regex=regex, encoding=encoding, snip_cap=snip_cap
             )
             if not bin_hits2:
@@ -644,7 +644,7 @@ def search_run_evidence(
                     {"offset": h["offset"], "offset_hex": h["offset_hex"], "encoding": h["encoding"]}
                     for h in bin_hits2
                 ],
-                "snippets": snippets2,
+                "snippets": binary_snippets2,
             })
             continue
         haystack = _extract_searchable_text(raw)

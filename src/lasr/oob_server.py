@@ -8,6 +8,7 @@ Authorization/Cookie, body prefix).
 """
 from __future__ import annotations
 
+from collections import deque
 import json
 import secrets
 import threading
@@ -15,10 +16,12 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 _MAX_HEADERS_BODY = 4096
 _MAX_BODY_BYTES = 65536
+_MAX_EVENTS = 1024
+_MAX_RESPONSE_BYTES = 4096
 
 
 class OOBServer:
@@ -31,7 +34,8 @@ class OOBServer:
         self.port = int(port or 0)
         self.token = str(token or secrets.token_urlsafe(16))
         self.log_path = Path(log_path) if log_path else None
-        self._events: list[dict[str, Any]] = []
+        self._events: deque[dict[str, Any]] = deque(maxlen=_MAX_EVENTS)
+        self._hits: deque[dict[str, Any]] = deque(maxlen=_MAX_EVENTS)
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._httpd: ThreadingHTTPServer | None = None
@@ -49,37 +53,57 @@ class OOBServer:
             def log_message(self, *_: Any, **__: Any) -> None:
                 return  # keep CLI/stderr clean
 
-            def _handle(self) -> None:
+            def _respond(self, status: int, body: bytes) -> None:
+                if len(body) > _MAX_RESPONSE_BYTES:
+                    raise ValueError("OOB response body exceeds safety cap")
                 try:
-                    length = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    length = 0
-                body = self.rfile.read(min(length, _MAX_BODY_BYTES)) if length else b""
+                    self.send_response(status)
+                    self.send_header("Content-Type", "text/plain")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(body)
+                except OSError:
+                    pass
+
+            def _handle(self) -> None:
+                raw_length = self.headers.get("Content-Length")
+                try:
+                    length = int(raw_length) if raw_length is not None else 0
+                except (TypeError, ValueError):
+                    self.close_connection = True
+                    self._respond(400, b"invalid Content-Length\n")
+                    return
+                if length < 0:
+                    self.close_connection = True
+                    self._respond(400, b"invalid Content-Length\n")
+                    return
+                if length > _MAX_BODY_BYTES:
+                    self.close_connection = True
+                    self._respond(413, b"request body too large\n")
+                    return
+
+                body = self.rfile.read(length) if length else b""
                 parts = urlsplit(self.path)
+                matched = outer._matches_token(parts)
                 event = {
                     "timestamp": time.time(),
                     "method": self.command,
-                    "path": self.path,
-                    "query": parts.query,
+                    "path": outer._redact_token(self.path),
+                    "query": outer._redact_token(parts.query),
                     "remote": self.client_address[0],
                     "headers": {
-                        k: v for k, v in self.headers.items()
+                        k: outer._redact_token(v)
+                        for k, v in self.headers.items()
                         if k.lower() not in ("authorization", "cookie",
                                              "proxy-authorization")
                     },
-                    "body": body[:_MAX_HEADERS_BODY].decode(
-                        "utf-8", "replace"),
+                    "body": outer._redact_token(
+                        body[:_MAX_HEADERS_BODY].decode("utf-8", "replace")),
                     "body_bytes": len(body),
                 }
-                outer._append(event)
-                try:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/plain")
-                    self.send_header("Content-Length", "3")
-                    self.end_headers()
-                    self.wfile.write(b"OK\n")
-                except OSError:
-                    pass
+                outer._append(event, matched=matched)
+                self._respond(200, b"OK\n")
 
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = _handle
             do_OPTIONS = _handle
@@ -111,6 +135,20 @@ class OOBServer:
         self.close()
 
     # -- access ------------------------------------------------------------
+    def _redact_token(self, value: Any) -> str:
+        return str(value or "").replace(self.token, "[REDACTED]")
+
+    def _matches_token(self, parts: Any) -> bool:
+        if parts.path == f"/t/{self.token}":
+            return True
+        try:
+            query = parse_qs(
+                parts.query, keep_blank_values=True, max_num_fields=100)
+        except ValueError:
+            return False
+        values = query.get("token") or []
+        return len(values) == 1 and values[0] == self.token
+
     @property
     def url(self) -> str:
         return f"http://{self.host}:{self.port}/t/{self.token}"
@@ -119,9 +157,11 @@ class OOBServer:
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}/"
 
-    def _append(self, event: dict[str, Any]) -> None:
+    def _append(self, event: dict[str, Any], *, matched: bool = False) -> None:
         with self._cond:
             self._events.append(event)
+            if matched:
+                self._hits.append(event)
             self._cond.notify_all()
         if self.log_path is not None:
             try:
@@ -138,34 +178,35 @@ class OOBServer:
     def wait_for_hit(self, timeout: float = 10.0) -> dict[str, Any] | None:
         deadline = time.monotonic() + max(0.0, float(timeout))
         with self._cond:
-            while not self._events:
+            while not self._hits:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
                 self._cond.wait(timeout=min(remaining, 1.0))
-            return self._events[0]
+            return self._hits[0]
 
 
 def read_oob_log(path: str | Path) -> list[dict[str, Any]]:
     """Read events persisted by an OOBServer JSONL log (tolerant parser)."""
-    events: list[dict[str, Any]] = []
+    events: deque[dict[str, Any]] = deque(maxlen=_MAX_EVENTS)
     p = Path(path)
     if not p.exists():
-        return events
+        return []
     try:
-        for line in p.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict):
-                events.append(obj)
+        with p.open(encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    events.append(obj)
     except OSError:
-        return events
-    return events
+        pass
+    return list(events)
 
 
 # ---------------------------------------------------------------------- CLI

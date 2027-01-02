@@ -371,7 +371,7 @@ def collect_doctor_report(env: dict[str, str] | None = None) -> dict[str, Any]:
         })
 
     # Camoufox & Python 3.15 Base85 compatibility check
-    py_ver = sys.version_info
+    py_version_info = sys.version_info
     has_camoufox = importlib.util.find_spec("camoufox") is not None
     if has_camoufox:
         try:
@@ -380,12 +380,12 @@ def collect_doctor_report(env: dict[str, str] | None = None) -> dict[str, Any]:
             import base64 as _b64
             shim_active = bool(getattr(_b64.b85decode, "_lasr_compat", False))
             compat_note = (
-                f"camoufox installed; Python {py_ver.major}.{py_ver.minor} "
+                f"camoufox installed; Python {py_version_info.major}.{py_version_info.minor} "
                 f"base85_compat_shim={'active' if shim_active else 'inactive'}"
             )
             checks.append({
                 "id": "camoufox_compat",
-                "status": "ok" if (py_ver < (3, 15) or shim_active) else "warn",
+                "status": "ok" if (py_version_info < (3, 15) or shim_active) else "warn",
                 "detail": compat_note,
             })
         except Exception as exc:

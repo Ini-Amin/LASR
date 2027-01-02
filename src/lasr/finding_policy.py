@@ -58,30 +58,19 @@ def _is_injection_class(finding: dict[str, Any]) -> bool:
 
 
 def _has_benign_marker_execution(finding: dict[str, Any], store: Any) -> bool:
-    """True when evidence shows a benign LASR marker actually executed.
+    """True when stored evidence shows a benign LASR marker executed.
 
-    A sink merely present in a JS bundle, or a payload string in a
-    request, is not sufficient: the marker must appear in evidence
-    together with an execution signal (dialog/canary/DOM execution),
-    or the finding must carry an explicit executed flag.
+    Only bytes previously captured in the evidence store can prove execution.
+    Model-authored flags, summaries, quotes, and verification methods remain
+    observational claims and are deliberately excluded from this decision.
     """
-    if finding.get("dom_executed") is True \
-            or finding.get("marker_executed") is True:
-        return True
-    texts = [
-        str(finding.get("evidence_quote") or ""),
-        str(finding.get("evidence") or ""),
-        str(finding.get("verification_method") or ""),
-    ]
     sha = str(finding.get("evidence_sha256") or "").strip()
-    if store is not None and sha:
-        try:
-            raw = store.get_evidence(sha)
-        except Exception:
-            raw = None
-        if raw:
-            texts.append(raw[:262_144].decode("utf-8", errors="replace"))
-    blob = "\n".join(texts).lower()
+    if store is None or not sha:
+        return False
+    raw = store.get_evidence(sha)
+    if not raw:
+        return False
+    blob = raw[:262_144].decode("utf-8", errors="replace").lower()
     if not _BENIGN_MARKER_RE.search(blob):
         return False
     return any(hint in blob for hint in _EXECUTION_HINTS)

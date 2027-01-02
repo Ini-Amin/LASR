@@ -26,6 +26,7 @@ from datetime import timezone
 from typing import Any, Callable, Mapping, Sequence
 
 from .credential_broker import MailboxConfig
+from .kill_switch import KillSwitchActive, assert_not_killed
 from .secret_hygiene import redact_secrets
 from .url_policy import AmbiguousURLError, parse_strict_url
 
@@ -512,6 +513,7 @@ class ReadOnlyImapClient:
         self._factory = connection_factory or _default_connection_factory
 
     def _connect(self, *, folder: str | None = None) -> Any:
+        assert_not_killed("imap_connect")
         password = self.config.resolve_password(self._env)
         if not password:
             raise ImapReadError(
@@ -544,6 +546,8 @@ class ReadOnlyImapClient:
         """Verify read-only IMAP login and folder EXAMINE without leaking secrets."""
         try:
             conn = self._connect()
+        except KillSwitchActive:
+            raise
         except Exception as exc:
             return {
                 "ok": False,

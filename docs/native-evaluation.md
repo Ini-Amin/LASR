@@ -77,19 +77,40 @@ parameters its actual function accepts.
 
 ## Retrieval in the orchestration path
 
-The advisor emits callable read operations for typed sources, and those calls
-are available through the existing `research_knowledge` path. They resolve to
-actual verified source records. The raw lexical ranking is retained; no score
-boost is invented just to favour a typed result. Where the family query has no
-match, a bounded exact-family lookup can help (for example, `graphql` rather
-than a generic `batching` formulation). Full-document readers remain available
-for areas that have no typed node.
+The advisor emits callable read operations for typed sources through the existing
+`research_knowledge` path. A source that already has lexical relevance keeps its
+existing score. For a graph-only candidate, the advisor uses `match_score`, which
+is calculated from actual text matches by `pack_graph.search_domain_entries`.
+It is not an invented zero score or a bonus for choosing typed records. Original
+source IDs and hashes are retained, and full-document readers remain available.
 
-Canonical functional graph identifiers are used for knowledge entries, expert
-records, and taxonomy reads. The original source records, hashes, licensing,
-and mandatory attribution remain unchanged. This is no longer an isolated CLI
-utility, though a broad quality improvement for all hunting domains is still
-an unmeasured future claim.
+Graph matching requires every query token to occur in its source. It does not
+perform general synonym expansion or semantic family matching. Stack-specific
+curated queries can provide a canonical technology label; a detected GraphQL
+stack uses `graphql` rather than a longer phrase whose tokens need not all be
+present. Broader retrieval improvements across domains remain unmeasured and
+are not claimed here.
+Canonical functional graph identifiers coexist with safe legacy aliases, while
+the original source records, hashes, licensing, and attribution stay unchanged.
+
+## Artifact compaction and portable paths (2027-01-02)
+
+The original versions of the four verbose evaluator captures were preserved in
+private archive with verified SHA256 hashes before temporary worktrees were
+removed. The compact public files retain their documented results, limitations,
+request outcomes, and source hashes, but omit raw stdout, command logs,
+probe/body contents, credentials, and unnecessary enumeration. Each compact JSON
+records the original raw capture's SHA256. This is a reduction of public raw
+captures, not a new evaluation or a changed precision score.
+
+The compact files are `artifacts/verifier-evaluation/*.json` and
+`artifacts/owasp-official/expanded-evaluation.json`. The small meaningful
+`artifacts/retrieval-evaluation/record-retrieval.json` is unchanged. JSON was
+parsed after compaction to confirm valid syntax.
+
+Local paths use `<repo>` for the LASR checkout and `<local-tmp>` for a run's
+temporary root. Raw archive paths and a detailed reconciliation manifest remain
+only in local `/tmp` scratch storage; no archive path is published here.
 
 ## Protocol exposure versus vulnerability
 
@@ -103,6 +124,28 @@ was performed.
 LASR has guarded specialized HTTP/2 and WebSocket transports. Native guarded
 HSQLDB/LDAP-wire clients remain absent and are not claimed. HTTP-delivered
 SQL/LDAP injections are separate from native protocol clients.
+
+## Follow-up hardening evidence
+
+- The blind SQL fixtures execute actual SQL through query, form, header, and
+cookie channels. With SQL errors hidden, vulnerable endpoints return 0→3→0
+rows for baseline/true/false inputs. Parameter-bound controls return 0→0→0
+while accepting those exact inputs. This is local differential testing, not an
+accuracy claim for arbitrary applications.
+- Invalid explicit payload packages and control-character metadata are rejected
+before transport. Package text is preserved, and unrelated cookie/header values
+are retained.
+- The HTTP/2 verifier does not downgrade a failed certificate verification to
+an unchecked TLS socket. A supplied lab CA uses verified chain/hostname checks
+on loopback only. MITM upstream verification is enabled by default; insecure
+loopback requires an explicit choice. CA-loading failure is not an insecure
+fallback. Raw HTTP/2/smuggling checks honor the kill switch before connecting.
+- The finding gate excludes model-authored execution text from its marker proof
+and resolves a supplied negative-control blob when its store is available. This
+is a stricter evidence policy, not proof of execution at arbitrary sites.
+- The callback sink rejects negative, malformed, and oversized declared body
+lengths before reading, limits retained events and logged response bodies, and
+requires the exact callback token before treating a request as a hit.
 
 ## Explicit limits
 

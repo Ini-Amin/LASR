@@ -168,7 +168,7 @@ docker start lasr-owasp-frozen
 Run the direct verifier with the parent's integrated TLS parameter:
 
 ```bash
-export LASR_INTEGRATED_SRC=/home/amen/Downloads/opencodejb/LASR-ground-truth-expansion/src
+export LASR_INTEGRATED_SRC=<repo>/src
 PYTHONPATH="$LASR_INTEGRATED_SRC" \
   python scripts/evaluate_verifier.py \
   --out /tmp/lasr-verifier-result.json \

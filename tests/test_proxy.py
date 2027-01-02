@@ -334,7 +334,7 @@ def test_proxy_mitm_records_https_exchanges(tmp_path):
     proxy = RecordingProxy(
         store=store, run_id="mitm-test", scope=scope,
         identify=("X-Bug-Bounty", "Ini-Amin"),
-        mitm=True, mitm_ca_dir=ca_dir).start()
+        mitm=True, mitm_ca_dir=ca_dir, mitm_upstream_ca_file=up_crt).start()
     try:
         ca_crt, _ca_key = proxy._mitm_ca()
         ctx = _ssl.create_default_context(cafile=str(ca_crt))
@@ -464,7 +464,7 @@ def test_proxy_mitm_relax_strips_csp_https(tmp_path):
     proxy = RecordingProxy(
         store=store, run_id="mitm-csp-test", scope=scope,
         identify=("X-Bug-Bounty", "Ini-Amin"),
-        mitm=True, mitm_ca_dir=ca_dir, relax_csp=True).start()
+        mitm=True, mitm_ca_dir=ca_dir, mitm_upstream_ca_file=up_crt, relax_csp=True).start()
     try:
         ca_crt, _ca_key = proxy._mitm_ca()
         ctx = _ssl.create_default_context(cafile=str(ca_crt))

@@ -2,7 +2,6 @@
 header allowlist, single-mode source, result validation, OOB callback sink."""
 from __future__ import annotations
 
-import json
 import threading
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -167,7 +166,8 @@ def test_oob_callback_sink_records_hit():
             assert resp.status == 200
         event = sink.wait_for_hit(timeout=3)
         assert event is not None
-        assert sink.token in event["path"]
+        assert "[REDACTED]" in event["path"]
+        assert sink.token not in event["path"]
         assert event["method"] == "GET"
         assert event["headers"].get("X-Test") == "yes"
         # auth headers must never be logged

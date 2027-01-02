@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shlex
+import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -761,6 +762,97 @@ class PersistentSessionStore:
             )
             jar.set_cookie(cookie)
         return dict(prof.get("headers") or {})
+
+
+SESSION_JAR_TTL_SECONDS = 24 * 3600.0
+
+
+class PersistentJarStore:
+    """Per-run cookie-jar snapshots for SessionJarStore across processes.
+
+    Cookies the target sets (Set-Cookie) live in the in-memory
+    ``SessionJarStore``; this mode-0600 side-car file at
+    ``<base>.sessionjars.<run_id>.json`` keeps them per ``session_id`` so a
+    later CLI/MCP process resuming the same run keeps its authenticated
+    cookie context. Cookie values never enter EventStore events or reports.
+    Snapshots older than ``ttl_seconds`` are ignored on load.
+    """
+
+    def __init__(self, base_path: str | Path,
+                 *, ttl_seconds: float = SESSION_JAR_TTL_SECONDS):
+        self.base_path = str(base_path)
+        self.ttl_seconds = float(ttl_seconds)
+        self._lock = threading.RLock()
+
+    def _path(self, run_id: str) -> Path:
+        rid = str(run_id or "")
+        if (not rid or rid in {".", ".."} or "/" in rid or "\\" in rid
+                or "\x00" in rid or len(rid) > 128):
+            raise ValueError("unsafe run_id for persistent session jars")
+        return Path(f"{self.base_path}.sessionjars.{rid}.json")
+
+    def _load(self, run_id: str) -> dict[str, Any]:
+        path = self._path(run_id)
+        if not path.is_file():
+            return {}
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    def _save(self, run_id: str, data: Mapping[str, Any]) -> None:
+        path = self._path(run_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+
+    def load(self, run_id: str, session_id: str, *,
+             now: float | None = None) -> list[dict[str, Any]] | None:
+        with self._lock:
+            entry = self._load(run_id).get(str(session_id))
+        if not isinstance(entry, Mapping):
+            return None
+        saved_at = entry.get("saved_at")
+        if (isinstance(saved_at, (int, float)) and not isinstance(saved_at, bool)
+                and self.ttl_seconds > 0):
+            now_ts = float(now if now is not None else time.time())
+            if now_ts - float(saved_at) > self.ttl_seconds:
+                return None
+        cookies = [dict(c) for c in (entry.get("cookies") or ())
+                   if isinstance(c, Mapping)]
+        return cookies
+
+    def save(self, run_id: str, session_id: str,
+             cookies: Sequence[Mapping[str, Any]], *,
+             now: float | None = None) -> None:
+        with self._lock:
+            data = self._load(run_id)
+            data[str(session_id)] = {
+                "saved_at": float(now if now is not None else time.time()),
+                "cookies": [dict(c) for c in list(cookies)[:256]],
+            }
+            self._save(run_id, data)
+
+    def clear(self, run_id: str, session_id: str | None = None) -> None:
+        with self._lock:
+            if not self._path(run_id).is_file():
+                return
+            data = self._load(run_id)
+            if session_id is None:
+                data = {}
+            else:
+                data.pop(str(session_id), None)
+            self._save(run_id, data)
+
+    def list_sessions(self, run_id: str) -> list[str]:
+        with self._lock:
+            data = self._load(run_id)
+        return sorted(str(k) for k in data)
 
 
 def harvest_object_ids(requests: Sequence[CapturedRequest]) -> dict[str, Any]:

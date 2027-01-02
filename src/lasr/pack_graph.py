@@ -572,7 +572,12 @@ class PackGraph:
         domain: str = "",
         limit: int = 5,
     ) -> list[dict[str, Any]]:
-        """Search actual Pojun objects, returning no corpus-wide fallback hits."""
+        """Search actual objects without a corpus-wide fallback.
+
+        ``match_score`` is the local lexical relevance count (title hits=4,
+        other hits=1, full-phrase=4), not vulnerability confidence or a
+        claim about overall retrieval performance.
+        """
         if type(limit) is not int or not 1 <= limit <= 20:
             raise PackGraphError("Pojun search limit must be an integer from 1 to 20")
         cleaned = " ".join(str(query or "").split()).casefold()
@@ -597,7 +602,10 @@ class PackGraph:
                 score += 4
             hits.append((-score, resolved["source_index"], resolved["id"], resolved))
         hits.sort(key=lambda value: value[:3])
-        return [value[3] for value in hits[:limit]]
+        return [
+            {**value[3], "match_score": -value[0]}
+            for value in hits[:limit]
+        ]
 
     def search_pojun(
         self,

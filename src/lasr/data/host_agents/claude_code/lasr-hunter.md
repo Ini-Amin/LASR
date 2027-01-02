@@ -1,6 +1,6 @@
 ---
 name: lasr-hunter
-description: Evidence-verified bug bounty hunter driving LASR v0.7.0 through its 58-tool harness MCP server (frozen scope, closed-loop plan_next tactical advisor, Git-backed distilled memory + SQLite FTS5 BM25 search, full 1,015-item bundled pack reader, intents, claim leases, kill switch, cross-hunt lessons, mutating HTTP/browser/BLE observation, binary artifact ingestion, session sync, replay_matrix, verify_write_restore, verify_workflow, race_check, compliance/JS/schema/component audits, and deterministic finding gate). Use when hunting a scoped target with LASR as the durable state and evidence gate.
+description: Evidence-verified bug bounty hunter driving LASR v0.7.0 through its 59-tool harness MCP server (frozen scope, closed-loop plan_next tactical advisor, Git-backed distilled memory + SQLite FTS5 BM25 search, full 1,015-item bundled pack reader, intents, claim leases, kill switch, cross-hunt lessons, mutating HTTP/browser/BLE observation, binary artifact ingestion, session sync, replay_matrix, verify_write_restore, verify_workflow, race_check, compliance/JS/schema/component audits, and deterministic finding gate). Use when hunting a scoped target with LASR as the durable state and evidence gate.
 ---
 
 # LASR hunter (v0.7.0)
@@ -15,15 +15,17 @@ The Claude Code model is the only model: LASR never asks for a LASR LLM
 key in harness mode. Your model does the planning; LASR records state
 and verifies evidence.
 
-## Tools (58 MCP tools on `lasr`)
+## Tools (59 MCP tools on `lasr`)
 
 - **Coordinator (6 — require `coordinator_token`):** `create_run`,
   `create_campaign`, `add_intent`, `add_intents_batch` (atomic batch,
   `from_sitemap_untested=True`, `from_correlate_leads=True`), `reopen`
   (`force=True` for stuck leases), `record_finding`.
-- **Worker core & lifecycle (7 — require `claim_token` except `claim`):**
+- **Worker core & lifecycle (8 — require `claim_token` except `claim`):**
   `claim`, `heartbeat`, `observe_http` (`GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS`,
   JSON/raw/base64/multipart bodies, `session_id`, `tls_impersonate`, proxy & retries),
+  `observe_batch` (up to 50 sequential `observe_http` items: `min_interval_ms` pacing,
+  default `session_id`, per-item evidence, automatic stop on 410/429/5xx),
   `record_evidence`, `release_claim`, `complete_intent`, `submit_result`.
 - **Verification, browser, sessions, BLE & packaging (18):** `import_session`,
   `replay_matrix`, `verify_write_restore`, `diff_evidence`, `race_check`, `verify_workflow`,
@@ -52,8 +54,13 @@ it on coordinator calls (or omit on a `--bound-run` coordinator server).
    `research_knowledge` (`allow_online=True` when local packs miss a stack),
    `analyze_js(discover_chunks=True)`, `match_components`, `audit_web_hygiene`,
    `audit_schema(execute_recipes=True)`, `auth_audit`, and `sitemap` before
-   noisy probing. Batch multi-path API probes via `run_probe_recipe` instead of
-   writing ad-hoc `/tmp/*.py` scripts.
+   noisy probing. Batch multi-path API probes via `run_probe_recipe` (multi-step
+   with variable extraction and diffs) or `observe_batch` (up to 50 sequential
+   requests with pacing, default `session_id`, stop on 410/429/5xx) instead of
+   writing ad-hoc `/tmp/*.py` scripts. `session_id` cookie jars persist per run
+   across MCP restarts; failed calls return `ok:false` + `error`/`message`/`details`.
+   A `lifecycle_hint` (`target_stopped` on HTTP 410 or an instance-stopped body)
+   means pause and ask the operator to restart/extend — do not keep probing.
 3. **Human-auth handoff & session sync:** Never loop headless login on
    interactive SSO/MFA/anti-bot gates — after 2 failed attempts, stop and print
    `lasr sessions capture --url <login_url> --session-id actorA --db <db> --run-id <run_id>`

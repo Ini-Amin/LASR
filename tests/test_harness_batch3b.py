@@ -351,8 +351,9 @@ def test_observe_http_inherits_session_transport(tmp_path, monkeypatch):
         store.close()
 
 
-def test_finding_policy_injection_requires_marker_execution():
+def test_finding_policy_injection_requires_marker_execution(tmp_path):
     from lasr.finding_policy import validate_finding_controls
+    from lasr.store import EventStore
     base = {
         "title": "Stored XSS in profile name", "category": "xss",
         "caller_privilege": "unprivileged", "upstream_verified": True,
@@ -368,5 +369,22 @@ def test_finding_policy_injection_requires_marker_execution():
     proven = {**base,
               "evidence_quote": "lasr0123abcd reflected and executed in "
                                 "DOM dialog on profile page"}
-    reasons2 = validate_finding_controls(proven)
-    assert not any("benign-marker" in r for r in reasons2)
+    # Model-authored lists/markers do not become proof by describing execution.
+    assert any("benign-marker" in r
+               for r in validate_finding_controls(proven))
+
+    store = EventStore(tmp_path / "marker-evidence.db")
+    try:
+        evidence = store.put_evidence(
+            b'{"observation":"browser_dom","marker":"lasr0123abcd",'
+            b'"executed":true}')
+        negative = store.put_evidence(
+            b'{"observation":"browser_dom","marker":"lasr0123abcd",'
+            b'"executed":false}')
+        with_capture = {
+            **proven, "evidence_sha256": evidence,
+            "negative_control_sha256": negative,
+        }
+        assert validate_finding_controls(with_capture, store) == []
+    finally:
+        store.close()

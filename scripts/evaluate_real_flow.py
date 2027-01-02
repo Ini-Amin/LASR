@@ -12,7 +12,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests"), str(REPO / "src")]
 
 from fixtures.local_sql_app import RealSQLFixture  # noqa: E402
-from lasr.harness import HarnessAdapter, SCHEMA_VERSION  # noqa: E402
+from lasr.harness import HarnessAdapter  # noqa: E402
 from lasr.hunt_flow import HuntStageTracker, run_recon_stage  # noqa: E402
 from lasr.network_guard import NetworkGuard  # noqa: E402
 from lasr.store import EventStore  # noqa: E402

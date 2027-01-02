@@ -337,7 +337,7 @@ a generic request option. Raw-protocol SSRF probes (`dict://`,
 `gopher://`) are lab-gated behind `allow_raw_protocols` and are
 never sent by default.
 
-## MCP server (58 tools & `--toolset` profiles)
+## MCP server (59 tools & `--toolset` profiles)
 
 `lasr harness mcp --db lasr.db [--toolset core|web|full]` serves
 newline-delimited JSON-RPC 2.0 over stdio with no external dependencies.

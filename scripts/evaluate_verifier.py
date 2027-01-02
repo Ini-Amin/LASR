@@ -525,7 +525,7 @@ def evaluate(
     }
     if payload_package is not None:
         checks["explicit_payload_bypassed_builtin_generation"] = generation is None
-    else:
+    elif generation is not None:
         checks["generator_call_is_builtin_sqli"] = generation["args"] == ["sqli"]
     report["validation"] = checks
     if not all(checks.values()):

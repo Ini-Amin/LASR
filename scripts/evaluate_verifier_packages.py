@@ -63,13 +63,15 @@ def _old_selection() -> dict[str, Any]:
     return _entry(entry, source="baseline_payload_pack")
 
 
-def _current_selection() -> tuple[dict[str, Any], list[str]]:
+def _current_selection() -> tuple[dict[str, Any], set[str]]:
     cards = load_catalog(REPO / "src/lasr/data/attack_catalog.json")["entries"]
     old = json.loads(subprocess.check_output([
         "git", "-C", str(REPO), "show",
         f"{BASE_REVISION}:src/lasr/data/packs/payloads/sqli.json",
     ], text=True, timeout=15))
-    old_values = {row.get("payload") for row in old}
+    old_values = {
+        payload for row in old if isinstance(payload := row.get("payload"), str)
+    }
     if not any(row.get("payload") == EXPECTED_NEW and row["payload"] not in old_values
                for row in cards):
         raise ValueError("current selected value is not new relative to baseline")

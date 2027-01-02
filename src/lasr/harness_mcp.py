@@ -70,7 +70,9 @@ INSTRUCTIONS = (
     "when local packs lack a stack). Re-run plan_next before closing held so no "
     "applicable audit lane or blind-spot frontier cell is left unexercised. "
     "Batch multi-path API probes via run_probe_recipe (1..20 steps, pre/post "
-    "transforms, session_id, headers, diffs) instead of ad-hoc /tmp scripts. "
+    "transforms, session_id, headers, diffs) or observe_batch (up to 50 "
+    "sequential observe_http items with min_interval_ms pacing, default "
+    "session_id and automatic stop on 410/429/5xx) instead of ad-hoc /tmp scripts. "
     "(3) Human-auth handoff & stop-loss: never loop headless login or try to "
     "automate interactive anti-bot/SSO gates. After 2 failed headless login "
     "attempts or 2 consecutive zero-evidence rounds on one hypothesis, use "
@@ -113,7 +115,9 @@ INSTRUCTIONS = (
     "and knowledge-enriched recommended_intents instead of ad-hoc probing. "
     "Use observe_http/observe_browser idempotency_key='auto' on repeated probes "
     "so re-runs never collide on an old key; pass session_id on every "
-    "authenticated request so the right actor cookie jar is used."
+    "authenticated request so the right actor cookie jar is used. session_id "
+    "cookie jars persist per run across MCP restarts. Failed tool calls return "
+    "ok:false with error, message and details fields: read them instead of guessing."
 )
 
 
@@ -326,9 +330,39 @@ TOOLS = [
                             "description": "Send body with chunked transfer framing via curl_cffi (parser-differential probing)"},
            "allow_host_override": {"type": "boolean", "default": False,
                                    "description": "Allow explicit Host header override (origin/ALB tests); URL scope still enforced"},
+           "request_jitter_ms": {"type": "number", "minimum": 0, "maximum": 2000,
+                                "description": "Optional maximum full-jitter pacing before requests (0-2000 ms). Default 0; can also be set with LASR_REQUEST_JITTER_MS."},
            "timeout": {"type": "number"},
            "max_bytes": {"type": "integer"}},
           ["run_id", "intent_id", "worker_id", "url"]),
+    _tool("observe_batch",
+          "Run up to 50 observe_http requests sequentially in one bounded call "
+          "inside frozen scope & claim. Each item is a request object (url plus "
+          "optional method/headers/body/json_body/body_base64/multipart/session_id/"
+          "identity_label/follow_redirects/clear_session/kind). Every item stores "
+          "its own EventStore evidence and returns http_status/evidence_ref. "
+          "min_interval_ms enforces a start-to-start gap; the batch stops after "
+          "the first response status in stop_on_statuses (default 410, 429, "
+          "500, 502, 503, 504; [] never stops) or on a scope/claim error so a "
+          "dead or blocking target is not probed further. session_id is the "
+          "default cookie jar for items without their own; jars persist per "
+          "run across MCP restarts.",
+          {"run_id": _STR, "intent_id": _STR, "worker_id": _STR,
+           "claim_token": _STR,
+           "items": {"type": "array", "items": _OBJ,
+                     "minItems": 1, "maxItems": 50},
+           "session_id": {"type": "string",
+                          "description": "Default cookie-jar session id for items that do not set their own"},
+           "min_interval_ms": {"type": "number", "minimum": 0,
+                               "maximum": 60000, "default": 0},
+           "stop_on_statuses": {"type": "array",
+                                "items": {"type": "integer", "minimum": 100, "maximum": 599},
+                                "description": "HTTP statuses that stop the batch (default 410, 429, 500, 502, 503, 504); [] to never stop"},
+           "timeout": {"type": "number", "default": 10.0},
+           "max_bytes": {"type": "integer", "default": 65536},
+           "request_jitter_ms": {"type": "number", "minimum": 0, "maximum": 2000},
+           "idempotency_key": _STR},
+          ["run_id", "intent_id", "worker_id", "items"]),
     _tool("submit_result",
           "Submit a result packet for a claimed intent. packet.coverage_delta "
           "items require host and test_class.",
@@ -713,6 +747,7 @@ TOOLS = [
            "tls_impersonate": _STR,
            "stop_on_assertion_failure": {**_BOOL, "default": False},
            "kind": {"type": "string", "enum": list(EVIDENCE_KINDS), "default": "response"},
+           "session_id": {"type": "string", "description": "Default cookie-jar session for steps that do not declare their own session_id"},
            "idempotency_key": _STR},
           ["run_id", "intent_id", "worker_id", "steps"]),
     _tool("correlate_leads",
@@ -868,7 +903,7 @@ TOOLS = [
            "url": _STR,
            "parameter": _STR,
            "inject_in": {"type": "string",
-                         "enum": ["query", "form", "json", "body", "body_base64"]},
+                         "enum": ["query", "form", "header", "cookie", "json", "body", "body_base64"]},
            "method": _STR,
            "headers": _OBJ,
            "body": _STR,
@@ -1145,6 +1180,9 @@ TOOLS = [
           []),
 ]
 
+# Keep the advertised tool count in the server instructions in sync with TOOLS.
+INSTRUCTIONS = INSTRUCTIONS.replace("(56 tools)", f"({len(TOOLS)} tools)")
+
 
 COORDINATOR_TOOLS = frozenset({
     "create_run", "add_intent", "add_intents_batch",
@@ -1153,7 +1191,8 @@ COORDINATOR_TOOLS = frozenset({
 
 _CORE_TOOLSET = frozenset({
     "create_run", "add_intent", "claim", "release_claim",
-    "heartbeat", "record_evidence", "observe_http", "submit_result",
+    "heartbeat", "record_evidence", "observe_http", "observe_batch",
+    "submit_result",
     "complete_intent", "reopen", "record_finding", "status",
     "coverage",
     # Offline arsenal present even in the minimal toolset: payload crafting
@@ -1164,7 +1203,7 @@ _CORE_TOOLSET = frozenset({
 })
 _WORKER_BASE = frozenset({
     "claim", "release_claim", "heartbeat", "record_evidence",
-    "observe_http", "submit_result", "complete_intent",
+    "observe_http", "observe_batch", "submit_result", "complete_intent",
     "status", "coverage", "get_evidence", "sitemap", "search_evidence",
     # Offline arsenal: always available so no worker hand-crafts blind
     # payloads or skips the bundled knowledge/skills.
@@ -1881,8 +1920,23 @@ class HarnessMCPServer:
                 tls_impersonate=args.get("tls_impersonate"),
                 chunked_body=bool(args.get("chunked_body", False)),
                 allow_host_override=bool(args.get("allow_host_override", False)),
+                request_jitter_ms=args.get("request_jitter_ms"),
                 timeout=args.get("timeout") or 10.0,
                 max_bytes=args.get("max_bytes") or 65536)
+        if name == "observe_batch":
+            return adapter.observe_batch(
+                run_id=args["run_id"], intent_id=args["intent_id"],
+                worker_id=args["worker_id"],
+                claim_token=args["claim_token"],
+                items=args.get("items") or [],
+                session_id=args.get("session_id"),
+                min_interval_ms=args.get("min_interval_ms") or 0,
+                stop_on_statuses=args.get("stop_on_statuses"),
+                timeout=args.get("timeout") or 10.0,
+                max_bytes=args.get("max_bytes") or 65536,
+                request_jitter_ms=args.get("request_jitter_ms"),
+                idempotency_key=args.get("idempotency_key"),
+            )
         if name == "submit_result":
             return adapter.submit_result(
                 args["packet"], worker_id=args["worker_id"],
@@ -2254,6 +2308,7 @@ class HarnessMCPServer:
                 stop_on_assertion_failure=bool(
                     args.get("stop_on_assertion_failure", False)),
                 kind=args.get("kind") or "response",
+                session_id=args.get("session_id"),
                 idempotency_key=args.get("idempotency_key"),
             )
         if name == "correlate_leads":

@@ -58,7 +58,7 @@ The live evaluator now validates the cases **against the checked-in Java source*
 - **no tokens in the report evidence**
 - image identity `sha256:3421d2ff371c558c6027ecaf9328926d807b488e22aafab09daae9ce031a94aa`
 
-Read/play: [expanded-evaluation.json](../artifacts/owasp-official/expanded-evaluation.json).
+Read the compact result/proof summary: [expanded-evaluation.json](../artifacts/owasp-official/expanded-evaluation.json). Its selected safe-looking denominator is 0 TP / 0 FP; this is not a specificity rate or a replacement for the investigation's negative findings.
 
 The current command on a running frozen target is:
 

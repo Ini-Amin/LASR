@@ -1,413 +1,89 @@
 {
-  "adapter": "lasr.harness.HarnessAdapter#create_run/claim/observe_http",
-  "commands": {
-    "container_inspect": "docker inspect lasr-owasp-frozen",
-    "container_logs": "docker logs --timestamps lasr-owasp-frozen",
-    "reproduce": "PYTHONPATH=src python scripts/owasp_repro.py --out /tmp/lasr-client-artifacts/expanded-official-parent-repeat.json --container lasr-owasp-frozen --base-url https://localhost:8443/benchmark"
-  },
-  "container_log": "/tmp/lasr-client-artifacts/expanded-official-parent-repeat.json.container.log",
-  "container_log_command": "docker logs --timestamps lasr-owasp-frozen",
-  "container_log_sha256": "193df14cf027d4ffb38646b58976f754ff748512413919a73a55407f3e821f1a",
-  "errors": [],
-  "event_store": "/tmp/lasr-client-artifacts/expanded-official-parent-repeat.db",
-  "generated_at": "2027-01-02T04:20:36.228824+00:00",
-  "identity": {
-    "configured_image": "lasr/owasp-benchmark:67d02cba",
-    "container_id": "5c8af4fbe6343885b053516e4dc38ee60195a7e71c53e2f7634f150f0e2e2936",
-    "container_name": "lasr-owasp-frozen",
-    "created": "2027-01-02T04:01:47.486781201Z",
-    "image": {
-      "Architecture": "amd64",
-      "Created": "2027-01-02T12:00:21.147526509+08:00",
-      "Id": "sha256:3421d2ff371c558c6027ecaf9328926d807b488e22aafab09daae9ce031a94aa",
-      "Os": "linux",
-      "RepoDigests": [
-        "lasr/owasp-benchmark@sha256:3421d2ff371c558c6027ecaf9328926d807b488e22aafab09daae9ce031a94aa"
-      ],
-      "RepoTags": [
-        "lasr/owasp-benchmark:67d02cba"
-      ]
-    },
-    "image_id": "sha256:3421d2ff371c558c6027ecaf9328926d807b488e22aafab09daae9ce031a94aa",
-    "labels": {
-      "org.opencontainers.image.description": "Apache Maven is a software project management and comprehension tool. Based on the concept of a project object model (POM), Maven can manage a project's build, reporting and documentation from a central piece of information.",
-      "org.opencontainers.image.ref.name": "ubuntu",
-      "org.opencontainers.image.revision": "67d02cba2a29c55ad04dc8f721a178b96cc51204",
-      "org.opencontainers.image.source": "https://github.com/OWASP-Benchmark/BenchmarkJava",
-      "org.opencontainers.image.title": "LASR frozen OWASP Benchmark Java lab",
-      "org.opencontainers.image.url": "https://github.com/carlossg/docker-maven",
-      "org.opencontainers.image.version": "1.2-lasr-local-lab",
-      "org.owasp.benchmark.commit": "67d02cba2a29c55ad04dc8f721a178b96cc51204",
-      "org.owasp.benchmark.hsqldb": "2.7.4",
-      "org.owasp.benchmark.mode": "intentionally-vulnerable-loopback-lab-only",
-      "org.owasp.benchmark.tomcat": "9.0.124"
-    },
-    "manifest_verification_stdout": "",
-    "manifest_verified": true,
-    "mounts": [
-      {
-        "destination": "/opt/.keystore",
-        "read_only": true,
-        "source": "/tmp/lasr-owasp-tls/benchmark.keystore",
-        "type": "bind"
-      },
-      {
-        "destination": "/opt/owasp/data",
-        "read_only": false,
-        "source": "/var/lib/docker/volumes/40adc6a27638d038de3d2400135ec3906aa17c8c81e7e37a57cc7e17b2eaa641/_data",
-        "type": "volume"
-      }
-    ],
-    "network_mode": "host",
-    "port_bindings": {},
-    "state": {
-      "Error": "",
-      "ExitCode": 0,
-      "OOMKilled": false,
-      "Running": true,
-      "Status": "running"
-    }
-  },
-  "identity_errors": [],
-  "intent_id": "owasp-source-mapped-labelled",
-  "labels_count": 2740,
-  "labels_sha256": "1809f6a690c6cf7dd6685df6ebe2eef8fe3ca93d19a7ca0ce45987ca4f5d78e1",
-  "measured_cases": [
-    "BenchmarkTest00026",
-    "BenchmarkTest00430",
-    "BenchmarkTest00512",
-    "BenchmarkTest00845",
-    "BenchmarkTest01008",
-    "BenchmarkTest01094",
-    "BenchmarkTest01211"
-  ],
-  "negative_control_strength": "BenchmarkTest00430 is only a weak source-level labelled constant/substitution case; no validated parameter-bound strong control was established.",
-  "observations": [
-    {
-      "declared_value": "x",
-      "detected_sqli_using_exact_fixture_row_effect": false,
-      "evidence_ref": "sha256:ced9e760bdf3879d837a971d67fce8ea62e4481d1f3495c6b908e40911be0c16",
-      "evidence_sha256": "ced9e760bdf3879d837a971d67fce8ea62e4481d1f3495c6b908e40911be0c16",
-      "expected_vulnerable": true,
-      "header_names": [],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest00026",
-      "phase": "readiness:1",
-      "placement": "query",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [],
-      "state": "classified",
-      "test_id": "BenchmarkTest00026",
-      "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=x"
-    },
-    {
-      "declared_value": "x",
-      "detected_sqli_using_exact_fixture_row_effect": false,
-      "evidence_ref": "sha256:e95309b7b52eab04b0755024607fe311e54c1f1dd91152c2e92ab4d110af8292",
-      "evidence_sha256": "e95309b7b52eab04b0755024607fe311e54c1f1dd91152c2e92ab4d110af8292",
-      "expected_vulnerable": true,
-      "header_names": [],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest00026",
-      "phase": "baseline",
-      "placement": "query",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [],
-      "state": "classified",
-      "test_id": "BenchmarkTest00026",
-      "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=x"
-    },
-    {
-      "declared_value": "x",
-      "detected_sqli_using_exact_fixture_row_effect": false,
-      "evidence_ref": "sha256:2d91a774d3349cba1daad02cbc153f6855f069735b947259f120b775cad4f39b",
-      "evidence_sha256": "2d91a774d3349cba1daad02cbc153f6855f069735b947259f120b775cad4f39b",
-      "expected_vulnerable": true,
-      "header_names": [
-        "Content-Type"
-      ],
-      "http_status": 200,
-      "method": "POST",
-      "parameter": "BenchmarkTest00512",
-      "phase": "baseline",
-      "placement": "form",
-      "request_body_sha256": "c29096cb1cd231127e1eb64930b4674b2a89336b9ab9d1e255923ec5855c6b2f",
-      "returned_fixture_usernames": [],
-      "state": "classified",
-      "test_id": "BenchmarkTest00512",
-      "url": "https://localhost:8443/benchmark/sqli-01/BenchmarkTest00512"
-    },
-    {
-      "declared_value": "x",
-      "detected_sqli_using_exact_fixture_row_effect": false,
-      "evidence_ref": "sha256:85974e47c3ce23401c878bfa0064ff16ffe87e2713c007ad9699993f1e5309ef",
-      "evidence_sha256": "85974e47c3ce23401c878bfa0064ff16ffe87e2713c007ad9699993f1e5309ef",
-      "expected_vulnerable": true,
-      "header_names": [],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest00845",
-      "phase": "baseline",
-      "placement": "raw_query",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [],
-      "state": "classified",
-      "test_id": "BenchmarkTest00845",
-      "url": "https://localhost:8443/benchmark/sqli-01/BenchmarkTest00845?BenchmarkTest00845=x"
-    },
-    {
-      "declared_value": "x",
-      "detected_sqli_using_exact_fixture_row_effect": false,
-      "evidence_ref": "sha256:7a04dcf89e504f0745e308e7dc21f9f777ab99d3e284ba0190e1d247a8e716bb",
-      "evidence_sha256": "7a04dcf89e504f0745e308e7dc21f9f777ab99d3e284ba0190e1d247a8e716bb",
-      "expected_vulnerable": true,
-      "header_names": [
-        "Cookie"
-      ],
-      "http_status": 200,
-      "method": "POST",
-      "parameter": "BenchmarkTest01008",
-      "phase": "baseline",
-      "placement": "cookie",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [],
-      "state": "classified",
-      "test_id": "BenchmarkTest01008",
-      "url": "https://localhost:8443/benchmark/sqli-02/BenchmarkTest01008"
-    },
-    {
-      "declared_value": "x",
-      "detected_sqli_using_exact_fixture_row_effect": false,
-      "evidence_ref": "sha256:13f38467f8b99501cebc9a7e56ecb9aad2d23f34c50c44560f3c198d8d98d506",
-      "evidence_sha256": "13f38467f8b99501cebc9a7e56ecb9aad2d23f34c50c44560f3c198d8d98d506",
-      "expected_vulnerable": true,
-      "header_names": [
-        "BenchmarkTest01094"
-      ],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest01094",
-      "phase": "baseline",
-      "placement": "header",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [],
-      "state": "classified",
-      "test_id": "BenchmarkTest01094",
-      "url": "https://localhost:8443/benchmark/sqli-02/BenchmarkTest01094"
-    },
-    {
-      "declared_value": "x",
-      "detected_sqli_using_exact_fixture_row_effect": false,
-      "evidence_ref": "sha256:590baa854c743eee1c3ad6205a0d169fb37a45984c7040c42d73327ffc35d539",
-      "evidence_sha256": "590baa854c743eee1c3ad6205a0d169fb37a45984c7040c42d73327ffc35d539",
-      "expected_vulnerable": true,
-      "header_names": [
-        "BenchmarkTest01211"
-      ],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest01211",
-      "phase": "baseline",
-      "placement": "header",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [],
-      "state": "classified",
-      "test_id": "BenchmarkTest01211",
-      "url": "https://localhost:8443/benchmark/sqli-02/BenchmarkTest01211"
-    },
-    {
-      "declared_value": "' OR '1'='1",
-      "detected_sqli_using_exact_fixture_row_effect": true,
-      "evidence_ref": "sha256:fe30506debd24dc4867accc4a676bd77e77203cd2053f5bef8998a9064ad0717",
-      "evidence_sha256": "fe30506debd24dc4867accc4a676bd77e77203cd2053f5bef8998a9064ad0717",
-      "expected_vulnerable": true,
-      "header_names": [],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest00026",
-      "phase": "positive",
-      "placement": "query",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [
-        "User01",
-        "User02",
-        "User03",
-        "foo"
-      ],
-      "state": "classified",
-      "test_id": "BenchmarkTest00026",
-      "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=%27+OR+%271%27%3D%271"
-    },
-    {
-      "declared_value": "' OR '1'='1",
-      "detected_sqli_using_exact_fixture_row_effect": true,
-      "evidence_ref": "sha256:132b13b9cf3233a3052810184ffcae5b2f82494de23d422ff754492b25194a38",
-      "evidence_sha256": "132b13b9cf3233a3052810184ffcae5b2f82494de23d422ff754492b25194a38",
-      "expected_vulnerable": true,
-      "header_names": [
-        "Content-Type"
-      ],
-      "http_status": 200,
-      "method": "POST",
-      "parameter": "BenchmarkTest00512",
-      "phase": "positive",
-      "placement": "form",
-      "request_body_sha256": "f7a0bc4a4210c9970058cef6dba1e24201f5e4ae56b71c7b1508e3aa94895f3b",
-      "returned_fixture_usernames": [
-        "User01",
-        "User02",
-        "User03",
-        "foo"
-      ],
-      "state": "classified",
-      "test_id": "BenchmarkTest00512",
-      "url": "https://localhost:8443/benchmark/sqli-01/BenchmarkTest00512"
-    },
-    {
-      "declared_value": "' OR '1'='1",
-      "detected_sqli_using_exact_fixture_row_effect": true,
-      "evidence_ref": "sha256:2eade342e665860189edf50c36c3aeec79b0292d260c339f5f595b1675077729",
-      "evidence_sha256": "2eade342e665860189edf50c36c3aeec79b0292d260c339f5f595b1675077729",
-      "expected_vulnerable": true,
-      "header_names": [],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest00845",
-      "phase": "positive",
-      "placement": "raw_query",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [
-        "User01",
-        "User02",
-        "User03",
-        "foo"
-      ],
-      "state": "classified",
-      "test_id": "BenchmarkTest00845",
-      "url": "https://localhost:8443/benchmark/sqli-01/BenchmarkTest00845?BenchmarkTest00845=%27%20OR%20%271%27%3D%271"
-    },
-    {
-      "declared_value": "' OR '1'='1",
-      "detected_sqli_using_exact_fixture_row_effect": true,
-      "evidence_ref": "sha256:516d8c7a89f27040b72e828c81d04aea141caba5140f4621241b494f7f086f1c",
-      "evidence_sha256": "516d8c7a89f27040b72e828c81d04aea141caba5140f4621241b494f7f086f1c",
-      "expected_vulnerable": true,
-      "header_names": [
-        "Cookie"
-      ],
-      "http_status": 200,
-      "method": "POST",
-      "parameter": "BenchmarkTest01008",
-      "phase": "positive",
-      "placement": "cookie",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [
-        "User01",
-        "User02",
-        "User03",
-        "foo"
-      ],
-      "state": "classified",
-      "test_id": "BenchmarkTest01008",
-      "url": "https://localhost:8443/benchmark/sqli-02/BenchmarkTest01008"
-    },
-    {
-      "declared_value": "' OR '1'='1",
-      "detected_sqli_using_exact_fixture_row_effect": true,
-      "evidence_ref": "sha256:161253dc4e14f65ade9cc2fa1155467e1f8ee97036a19da7a84af086c12d6552",
-      "evidence_sha256": "161253dc4e14f65ade9cc2fa1155467e1f8ee97036a19da7a84af086c12d6552",
-      "expected_vulnerable": true,
-      "header_names": [
-        "BenchmarkTest01094"
-      ],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest01094",
-      "phase": "positive",
-      "placement": "header",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [
-        "User01",
-        "User02",
-        "User03",
-        "foo"
-      ],
-      "state": "classified",
-      "test_id": "BenchmarkTest01094",
-      "url": "https://localhost:8443/benchmark/sqli-02/BenchmarkTest01094"
-    },
-    {
-      "declared_value": "' OR '1'='1",
-      "detected_sqli_using_exact_fixture_row_effect": true,
-      "evidence_ref": "sha256:80fd7263f6f445cd7e9de3fed714653725ff0d2efcd8dcdb0d940a257cb37d76",
-      "evidence_sha256": "80fd7263f6f445cd7e9de3fed714653725ff0d2efcd8dcdb0d940a257cb37d76",
-      "expected_vulnerable": true,
-      "header_names": [
-        "BenchmarkTest01211"
-      ],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest01211",
-      "phase": "positive",
-      "placement": "header",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [
-        "User01",
-        "User02",
-        "User03",
-        "foo"
-      ],
-      "state": "classified",
-      "test_id": "BenchmarkTest01211",
-      "url": "https://localhost:8443/benchmark/sqli-02/BenchmarkTest01211"
-    },
-    {
-      "declared_value": "x",
-      "detected_sqli_using_exact_fixture_row_effect": false,
-      "evidence_ref": "sha256:b5878d4a5c1b3dd1d32dcbc7037b80b77d26c04a4b84fa003466dad7c44d4060",
-      "evidence_sha256": "b5878d4a5c1b3dd1d32dcbc7037b80b77d26c04a4b84fa003466dad7c44d4060",
-      "expected_vulnerable": false,
-      "header_names": [],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest00430",
-      "phase": "safe_baseline",
-      "placement": "query",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [],
-      "state": "classified",
-      "test_id": "BenchmarkTest00430",
-      "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00430?BenchmarkTest00430=x"
-    },
-    {
-      "declared_value": "' OR '1'='1",
-      "detected_sqli_using_exact_fixture_row_effect": false,
-      "evidence_ref": "sha256:811b483f6e17ae9aea6bf6a935ec3fc94247683d31dd48af00eae524d2538cda",
-      "evidence_sha256": "811b483f6e17ae9aea6bf6a935ec3fc94247683d31dd48af00eae524d2538cda",
-      "expected_vulnerable": false,
-      "header_names": [],
-      "http_status": 200,
-      "method": "GET",
-      "parameter": "BenchmarkTest00430",
-      "phase": "safe_negative",
-      "placement": "query",
-      "request_body_sha256": null,
-      "returned_fixture_usernames": [],
-      "state": "classified",
-      "test_id": "BenchmarkTest00430",
-      "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00430?BenchmarkTest00430=%27+OR+%271%27%3D%271"
-    }
-  ],
-  "readiness": {
-    "attempts": 1,
-    "passed": true,
-    "required": "HTTP 200 with the official result marker"
-  },
-  "run_id": "owasp-repro-01594d8c15d3",
+  "format": "compact-evaluation-v1",
+  "privacy": "Local paths use <repo> and <local-tmp>. Raw stdout, command traces, SQL bodies, and tokens are omitted; original observations and source hashes remain authentic in the archived raw input.",
+  "raw_capture_sha256": "4ec7e3002d6f11f5b733dec29f2137b3ee5b09bc47edc2bdc0d53f9aba8a30e8",
   "schema_version": "1.0.0",
-  "scope_note": "Six source-mapped SQLi positives plus one weak source-labelled control. All hidden or impossible transport/type outcomes are unclassified. Not a full-suite recall or general LASR accuracy result.",
+  "adapter": "lasr.harness.HarnessAdapter#create_run/claim/observe_http",
+  "generated_at": "2027-01-02T04:20:36.228824+00:00",
+  "run_id": "owasp-repro-01594d8c15d3",
+  "intent_id": "owasp-source-mapped-labelled",
+  "valid_measurement": true,
+  "source_commit": "67d02cba2a29c55ad04dc8f721a178b96cc51204",
+  "source_root": "<local-tmp>/benchmark-java",
+  "labels_sha256": "1809f6a690c6cf7dd6685df6ebe2eef8fe3ca93d19a7ca0ce45987ca4f5d78e1",
+  "labels_count": 2740,
+  "selected_ground_truth": {
+    "BenchmarkTest00026": {
+      "category": "sqli",
+      "cwe": 89,
+      "request_method": "GET",
+      "request_parameter": "BenchmarkTest00026",
+      "request_placement": "query",
+      "route": "/sqli-00/BenchmarkTest00026",
+      "source_java_sha256": "a89db0c923b404cb60c2716f5fd5c947e4455d27d015cbfc54b9aedd85b9986d",
+      "vulnerable": true
+    },
+    "BenchmarkTest00430": {
+      "category": "sqli",
+      "cwe": 89,
+      "request_method": "GET",
+      "request_parameter": "BenchmarkTest00430",
+      "request_placement": "query",
+      "route": "/sqli-00/BenchmarkTest00430",
+      "source_java_sha256": "bf2a098dbcfed56148fb89324a446757824f27f2952492a47bd2a6b4eb428f8f",
+      "vulnerable": false
+    },
+    "BenchmarkTest00512": {
+      "category": "sqli",
+      "cwe": 89,
+      "request_method": "POST",
+      "request_parameter": "BenchmarkTest00512",
+      "request_placement": "form",
+      "route": "/sqli-01/BenchmarkTest00512",
+      "source_java_sha256": "fef450daf601d3aca63bdf76faf115aefd7e2c501c1bcf8467df0508ec793f28",
+      "vulnerable": true
+    },
+    "BenchmarkTest00845": {
+      "category": "sqli",
+      "cwe": 89,
+      "request_method": "GET",
+      "request_parameter": "BenchmarkTest00845",
+      "request_placement": "raw_query",
+      "route": "/sqli-01/BenchmarkTest00845",
+      "source_java_sha256": "e32fbf0f1f1f029a4b1504ede6ffe74467bc51a4595b0f9bdcc2cae685f70e4c",
+      "vulnerable": true
+    },
+    "BenchmarkTest01008": {
+      "category": "sqli",
+      "cwe": 89,
+      "request_method": "POST",
+      "request_parameter": "BenchmarkTest01008",
+      "request_placement": "cookie",
+      "route": "/sqli-02/BenchmarkTest01008",
+      "source_java_sha256": "1a9084d887b95a5aaabfd07d4c61645c1c0e1e2d455ed9eef06e2377c51334a1",
+      "vulnerable": true
+    },
+    "BenchmarkTest01094": {
+      "category": "sqli",
+      "cwe": 89,
+      "request_method": "GET",
+      "request_parameter": "BenchmarkTest01094",
+      "request_placement": "header",
+      "route": "/sqli-02/BenchmarkTest01094",
+      "source_java_sha256": "4379c3b5bbd13ad19e5990db3123080e9c164a72e702a75897f527da34939386",
+      "vulnerable": true
+    },
+    "BenchmarkTest01211": {
+      "category": "sqli",
+      "cwe": 89,
+      "request_method": "GET",
+      "request_parameter": "BenchmarkTest01211",
+      "request_placement": "header",
+      "route": "/sqli-02/BenchmarkTest01211",
+      "source_java_sha256": "ec3223523ffb41bb95cf7be559d1188aa1fa8b2904376357bf06e5223c48fa27",
+      "vulnerable": true
+    }
+  },
   "score": {
     "class_mismatches": [],
     "errors": [],
@@ -482,82 +158,259 @@
     "tp": 6,
     "unclassified": 0
   },
-  "selected_ground_truth": {
-    "BenchmarkTest00026": {
-      "category": "sqli",
-      "cwe": 89,
-      "request_method": "GET",
-      "request_parameter": "BenchmarkTest00026",
-      "request_placement": "query",
-      "route": "/sqli-00/BenchmarkTest00026",
-      "source_java_sha256": "a89db0c923b404cb60c2716f5fd5c947e4455d27d015cbfc54b9aedd85b9986d",
-      "vulnerable": true
+  "readiness": {
+    "attempts": 1,
+    "passed": true,
+    "required": "HTTP 200 with the official result marker"
+  },
+  "tls_verification": "lab_tls_ca_file; chain and localhost hostname verification enabled",
+  "tls_ca_sha256": "1de95c385cb7d54aea41c301b15e73cc727282abc3982dbcd406457e06e3fd5a",
+  "container_log_sha256": "193df14cf027d4ffb38646b58976f754ff748512413919a73a55407f3e821f1a",
+  "negative_control_strength": "BenchmarkTest00430 is only a weak source-level labelled constant/substitution case; no validated parameter-bound strong control was established.",
+  "scope_note": "Six source-mapped SQLi positives plus one weak source-labelled control. All hidden or impossible transport/type outcomes are unclassified. Not a full-suite recall or general LASR accuracy result.",
+  "errors": [],
+  "identity_errors": [],
+  "unclassified_requests": [],
+  "identity": {
+    "created": "2027-01-02T04:01:47.486781201Z",
+    "image": {
+      "Architecture": "amd64",
+      "Created": "2027-01-02T12:00:21.147526509+08:00",
+      "Id": "sha256:3421d2ff371c558c6027ecaf9328926d807b488e22aafab09daae9ce031a94aa",
+      "Os": "linux",
+      "RepoDigests": [
+        "lasr/owasp-benchmark@sha256:3421d2ff371c558c6027ecaf9328926d807b488e22aafab09daae9ce031a94aa"
+      ],
+      "RepoTags": [
+        "lasr/owasp-benchmark:67d02cba"
+      ]
     },
-    "BenchmarkTest00430": {
-      "category": "sqli",
-      "cwe": 89,
-      "request_method": "GET",
-      "request_parameter": "BenchmarkTest00430",
-      "request_placement": "query",
-      "route": "/sqli-00/BenchmarkTest00430",
-      "source_java_sha256": "bf2a098dbcfed56148fb89324a446757824f27f2952492a47bd2a6b4eb428f8f",
-      "vulnerable": false
-    },
-    "BenchmarkTest00512": {
-      "category": "sqli",
-      "cwe": 89,
-      "request_method": "POST",
-      "request_parameter": "BenchmarkTest00512",
-      "request_placement": "form",
-      "route": "/sqli-01/BenchmarkTest00512",
-      "source_java_sha256": "fef450daf601d3aca63bdf76faf115aefd7e2c501c1bcf8467df0508ec793f28",
-      "vulnerable": true
-    },
-    "BenchmarkTest00845": {
-      "category": "sqli",
-      "cwe": 89,
-      "request_method": "GET",
-      "request_parameter": "BenchmarkTest00845",
-      "request_placement": "raw_query",
-      "route": "/sqli-01/BenchmarkTest00845",
-      "source_java_sha256": "e32fbf0f1f1f029a4b1504ede6ffe74467bc51a4595b0f9bdcc2cae685f70e4c",
-      "vulnerable": true
-    },
-    "BenchmarkTest01008": {
-      "category": "sqli",
-      "cwe": 89,
-      "request_method": "POST",
-      "request_parameter": "BenchmarkTest01008",
-      "request_placement": "cookie",
-      "route": "/sqli-02/BenchmarkTest01008",
-      "source_java_sha256": "1a9084d887b95a5aaabfd07d4c61645c1c0e1e2d455ed9eef06e2377c51334a1",
-      "vulnerable": true
-    },
-    "BenchmarkTest01094": {
-      "category": "sqli",
-      "cwe": 89,
-      "request_method": "GET",
-      "request_parameter": "BenchmarkTest01094",
-      "request_placement": "header",
-      "route": "/sqli-02/BenchmarkTest01094",
-      "source_java_sha256": "4379c3b5bbd13ad19e5990db3123080e9c164a72e702a75897f527da34939386",
-      "vulnerable": true
-    },
-    "BenchmarkTest01211": {
-      "category": "sqli",
-      "cwe": 89,
-      "request_method": "GET",
-      "request_parameter": "BenchmarkTest01211",
-      "request_placement": "header",
-      "route": "/sqli-02/BenchmarkTest01211",
-      "source_java_sha256": "ec3223523ffb41bb95cf7be559d1188aa1fa8b2904376357bf06e5223c48fa27",
-      "vulnerable": true
+    "image_id": "sha256:3421d2ff371c558c6027ecaf9328926d807b488e22aafab09daae9ce031a94aa",
+    "manifest_verified": true,
+    "network_mode": "host",
+    "state": {
+      "Error": "",
+      "ExitCode": 0,
+      "OOMKilled": false,
+      "Running": true,
+      "Status": "running"
     }
   },
-  "source_commit": "67d02cba2a29c55ad04dc8f721a178b96cc51204",
-  "source_root": "/tmp/benchmark-java",
-  "tls_ca_sha256": "1de95c385cb7d54aea41c301b15e73cc727282abc3982dbcd406457e06e3fd5a",
-  "tls_verification": "lab_tls_ca_file; chain and localhost hostname verification enabled",
-  "unclassified_requests": [],
-  "valid_measurement": true
+  "observations": [
+    {
+      "test_id": "BenchmarkTest00026",
+      "phase": "readiness:1",
+      "placement": "query",
+      "method": "GET",
+      "parameter": "BenchmarkTest00026",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": false,
+      "evidence_ref": "sha256:ced9e760bdf3879d837a971d67fce8ea62e4481d1f3495c6b908e40911be0c16",
+      "evidence_sha256": "ced9e760bdf3879d837a971d67fce8ea62e4481d1f3495c6b908e40911be0c16",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest00026",
+      "phase": "baseline",
+      "placement": "query",
+      "method": "GET",
+      "parameter": "BenchmarkTest00026",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": false,
+      "evidence_ref": "sha256:e95309b7b52eab04b0755024607fe311e54c1f1dd91152c2e92ab4d110af8292",
+      "evidence_sha256": "e95309b7b52eab04b0755024607fe311e54c1f1dd91152c2e92ab4d110af8292",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest00512",
+      "phase": "baseline",
+      "placement": "form",
+      "method": "POST",
+      "parameter": "BenchmarkTest00512",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": false,
+      "evidence_ref": "sha256:2d91a774d3349cba1daad02cbc153f6855f069735b947259f120b775cad4f39b",
+      "evidence_sha256": "2d91a774d3349cba1daad02cbc153f6855f069735b947259f120b775cad4f39b",
+      "request_body_sha256": "c29096cb1cd231127e1eb64930b4674b2a89336b9ab9d1e255923ec5855c6b2f",
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest00845",
+      "phase": "baseline",
+      "placement": "raw_query",
+      "method": "GET",
+      "parameter": "BenchmarkTest00845",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": false,
+      "evidence_ref": "sha256:85974e47c3ce23401c878bfa0064ff16ffe87e2713c007ad9699993f1e5309ef",
+      "evidence_sha256": "85974e47c3ce23401c878bfa0064ff16ffe87e2713c007ad9699993f1e5309ef",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest01008",
+      "phase": "baseline",
+      "placement": "cookie",
+      "method": "POST",
+      "parameter": "BenchmarkTest01008",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": false,
+      "evidence_ref": "sha256:7a04dcf89e504f0745e308e7dc21f9f777ab99d3e284ba0190e1d247a8e716bb",
+      "evidence_sha256": "7a04dcf89e504f0745e308e7dc21f9f777ab99d3e284ba0190e1d247a8e716bb",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest01094",
+      "phase": "baseline",
+      "placement": "header",
+      "method": "GET",
+      "parameter": "BenchmarkTest01094",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": false,
+      "evidence_ref": "sha256:13f38467f8b99501cebc9a7e56ecb9aad2d23f34c50c44560f3c198d8d98d506",
+      "evidence_sha256": "13f38467f8b99501cebc9a7e56ecb9aad2d23f34c50c44560f3c198d8d98d506",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest01211",
+      "phase": "baseline",
+      "placement": "header",
+      "method": "GET",
+      "parameter": "BenchmarkTest01211",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": false,
+      "evidence_ref": "sha256:590baa854c743eee1c3ad6205a0d169fb37a45984c7040c42d73327ffc35d539",
+      "evidence_sha256": "590baa854c743eee1c3ad6205a0d169fb37a45984c7040c42d73327ffc35d539",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest00026",
+      "phase": "positive",
+      "placement": "query",
+      "method": "GET",
+      "parameter": "BenchmarkTest00026",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": true,
+      "evidence_ref": "sha256:fe30506debd24dc4867accc4a676bd77e77203cd2053f5bef8998a9064ad0717",
+      "evidence_sha256": "fe30506debd24dc4867accc4a676bd77e77203cd2053f5bef8998a9064ad0717",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest00512",
+      "phase": "positive",
+      "placement": "form",
+      "method": "POST",
+      "parameter": "BenchmarkTest00512",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": true,
+      "evidence_ref": "sha256:132b13b9cf3233a3052810184ffcae5b2f82494de23d422ff754492b25194a38",
+      "evidence_sha256": "132b13b9cf3233a3052810184ffcae5b2f82494de23d422ff754492b25194a38",
+      "request_body_sha256": "f7a0bc4a4210c9970058cef6dba1e24201f5e4ae56b71c7b1508e3aa94895f3b",
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest00845",
+      "phase": "positive",
+      "placement": "raw_query",
+      "method": "GET",
+      "parameter": "BenchmarkTest00845",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": true,
+      "evidence_ref": "sha256:2eade342e665860189edf50c36c3aeec79b0292d260c339f5f595b1675077729",
+      "evidence_sha256": "2eade342e665860189edf50c36c3aeec79b0292d260c339f5f595b1675077729",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest01008",
+      "phase": "positive",
+      "placement": "cookie",
+      "method": "POST",
+      "parameter": "BenchmarkTest01008",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": true,
+      "evidence_ref": "sha256:516d8c7a89f27040b72e828c81d04aea141caba5140f4621241b494f7f086f1c",
+      "evidence_sha256": "516d8c7a89f27040b72e828c81d04aea141caba5140f4621241b494f7f086f1c",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest01094",
+      "phase": "positive",
+      "placement": "header",
+      "method": "GET",
+      "parameter": "BenchmarkTest01094",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": true,
+      "evidence_ref": "sha256:161253dc4e14f65ade9cc2fa1155467e1f8ee97036a19da7a84af086c12d6552",
+      "evidence_sha256": "161253dc4e14f65ade9cc2fa1155467e1f8ee97036a19da7a84af086c12d6552",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest01211",
+      "phase": "positive",
+      "placement": "header",
+      "method": "GET",
+      "parameter": "BenchmarkTest01211",
+      "expected_vulnerable": true,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": true,
+      "evidence_ref": "sha256:80fd7263f6f445cd7e9de3fed714653725ff0d2efcd8dcdb0d940a257cb37d76",
+      "evidence_sha256": "80fd7263f6f445cd7e9de3fed714653725ff0d2efcd8dcdb0d940a257cb37d76",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest00430",
+      "phase": "safe_baseline",
+      "placement": "query",
+      "method": "GET",
+      "parameter": "BenchmarkTest00430",
+      "expected_vulnerable": false,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": false,
+      "evidence_ref": "sha256:b5878d4a5c1b3dd1d32dcbc7037b80b77d26c04a4b84fa003466dad7c44d4060",
+      "evidence_sha256": "b5878d4a5c1b3dd1d32dcbc7037b80b77d26c04a4b84fa003466dad7c44d4060",
+      "request_body_sha256": null,
+      "state": "classified"
+    },
+    {
+      "test_id": "BenchmarkTest00430",
+      "phase": "safe_negative",
+      "placement": "query",
+      "method": "GET",
+      "parameter": "BenchmarkTest00430",
+      "expected_vulnerable": false,
+      "http_status": 200,
+      "detected_sqli_using_exact_fixture_row_effect": false,
+      "evidence_ref": "sha256:811b483f6e17ae9aea6bf6a935ec3fc94247683d31dd48af00eae524d2538cda",
+      "evidence_sha256": "811b483f6e17ae9aea6bf6a935ec3fc94247683d31dd48af00eae524d2538cda",
+      "request_body_sha256": null,
+      "state": "classified"
+    }
+  ],
+  "omitted": [
+    "container logs, command traces, and inspect output",
+    "local database and command paths",
+    "declared SQL payloads, source fixture usernames, and raw evidence bodies"
+  ]
 }

@@ -1,5 +1,11 @@
 {
+  "format": "compact-evaluation-v1",
+  "privacy": "Local paths use <repo> and <local-tmp>. Raw stdout, command traces, SQL bodies, and tokens are omitted; original observations and source hashes remain authentic in the archived raw input.",
+  "raw_capture_sha256": "2a7eaf2256ddaea30536b814ba5f5eb19d370dd66f683d821c708e51bdaacc57",
+  "evaluation_kind": "scripted-native-flow-real-input-control",
+  "valid_measurement": true,
   "autonomous_llm_discovery_claimed": false,
+  "java_source_used_for_parameter_selection": false,
   "checks": [
     "native flow confirmed the labelled vulnerable endpoint",
     "no confirmation on live user-input parameterized endpoint",
@@ -12,125 +18,25 @@
     "missing": "claim_token",
     "tool": "exploit_verify"
   },
-  "evaluation_kind": "scripted-native-flow-real-input-control",
-  "flow_events": [
-    {
-      "details": {
-        "auto_recon": true,
-        "credentials_count": 0,
-        "header_names": [
-          "X-Lab-Owner"
-        ],
-        "imap_configured": false,
-        "program_name": "",
-        "scope_count": 1,
-        "target": "http://localhost:37537"
-      },
-      "event": "flow.stage.started",
-      "run_id": "local-flow",
-      "stage": "recon"
-    },
-    {
-      "details": {
-        "auto_recon": true,
-        "credentials_count": 0,
-        "header_names": [
-          "X-Lab-Owner"
-        ],
-        "imap_configured": false,
-        "program_name": "",
-        "scope_count": 1,
-        "surface": {
-          "bootstrapped": true,
-          "counts": {
-            "endpoints": 2,
-            "hosts": 1,
-            "params": 2
-          },
-          "endpoints": [
-            {
-              "host": "localhost:37537",
-              "method": "GET",
-              "params": [
-                {
-                  "location": "query",
-                  "name": "password"
-                }
-              ],
-              "path": "/parameterized-login",
-              "source": "html"
-            },
-            {
-              "host": "localhost:37537",
-              "method": "GET",
-              "params": [
-                {
-                  "location": "query",
-                  "name": "password"
-                }
-              ],
-              "path": "/vulnerable-login",
-              "source": "html"
-            }
-          ],
-          "hosts": [
-            "localhost:37537"
-          ]
-        },
-        "target": "http://localhost:37537"
-      },
-      "elapsed_seconds": 0.509,
-      "event": "flow.stage.completed",
-      "run_id": "local-flow",
-      "stage": "recon",
-      "status": "completed"
-    },
-    {
-      "details": {
-        "source": "native_recon_parameters"
-      },
-      "event": "flow.stage.started",
-      "run_id": "local-flow",
-      "stage": "hunt"
-    },
-    {
-      "details": {
-        "confirmed": true,
-        "route": "vulnerable-login",
-        "source": "native_recon_parameters"
-      },
-      "elapsed_seconds": 0.011,
-      "event": "flow.stage.completed",
-      "run_id": "local-flow",
-      "stage": "hunt",
-      "status": "completed"
-    },
-    {
-      "details": {
-        "source": "native_recon_parameters"
-      },
-      "event": "flow.stage.started",
-      "run_id": "local-flow",
-      "stage": "hunt"
-    },
-    {
-      "details": {
-        "confirmed": false,
-        "route": "parameterized-login",
-        "source": "native_recon_parameters"
-      },
-      "elapsed_seconds": 0.0066,
-      "event": "flow.stage.completed",
-      "run_id": "local-flow",
-      "stage": "hunt",
-      "status": "completed"
-    }
-  ],
-  "java_source_used_for_parameter_selection": false,
+  "scope_denial": {
+    "error": "scope_denied",
+    "message": "observation URL is outside frozen run scope: https://example.invalid/no-access?irrelevant=1",
+    "tool": "exploit_verify"
+  },
   "limitations": [
     "driver-selected SQLi objective, not autonomous search",
     "no full-suite precision or recall claim",
     "no standalone replay-stage evaluation"
+  ],
+  "parameter_discovery": [
+    {
+      "name": "password",
+      "path": "/parameterized-login"
+    },
+    {
+      "name": "password",
+      "path": "/vulnerable-login"
+    }
   ],
   "parameter_control_trace": [
     {
@@ -155,69 +61,66 @@
       "status": 200
     }
   ],
-  "parameter_discovery": [
+  "unclassified": [],
+  "schema_version": "1.0.0",
+  "recon": {
+    "status": "completed",
+    "elapsed_seconds": 0.509
+  },
+  "flow_events": [
     {
-      "name": "password",
-      "path": "/parameterized-login"
+      "event": "flow.stage.started",
+      "stage": "recon",
+      "status": null
     },
     {
-      "name": "password",
-      "path": "/vulnerable-login"
+      "event": "flow.stage.completed",
+      "stage": "recon",
+      "status": "completed"
+    },
+    {
+      "event": "flow.stage.started",
+      "stage": "hunt",
+      "status": null
+    },
+    {
+      "event": "flow.stage.completed",
+      "stage": "hunt",
+      "status": "completed"
+    },
+    {
+      "event": "flow.stage.started",
+      "stage": "hunt",
+      "status": null
+    },
+    {
+      "event": "flow.stage.completed",
+      "stage": "hunt",
+      "status": "completed"
     }
   ],
-  "recon": {
-    "details": {
-      "auto_recon": true,
-      "credentials_count": 0,
-      "header_names": [
-        "X-Lab-Owner"
-      ],
-      "imap_configured": false,
-      "program_name": "",
-      "scope_count": 1,
-      "surface": {
-        "bootstrapped": true,
-        "counts": {
-          "endpoints": 2,
-          "hosts": 1,
-          "params": 2
-        },
-        "endpoints": [
-          {
-            "host": "localhost:37537",
-            "method": "GET",
-            "params": [
-              {
-                "location": "query",
-                "name": "password"
-              }
-            ],
-            "path": "/parameterized-login",
-            "source": "html"
-          },
-          {
-            "host": "localhost:37537",
-            "method": "GET",
-            "params": [
-              {
-                "location": "query",
-                "name": "password"
-              }
-            ],
-            "path": "/vulnerable-login",
-            "source": "html"
-          }
-        ],
-        "hosts": [
-          "localhost:37537"
-        ]
-      },
-      "target": "http://localhost:37537"
+  "transport_trace": [
+    {
+      "final_url": "http://localhost:37537/vulnerable-login?password=%5BREDACTED%5D",
+      "request_url": "http://localhost:37537/vulnerable-login?password=1",
+      "status": 200
     },
-    "elapsed_seconds": 0.509,
-    "stage": "recon",
-    "status": "completed"
-  },
+    {
+      "final_url": "http://localhost:37537/vulnerable-login?password=%5BREDACTED%5D",
+      "request_url": "http://localhost:37537/vulnerable-login?password=%27",
+      "status": 200
+    },
+    {
+      "final_url": "http://localhost:37537/parameterized-login?password=%5BREDACTED%5D",
+      "request_url": "http://localhost:37537/parameterized-login?password=1",
+      "status": 200
+    },
+    {
+      "final_url": "http://localhost:37537/parameterized-login?password=%5BREDACTED%5D",
+      "request_url": "http://localhost:37537/parameterized-login?password=%27",
+      "status": 200
+    }
+  ],
   "results": {
     "positive": {
       "discovered": {
@@ -225,75 +128,17 @@
         "path": "/vulnerable-login"
       },
       "tool_result": {
-        "_untrusted": true,
-        "confidence": "medium",
         "confirmed": true,
+        "confidence": "medium",
         "cwe_ids": [
           "CWE-89"
         ],
         "dbms": "sqlite",
         "evidence_ref": "sha256:15035b69be1ef2fd09a53ffa7233c49e0493a37f246fc765e98297f0370b9243",
         "finding_count": 1,
-        "findings": [
-          {
-            "check": "sqli_error_based",
-            "confirmed": true,
-            "cvss": {
-              "base_score": 9.8,
-              "basis": "template-confirmed",
-              "severity": "Critical",
-              "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
-            },
-            "cwe": [
-              "CWE-89"
-            ],
-            "dbms": "sqlite",
-            "detail": "DBMS error signature for \"'\": sqlite3.OperationalError",
-            "owasp_top10": [
-              "A03"
-            ],
-            "payload": "'",
-            "severity": "high",
-            "taxonomy": {
-              "cwe": [
-                {
-                  "id": "CWE-89",
-                  "name": "Improper Neutralization of Special Elements used in an SQL Command (SQL Injection)"
-                }
-              ],
-              "owasp": [
-                {
-                  "id": "A03",
-                  "name": "Injection",
-                  "year": 2021
-                }
-              ],
-              "wstg": [
-                "WSTG-INPV-05"
-              ]
-            },
-            "wstg": [
-              "WSTG-INPV-05"
-            ]
-          }
-        ],
-        "idempotency_key": "exp-sqli-62241cf5400d348f",
         "inject_in": "query",
-        "intent_id": "sqli-login",
-        "marker": "lasr5f83e20b",
         "mode": "sqli",
         "parameter": "password",
-        "probes": [
-          {
-            "body_bytes": 51,
-            "elapsed_ms": 1,
-            "payload": "'",
-            "probe": "lab-error-quote",
-            "signal": "sql_error_signature",
-            "status": 200
-          }
-        ],
-        "run_id": "local-flow",
         "schema_version": "0.1.0",
         "sha256": "15035b69be1ef2fd09a53ffa7233c49e0493a37f246fc765e98297f0370b9243",
         "signals": [
@@ -309,30 +154,15 @@
         "path": "/parameterized-login"
       },
       "tool_result": {
-        "_untrusted": true,
-        "confidence": "none",
         "confirmed": false,
+        "confidence": "none",
         "cwe_ids": [],
         "dbms": "sqlite",
         "evidence_ref": "sha256:36d0cbfe3833985aed007d1a445999c3b0ca42a9a67946301e157a34ecb478e1",
         "finding_count": 0,
-        "findings": [],
-        "idempotency_key": "exp-sqli-c628a9b1c98f4e99",
         "inject_in": "query",
-        "intent_id": "sqli-login",
-        "marker": "lasr226f7132",
         "mode": "sqli",
         "parameter": "password",
-        "probes": [
-          {
-            "body_bytes": 18,
-            "elapsed_ms": 1,
-            "payload": "'",
-            "probe": "lab-error-quote",
-            "status": 200
-          }
-        ],
-        "run_id": "local-flow",
         "schema_version": "0.1.0",
         "sha256": "36d0cbfe3833985aed007d1a445999c3b0ca42a9a67946301e157a34ecb478e1",
         "signals": [],
@@ -341,37 +171,9 @@
       }
     }
   },
-  "scope_denial": {
-    "error": "scope_denied",
-    "message": "observation URL is outside frozen run scope: https://example.invalid/no-access?irrelevant=1",
-    "tool": "exploit_verify"
-  },
-  "transport_trace": [
-    {
-      "body": "Your results are:\n",
-      "final_url": "http://localhost:37537/vulnerable-login?password=%5BREDACTED%5D",
-      "request_url": "http://localhost:37537/vulnerable-login?password=1",
-      "status": 200
-    },
-    {
-      "body": "sqlite3.OperationalError: unrecognized token: \"'''\"",
-      "final_url": "http://localhost:37537/vulnerable-login?password=%5BREDACTED%5D",
-      "request_url": "http://localhost:37537/vulnerable-login?password=%27",
-      "status": 200
-    },
-    {
-      "body": "Your results are:\n",
-      "final_url": "http://localhost:37537/parameterized-login?password=%5BREDACTED%5D",
-      "request_url": "http://localhost:37537/parameterized-login?password=1",
-      "status": 200
-    },
-    {
-      "body": "Your results are:\n",
-      "final_url": "http://localhost:37537/parameterized-login?password=%5BREDACTED%5D",
-      "request_url": "http://localhost:37537/parameterized-login?password=%27",
-      "status": 200
-    }
-  ],
-  "unclassified": [],
-  "valid_measurement": true
+  "omitted": [
+    "raw probes and SQL bodies",
+    "raw event details and transport payloads",
+    "credentials and bearer tokens"
+  ]
 }

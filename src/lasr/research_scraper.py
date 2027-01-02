@@ -32,6 +32,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 from .knowledge import detect_install_suggestion
+from .kill_switch import assert_not_killed
 from .network_guard import (
     GuardedHTTPHandler,
     GuardedHTTPSHandler,
@@ -561,6 +562,7 @@ def _perform_single_http(
     opener: Any = None,
     transport: Any = None,
 ) -> tuple[int, dict[str, str], bytes, bool]:
+    assert_not_killed("research_http")
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise ResearchScraperError("request timed out")
@@ -2360,6 +2362,7 @@ def research_topic(
             raise ResearchScraperError("domain entry query must be non-empty")
         try:
             graph = PackGraph.load()
+            payload: dict[str, Any]
             if operation == "search_domain_entries":
                 result = graph.search_domain_entries(
                     cleaned_query,

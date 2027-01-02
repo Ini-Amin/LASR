@@ -674,7 +674,7 @@ def _baseline_case(case_id: str, lab: _Lab, workdir: Path,
     findings: list[dict[str, Any]] = []
     for item in confirmed:
         has_proof_event = "proof_event_id" in item
-        proof = proof_level_for_finding(
+        proof_level = proof_level_for_finding(
             item, store,
             verified_ids=verified_ids if has_proof_event else set(),
             upheld_ids=held_ids)
@@ -682,7 +682,7 @@ def _baseline_case(case_id: str, lab: _Lab, workdir: Path,
             "id": item.get("id"), "title": item.get("title"),
             "status": item.get("status"),
             "severity": item.get("severity"),
-            "proof_level": proof,
+            "proof_level": proof_level,
             "matched": scenario_matches(case_id, item, store),
             "evidence_sha256": item.get("evidence_sha256"),
             "replay_request": item.get("replay_request"),

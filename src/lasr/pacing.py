@@ -4,9 +4,9 @@ The operator supplies program guidelines (policy JSON ``program`` section,
 ``http`` pacing keys, CLI flags, or environment variables). Every role sees
 the same guidelines in its prompt, and every HTTP request passes through one
 per-host pacer: adaptive token-bucket rate limit, optional concurrency cap,
-minimum delay, Retry-After/backoff on 429/503, optional GET dedupe, and a
-block-aware circuit breaker that pauses a host and notifies the operator
-instead of hammering it.
+minimum delay, Retry-After/backoff, optional bounded full jitter, optional
+GET dedupe, and a block-aware circuit breaker that pauses a host and notifies
+the operator instead of hammering it.
 
 Defaults are dynamic: polite pacing, retries, and block pausing are on by
 default, adapt down when a host blocks and recover after successes, and are
@@ -19,8 +19,10 @@ from __future__ import annotations
 import email.utils
 import hashlib
 import json
-import threading
 import math
+import os
+import random
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -30,9 +32,44 @@ from typing import Any, Callable, Iterator
 DEFAULT_BLOCK_STATUSES = (403, 429, 503)
 RETRYABLE_STATUSES = (429, 503)
 MAX_RETRY_AFTER_SECONDS = 300.0
+MAX_REQUEST_JITTER_MS = 2_000.0
 DEDUPE_MAX_ENTRIES = 256
 MIN_ADAPTIVE_RPS = 0.25
 RECOVERY_SUCCESS_STREAK = 5
+
+
+def resolve_request_jitter_ms(
+        configured: Any = None, *, env: Any = None) -> float:
+    """Resolve the optional maximum full-jitter value, with a safe limit."""
+    raw = configured
+    if raw is None:
+        source = os.environ if env is None else env
+        raw = source.get("LASR_REQUEST_JITTER_MS", "")
+    if isinstance(raw, bool):
+        raise ValueError("request_jitter_ms must be a finite number, not boolean")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return 0.0
+    try:
+        value = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"request_jitter_ms must be a number from 0 to {MAX_REQUEST_JITTER_MS:g}"
+        ) from exc
+    if not math.isfinite(value) or not 0.0 <= value <= MAX_REQUEST_JITTER_MS:
+        raise ValueError(
+            f"request_jitter_ms must be a finite number from 0 to {MAX_REQUEST_JITTER_MS:g}")
+    return value
+
+
+def draw_request_jitter_s(
+        configured: Any = None, *,
+        uniform: Callable[[float, float], float] | None = None) -> float:
+    """Draw one full-jitter delay in [0, configured_max]. Unit: seconds."""
+    max_seconds = resolve_request_jitter_ms(configured) / 1000.0
+    if max_seconds == 0:
+        return 0.0
+    sampler = random.uniform if uniform is None else uniform
+    return sampler(0.0, max_seconds)
 
 
 def _norm_host(host: str) -> str:

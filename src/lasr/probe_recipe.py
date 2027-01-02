@@ -482,6 +482,7 @@ def run_probe_recipe(
     network_guard: NetworkGuard | None = None,
     session_store: SessionJarStore | None = None,
     run_id: str = "recipe",
+    default_session_id: str | None = None,
     timeout: float = 10.0,
     max_bytes: int = 65536,
     proxy_url: str | None = None,
@@ -536,6 +537,7 @@ def run_probe_recipe(
     all_passed = True
 
     for step in parsed_steps:
+        step_session_id = step.session_id or default_session_id
         if step.pre_transforms:
             pre_vals = apply_step_transforms(step.pre_transforms, variables, step_name=step.name)
             extracted_all.update(pre_vals)
@@ -565,7 +567,7 @@ def run_probe_recipe(
                 body=rendered_body,
                 json_body=rendered_json,
                 body_base64=step.body_base64,
-                session_id=step.session_id,
+                session_id=step_session_id,
                 identity_label=step.identity_label,
                 follow_redirects=step.follow_redirects,
                 tls_impersonate=step.tls_impersonate or tls_impersonate,
@@ -578,7 +580,7 @@ def run_probe_recipe(
             ev_ref = str(reply.get("evidence_ref") or "")
             obs = dict(reply.get("observation") or reply)
         else:
-            jar = jars.get(run_id, step.session_id) if step.session_id else None
+            jar = jars.get(run_id, step_session_id) if step_session_id else None
             obs = perform_observation(
                 method=step.method,
                 url=rendered_url,
@@ -587,7 +589,7 @@ def run_probe_recipe(
                 json_body=rendered_json,
                 body_base64=step.body_base64,
                 cookie_jar=jar,
-                session_id=step.session_id,
+                session_id=step_session_id,
                 identity_label=step.identity_label,
                 follow_redirects=step.follow_redirects,
                 include_lasr_headers=include_lasr_headers,
@@ -690,6 +692,8 @@ def add_probe_recipe_parser(sub: argparse._SubParsersAction) -> None:
         "--var", action="append", default=[],
         help="initial variable override in KEY=VALUE form (repeatable)",
     )
+    p.add_argument("--session-id", default=None,
+                   help="default session_id cookie jar for steps that do not set their own")
     p.add_argument("--proxy", default=None, help="optional operator proxy URL")
     p.add_argument(
         "--allow-private", action="store_true",
@@ -717,6 +721,10 @@ def cmd_probe_recipe(args: argparse.Namespace) -> None:
         k, _, v = str(item).partition("=")
         initial_vars[k.strip()] = v
 
+    default_session_id = getattr(args, "session_id", None) or doc.get("session_id") or None
+    if default_session_id is not None:
+        default_session_id = str(default_session_id).strip() or None
+
     scope = list(args.scope or ())
     if not scope:
         origins: list[str] = []
@@ -734,6 +742,7 @@ def cmd_probe_recipe(args: argparse.Namespace) -> None:
         comparisons=comparisons,
         initial_vars=initial_vars,
         run_scope=scope,
+        default_session_id=default_session_id,
         network_guard=NetworkGuard(allow_private=bool(args.allow_private)),
         timeout=float(args.timeout),
         proxy_url=args.proxy,

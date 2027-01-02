@@ -336,6 +336,9 @@ class KnowledgeToolsMixin(ToolExecutorState):
             return {"error": "missing_item_id", "tool": "read_pack",
                     "message": "read_pack needs an item_id for this operation"}
         query = str(args.get("query") or "").strip()[:512]
+        if operation == "search_domain_entries" and not query:
+            return {"error": "missing_query", "tool": "read_pack",
+                    "message": "query is required for domain-entry searches"}
         if operation:
             from .pack_graph import PackGraph, PackGraphError, UnknownNodeError
             try:

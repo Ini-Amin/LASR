@@ -308,6 +308,7 @@ class RecordingProxy:
                  mitm: bool | None = None,
                  mitm_ca_dir: str | Path | None = None,
                  mitm_verify_upstream: bool | None = None,
+                 mitm_upstream_ca_file: str | Path | None = None,
                  relax_csp: bool = False):
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("recording proxy binds loopback only (127.0.0.1, localhost, or ::1)")
@@ -339,10 +340,20 @@ class RecordingProxy:
                 "1", "true", "yes", "on"}
         self.mitm = bool(mitm)
         if mitm_verify_upstream is None:
-            mitm_verify_upstream = os.environ.get(
-                "LASR_PROXY_MITM_VERIFY_UPSTREAM", "").strip().lower() in {
-                    "1", "true", "yes", "on"}
+            verify_env = os.environ.get(
+                "LASR_PROXY_MITM_VERIFY_UPSTREAM", "").strip().lower()
+            if not verify_env:
+                mitm_verify_upstream = True
+            elif verify_env in {"0", "false", "no", "off"}:
+                mitm_verify_upstream = False
+            elif verify_env in {"1", "true", "yes", "on"}:
+                mitm_verify_upstream = True
+            else:
+                raise ValueError("LASR_PROXY_MITM_VERIFY_UPSTREAM must be a boolean")
         self.mitm_verify_upstream = bool(mitm_verify_upstream)
+        ca_file = (mitm_upstream_ca_file or
+                   os.environ.get("LASR_PROXY_MITM_UPSTREAM_CA_FILE"))
+        self.mitm_upstream_ca_file = Path(ca_file).expanduser() if ca_file else None
         self.mitm_ca_dir = Path(
             mitm_ca_dir
             or os.environ.get("LASR_PROXY_MITM_CA_DIR")
@@ -364,6 +375,8 @@ class RecordingProxy:
         return f"http://{host}:{self.port}"
 
     def start(self) -> "RecordingProxy":
+        from .kill_switch import assert_not_killed
+        assert_not_killed("proxy.start")
         with self._lock:
             if self._server is not None:
                 return self
@@ -497,6 +510,8 @@ class RecordingProxy:
         return body
 
     def _handle_http(self, handler: BaseHTTPRequestHandler) -> None:
+        from .kill_switch import assert_not_killed
+        assert_not_killed("proxy.http")
         request_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
         raw_url = handler.path
@@ -644,6 +659,8 @@ class RecordingProxy:
         handler.close_connection = True
 
     def _handle_connect(self, handler: BaseHTTPRequestHandler) -> None:
+        from .kill_switch import assert_not_killed
+        assert_not_killed("proxy.connect")
         request_id = uuid.uuid4().hex[:12]
         started = time.monotonic()
         authority = handler.path
@@ -808,6 +825,28 @@ class RecordingProxy:
             with contextlib.suppress(OSError):
                 os.chmod(key, 0o600)
             return crt, key
+
+    def _upstream_tls_context(self, host: str) -> ssl.SSLContext:
+        """Build a real verifying context, with an explicit loopback exception."""
+        from .kill_switch import assert_not_killed
+        assert_not_killed("proxy.upstream.tls")
+        if self.mitm_verify_upstream:
+            ca_file = (str(self.mitm_upstream_ca_file)
+                       if self.mitm_upstream_ca_file is not None else None)
+            try:
+                return ssl.create_default_context(cafile=ca_file)
+            except (OSError, ssl.SSLError) as exc:
+                # Never turn a CA-loading problem into insecure fallback.
+                raise ssl.SSLError("upstream CA bundle could not be loaded") from exc
+        try:
+            address = ipaddress.ip_address(host)
+            is_loopback = address.is_loopback
+        except ValueError:
+            is_loopback = host.strip().casefold().rstrip(".") == "localhost"
+        if not is_loopback:
+            raise ssl.SSLCertVerificationError(
+                "upstream TLS verification may not be disabled outside loopback")
+        return ssl._create_unverified_context()
 
     def _mitm_leaf_context(self, host: str) -> ssl.SSLContext:
         with self._mitm_lock:
@@ -1102,17 +1141,12 @@ class RecordingProxy:
         up_tls: ssl.SSLSocket | None = None
         cl_tls: ssl.SSLSocket | None = None
         try:
+            # Scope, DNS pinning and never-list already ran for this CONNECT.
+            # TLS validates the chain/hostname by default. Disabling that is
+            # an explicit insecure choice for loopback labs, never remote hosts.
+            up_ctx = self._upstream_tls_context(host)
             handler.wfile.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             handler.wfile.flush()
-            # Scope, DNS pinning and never-list were already enforced for
-            # this CONNECT; enforce upstream certificate validation when
-            # mitm_verify_upstream is enabled (opt-in for production targets;
-            # off by default so self-signed local lab servers still record).
-            up_ctx = (
-                ssl.create_default_context()
-                if self.mitm_verify_upstream
-                else ssl._create_unverified_context()
-            )
             up_tls = up_ctx.wrap_socket(upstream, server_hostname=host)
             cl_tls = leaf_ctx.wrap_socket(client, server_side=True)
             self.recorder.record_tunnel_started(

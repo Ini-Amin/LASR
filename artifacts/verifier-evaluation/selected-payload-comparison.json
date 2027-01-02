@@ -1,15 +1,13 @@
 {
+  "format": "compact-evaluation-v1",
+  "privacy": "Local paths use <repo> and <local-tmp>. Raw stdout, command traces, SQL bodies, and tokens are omitted; original observations and source hashes remain authentic in the archived raw input.",
+  "raw_capture_sha256": "36cdb5746b0f3d0ef2acca28af00ebbd226fd2c15f8308824d5b897415db193e",
+  "evaluation_kind": "directed-single-case-selected-payload-comparison",
+  "valid_measurement": true,
   "baseline_revision": "648ec81",
   "binary_outcome_different": false,
-  "evaluation_kind": "directed-single-case-selected-payload-comparison",
   "expected_case": "BenchmarkTest00026 (official positive SQLi row)",
-  "metrics_not_computed": [
-    "whole-pack precision",
-    "whole-pack recall",
-    "false_positive_rate",
-    "autonomous_discovery_accuracy",
-    "OWASP_total_score"
-  ],
+  "selection": "one baseline-era card; one current-only card; both encoded as error probes",
   "observed": {
     "baseline": {
       "caller_explicit_package": true,
@@ -34,133 +32,43 @@
       "source": "current_payload_catalog"
     }
   },
+  "metrics_not_computed": [
+    "whole-pack precision",
+    "whole-pack recall",
+    "false_positive_rate",
+    "autonomous_discovery_accuracy",
+    "OWASP_total_score"
+  ],
+  "scope_of_result": "One selected payload each on one labelled case; no whole-pack performance claim is supported.",
+  "schema_version": "1.0.0",
   "runs": {
     "baseline": {
-      "attack_catalog": {
-        "exact_payload_overlap": [
-          {
-            "builtin_id": "legacy-sqlite-union",
-            "catalog_ids": [
-              "catalog-0409"
-            ],
-            "payload": "1' UNION SELECT sqlite_version(),2,3 -- -"
-          }
-        ],
-        "live_explicit_package_evaluation_performed": true,
-        "overlap_is_not_consumption_evidence": true,
-        "path": "/home/amen/Downloads/opencodejb/LASR-ground-truth-expansion/src/lasr/data/attack_catalog.json",
-        "queried_sql_ids": [
-          "catalog-0404",
-          "catalog-0405",
-          "catalog-0406",
-          "catalog-0407",
-          "catalog-0408",
-          "catalog-0409",
-          "catalog-0410",
-          "catalog-0411",
-          "catalog-0412",
-          "catalog-0413",
-          "catalog-0414",
-          "catalog-0415",
-          "catalog-0416",
-          "catalog-0417",
-          "catalog-0418",
-          "catalog-0419",
-          "catalog-0420",
-          "catalog-0421",
-          "catalog-0422",
-          "catalog-0423",
-          "catalog-0424",
-          "catalog-0425",
-          "catalog-0426",
-          "catalog-0427",
-          "catalog-0428",
-          "catalog-0429",
-          "catalog-0430",
-          "catalog-0431",
-          "catalog-0432",
-          "catalog-0433",
-          "catalog-0434",
-          "catalog-0435",
-          "catalog-0436",
-          "catalog-0437",
-          "catalog-0438",
-          "catalog-0439",
-          "catalog-0440",
-          "catalog-0441",
-          "catalog-0442",
-          "catalog-0443",
-          "catalog-0444",
-          "catalog-0445",
-          "catalog-0446",
-          "catalog-0447",
-          "catalog-0448",
-          "catalog-0449",
-          "catalog-0450",
-          "catalog-0451",
-          "catalog-0452",
-          "catalog-0453",
-          "catalog-0454",
-          "catalog-0455",
-          "catalog-0456",
-          "catalog-0457",
-          "catalog-0458",
-          "catalog-0459",
-          "catalog-0460",
-          "catalog-0461",
-          "catalog-0462",
-          "catalog-0463",
-          "catalog-0464",
-          "catalog-0465",
-          "catalog-0466",
-          "catalog-0467",
-          "catalog-0468",
-          "catalog-0469",
-          "catalog-0470",
-          "catalog-0471",
-          "catalog-0472",
-          "catalog-0473",
-          "catalog-0474",
-          "catalog-0475",
-          "catalog-0476",
-          "catalog-0477",
-          "catalog-0478",
-          "catalog-0479",
-          "catalog-0480",
-          "catalog-0481",
-          "catalog-0482",
-          "catalog-0483",
-          "catalog-0484",
-          "catalog-0485",
-          "catalog-0486",
-          "catalog-0487",
-          "catalog-0488",
-          "catalog-0489",
-          "catalog-0490",
-          "catalog-0491",
-          "catalog-0492",
-          "catalog-0493",
-          "catalog-0494",
-          "catalog-0495",
-          "catalog-0496",
-          "catalog-0497",
-          "catalog-0498",
-          "catalog-0499",
-          "catalog-0500",
-          "catalog-0501",
-          "catalog-0502",
-          "catalog-0503",
-          "catalog-0504",
-          "catalog-0505",
-          "catalog-0506"
-        ],
-        "reason": "verify_sqli was called with an explicit caller-selected package",
-        "sha256": "e538a7959d90a44861029dfec6b0ac33f389f724a6e1fb71e312a8290909916d",
-        "sqli_entry_count": 103,
-        "verifier_or_generator_imports_attack_catalog": false
+      "case": {
+        "category": "sqli",
+        "cwe": 89,
+        "expected_vulnerable": true,
+        "labels_sha256": "1809f6a690c6cf7dd6685df6ebe2eef8fe3ca93d19a7ca0ce45987ca4f5d78e1",
+        "outcome": "confirmed_labelled_positive",
+        "selection_basis": "official expectedresults-1.2.csv row only",
+        "source_commit": "67d02cba2a29c55ad04dc8f721a178b96cc51204",
+        "target_java_source_read": false,
+        "test_id": "BenchmarkTest00026",
+        "verifier_confirmed": true
       },
-      "benchmark_root": "/tmp/benchmark-java",
+      "function_sha256": "c7dc973f68943c5d6d0698295988ed89e3ba474b7f1098aec0f5c2b611de0820",
       "candidate_selection": {
+        "source": "caller explicit payload_package",
+        "generated_entry_count": 1,
+        "generated_families": null,
+        "selection_stages": [
+          "baseline first (not counted in probes)",
+          "error entries until SQL error or cap",
+          "primary boolean pairs",
+          "time entry until delay or cap",
+          "WAF-evasion pairs only after a WAF signal and no confirmation",
+          "UNION entries with a derived all-NULL control until output or cap"
+        ],
+        "payload_package_public_parameter_supported": true,
         "dispatch": [
           {
             "candidate_id": "legacy-sqlite-union",
@@ -170,44 +78,23 @@
             "technique": "error"
           }
         ],
-        "entries": [
-          {
-            "context": "json body filter",
-            "encoding": "none",
-            "id": "legacy-sqlite-union",
-            "payload": "1' UNION SELECT sqlite_version(),2,3 -- -",
-            "source": "baseline_payload_pack",
-            "source_card": {
-              "bug_class": "sqli",
-              "context": "json body filter",
-              "encoding": "none",
-              "expected_signal": "version output appears",
-              "id": "legacy-sqlite-union",
-              "payload": "1' UNION SELECT sqlite_version(),2,3 -- -",
-              "tech": "sqlite",
-              "verify": "search body for version string; baseline diff",
-              "waf": "none"
-            },
-            "tech": "sqlite",
-            "technique": "error"
-          }
-        ],
-        "generated_entry_count": 1,
-        "generated_families": null,
-        "invocation_args": [],
-        "invocation_kwargs": {},
-        "payload_package_public_parameter_supported": true,
-        "selection_stages": [
-          "baseline first (not counted in probes)",
-          "error entries until SQL error or cap",
-          "primary boolean pairs",
-          "time entry until delay or cap",
-          "WAF-evasion pairs only after a WAF signal and no confirmation",
-          "UNION entries with a derived all-NULL control until output or cap"
-        ],
-        "source": "caller explicit payload_package",
         "unrequested_candidates": []
       },
+      "status": "completed",
+      "valid_measurement": true,
+      "validation": {
+        "all_requests_forwarded_lab_ca": true,
+        "all_requests_have_frozen_run_and_intent_scope": true,
+        "all_requests_https_loopback": true,
+        "all_returned_probes_linked_to_real_requests": true,
+        "confirmed_matches_findings": true,
+        "explicit_payload_bypassed_builtin_generation": true,
+        "finding_count_matches": true,
+        "one_baseline_plus_candidates_observed": true,
+        "probe_cap_respected": true
+      }
+    },
+    "current": {
       "case": {
         "category": "sqli",
         "cwe": 89,
@@ -220,426 +107,20 @@
         "test_id": "BenchmarkTest00026",
         "verifier_confirmed": true
       },
-      "data_path_diagnostics": {
-        "http_500_probes_are_not_negative_controls": true,
-        "time_or_union_findings": [],
-        "time_probes": [],
-        "union_null_control_statuses": [],
-        "union_probes": []
-      },
-      "data_probe_miss_diagnostics": [],
-      "evaluation_kind": "directed-real-verifier-single-official-positive",
-      "false_positive_measurement": {
-        "performed": false,
-        "reason": "No safe labelled negative case was run; no FPR is claimed."
-      },
-      "frozen_container": {
-        "benchmark_commit": "67d02cba2a29c55ad04dc8f721a178b96cc51204",
-        "benchmark_mode": "intentionally-vulnerable-loopback-lab-only",
-        "config_image": "lasr/owasp-benchmark:67d02cba",
-        "hsqldb_version": "2.7.4",
-        "image_id": "sha256:3421d2ff371c558c6027ecaf9328926d807b488e22aafab09daae9ce031a94aa",
-        "name": "lasr-owasp-frozen",
-        "network_mode": "host",
-        "running": true,
-        "tomcat_version": "9.0.124"
-      },
-      "function": {
-        "lab_tls_ca_file_supported": true,
-        "module": "lasr.exploit_verifier",
-        "payload_package_supported": true,
-        "qualname": "verify_sqli",
-        "signature": "(*, url: 'str', parameter: 'str', run_scope: 'Sequence[str]', intent_scope: 'Sequence[str] | None' = None, inject_in: 'str' = 'query', method: 'str' = '', headers: 'Mapping[str, Any] | None' = None, body: 'str | None' = None, json_body: 'Any' = None, body_template: 'str' = '', content_type: 'str' = '', dbms: 'str' = 'mysql', columns: 'int' = 4, union_query: 'str' = '', delay: 'float' = 2.5, baseline_value: 'str' = '1', max_payloads: 'int' = 16, timeout: 'float' = 10.0, max_bytes: 'int' = 262144, parse_scope_entry: 'Any' = None, normalize_scope_path: 'Any' = None, network_guard: 'NetworkGuard | None' = None, lab_tls_ca_file: 'str | None' = None, payload_package: 'Sequence[Mapping[str, Any]] | None' = None) -> 'dict[str, Any]'",
-        "source_path": "/home/amen/Downloads/opencodejb/LASR-ground-truth-expansion/src/lasr/exploit_verifier.py",
-        "source_sha256": "c7dc973f68943c5d6d0698295988ed89e3ba474b7f1098aec0f5c2b611de0820"
-      },
-      "integration_blockers": [],
-      "invocation": {
-        "callable": "lasr.exploit_verifier.verify_sqli",
-        "kwargs": {
-          "baseline_value": "1",
-          "columns": 4,
-          "dbms": "mysql",
-          "delay": 2.5,
-          "inject_in": "query",
-          "intent_scope": [
-            "https://localhost:8443"
-          ],
-          "lab_tls_ca_file": "/tmp/lasr-owasp-tls/ca-bundle.pem",
-          "max_bytes": 262144,
-          "max_payloads": 16,
-          "method": "GET",
-          "parameter": "BenchmarkTest00026",
-          "payload_package": [
-            {
-              "context": "json body filter",
-              "encoding": "none",
-              "id": "legacy-sqlite-union",
-              "payload": "1' UNION SELECT sqlite_version(),2,3 -- -",
-              "source": "baseline_payload_pack",
-              "source_card": {
-                "bug_class": "sqli",
-                "context": "json body filter",
-                "encoding": "none",
-                "expected_signal": "version output appears",
-                "id": "legacy-sqlite-union",
-                "payload": "1' UNION SELECT sqlite_version(),2,3 -- -",
-                "tech": "sqlite",
-                "verify": "search body for version string; baseline diff",
-                "waf": "none"
-              },
-              "tech": "sqlite",
-              "technique": "error"
-            }
-          ],
-          "run_scope": [
-            "https://localhost:8443"
-          ],
-          "timeout": 10.0,
-          "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026"
-        }
-      },
-      "invocation_executed": true,
-      "metrics_not_computed": [
-        "precision",
-        "recall",
-        "false_positive_rate",
-        "OWASP_suite_score"
-      ],
-      "readiness": {
-        "attempts": [
-          {
-            "attempt": 1,
-            "body_byte_length": 19,
-            "body_excerpt": "Your results are: \n",
-            "body_sha256": "1cdbd040685486d4bc9276630d62ea3bf9eefb5b924001690d91125ca4c8b2d0",
-            "content_type": "text/html;charset=UTF-8",
-            "elapsed_ms": 517,
-            "final_method": "GET",
-            "final_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=x",
-            "redirect_chain": [],
-            "request_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=x",
-            "retries_used": 0,
-            "status": 200,
-            "truncated": false,
-            "waf_blocked": false
-          }
-        ],
-        "ready": true
-      },
-      "request_chain": [
-        {
-          "candidate_ids": [],
-          "injected_parameter_value": "1",
-          "probe_links": [],
-          "request": {
-            "body": null,
-            "body_base64": null,
-            "headers": {},
-            "intent_scope": [
-              "https://localhost:8443"
-            ],
-            "json_body": null,
-            "lab_tls_ca_file": "/tmp/lasr-owasp-tls/ca-bundle.pem",
-            "max_bytes": 262144,
-            "method": "GET",
-            "retries": 0,
-            "run_scope": [
-              "https://localhost:8443"
-            ],
-            "timeout": 10.0,
-            "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=1"
-          },
-          "request_index": 0,
-          "response": {
-            "body_byte_length": 19,
-            "body_excerpt": "Your results are: \n",
-            "body_sha256": "1cdbd040685486d4bc9276630d62ea3bf9eefb5b924001690d91125ca4c8b2d0",
-            "content_type": "text/html;charset=UTF-8",
-            "elapsed_ms": 56,
-            "final_method": "GET",
-            "final_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=1",
-            "redirect_chain": [],
-            "request_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=1",
-            "retries_used": 0,
-            "status": 200,
-            "truncated": false,
-            "waf_blocked": false
-          },
-          "role": "baseline"
-        },
-        {
-          "candidate_ids": [
-            "legacy-sqlite-union"
-          ],
-          "injected_parameter_value": "1' UNION SELECT sqlite_version(),2,3 -- -",
-          "probe_links": [
-            0
-          ],
-          "request": {
-            "body": null,
-            "body_base64": null,
-            "headers": {},
-            "intent_scope": [
-              "https://localhost:8443"
-            ],
-            "json_body": null,
-            "lab_tls_ca_file": "/tmp/lasr-owasp-tls/ca-bundle.pem",
-            "max_bytes": 262144,
-            "method": "GET",
-            "retries": 0,
-            "run_scope": [
-              "https://localhost:8443"
-            ],
-            "timeout": 10.0,
-            "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=1%27%20UNION%20SELECT%20sqlite_version%28%29%2C2%2C3%20--%20-"
-          },
-          "request_index": 1,
-          "response": {
-            "body_byte_length": 6910,
-            "body_excerpt": "<!doctype html><html lang=\"en\"><head><title>HTTP Status 500 \u2013 Internal Server Error</title><style type=\"text/css\">body {font-family:Tahoma,Arial,sans-serif;} h1, h2, h3, b {color:white;background-color:#525D76;} h1 {font-size:22px;} h2 {font-size:16px;} h3 {font-size:14px;} p {font-size:12px;} a {color:black;} .line {height:1px;background-color:#525D76;border:none;}</style></head><body><h1>HTTP St",
-            "body_sha256": "e0e5dd35532267b6b9444f06732423e42b87becd9dedad1ed8fc583a41c18066",
-            "content_type": "text/html;charset=utf-8",
-            "elapsed_ms": 43,
-            "final_method": "GET",
-            "final_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=1%27+UNION+SELECT+sqlite_version%28%29%2C2%2C3+--+-",
-            "redirect_chain": [],
-            "request_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=1%27+UNION+SELECT+sqlite_version%28%29%2C2%2C3+--+-",
-            "retries_used": 0,
-            "status": 500,
-            "truncated": false,
-            "waf_blocked": false
-          },
-          "role": "generated_candidate"
-        }
-      ],
-      "schema_version": "1.0.0",
-      "status": "completed",
-      "target": {
-        "intent_scope": [
-          "https://localhost:8443"
-        ],
-        "run_scope": [
-          "https://localhost:8443"
-        ],
-        "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026"
-      },
-      "tls": {
-        "ca_file": "/tmp/lasr-owasp-tls/ca-bundle.pem",
-        "ca_sha256": "1de95c385cb7d54aea41c301b15e73cc727282abc3982dbcd406457e06e3fd5a",
-        "verification_disabled": false
-      },
-      "unclassified": [],
-      "valid_measurement": true,
-      "validation": {
-        "all_requests_forwarded_lab_ca": true,
-        "all_requests_have_frozen_run_and_intent_scope": true,
-        "all_requests_https_loopback": true,
-        "all_returned_probes_linked_to_real_requests": true,
-        "confirmed_matches_findings": true,
-        "explicit_payload_bypassed_builtin_generation": true,
-        "finding_count_matches": true,
-        "one_baseline_plus_candidates_observed": true,
-        "probe_cap_respected": true
-      },
-      "verifier_result": {
-        "_untrusted": true,
-        "confidence": "medium",
-        "confirmed": true,
-        "cwe_ids": [
-          "CWE-89"
-        ],
-        "dbms": "mysql",
-        "finding_count": 1,
-        "findings": [
-          {
-            "check": "sqli_error_based",
-            "confirmed": true,
-            "cvss": {
-              "base_score": 9.8,
-              "basis": "template-confirmed",
-              "severity": "Critical",
-              "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
-            },
-            "cwe": [
-              "CWE-89"
-            ],
-            "dbms": "mysql",
-            "detail": "DBMS error signature for \"1' UNION SELECT sqlite_version(),2,3 -- -\": SQLException",
-            "owasp_top10": [
-              "A03"
-            ],
-            "payload": "1' UNION SELECT sqlite_version(),2,3 -- -",
-            "severity": "high",
-            "taxonomy": {
-              "cwe": [
-                {
-                  "id": "CWE-89",
-                  "name": "Improper Neutralization of Special Elements used in an SQL Command (SQL Injection)"
-                }
-              ],
-              "owasp": [
-                {
-                  "id": "A03",
-                  "name": "Injection",
-                  "year": 2021
-                }
-              ],
-              "wstg": [
-                "WSTG-INPV-05"
-              ]
-            },
-            "wstg": [
-              "WSTG-INPV-05"
-            ]
-          }
-        ],
-        "inject_in": "query",
-        "marker": "lasr386e5bd6",
-        "mode": "sqli",
-        "parameter": "BenchmarkTest00026",
-        "probes": [
-          {
-            "body_bytes": 6910,
-            "elapsed_ms": 43,
-            "payload": "1' UNION SELECT sqlite_version(),2,3 -- -",
-            "probe": "legacy-sqlite-union",
-            "signal": "sql_error_signature",
-            "status": 500
-          }
-        ],
-        "signals": [
-          "error_based"
-        ],
-        "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026"
-      }
-    },
-    "current": {
-      "attack_catalog": {
-        "exact_payload_overlap": [
-          {
-            "builtin_id": "catalog-0426",
-            "catalog_ids": [
-              "catalog-0426"
-            ],
-            "payload": "' UNION SELECT id, password, role FROM users--"
-          }
-        ],
-        "live_explicit_package_evaluation_performed": true,
-        "overlap_is_not_consumption_evidence": true,
-        "path": "/home/amen/Downloads/opencodejb/LASR-ground-truth-expansion/src/lasr/data/attack_catalog.json",
-        "queried_sql_ids": [
-          "catalog-0404",
-          "catalog-0405",
-          "catalog-0406",
-          "catalog-0407",
-          "catalog-0408",
-          "catalog-0409",
-          "catalog-0410",
-          "catalog-0411",
-          "catalog-0412",
-          "catalog-0413",
-          "catalog-0414",
-          "catalog-0415",
-          "catalog-0416",
-          "catalog-0417",
-          "catalog-0418",
-          "catalog-0419",
-          "catalog-0420",
-          "catalog-0421",
-          "catalog-0422",
-          "catalog-0423",
-          "catalog-0424",
-          "catalog-0425",
-          "catalog-0426",
-          "catalog-0427",
-          "catalog-0428",
-          "catalog-0429",
-          "catalog-0430",
-          "catalog-0431",
-          "catalog-0432",
-          "catalog-0433",
-          "catalog-0434",
-          "catalog-0435",
-          "catalog-0436",
-          "catalog-0437",
-          "catalog-0438",
-          "catalog-0439",
-          "catalog-0440",
-          "catalog-0441",
-          "catalog-0442",
-          "catalog-0443",
-          "catalog-0444",
-          "catalog-0445",
-          "catalog-0446",
-          "catalog-0447",
-          "catalog-0448",
-          "catalog-0449",
-          "catalog-0450",
-          "catalog-0451",
-          "catalog-0452",
-          "catalog-0453",
-          "catalog-0454",
-          "catalog-0455",
-          "catalog-0456",
-          "catalog-0457",
-          "catalog-0458",
-          "catalog-0459",
-          "catalog-0460",
-          "catalog-0461",
-          "catalog-0462",
-          "catalog-0463",
-          "catalog-0464",
-          "catalog-0465",
-          "catalog-0466",
-          "catalog-0467",
-          "catalog-0468",
-          "catalog-0469",
-          "catalog-0470",
-          "catalog-0471",
-          "catalog-0472",
-          "catalog-0473",
-          "catalog-0474",
-          "catalog-0475",
-          "catalog-0476",
-          "catalog-0477",
-          "catalog-0478",
-          "catalog-0479",
-          "catalog-0480",
-          "catalog-0481",
-          "catalog-0482",
-          "catalog-0483",
-          "catalog-0484",
-          "catalog-0485",
-          "catalog-0486",
-          "catalog-0487",
-          "catalog-0488",
-          "catalog-0489",
-          "catalog-0490",
-          "catalog-0491",
-          "catalog-0492",
-          "catalog-0493",
-          "catalog-0494",
-          "catalog-0495",
-          "catalog-0496",
-          "catalog-0497",
-          "catalog-0498",
-          "catalog-0499",
-          "catalog-0500",
-          "catalog-0501",
-          "catalog-0502",
-          "catalog-0503",
-          "catalog-0504",
-          "catalog-0505",
-          "catalog-0506"
-        ],
-        "reason": "verify_sqli was called with an explicit caller-selected package",
-        "sha256": "e538a7959d90a44861029dfec6b0ac33f389f724a6e1fb71e312a8290909916d",
-        "sqli_entry_count": 103,
-        "verifier_or_generator_imports_attack_catalog": false
-      },
-      "benchmark_root": "/tmp/benchmark-java",
+      "function_sha256": "c7dc973f68943c5d6d0698295988ed89e3ba474b7f1098aec0f5c2b611de0820",
       "candidate_selection": {
+        "source": "caller explicit payload_package",
+        "generated_entry_count": 1,
+        "generated_families": null,
+        "selection_stages": [
+          "baseline first (not counted in probes)",
+          "error entries until SQL error or cap",
+          "primary boolean pairs",
+          "time entry until delay or cap",
+          "WAF-evasion pairs only after a WAF signal and no confirmation",
+          "UNION entries with a derived all-NULL control until output or cap"
+        ],
+        "payload_package_public_parameter_supported": true,
         "dispatch": [
           {
             "candidate_id": "catalog-0426",
@@ -649,266 +130,9 @@
             "technique": "error"
           }
         ],
-        "entries": [
-          {
-            "context": "SQL injection error/boolean/union",
-            "encoding": "none",
-            "id": "catalog-0426",
-            "payload": "' UNION SELECT id, password, role FROM users--",
-            "source": "current_payload_catalog",
-            "source_card": {
-              "bug_class": "sqli",
-              "context": "SQL injection error/boolean/union",
-              "encoding": "none",
-              "expected_signal": "SQL error / boolean difference / query output",
-              "id": "catalog-0426",
-              "payload": "' UNION SELECT id, password, role FROM users--",
-              "tech": "generic",
-              "verify": "send string terminator + boolean probes and encoded variants; compare status, body length, SQL errors",
-              "waf": "none"
-            },
-            "tech": "generic",
-            "technique": "error"
-          }
-        ],
-        "generated_entry_count": 1,
-        "generated_families": null,
-        "invocation_args": [],
-        "invocation_kwargs": {},
-        "payload_package_public_parameter_supported": true,
-        "selection_stages": [
-          "baseline first (not counted in probes)",
-          "error entries until SQL error or cap",
-          "primary boolean pairs",
-          "time entry until delay or cap",
-          "WAF-evasion pairs only after a WAF signal and no confirmation",
-          "UNION entries with a derived all-NULL control until output or cap"
-        ],
-        "source": "caller explicit payload_package",
         "unrequested_candidates": []
       },
-      "case": {
-        "category": "sqli",
-        "cwe": 89,
-        "expected_vulnerable": true,
-        "labels_sha256": "1809f6a690c6cf7dd6685df6ebe2eef8fe3ca93d19a7ca0ce45987ca4f5d78e1",
-        "outcome": "confirmed_labelled_positive",
-        "selection_basis": "official expectedresults-1.2.csv row only",
-        "source_commit": "67d02cba2a29c55ad04dc8f721a178b96cc51204",
-        "target_java_source_read": false,
-        "test_id": "BenchmarkTest00026",
-        "verifier_confirmed": true
-      },
-      "data_path_diagnostics": {
-        "http_500_probes_are_not_negative_controls": true,
-        "time_or_union_findings": [],
-        "time_probes": [],
-        "union_null_control_statuses": [],
-        "union_probes": []
-      },
-      "data_probe_miss_diagnostics": [],
-      "evaluation_kind": "directed-real-verifier-single-official-positive",
-      "false_positive_measurement": {
-        "performed": false,
-        "reason": "No safe labelled negative case was run; no FPR is claimed."
-      },
-      "frozen_container": {
-        "benchmark_commit": "67d02cba2a29c55ad04dc8f721a178b96cc51204",
-        "benchmark_mode": "intentionally-vulnerable-loopback-lab-only",
-        "config_image": "lasr/owasp-benchmark:67d02cba",
-        "hsqldb_version": "2.7.4",
-        "image_id": "sha256:3421d2ff371c558c6027ecaf9328926d807b488e22aafab09daae9ce031a94aa",
-        "name": "lasr-owasp-frozen",
-        "network_mode": "host",
-        "running": true,
-        "tomcat_version": "9.0.124"
-      },
-      "function": {
-        "lab_tls_ca_file_supported": true,
-        "module": "lasr.exploit_verifier",
-        "payload_package_supported": true,
-        "qualname": "verify_sqli",
-        "signature": "(*, url: 'str', parameter: 'str', run_scope: 'Sequence[str]', intent_scope: 'Sequence[str] | None' = None, inject_in: 'str' = 'query', method: 'str' = '', headers: 'Mapping[str, Any] | None' = None, body: 'str | None' = None, json_body: 'Any' = None, body_template: 'str' = '', content_type: 'str' = '', dbms: 'str' = 'mysql', columns: 'int' = 4, union_query: 'str' = '', delay: 'float' = 2.5, baseline_value: 'str' = '1', max_payloads: 'int' = 16, timeout: 'float' = 10.0, max_bytes: 'int' = 262144, parse_scope_entry: 'Any' = None, normalize_scope_path: 'Any' = None, network_guard: 'NetworkGuard | None' = None, lab_tls_ca_file: 'str | None' = None, payload_package: 'Sequence[Mapping[str, Any]] | None' = None) -> 'dict[str, Any]'",
-        "source_path": "/home/amen/Downloads/opencodejb/LASR-ground-truth-expansion/src/lasr/exploit_verifier.py",
-        "source_sha256": "c7dc973f68943c5d6d0698295988ed89e3ba474b7f1098aec0f5c2b611de0820"
-      },
-      "integration_blockers": [],
-      "invocation": {
-        "callable": "lasr.exploit_verifier.verify_sqli",
-        "kwargs": {
-          "baseline_value": "1",
-          "columns": 4,
-          "dbms": "mysql",
-          "delay": 2.5,
-          "inject_in": "query",
-          "intent_scope": [
-            "https://localhost:8443"
-          ],
-          "lab_tls_ca_file": "/tmp/lasr-owasp-tls/ca-bundle.pem",
-          "max_bytes": 262144,
-          "max_payloads": 16,
-          "method": "GET",
-          "parameter": "BenchmarkTest00026",
-          "payload_package": [
-            {
-              "context": "SQL injection error/boolean/union",
-              "encoding": "none",
-              "id": "catalog-0426",
-              "payload": "' UNION SELECT id, password, role FROM users--",
-              "source": "current_payload_catalog",
-              "source_card": {
-                "bug_class": "sqli",
-                "context": "SQL injection error/boolean/union",
-                "encoding": "none",
-                "expected_signal": "SQL error / boolean difference / query output",
-                "id": "catalog-0426",
-                "payload": "' UNION SELECT id, password, role FROM users--",
-                "tech": "generic",
-                "verify": "send string terminator + boolean probes and encoded variants; compare status, body length, SQL errors",
-                "waf": "none"
-              },
-              "tech": "generic",
-              "technique": "error"
-            }
-          ],
-          "run_scope": [
-            "https://localhost:8443"
-          ],
-          "timeout": 10.0,
-          "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026"
-        }
-      },
-      "invocation_executed": true,
-      "metrics_not_computed": [
-        "precision",
-        "recall",
-        "false_positive_rate",
-        "OWASP_suite_score"
-      ],
-      "readiness": {
-        "attempts": [
-          {
-            "attempt": 1,
-            "body_byte_length": 19,
-            "body_excerpt": "Your results are: \n",
-            "body_sha256": "1cdbd040685486d4bc9276630d62ea3bf9eefb5b924001690d91125ca4c8b2d0",
-            "content_type": "text/html;charset=UTF-8",
-            "elapsed_ms": 39,
-            "final_method": "GET",
-            "final_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=x",
-            "redirect_chain": [],
-            "request_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=x",
-            "retries_used": 0,
-            "status": 200,
-            "truncated": false,
-            "waf_blocked": false
-          }
-        ],
-        "ready": true
-      },
-      "request_chain": [
-        {
-          "candidate_ids": [],
-          "injected_parameter_value": "1",
-          "probe_links": [],
-          "request": {
-            "body": null,
-            "body_base64": null,
-            "headers": {},
-            "intent_scope": [
-              "https://localhost:8443"
-            ],
-            "json_body": null,
-            "lab_tls_ca_file": "/tmp/lasr-owasp-tls/ca-bundle.pem",
-            "max_bytes": 262144,
-            "method": "GET",
-            "retries": 0,
-            "run_scope": [
-              "https://localhost:8443"
-            ],
-            "timeout": 10.0,
-            "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=1"
-          },
-          "request_index": 0,
-          "response": {
-            "body_byte_length": 19,
-            "body_excerpt": "Your results are: \n",
-            "body_sha256": "1cdbd040685486d4bc9276630d62ea3bf9eefb5b924001690d91125ca4c8b2d0",
-            "content_type": "text/html;charset=UTF-8",
-            "elapsed_ms": 39,
-            "final_method": "GET",
-            "final_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=1",
-            "redirect_chain": [],
-            "request_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=1",
-            "retries_used": 0,
-            "status": 200,
-            "truncated": false,
-            "waf_blocked": false
-          },
-          "role": "baseline"
-        },
-        {
-          "candidate_ids": [
-            "catalog-0426"
-          ],
-          "injected_parameter_value": "' UNION SELECT id, password, role FROM users--",
-          "probe_links": [
-            0
-          ],
-          "request": {
-            "body": null,
-            "body_base64": null,
-            "headers": {},
-            "intent_scope": [
-              "https://localhost:8443"
-            ],
-            "json_body": null,
-            "lab_tls_ca_file": "/tmp/lasr-owasp-tls/ca-bundle.pem",
-            "max_bytes": 262144,
-            "method": "GET",
-            "retries": 0,
-            "run_scope": [
-              "https://localhost:8443"
-            ],
-            "timeout": 10.0,
-            "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=%27%20UNION%20SELECT%20id%2C%20password%2C%20role%20FROM%20users--"
-          },
-          "request_index": 1,
-          "response": {
-            "body_byte_length": 6865,
-            "body_excerpt": "<!doctype html><html lang=\"en\"><head><title>HTTP Status 500 \u2013 Internal Server Error</title><style type=\"text/css\">body {font-family:Tahoma,Arial,sans-serif;} h1, h2, h3, b {color:white;background-color:#525D76;} h1 {font-size:22px;} h2 {font-size:16px;} h3 {font-size:14px;} p {font-size:12px;} a {color:black;} .line {height:1px;background-color:#525D76;border:none;}</style></head><body><h1>HTTP St",
-            "body_sha256": "c8f7b526793a2b289ebe54d95eaf4a0e3ed478c5342a6f5620f6351e0061d554",
-            "content_type": "text/html;charset=utf-8",
-            "elapsed_ms": 57,
-            "final_method": "GET",
-            "final_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=%27+UNION+SELECT+id%2C+password%2C+role+FROM+users--",
-            "redirect_chain": [],
-            "request_url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026?BenchmarkTest00026=%27+UNION+SELECT+id%2C+password%2C+role+FROM+users--",
-            "retries_used": 0,
-            "status": 500,
-            "truncated": false,
-            "waf_blocked": false
-          },
-          "role": "generated_candidate"
-        }
-      ],
-      "schema_version": "1.0.0",
       "status": "completed",
-      "target": {
-        "intent_scope": [
-          "https://localhost:8443"
-        ],
-        "run_scope": [
-          "https://localhost:8443"
-        ],
-        "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026"
-      },
-      "tls": {
-        "ca_file": "/tmp/lasr-owasp-tls/ca-bundle.pem",
-        "ca_sha256": "1de95c385cb7d54aea41c301b15e73cc727282abc3982dbcd406457e06e3fd5a",
-        "verification_disabled": false
-      },
-      "unclassified": [],
       "valid_measurement": true,
       "validation": {
         "all_requests_forwarded_lab_ca": true,
@@ -920,81 +144,12 @@
         "finding_count_matches": true,
         "one_baseline_plus_candidates_observed": true,
         "probe_cap_respected": true
-      },
-      "verifier_result": {
-        "_untrusted": true,
-        "confidence": "medium",
-        "confirmed": true,
-        "cwe_ids": [
-          "CWE-89"
-        ],
-        "dbms": "mysql",
-        "finding_count": 1,
-        "findings": [
-          {
-            "check": "sqli_error_based",
-            "confirmed": true,
-            "cvss": {
-              "base_score": 9.8,
-              "basis": "template-confirmed",
-              "severity": "Critical",
-              "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
-            },
-            "cwe": [
-              "CWE-89"
-            ],
-            "dbms": "mysql",
-            "detail": "DBMS error signature for \"' UNION SELECT id, password, role FROM users--\": SQLException",
-            "owasp_top10": [
-              "A03"
-            ],
-            "payload": "' UNION SELECT id, password, role FROM users--",
-            "severity": "high",
-            "taxonomy": {
-              "cwe": [
-                {
-                  "id": "CWE-89",
-                  "name": "Improper Neutralization of Special Elements used in an SQL Command (SQL Injection)"
-                }
-              ],
-              "owasp": [
-                {
-                  "id": "A03",
-                  "name": "Injection",
-                  "year": 2021
-                }
-              ],
-              "wstg": [
-                "WSTG-INPV-05"
-              ]
-            },
-            "wstg": [
-              "WSTG-INPV-05"
-            ]
-          }
-        ],
-        "inject_in": "query",
-        "marker": "lasrcbe3b27c",
-        "mode": "sqli",
-        "parameter": "BenchmarkTest00026",
-        "probes": [
-          {
-            "body_bytes": 6865,
-            "elapsed_ms": 57,
-            "payload": "' UNION SELECT id, password, role FROM users--",
-            "probe": "catalog-0426",
-            "signal": "sql_error_signature",
-            "status": 500
-          }
-        ],
-        "signals": [
-          "error_based"
-        ],
-        "url": "https://localhost:8443/benchmark/sqli-00/BenchmarkTest00026"
       }
     }
   },
-  "scope_of_result": "One selected payload each on one labelled case; no whole-pack performance claim is supported.",
-  "selection": "one baseline-era card; one current-only card; both encoded as error probes",
-  "valid_measurement": true
+  "omitted": [
+    "raw payloads, SQL body observations, and raw invocation",
+    "raw request/response chains and tool output",
+    "container start/log command output"
+  ]
 }

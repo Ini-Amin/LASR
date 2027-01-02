@@ -18,7 +18,7 @@ leases, evidence linkage, budget accounting, verification engines, and
 the deterministic finding gate. You plan, pivot, and write code freely
 inside the workspace. LASR decides what counts as proof.
 
-Drive LASR through the 58 `lasr` MCP tools (scoped via `--toolset
+Drive LASR through the 59 `lasr` MCP tools (scoped via `--toolset
 core|recon|authz|browser|web|full`, default `full`) and the `lasr` CLI lanes (`lasr xss
 <url> --preset bounty`, `lasr sessions capture`, `lasr write-restore-check`,
 `lasr lessons`, `lasr kill-switch`, `lasr benchmark-access`, `lasr match-components`, `lasr js-audit`,
@@ -31,12 +31,14 @@ core|recon|authz|browser|web|full`, default `full`) and the `lasr` CLI lanes (`l
   `from_sitemap_untested=True`, or `from_correlate_leads=True`, auto-skipping
   TTDA-quarantined hosts), `reopen` (`force=True` for stuck
   leases), `record_finding` (with auto OWASP/CWE/WSTG taxonomy & duplicate detection).
-- **Worker core & lifecycle (7 — require `claim_token` except `claim`)**:
+- **Worker core & lifecycle (8 — require `claim_token` except `claim`)**:
   `claim`, `heartbeat`, `observe_http` (`GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS`,
   `body`/`json_body`/`body_base64`/`multipart`, `session_id` + auto-refresh,
   adaptive per-host `429`/`503` backoff, `identity_label`/`auth_fingerprints`,
-  opt-in `tls_impersonate`, proxy & retries), `record_evidence`,
-  `release_claim`, `complete_intent`, `submit_result`.
+  opt-in `tls_impersonate`, proxy & retries), `observe_batch` (up to 50
+  sequential `observe_http` items: `min_interval_ms` pacing, default
+  `session_id`, per-item evidence, automatic stop on 410/429/5xx),
+  `record_evidence`, `release_claim`, `complete_intent`, `submit_result`.
 - **Verification, compliance, replay, recipes, protocol & packaging (17)**:
   `import_session`, `replay_matrix`, `verify_write_restore` (safe cross-actor write-IDOR proof + guaranteed owner restore), `diff_evidence`, `race_check`
   (`http11` / `h2`), `verify_workflow`, `run_probe_recipe` (declarative
@@ -114,7 +116,7 @@ LASR needs no LASR LLM key in harness mode.
 
 - **Mandatory engine-utilization sequence (never stop at raw `observe_http` alone or close `held` shallowly):**
   1. **Low-noise surface first:** Run `research_knowledge` (`allow_online: true` or `urls` if a stack isn't in the 289 bundled pack items), `analyze_js(discover_chunks=True)`, `match_components`, `audit_web_hygiene`, `audit_schema` (with `execute_recipes=True` for safe coverage gaps), and `auth_audit` before noisy probes.
-  2. **Batch multi-path API probing inside EventStore:** Use `run_probe_recipe` (1..20 steps, `session_id`, custom `headers`, diffs) instead of dropping into ad-hoc `/tmp/*.py` `requests` loops whose responses never enter EventStore or `sitemap`.
+  2. **Batch multi-path API probing inside EventStore:** Use `run_probe_recipe` (1..20 steps, `session_id`, custom `headers`, diffs) or `observe_batch` (up to 50 sequential `observe_http` items with `min_interval_ms` pacing, default `session_id` and automatic stop on 410/429/5xx) instead of dropping into ad-hoc `/tmp/*.py` `requests` loops whose responses never enter EventStore or `sitemap`. `session_id` cookie jars persist per run across MCP restarts; failed tool calls return `ok:false` with `error`/`message`/`details`. A `lifecycle_hint` (`target_stopped` on HTTP 410 or an instance-stopped body) means pause and ask the operator to restart/extend instead of continuing to probe.
   3. **Fast human-auth handoff (no headless login loops):** Never burn 20+ browser turns fighting interactive SSO/MFA/anti-bot gates. After 2 failed headless login attempts, stop that lane and print the exact `lasr sessions capture --url <login_url> --session-id actorA --db <db> --run-id <run_id>` command so the operator logs in once in a visible window (~20s) and feeds the session back to LASR.
   4. **Bridge browser auth directly into LASR HTTP verifiers:** After authenticating in `observe_browser`, immediately call `observe_browser(action="sync_session", action_args={"direction": "export", "session_id": "actorA", "actor": "alice", "headers": {...}})` (passing SPA `Authorization`/`X-API-KEY` headers when present) so cookies and tokens land in the mode-0600 session store.
   5. **Run the active verification matrix on real objects:** Once two actors (`actorA`/`actorB`) hold real owned objects, run `replay_matrix` (cross-actor + stripped anon + method overrides), `verify_write_restore` (safe cross-actor write-IDOR proof + owner restore), `audit_compliance` (`mode="csrf"` & `mode="cspt"`), `verify_workflow` (skip/replay/reorder/cross-actor), `race_check` (H1/H2 on state transitions), and `audit_web_hygiene`.

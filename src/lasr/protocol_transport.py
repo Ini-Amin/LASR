@@ -37,6 +37,7 @@ from .harness_observation import (
     url_within_scope,
     validate_headers,
 )
+from .kill_switch import assert_not_killed
 from .network_guard import NetworkGuard
 from .secret_hygiene import redact_value
 from .url_policy import AmbiguousURLError, parse_strict_url
@@ -229,6 +230,7 @@ def run_h2_single_packet_sync(
     network_guard: NetworkGuard | None = None,
 ) -> dict[str, Any]:
     """Execute ``count`` HTTP/2 streams flushing all END_STREAM frames in one packet."""
+    assert_not_killed("h2_single_packet")
     method_u = str(method or "POST").upper()
     if method_u not in ALLOWED_METHODS:
         raise ProtocolTransportError(f"unsupported method: {method_u}")
@@ -504,6 +506,7 @@ def observe_websocket(
     fingerprint_salt: str = "",
 ) -> dict[str, Any]:
     """Perform a scope-checked RFC 6455 WebSocket handshake and frame exchange."""
+    assert_not_killed("observe_websocket")
     split = urlsplit(str(url or "").strip())
     if split.scheme not in {"ws", "wss"} or not split.hostname:
         raise ProtocolTransportError("WebSocket URL must use ws:// or wss:// scheme")

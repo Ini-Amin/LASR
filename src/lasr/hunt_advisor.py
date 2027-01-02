@@ -125,7 +125,7 @@ _LANE_TO_PACK_QUERY: dict[str, str] = {
 
 _STACK_TO_PACK_QUERY: dict[str, str] = {
     "nextjs": "Next.js RSC server actions middleware authorization",
-    "graphql": "GraphQL introspection batching authorization",
+    "graphql": "graphql",
     "oauth_oidc": "OAuth OIDC PKCE state redirect_uri",
     "jwt": "JWT JWK kid alg signature verification",
     "keycloak": "Keycloak OIDC OAuth realm token SSO",
@@ -280,7 +280,8 @@ def _extract_exercised_tools(store: Any, run_id: str) -> tuple[set[str], dict[st
             if body_preview:
                 telemetry["raw_stack_blobs"].append(body_preview)
         elif tool in {"harness_js_analysis", "harness_js_audit"}:
-            inv = doc.get("inventory") if isinstance(doc.get("inventory"), Mapping) else {}
+            inventory = doc.get("inventory")
+            inv = inventory if isinstance(inventory, Mapping) else {}
             telemetry["js_next_actions"] += len(inv.get("next_actions") or ())
             for op in (inv.get("graphql_ops") or ())[:20]:
                 if str(op) not in telemetry["js_graphql_ops"]:
@@ -450,7 +451,7 @@ def _detect_stack(
 def _upgrade_to_typed_pack_results(
     by_id: dict[str, dict[str, Any]], queries: list[tuple[str, str]],
 ) -> None:
-    """Expose real typed node IDs only when they resolve to bundled sources."""
+    """Route exact typed reads only for sources already selected lexically."""
     from .pack_graph import PackGraph, PackGraphError
     try:
         graph = PackGraph.load()
@@ -461,21 +462,23 @@ def _upgrade_to_typed_pack_results(
             hits = graph.search_domain_entries(query, limit=3)
         except PackGraphError:
             continue
-        # GraphQL has a typed entry named "batch". Do not turn an unsupported
-        # "batching" variant into a fabricated match; ask just the family name.
-        if not hits and "graphql" in query.casefold():
-            hits = graph.search_domain_entries("graphql", limit=3)
         for hit in hits:
             old = by_id.get(hit["source_item_id"])
             if old is None:
+                # Use the actual lexical match score from the graph, not an
+                # invented zero score or a preference for this source type.
                 old = {
                     "item_id": hit["id"], "id": hit["id"],
-                    "pack": "pojun", "score": 0.0,
+                    "score": hit["match_score"],
                     "matched_reasons": [reason], "query_used": query,
                     "title": hit["title"], "domain": hit["domain"],
                     "read_call": {"tool": "research_knowledge", "arguments": {}},
                 }
-                by_id[hit["id"]] = old
+                by_id[hit["source_item_id"]] = old
+            elif old.get("kind") == "typed.entry":
+                continue
+            if reason not in old.get("matched_reasons", []):
+                old.setdefault("matched_reasons", []).append(reason)
             old["id"] = hit["id"]
             old["kind"] = "typed.entry"
             old["typed_entry"] = hit["entry"]

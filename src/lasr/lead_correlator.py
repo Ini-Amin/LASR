@@ -2001,7 +2001,8 @@ def correlate_store_run(store: Any, run_id: str) -> dict[str, Any]:
                         "host": _normalize_host(doc.get("url") or status_data.get("target")),
                         "evidence_ref": ev_ref,
                     })
-                inv = doc.get("inventory") if isinstance(doc.get("inventory"), Mapping) else {}
+                inventory = doc.get("inventory")
+                inv = inventory if isinstance(inventory, Mapping) else {}
                 if inv.get("next_actions"):
                     extra_leads.append({
                         "intent_id": pl.get("intent_id"),
